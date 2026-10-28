@@ -9,6 +9,49 @@ from speech_hub import bounded_training_ids, mono_audio, prepare_hub
 from speech_sampling import mixture_weights
 
 class DiagnosticTests(unittest.TestCase):
+    def test_raw_audio_augmentation_keeps_recording_ids_and_encoder_gradients(self):
+        import hashlib
+        from pathlib import Path
+        from types import SimpleNamespace
+        import tempfile
+        import numpy as np
+        import soundfile as sf
+        from audio_ctc import CTCReader, SpeechDataset, collator
+        from speech_cache import cached_collator
+        from speech_diagnostics import sample_id
+
+        class Encoder(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=4, output_proj_dims=4)
+                self.projection = torch.nn.Linear(4, 4)
+
+            def forward(self, input_features, attention_mask, return_dict):
+                return SimpleNamespace(last_hidden_state=self.projection(input_features), attention_mask=attention_mask)
+
+        def extractor(audio, **kwargs):
+            return {"input_features": torch.ones(len(audio), 20, 4),
+                    "input_features_mask": torch.ones(len(audio), 20, dtype=torch.bool)}
+
+        with tempfile.TemporaryDirectory() as temp:
+            audio = Path(temp) / "clip.wav"
+            sf.write(audio, np.full(1600, .125, dtype=np.float32), 16000)
+            row = {"audio_path": str(audio), "text": "words", "sha256": hashlib.sha256(audio.read_bytes()).hexdigest()}
+            vocabulary = SimpleNamespace(decoder="subword", size=3, encode=lambda text: [1])
+            data = SpeechDataset([row], vocabulary)
+            batch = collator(extractor)([data[0]])
+            cached = cached_collator([{"cached_features": torch.ones(20, 4), "labels": [1], "sample_id": sample_id(row)}])
+            self.assertTrue(torch.equal(batch["augmentation_ids"], cached["augmentation_ids"]))
+            encoder = Encoder()
+            model = CTCReader(encoder, vocabulary, {"method": "ctc_lora", "reader_layers": 0, "reader_hidden_size": 4,
+                "feature_time_mask_probability": 1, "feature_time_mask_fraction": .2,
+                "feature_time_mask_count": 1, "feature_time_mask_max_frames": 8, "seed": 42})
+            loss = model(**batch)["loss"]
+            loss.backward()
+            self.assertTrue(torch.isfinite(loss))
+            self.assertTrue(torch.isfinite(encoder.projection.weight.grad).all())
+            self.assertGreater(encoder.projection.weight.grad.abs().sum().item(), 0)
+
     def test_source_stop_precedes_network_access(self):
         from unittest.mock import patch
         class Stopped:

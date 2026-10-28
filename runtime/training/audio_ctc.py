@@ -296,8 +296,10 @@ class SpeechDataset(torch.utils.data.Dataset):
         return len(self.rows)
 
     def __getitem__(self, index):
+        from speech_diagnostics import sample_id
         row = self.rows[index]
-        return {"audio": read_audio(row["audio_path"]), "labels": self.vocabulary.encode(row["text"])}
+        return {"audio": read_audio(row["audio_path"]), "labels": self.vocabulary.encode(row["text"]),
+                "sample_id": sample_id(row)}
 
 
 def collator(extractor):
@@ -308,7 +310,8 @@ def collator(extractor):
         for index, row in enumerate(rows):
             labels[index, :len(row["labels"])] = torch.tensor(row["labels"])
         return {"input_features": features["input_features"],
-                "input_features_mask": features["input_features_mask"], "labels": labels}
+                "input_features_mask": features["input_features_mask"], "labels": labels,
+                "augmentation_ids": torch.tensor([row["sample_id"] for row in rows], dtype=torch.long)}
     return collate
 
 

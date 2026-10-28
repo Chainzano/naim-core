@@ -17,7 +17,7 @@ def verification_receipt(root, version, progress=None):
     return Path(directory) / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
 
 
-def verify_files(root, files, version, progress=None):
+def verify_files(root, files, version, progress=None, *, verified_version=None):
     import fcntl
     root = Path(root).resolve()
     receipt = verification_receipt(root, version, progress)
@@ -26,7 +26,7 @@ def verify_files(root, files, version, progress=None):
     receipt.parent.mkdir(parents=True, exist_ok=True)
     with receipt.with_suffix(".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _verify_files(root, files, version, progress, receipt)
+        return _verify_files(root, files, version, progress, receipt, verified_version)
 
 
 def _payload_stamp(stat):
@@ -74,7 +74,7 @@ def _verify_file(root, entry, progress):
             raise ValueError("input changed during verification: " + entry["path"])
 
 
-def _verify_files(root, files, version, progress, receipt):
+def _verify_files(root, files, version, progress, receipt, verified_version=None):
     if progress and progress.should_stop():
         raise InterruptedError("input verification stopped")
     if not files:
@@ -96,6 +96,20 @@ def _verify_files(root, files, version, progress, receipt):
             if json.loads(receipt.read_text()) == state:
                 return
         except (OSError, json.JSONDecodeError):
+            pass
+    # A native cache manifest can name a subset of an already checked artifact.
+    # Reuse hashes only when the expected hashes and every current file stamp
+    # match that external receipt. Missing or changed evidence requires hashing.
+    if receipt and verified_version and verified_version != version:
+        source = verification_receipt(root, verified_version, progress)
+        try:
+            previous = json.loads(source.read_text())
+            entries = {entry["path"]: entry for entry in previous["files"]}
+            if (previous["root"] == str(root) and previous["version"] == verified_version
+                    and all(entries.get(entry["path"]) == entry for entry in checked)):
+                atomic_json(receipt, state)
+                return
+        except (OSError, ValueError, KeyError, TypeError):
             pass
     for entry in checked:
         stat = _verify_file(root, entry, progress)

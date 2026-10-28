@@ -258,7 +258,8 @@ void CompatibleExecutorUpdate(const Json &configuration, const Json &manifest) {
   const auto after = Operation(candidate);
   if (PortContract(before.at("inputs")) != PortContract(after.at("inputs")) ||
       PortContract(before.at("outputs")) != PortContract(after.at("outputs")) ||
-      before.at("category") != after.at("category") ||
+      before.value("category", std::string("prepare")) !=
+          after.value("category", std::string("prepare")) ||
       before.at("resources").at("gpu") != after.at("resources").at("gpu"))
     throw std::invalid_argument(
         "This update changes the action category, ports or CUDA contract. "

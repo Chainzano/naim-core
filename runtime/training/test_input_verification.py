@@ -78,6 +78,56 @@ class InputVerificationTests(unittest.TestCase):
             verify_files(root, [{"path": "data", "sha256": hashlib.sha256(b"a").hexdigest()}], "version")
             self.assertEqual([path.name for path in root.iterdir()], ["data"])
 
+    def test_native_subset_reuses_checked_artifact_without_reading_payload_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "shard"
+            payload.write_bytes(b"features")
+            (root / "metadata").write_bytes(b"manifest")
+            files = [{"path": name, "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()}
+                     for name in ["shard", "metadata"]]
+            verify_files(root, files, "artifact")
+            original_open = Path.open
+            def forbid_rehash(path, *args, **kwargs):
+                if path == payload:
+                    raise AssertionError("checked shard was read again")
+                return original_open(path, *args, **kwargs)
+            with patch.object(Path, "open", forbid_rehash):
+                verify_files(root, files[:1], "native", verified_version="artifact")
+                # A separate CUDA worker needs no knowledge of the source key.
+                verify_files(root, files[:1], "native")
+            saved = json.loads(verification_receipt(root, "native").read_text())
+            self.assertEqual(len(saved["files"]), 1)
+
+    def test_subset_reuse_rejects_changed_payload_even_with_restored_mtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "shard"
+            payload.write_bytes(b"features")
+            files = [{"path": "shard", "sha256": hashlib.sha256(b"features").hexdigest()}]
+            verify_files(root, files, "artifact")
+            stamp = payload.stat()
+            payload.write_bytes(b"modified")
+            os.utime(payload, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_files(root, files, "native", verified_version="artifact")
+            self.assertFalse(verification_receipt(root, "native").exists())
+
+    def test_subset_requires_matching_hashes_and_a_complete_source_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "shard").write_bytes(b"features")
+            files = [{"path": "shard", "sha256": hashlib.sha256(b"features").hexdigest()}]
+            verify_files(root, files, "artifact")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_files(root, [{**files[0], "sha256": "0" * 64}], "wrong",
+                             verified_version="artifact")
+            verification_receipt(root, "artifact").write_text('{"incomplete": true}')
+            progress = Mock()
+            progress.should_stop.return_value = False
+            verify_files(root, files, "native", progress, verified_version="artifact")
+            progress.verification_progress.assert_called_once()
+
     def test_concurrent_ranks_share_one_complete_receipt(self):
         import multiprocessing
         with tempfile.TemporaryDirectory() as directory:
