@@ -72,6 +72,28 @@ def main():
             root / "arguments", torch.device("cpu"), True)
         assert arguments.get_warmup_steps(1000) == 30
         assert arguments.ddp_broadcast_buffers is False and arguments.use_cpu
+        from transformers import Trainer
+        deferred = build_training_arguments({"checkpoint_selection": "post_calibration",
+            "save_steps": 1, "max_steps": 2, "warmup_steps": 0},
+            root / "deferred", torch.device("cpu"), True)
+        assert deferred.eval_strategy.value == "no" and not deferred.load_best_model_at_end
+        class SmallModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = nn.Parameter(torch.tensor(1.0))
+            def forward(self, features, labels):
+                return {"loss": ((features * self.weight - labels) ** 2).mean()}
+        class UnusedEvaluation(torch.utils.data.Dataset):
+            def __len__(self): return 2
+            def __getitem__(self, index):
+                raise AssertionError("Post-calibration must not run inline evaluation.")
+        trainer = Trainer(model=SmallModel(), args=deferred,
+            train_dataset=[{"features": torch.tensor([1.0]), "labels": torch.tensor([0.0])}] * 4,
+            eval_dataset=UnusedEvaluation())
+        trainer.train()
+        assert trainer.state.global_step == 2
+        assert (root / "deferred/checkpoint-1/optimizer.pt").is_file()
+        assert (root / "deferred/checkpoint-2/trainer_state.json").is_file()
         for decoder in ["subword", "word_embeddings"]:
             check_reader(decoder, root)
         from unittest.mock import Mock, patch
