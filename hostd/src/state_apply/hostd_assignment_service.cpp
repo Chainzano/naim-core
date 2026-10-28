@@ -329,8 +329,20 @@ void HostdAssignmentService::ApplyNextAssignment(
           release_slot = index;
       }
     }
-    const auto assignment = backend->ClaimNextHostAssignment(
-        node_name, slot == task_count, release_slot != task_count);
+    std::optional<naim::HostAssignment> assignment;
+    try {
+      assignment = backend->ClaimNextHostAssignment(
+          node_name, slot == task_count, release_slot != task_count);
+    } catch (const std::exception &error) {
+      if (!training_active() && !reconciling())
+        throw;
+      // Unwinding joins all active futures. Keep the control loop available
+      // when a controller restart or connection failure interrupts a claim.
+      std::cerr << "hostd warning: claiming next assignment failed: "
+                << error.what() << "\n";
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      continue;
+    }
     if (!assignment.has_value()) {
       if (drain_count == 0) {
         std::cout << "no pending assignments for node=" << node_name << "\n";

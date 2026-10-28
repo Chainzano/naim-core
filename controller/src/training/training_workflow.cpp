@@ -2996,7 +2996,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               // No compute started. Keep closed GPU reservations and all
               // exported-output rules unchanged.
               store.UpdateHostAssignmentStatus(
-                  target->id, HostAssignmentStatus::Failed,
+                  target->id, HostAssignmentStatus::Superseded,
                   "The worker confirmed no execution container for the "
                   "unstarted operation.");
               saved.status = "stopped";
