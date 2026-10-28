@@ -3,19 +3,22 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iomanip>
+#include <limits>
 #include <map>
+#include <memory>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
-#include <iomanip>
-
-#include <nlohmann/json.hpp>
 
 #if !defined(_WIN32)
 #include <dlfcn.h>
@@ -469,26 +472,28 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
   }
 #endif
 
-  if (const auto smi_snapshot = collectGpuTelemetryWithNvidiaSMI(state,
-                                                                 node_name,
-                                                                 instance_statuses);
-      smi_snapshot.has_value()) {
-    snapshot = *smi_snapshot;
-    snapshot.contract_version = 1;
-    snapshot.collected_at = CurrentTimestampString();
-    return snapshot;
-  }
-
 #ifdef NAIM_RUNTIME_VULKAN
+  // Device identity must match the Vulkan driver, not an unrelated CUDA probe.
+  if (const auto measured = collectGpuTelemetryWithVulkanAPI()) {
+    snapshot = *measured;
+    snapshot.contract_version = 1;
+    snapshot.collected_at = CurrentTimestampString();
+    return snapshot;
+  }
+  snapshot.degraded = true;
+  snapshot.source = "vulkan-unavailable";
+  snapshot.collected_at = CurrentTimestampString();
+  return snapshot;
+#endif
 
-  if (const auto smi_snapshot = collectGpuTelemetryWithVulkanAPI();
+  if (const auto smi_snapshot =
+          collectGpuTelemetryWithNvidiaSMI(state, node_name, instance_statuses);
       smi_snapshot.has_value()) {
     snapshot = *smi_snapshot;
     snapshot.contract_version = 1;
     snapshot.collected_at = CurrentTimestampString();
     return snapshot;
   }
-#endif
 
 #ifdef NAIM_RUNTIME_ROCM
 
@@ -993,84 +998,106 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
 #ifdef NAIM_RUNTIME_VULKAN
 std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
   GpuTelemetrySnapshot snapshot;
-  snapshot.source = "Vulkan API (VK_EXT_memory_budget)";
-  snapshot.collected_at = getCurrentTimestamp();
-
-  // 1. Initialize Instance
-  VkApplicationInfo appInfo = {};
-  appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-  appInfo.apiVersion = VK_API_VERSION_1_1; // Required for memory_budget
-
-  VkInstanceCreateInfo createInfo = {};
-  createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-  createInfo.pApplicationInfo = &appInfo;
-
-  VkInstance instance;
-  if (vkCreateInstance(&createInfo, nullptr, &instance) != VK_SUCCESS) {
+  snapshot.source = "vulkan-memory-budget";
+  snapshot.collected_at = CurrentTimestampString();
+  VkApplicationInfo app{};
+  app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+  app.apiVersion = VK_API_VERSION_1_1;
+  VkInstanceCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  info.pApplicationInfo = &app;
+  VkInstance raw = VK_NULL_HANDLE;
+  if (vkCreateInstance(&info, nullptr, &raw) != VK_SUCCESS) return std::nullopt;
+  const auto destroy = [](VkInstance value) {
+    vkDestroyInstance(value, nullptr);
+  };
+  const std::unique_ptr<std::remove_pointer_t<VkInstance>, decltype(destroy)>
+      instance(raw, destroy);
+  uint32_t count = 0;
+  if (vkEnumeratePhysicalDevices(raw, &count, nullptr) != VK_SUCCESS ||
+      count == 0 || count > 64)
     return std::nullopt;
-  }
-
-  // 2. Enumerate Physical Devices
-  uint32_t deviceCount = 0;
-  vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
-  std::vector<VkPhysicalDevice> physDevices(deviceCount);
-  vkEnumeratePhysicalDevices(instance, &deviceCount, physDevices.data());
-
-  for (auto& physDevice : physDevices) {
-    GpuDeviceTelemetry deviceData;
-
-    // Get device name and properties
-    VkPhysicalDeviceProperties deviceProps;
-    vkGetPhysicalDeviceProperties(physDevice, &deviceProps);
-
-    // collect only discret GPU cards
-    if (deviceProps.deviceType != VkPhysicalDeviceType::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+  std::vector<VkPhysicalDevice> physical(count);
+  if (vkEnumeratePhysicalDevices(raw, &count, physical.data()) != VK_SUCCESS)
+    return std::nullopt;
+  physical.resize(count);
+  for (const auto device : physical) {
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(device, &props);
+    if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+        props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+      continue;
+    uint32_t extension_count = 0;
+    if (vkEnumerateDeviceExtensionProperties(device, nullptr, &extension_count,
+                                             nullptr) != VK_SUCCESS ||
+        extension_count > 4096)
+      continue;
+    std::vector<VkExtensionProperties> extensions(extension_count);
+    if (vkEnumerateDeviceExtensionProperties(device, nullptr, &extension_count,
+                                             extensions.data()) != VK_SUCCESS)
+      continue;
+    extensions.resize(extension_count);
+    const auto supports = [&](const char* name) {
+      return std::any_of(extensions.begin(), extensions.end(),
+                         [&](const auto& entry) {
+                           return std::strcmp(entry.extensionName, name) == 0;
+                         });
+    };
+    GpuDeviceTelemetry result;
+    VkPhysicalDeviceIDProperties id{};
+    id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    VkPhysicalDeviceDrmPropertiesEXT drm{};
+    drm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
+    VkPhysicalDeviceProperties2 details{};
+    details.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    details.pNext = &id;
+    if (supports(VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)) id.pNext = &drm;
+    vkGetPhysicalDeviceProperties2(device, &details);
+    if (props.vendorID == 0x10de) {
+      std::ostringstream value;
+      value << "GPU-" << std::hex << std::setfill('0');
+      for (std::size_t i = 0; i < VK_UUID_SIZE; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) value << '-';
+        value << std::setw(2) << static_cast<unsigned int>(id.deviceUUID[i]);
+      }
+      result.gpu_device = value.str();
+    } else if (drm.hasRender && drm.renderMinor >= 0) {
+      result.gpu_device = "/dev/dri/renderD" + std::to_string(drm.renderMinor);
+    } else {
+      // A display name is not a safe or unique Linux device selector.
       continue;
     }
-
-    deviceData.gpu_device = deviceProps.deviceName;
-
-    // 3. Query Memory Budget
-    // Check if extension is supported (in production you'd check extension strings)
-    VkPhysicalDeviceMemoryBudgetPropertiesEXT memBudgetProps = {};
-    memBudgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-
-    VkPhysicalDeviceMemoryProperties2 memProps2 = {};
-    memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-    memProps2.pNext = &memBudgetProps;
-
-    vkGetPhysicalDeviceMemoryProperties2(physDevice, &memProps2);
-
-    uint64_t totalUsage = 0;
-    uint64_t totalBudget = 0;
-
-    // Vulkan divides memory into heaps (VRAM, GTT/RAM)
-    for (uint32_t i = 0; i < memProps2.memoryProperties.memoryHeapCount; ++i) {
-      // VK_MEMORY_HEAP_DEVICE_LOCAL_BIT indicates VRAM
-      if (memProps2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-        totalUsage += memBudgetProps.heapUsage[i];
-        totalBudget += memBudgetProps.heapBudget[i];
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+    budget.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 memory{};
+    memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    const bool measured = supports(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (measured) memory.pNext = &budget;
+    vkGetPhysicalDeviceMemoryProperties2(device, &memory);
+    uint64_t total = 0, used = 0;
+    for (uint32_t i = 0; i < memory.memoryProperties.memoryHeapCount; ++i)
+      if (memory.memoryProperties.memoryHeaps[i].flags &
+          VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+        total += measured ? budget.heapBudget[i]
+                          : memory.memoryProperties.memoryHeaps[i].size;
+        used += measured ? budget.heapUsage[i]
+                         : memory.memoryProperties.memoryHeaps[i].size;
       }
-    }
-
-    // Convert bytes to MB
-    deviceData.total_vram_mb = static_cast<int>(totalBudget / (1024 * 1024));
-    deviceData.used_vram_mb = static_cast<int>(totalUsage / (1024 * 1024));
-    deviceData.free_vram_mb = std::max(0, deviceData.total_vram_mb - deviceData.used_vram_mb);
-
-    // Vulkan standard API doesn't provide temperature/utilization without vendor-specific extensions
-    deviceData.temperature_available = false;
-    deviceData.gpu_utilization_pct = 0;
-
-    snapshot.devices.push_back(deviceData);
+    const auto mib = [](uint64_t value) {
+      return static_cast<int>(std::min<uint64_t>(
+          value / (1024 * 1024), std::numeric_limits<int>::max()));
+    };
+    result.total_vram_mb = mib(total);
+    result.used_vram_mb = mib(std::min(used, total));
+    result.free_vram_mb = mib(total > used ? total - used : 0);
+    result.temperature_available = false;
+    // The Vulkan API has no portable GPU utilization counter.
+    result.gpu_utilization_pct = 0;
+    snapshot.degraded = snapshot.degraded || !measured;
+    snapshot.devices.push_back(result);
   }
-
-  vkDestroyInstance(instance, nullptr);
-
-  if (snapshot.devices.empty()) {
-    return std::nullopt;
-  }
-
+  if (snapshot.devices.empty()) return std::nullopt;
   return snapshot;
 }
 #endif

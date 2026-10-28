@@ -166,6 +166,10 @@ void TestAllOperationsAndAMD() {
 
 void TestCompatibilityAndNoCapacity() {
   Fixture fixture;
+  auto training = fixture.Task("vulkan-training", "training.run");
+  training["requirements"]["backend"] = "vulkan";
+  Refuses("unsupported_backend",
+          [&] { fixture.a->Submit("user-1", training); });
   auto task = fixture.Task("cuda-task");
   task["requirements"]["backend"] = "cuda";
   Refuses("no_capacity", [&] { fixture.a->Submit("user-1", task); });

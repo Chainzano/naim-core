@@ -82,7 +82,11 @@ std::string ResolveRpcDevice(const naim::worker::WorkerConfig& config) {
 #endif
   }
 
+#ifdef NAIM_RUNTIME_VULKAN
+  return "Vulkan0";
+#else
   return "";
+#endif
 }
 
 }  // namespace

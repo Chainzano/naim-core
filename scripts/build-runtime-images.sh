@@ -7,8 +7,16 @@ source "${script_dir}/build-context.sh"
 
 skip_web_ui="no"
 skip_training="no"
+inference_only="no"
+if [[ "${NAIM_ENABLE_VULKAN:-OFF}" =~ ^(1|ON|On|on|TRUE|True|true|YES|Yes|yes)$ ]]; then
+  inference_only="yes"
+fi
 while [[ "${1:-}" == --* ]]; do
   case "${1:-}" in
+    --inference-only)
+      inference_only="yes"
+      shift
+      ;;
     --skip-web-ui)
       skip_web_ui="yes"
       shift
@@ -152,7 +160,13 @@ training_deps_tag="${18:-naim/training-python-deps:dev}"
 gpu_base_tag="${19:-naim/gpu-base-runtime:dev}"
 mcp_tag="${20:-naim/mcp:dev}"
 
-"${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
+if [[ "${inference_only}" == yes ]]; then
+  export NAIM_ENABLE_CEF_BROWSING=OFF
+  export NAIM_CMAKE_ARGS="${NAIM_CMAKE_ARGS:-} -DNAIM_ENABLE_VOICE_MODULE=OFF"
+  "${script_dir}/configure-build.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
+else
+  "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
+fi
 
 build_dir="$("${script_dir}/print-build-dir.sh" "${runtime_target_os}" "${runtime_target_arch}")"
 artifact_root="build/${runtime_target_os}/${runtime_target_arch}"
@@ -161,7 +175,20 @@ turboquant_build_dir="${NAIM_TURBOQUANT_BUILD_DIR:-${repo_root}/${turboquant_art
 image_work_root="${NAIM_RUNTIME_IMAGE_CONTEXT_ROOT:-${build_dir}/image-contexts}"
 cmake_exe="$("${script_dir}/find-cmake.sh")"
 
-"${cmake_exe}" --build "${build_dir}" --target all
+runtime_backend="$(cat "${build_dir}/naim-runtime-backend.txt")"
+if [[ "${runtime_backend}" == vulkan ]]; then
+  inference_only="yes"
+  if [[ "${NAIM_REQUIRE_TURBOQUANT:-0}" == 1 ]]; then
+    echo "error: the Vulkan inference image does not include TurboQuant" >&2
+    exit 1
+  fi
+fi
+if [[ "${inference_only}" == yes ]]; then
+  "${cmake_exe}" --build "${build_dir}" --parallel "${NAIM_BUILD_JOBS:-4}" \
+    --target naim-controller naim-hostd naim-node naim-inferctl naim-workerd llama-server rpc-server
+else
+  "${cmake_exe}" --build "${build_dir}" --target all
+fi
 
 mkdir -p "${image_work_root}"
 image_context="$(mktemp -d "${image_work_root}/runtime-image-context.XXXXXX")"
@@ -191,11 +218,17 @@ overlay_generated_runtime_dockerfiles() {
   done < <(find "${generated_runtime_dir}" -type f -name Dockerfile | sort)
 }
 overlay_generated_runtime_dockerfiles
-for binary in naim-controller naim-hostd naim-node naim-inferctl naim-workerd naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond; do
+binaries=(naim-controller naim-hostd naim-node naim-inferctl naim-workerd)
+if [[ "${inference_only}" != yes ]]; then
+  binaries+=(naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond naim-voice-moduled)
+fi
+for binary in "${binaries[@]}"; do
   bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
 done
-"${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${image_context}/${artifact_root}"
-for binary in naim-voice-moduled bin/llama-server bin/rpc-server; do
+if [[ "${inference_only}" != yes ]]; then
+  "${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${image_context}/${artifact_root}"
+fi
+for binary in bin/llama-server bin/rpc-server; do
   bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
 done
 copy_turboquant_binary() {
@@ -203,7 +236,7 @@ copy_turboquant_binary() {
   local source_path="${turboquant_build_dir}/bin/${binary}"
   local target_path="${image_context}/${turboquant_artifact_root}/bin/${binary}"
 
-  if [[ -x "${source_path}" ]]; then
+  if [[ "${runtime_backend}" != vulkan && -x "${source_path}" ]]; then
     bash "${script_dir}/stage-runtime-artifact.sh" "${source_path}" "${target_path}"
     return
   fi
@@ -555,6 +588,7 @@ build_training_deps_image() {
 }
 
 artifact_build_args=(
+  --build-arg "NAIM_GPU_BACKEND=${runtime_backend}"
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}"
   --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}"
   --build-arg "NAIM_TURBOQUANT_ARTIFACT_OS=${runtime_target_os}"
@@ -676,6 +710,11 @@ build_runtime_image \
   --build-arg "BASE_IMAGE=${gpu_base_tag}" \
   -t "${worker_tag}" \
   "${image_context}"
+
+if [[ "${inference_only}" == yes ]]; then
+  echo "inference images ready: controller=${controller_tag} hostd=${hostd_tag} infer=${infer_tag} worker=${worker_tag} backend=${runtime_backend}"
+  exit 0
+fi
 
 if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
     build_vllm_deps_image

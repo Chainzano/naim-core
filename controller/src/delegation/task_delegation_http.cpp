@@ -230,6 +230,10 @@ Json TaskDelegationHttp::CheckedProfile(const Json &profile) {
     Fail("invalid_profile",
          "Select the actual CPU, CUDA, ROCm or Vulkan backend.");
   const auto driver = profile.value("driver", std::string("http"));
+  if (profile.at("backend") == "vulkan" &&
+      (driver == "training-workflow" || !operation.starts_with("llm.")))
+    Fail("invalid_profile",
+         "Vulkan executor profiles support LLM inference only.");
   if (driver != "http" && driver != "training-workflow")
     Fail("invalid_profile",
          "Use an existing runtime or Training workflow executor.");

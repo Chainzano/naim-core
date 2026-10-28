@@ -132,6 +132,47 @@ int desired_state_v2_validator_tests() {
            {"infer", {{"replicas", 1}}},
            {"app", {{"enabled", false}}}};
   RenderValid(local_llama_state, "local-llama-backend");
+  {
+    auto vulkan = local_llama_state;
+    vulkan["runtime"]["gpu_backend"] = "vulkan";
+    const auto state = RenderValid(vulkan, "local-vulkan-backend");
+    Expect(state.inference.gpu_backend == "vulkan",
+           "Vulkan backend was not rendered");
+    Expect(json::parse(naim::RenderInferRuntimeConfigJson(
+               state))["inference"]["gpu_backend"] == "vulkan",
+           "Vulkan backend was lost in the inference runtime config");
+    auto assigned = state;
+    for (auto& instance : assigned.instances) {
+      if (instance.role == naim::InstanceRole::Worker ||
+          instance.role == naim::InstanceRole::Infer)
+        instance.gpu_device = "/dev/dri/renderD130";
+    }
+    for (const auto& plan : naim::BuildNodeComposePlans(assigned)) {
+      for (const auto& service : plan.services) {
+        if (service.gpu_device !=
+            std::optional<std::string>("/dev/dri/renderD130"))
+          continue;
+        Expect(service.gpu_backend == "vulkan" && !service.use_nvidia_runtime &&
+                   !service.environment.contains("NVIDIA_VISIBLE_DEVICES"),
+               "Vulkan DRM assignment enabled the NVIDIA runtime");
+      }
+    }
+    Expect(naim::DesiredStateV2Projector::Project(
+               state)["runtime"]["gpu_backend"] == "vulkan",
+           "Vulkan backend was not projected");
+    const auto restored = naim::DeserializeDesiredStateJson(
+        naim::SerializeDesiredStateJson(state));
+    Expect(restored.inference.gpu_backend == "vulkan",
+           "Vulkan backend was lost in stored state");
+    vulkan["runtime"]["gpu_backend"] = "unknown";
+    ExpectInvalid(vulkan, "unsupported-gpu-backend");
+    vulkan["runtime"]["gpu_backend"] = "vulkan";
+    vulkan["features"]["turboquant"]["enabled"] = true;
+    ExpectInvalid(vulkan, "vulkan-turboquant-unavailable");
+    vulkan.erase("features");
+    vulkan["runtime"]["engine"] = "vllm";
+    ExpectInvalid(vulkan, "vulkan-vllm-backend");
+  }
   local_llama_state["infer"]["replicas"] = 2;
   ExpectInvalid(local_llama_state, "local-llama-multiple-replicas");
     {

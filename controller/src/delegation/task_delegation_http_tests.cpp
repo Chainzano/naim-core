@@ -90,6 +90,10 @@ int task_delegation_http_tests() {
   invalid["input_bindings"]["text"] = "/graph/nodes/0/type";
   check(call("PUT", "/executors", Json::array({invalid})).status_code != 200,
         "task input could replace its approved operation");
+  invalid = profile;
+  invalid["backend"] = "vulkan";
+  check(call("PUT", "/executors", Json::array({invalid})).status_code != 200,
+        "Vulkan admitted a Training workflow executor");
   std::atomic<int> drafts{0}, stops{0};
   std::atomic<bool> wait_for_capacity{false}, stopped{false};
   Json draft_input;

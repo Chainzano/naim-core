@@ -240,6 +240,7 @@ struct InferenceRuntimeSettings {
   int inference_healthcheck_retries = 300;
   int inference_healthcheck_interval_sec = 5;
   int rendezvous_port = 29500;
+  std::string gpu_backend = "cuda";
 };
 
 struct WorkerGroupMemberSpec {
@@ -504,6 +505,7 @@ struct ComposeService {
   int healthcheck_timeout_sec = 5;
   int healthcheck_retries = 10;
   int healthcheck_start_period_sec = 0;
+  std::string gpu_backend = "cuda";
 };
 
 struct NodeComposePlan {

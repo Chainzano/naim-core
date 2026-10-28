@@ -365,12 +365,13 @@ json DesiredStateToJson(const DesiredState& state) {
       {"control_root", state.control_root},
       {"plane_mode", ToString(state.plane_mode)},
       {"protected",
-       state.protected_plane ||
-           (state.secured_connection.has_value() && state.secured_connection->enabled)},
+       state.protected_plane || (state.secured_connection.has_value() &&
+                                 state.secured_connection->enabled)},
       {"inference",
        {
            {"primary_infer_node", state.inference.primary_infer_node},
            {"runtime_engine", state.inference.runtime_engine},
+           {"gpu_backend", state.inference.gpu_backend},
            {"data_parallel_mode", state.inference.data_parallel_mode},
            {"data_parallel_lb_mode", state.inference.data_parallel_lb_mode},
            {"api_server_count", state.inference.api_server_count},
@@ -398,19 +399,24 @@ json DesiredStateToJson(const DesiredState& state) {
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
            {"enable_prefix_caching", state.inference.enable_prefix_caching},
            {"prefix_match_unit", state.inference.prefix_match_unit},
-           {"speculative_config", state.inference.speculative_config_json.empty()
+           {"speculative_config",
+            state.inference.speculative_config_json.empty()
                 ? nlohmann::json::object()
-                : nlohmann::json::parse(state.inference.speculative_config_json)},
-           {"compilation_config", state.inference.compilation_config_json.empty()
+                : nlohmann::json::parse(
+                      state.inference.speculative_config_json)},
+           {"compilation_config",
+            state.inference.compilation_config_json.empty()
                 ? nlohmann::json::object()
-                : nlohmann::json::parse(state.inference.compilation_config_json)},
+                : nlohmann::json::parse(
+                      state.inference.compilation_config_json)},
            {"reasoning_parser", state.inference.reasoning_parser},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
            {"language_model_only", state.inference.language_model_only},
            {"vllm_fp8_scale_artifact", state.inference.vllm_fp8_scale_artifact},
            {"vllm_fp8_scale_policy", state.inference.vllm_fp8_scale_policy},
-           {"vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder},
+           {"vllm_tuned_config_folder",
+            state.inference.vllm_tuned_config_folder},
            {"moe_backend", state.inference.moe_backend},
            {"attention_backend", state.inference.attention_backend},
            {"gdn_prefill_backend", state.inference.gdn_prefill_backend},
@@ -427,7 +433,8 @@ json DesiredStateToJson(const DesiredState& state) {
            {"llama_ctx_size", state.inference.llama_ctx_size},
            {"llama_threads", state.inference.llama_threads},
            {"llama_gpu_layers", state.inference.llama_gpu_layers},
-           {"inference_healthcheck_retries", state.inference.inference_healthcheck_retries},
+           {"inference_healthcheck_retries",
+            state.inference.inference_healthcheck_retries},
            {"inference_healthcheck_interval_sec",
             state.inference.inference_healthcheck_interval_sec},
            {"rendezvous_port", state.inference.rendezvous_port},
@@ -741,6 +748,8 @@ DesiredState DesiredStateFromJson(const json& value) {
     const auto& inference = value.at("inference");
     state.inference.primary_infer_node =
         inference.value("primary_infer_node", state.inference.primary_infer_node);
+    state.inference.gpu_backend =
+        inference.value("gpu_backend", state.inference.gpu_backend);
     state.inference.runtime_engine =
         inference.value("runtime_engine", state.inference.runtime_engine);
     state.inference.data_parallel_mode =

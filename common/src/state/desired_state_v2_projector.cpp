@@ -384,6 +384,7 @@ void DesiredStateV2Projector::ProjectInteraction() {
 void DesiredStateV2Projector::ProjectRuntime() {
   nlohmann::json runtime = {
       {"engine", state_.inference.runtime_engine},
+      {"gpu_backend", state_.inference.gpu_backend},
       {"workers", std::max(1, static_cast<int>(worker_instances_.size()))},
       {"distributed_backend", state_.inference.distributed_backend},
       {"max_model_len", state_.inference.max_model_len},

@@ -2,6 +2,7 @@ ARG BASE_IMAGE=ubuntu:26.04
 FROM ${BASE_IMAGE}
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
+ARG NAIM_GPU_BACKEND=cpu
 ARG NAIM_HUGGING_FACE_CLIENT_VERSION=1.26.0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -18,6 +19,9 @@ RUN apt-get update \
       python3-venv \
       tini \
       util-linux \
+    && if [ "${NAIM_GPU_BACKEND}" = vulkan ]; then \
+         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers; \
+       fi \
     && (DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-v2 \
         || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-plugin) \
     && rm -rf /var/lib/apt/lists/*
