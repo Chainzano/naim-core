@@ -117,6 +117,43 @@ struct Fixture {
 
 int hostd_training_workspace_release_tests() {
   {
+    const Json job = {{"training_config",
+                       {{"executor_manifest", {{"id", "naim-files"}}},
+                        {"executor_operation", "materialize"},
+                        {"gpu_ids", Json::array()}}}};
+    Json plan = {{"copies", Json::array()}};
+    Json report = {{"status", "failed"}, {"gpu_count", 0}};
+    const auto original = report.dump();
+    const auto publication =
+        naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+    Check(publication.at("outputs").is_object() &&
+              publication.at("outputs").empty() && report.dump() == original &&
+              !report.contains("outputs"),
+          "empty preparation publication changed the original worker receipt");
+    report["gpu_count"] = 1;
+    Rejects(
+        [&] {
+          naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+        },
+        "GPU work without outputs was accepted for release");
+    report["gpu_count"] = 0;
+    plan["copies"].push_back({{"sha256", "result"}});
+    Rejects(
+        [&] {
+          naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+        },
+        "missing registered outputs were accepted for release");
+    plan["copies"] = Json::array();
+    auto unrelated = job;
+    unrelated["training_config"]["executor_operation"] = "train";
+    Rejects(
+        [&] {
+          naim::hostd::TrainingWorkspacePublicationReport(unrelated, plan,
+                                                          report);
+        },
+        "model training without outputs was accepted for release");
+  }
+  {
     const std::string id(64, 'a');
     const auto mount = [](const std::string &container,
                           const std::string &name) {
