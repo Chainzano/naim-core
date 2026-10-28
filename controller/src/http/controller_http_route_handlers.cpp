@@ -137,16 +137,9 @@ CommunicationServiceHandler::CommunicationServiceHandler(
 
 std::optional<HttpResponse>
 CommunicationServiceHandler::TryHandle(const std::string &db_path,
-                                       const std::string &default_artifacts_root,
+                                       const std::string &/*default_artifacts_root*/,
                                        const HttpRequest &request) const
 {
-  // Create-plane interception first: POST /api/v1/planes needs artifacts_root
-  // (unavailable inside HandleRequest), so it runs here with full handler args.
-  if (auto created = service_.TryProxyPlaneCreateRequest(db_path,
-                                                         default_artifacts_root,
-                                                         request)) {
-    return created;
-  }
   return service_.HandleRequest(db_path, request);
 }
 
@@ -161,7 +154,7 @@ CommunicationServiceHandlerPreAuth::TryHandle(const std::string &db_path,
                                        const std::string &/*default_artifacts_root*/,
                                        const HttpRequest &request) const
 {
-  if (request.path == "/api/v1/communication/ping") {
+  if (request.path.starts_with("/api/v1/delegation")) {
     return service_.HandleRequest(db_path, request);
   }
 

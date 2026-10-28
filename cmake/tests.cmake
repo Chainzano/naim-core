@@ -64,20 +64,40 @@ if (NAIM_ENABLE_TESTS)
   # Delegation (experimental) test/implementation sources: only compiled when
   # the NAIM_FEATURE_DELEGATION option is enabled.
   if(NAIM_FEATURE_DELEGATION)
+    add_executable(naim-task-delegation-tests
+      tests/task_delegation_tests.cpp
+      controller/src/delegation/task_delegation.cpp
+      server-connector/src/connector_relay.cpp
+      server-connector/src/connector_store.cpp
+      controller/src/training/training_controller_transport.cpp)
+    target_include_directories(naim-task-delegation-tests PRIVATE
+      controller/include server-connector/include)
+    target_link_libraries(naim-task-delegation-tests PRIVATE
+      naim-common CURL::libcurl Threads::Threads)
+    naim_enable_strict_warnings(naim-task-delegation-tests)
+    add_test(NAME secure-task-delegation COMMAND naim-task-delegation-tests)
+    set_tests_properties(secure-task-delegation PROPERTIES TIMEOUT 30)
+    if(UNIX)
+      find_package(Python3 QUIET COMPONENTS Interpreter)
+      if(Python3_Interpreter_FOUND)
+        add_test(NAME task-delegation-http
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/task_delegation_http_test.py
+            --controller $<TARGET_FILE:naim-controller>
+            --connector $<TARGET_FILE:naim-server-connector>)
+        set_tests_properties(task-delegation-http PROPERTIES TIMEOUT 120)
+        add_test(NAME torch-backend-selection
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/torch_backend_installer_test.py)
+        set_tests_properties(torch-backend-selection PROPERTIES TIMEOUT 30)
+      endif()
+    endif()
     set(NAIM_DELEGATION_TEST_SOURCES
-      controller/src/app/controller_connector_session_tests.cpp
+      controller/src/delegation/task_delegation.cpp
+      controller/src/delegation/task_delegation_http.cpp
+      controller/src/delegation/task_delegation_http_tests.cpp
       controller/src/app/controller_connector_service.cpp
-      controller/src/app/controller_connector_session.cpp
       controller/src/communication/communication_http_service.cpp
-      controller/src/communication/communication_http_support.cpp
-      server-connector/src/connector_server_tests.cpp
-      server-connector/src/connector_reconnect_tests.cpp
-      server-connector/src/connector.cpp
-      server-connector/src/connector_runtime_config_loader.cpp
-      server-connector/src/connector_server.cpp
-      server-connector/src/connector_proxy_server.cpp
-      server-connector/src/connector_session.cpp
-      server-connector/src/signal_handler.cpp
+      server-connector/src/connector_store.cpp
+      server-connector/src/connector_store_tests.cpp
     )
   else()
     set(NAIM_DELEGATION_TEST_SOURCES "")

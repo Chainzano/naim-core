@@ -24,40 +24,6 @@ namespace naim::controller::serve_support {
 using nlohmann::json;
 using SocketHandle = naim::platform::SocketHandle;
 
-namespace {
-
-// Trust marker set by ControllerConnectorService on receive side.
-// Pair-proxy requests are already authorized on the customer node;
-// here we only allow them to run for staged foreign plans.
-bool IsPairProxyRequest(const HttpRequest& request) {
-  for (const auto& [key, value] : request.headers) {
-    std::string lowered;
-    lowered.reserve(key.size());
-    for (unsigned char ch : key) {
-      lowered.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    if (lowered == "x-naim-pair-proxy" && value == "1") {
-      return true;
-    }
-  }
-  return false;
-}
-
-std::optional<std::string> PairProxyPlaneName(const HttpRequest& request) {
-  constexpr std::string_view kPrefix = "/api/v1/planes/";
-  if (request.path.rfind(std::string(kPrefix), 0) != 0) {
-    return std::nullopt;
-  }
-  const std::string remainder = request.path.substr(kPrefix.size());
-  const auto slash = remainder.find('/');
-  if (slash == std::string::npos || slash == 0) {
-    return std::nullopt;
-  }
-  return remainder.substr(0, slash);
-}
-
-}  // namespace
-
 int ServeControllerHttp(
     const std::string &db_path, const std::string &artifacts_root,
     const std::string &listen_host, int listen_port,
@@ -78,6 +44,10 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service) {
+#ifndef NAIM_FEATURE_DELEGATION
+  (void)communication_service;
+  (void)connector_service;
+#endif
   std::jthread training_worker;
   const auto start_training_worker = [&] {
     training_worker = std::jthread(
@@ -173,167 +143,27 @@ int ServeControllerHttp(
       });
 
 #ifdef NAIM_FEATURE_DELEGATION
-  // Wire receive-side executors: proxied JSON + SSE run through the same
-  // local code as ordinary HTTP (router for JSON, preparation + segment
-  // executors for streams). Connector only knows the signatures.
   if (connector_service != nullptr) {
-    connector_service->SetInteractionProxyExecutor(
-        [&router](const HttpRequest& proxy_request) { return router.HandleRequest(proxy_request); });
-    // Local create executor for the create-plane interceptor: runs an
-    // identical upsert through PlaneHttpService (same as HandlePlanesCollection
-    // POST) so the local row exists before CreateDelegatedPlan stages the meta
-    // on the pair node. Direct upsert path has no GPU/VRAM gate — those checks
-    // happen only at request handling / start time.
-    connector_service->SetLocalPlaneCreateExecutor(
-        [&plane_http_service](const std::string& action_db_path,
-                              const std::string& action_artifacts_root,
-                              const HttpRequest& create_request) {
-          auto local = create_request;
-          local.headers["x-naim-pair-proxy"] = "1";
-          const auto response = plane_http_service.HandleRequest(
-              action_db_path, action_artifacts_root, local);
-          if (response.has_value()) {
-            return *response;
-          }
-          HttpResponse fallback;
-          fallback.status_code = 500;
-          fallback.content_type = "application/json";
-          fallback.body = nlohmann::json{{"status", "error"},
-                                         {"code", "local_create_failed"},
-                                         {"message", "local plane upsert returned no response"}}
-                              .dump();
-          fallback.headers["Content-Type"] = fallback.content_type;
-          return fallback;
-        });
-    connector_service->SetInteractionStreamExecutor(
-        [&interaction_http_service, &auth_support, &db_path](
-            const HttpRequest& proxy_request, const std::string& stream_request_id,
-            ControllerConnectorService::InteractionStreamChunkFn on_chunk,
-            ControllerConnectorService::InteractionStreamDoneFn on_done,
-            std::shared_ptr<std::atomic<bool>> cancelled) {
-          (void)interaction_http_service;
-          // Same preparation path as the local SSE entry: resolve plane,
-          // authenticate pair-proxy trust, validate, resolve context.
-          const auto executor_factory =
-              InteractionHttpExecutorFactory(interaction_http_service.support_for_proxy());
-          const auto setup_result = executor_factory
-                                        .MakeStreamRequestPreparationService(
-                                            [&](const PlaneInteractionResolution& resolution,
-                                                InteractionRequestContext* request_context) {
-                                              return interaction_http_service
-                                                  .ResolveRequestContext(resolution,
-                                                                         request_context);
-                                            })
-                                        .Prepare(db_path, proxy_request, stream_request_id,
-                                                 auth_support);
-          if (setup_result.error_response.has_value()) {
-            nlohmann::json payload = nlohmann::json::object();
-            payload["status_code"] = setup_result.error_response->status_code;
-            payload["body"] = setup_result.error_response->body;
-            payload["stream_request_id"] = stream_request_id;
-            (void)on_chunk("error", payload);
-            (void)on_done();
-            return true;
-          }
-          const std::string plane_name = setup_result.setup->plane_name;
-          PlaneInteractionResolution resolution = std::move(setup_result.setup->resolution);
-          InteractionRequestContext request_context =
-              std::move(setup_result.setup->request_context);
-          ResolvedInteractionPolicy resolved_policy =
-              std::move(setup_result.setup->resolved_policy);
-          const std::string stream_session_id =
-              request_context.conversation_session_id.empty()
-                  ? InteractionRequestIdentitySupport{}.GenerateSessionId()
-                  : request_context.conversation_session_id;
-          const auto stream_session_executor = executor_factory.MakeStreamSessionExecutor();
-          const auto stream_segment_executor = executor_factory.MakeStreamSegmentExecutor();
-          auto cancelled_flag = std::move(cancelled);
-          const auto result = stream_session_executor.Execute(
-              stream_request_id, stream_session_id, plane_name, resolution, request_context,
-              resolved_policy,
-              [&](const nlohmann::json& payload, int segment_index) {
-                if (cancelled_flag && cancelled_flag->load()) {
-                  return StreamedInteractionSegmentResult{};
-                }
-                return stream_segment_executor.Execute(
-                    resolution, request_context, resolved_policy, stream_session_id,
-                    stream_request_id, payload, segment_index,
-                    [&](const std::string& model, const std::string& delta) {
-                      if (cancelled_flag && cancelled_flag->load()) {
-                        return false;
-                      }
-                      return on_chunk("delta", nlohmann::json{{"request_id", stream_request_id},
-                                                              {"session_id", stream_session_id},
-                                                              {"segment_index", segment_index},
-                                                              {"continuation_index", segment_index},
-                                                              {"model", model},
-                                                              {"delta", delta}});
-                    },
-                    [&](const std::string& event_name, const nlohmann::json& frame) {
-                      if (cancelled_flag && cancelled_flag->load()) {
-                        return false;
-                      }
-                      return on_chunk(event_name, frame);
-                    });
-              },
-              [&](const std::string& event_name, const nlohmann::json& frame) {
-                if (cancelled_flag && cancelled_flag->load()) {
-                  return false;
-                }
-                return on_chunk(event_name, frame);
-              },
-              [&]() {
-                if (cancelled_flag && cancelled_flag->load()) {
-                  return false;
-                }
-                return on_done();
-              });
-          (void)InteractionConversationService().PersistResponse(db_path, resolution,
-                                                                 &request_context, result);
-          return true;
-        });
+    connector_service->SetLocalRequest(
+        [&router](const HttpRequest &request) { return router.HandleRequest(request); });
   }
-#endif  // NAIM_FEATURE_DELEGATION
+  // Stop task workers before the router and the services captured by its
+  // callback leave scope, including an exceptional server shutdown.
+  const std::unique_ptr<ControllerConnectorService,
+                        std::function<void(ControllerConnectorService *)>> task_shutdown(
+      connector_service, [](ControllerConnectorService *service) {
+        if (service != nullptr)
+          service->Shutdown();
+      });
+#endif
   ControllerHttpServer server({
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);
-        if (IsPairProxyRequest(request)) {
-          if (const auto plane_name = PairProxyPlaneName(request)) {
-            try {
-              naim::ControllerStore store(db_path);
-              store.Initialize();
-              if (const auto plane = store.LoadPlane(*plane_name)) {
-                if (!plane->delegated_from.empty()) {
-                  return router.HandleRequest(request);
-                }
-              }
-            } catch (...) {
-            }
-            return composition_support::BuildJsonResponse(
-                502, json{{"status", "error"},
-                          {"code", "delegated_not_local"},
-                          {"message", "plan is not staged as delegated on this node"}},
-                {});
-          }
-        }
         return router.HandleRequest(request);
       },
       [&](SocketHandle client_fd,
          const std::string& interaction_db_path,
          const HttpRequest& request) {
-#ifdef NAIM_FEATURE_DELEGATION
-        // Per-plane redirect through the connector: delegated plans stream
-        // via ProxyStreamToSocket, local plans keep the untouched local path.
-        if (connector_service != nullptr) {
-          const auto plane_name =
-              InteractionRequestContractSupport{}.ParseInteractionStreamPlaneName(
-                  request.method, request.path);
-          if (plane_name.has_value() && connector_service->IsDelegatedPlane(*plane_name)) {
-            (void)connector_service->ProxyStreamToSocket(client_fd, *plane_name, request);
-            return;
-          }
-        }
-#endif  // NAIM_FEATURE_DELEGATION
         interaction_http_service.StreamPlaneInteractionSse(
             client_fd,
             interaction_db_path,
@@ -347,15 +177,7 @@ int ServeControllerHttp(
       [&](const naim::EventRecord& event) {
         return read_model_service.BuildEventPayloadItem(event);
       },
-#ifdef NAIM_FEATURE_DELEGATION
-       [&connector_service]() {
-       if (connector_service != nullptr) {
-         connector_service->pull();
-       }
-     }
-#else
-       []() {}
-#endif  // NAIM_FEATURE_DELEGATION
+      []() {}
   });
 
   ControllerKnowledgeMaintenanceService knowledge_maintenance(

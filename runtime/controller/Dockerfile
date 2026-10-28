@@ -1,4 +1,5 @@
-FROM ubuntu:26.04
+ARG BASE_IMAGE=ubuntu:26.04
+FROM ${BASE_IMAGE}
 LABEL com.naim.canonical-skills-format="rocksdb-v1"
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64

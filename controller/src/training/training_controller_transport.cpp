@@ -1,6 +1,7 @@
 #include "training/training_controller_transport.h"
 
 #include <curl/curl.h>
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -62,8 +63,21 @@ std::string TrainingControllerEndpoint(const std::string &endpoint) {
 nlohmann::json
 SendTrainingControllerLinkMessage(const std::string &endpoint,
                                   const nlohmann::json &envelope) {
-  const auto url = TrainingControllerEndpoint(endpoint) +
-                   "/api/v1/training/controller-links/exchange";
+  return SendControllerPeerMessage(endpoint,
+                                   "/api/v1/training/controller-links/exchange",
+                                   envelope);
+}
+
+nlohmann::json SendControllerPeerMessage(const std::string &endpoint,
+                                          const std::string &path,
+                                          const nlohmann::json &envelope,
+                                          long timeout_ms) {
+  if (timeout_ms < 1 || timeout_ms > 20000)
+    throw std::invalid_argument("Use a bounded controller exchange timeout.");
+  if (path != "/api/v1/training/controller-links/exchange" &&
+      path != "/api/v1/delegation/exchange")
+    throw std::invalid_argument("Use a registered controller exchange path.");
+  const auto url = TrainingControllerEndpoint(endpoint) + path;
   const auto request = envelope.dump();
   if (request.size() > Maximum)
     throw std::invalid_argument("The controller link request is too large.");
@@ -86,10 +100,11 @@ SendTrainingControllerLinkMessage(const std::string &endpoint,
   LINK_OPTION(CURLOPT_POSTFIELDSIZE_LARGE,
               static_cast<curl_off_t>(request.size()));
   LINK_OPTION(CURLOPT_HTTPHEADER, headers.get());
-  LINK_OPTION(CURLOPT_CONNECTTIMEOUT, 5L);
-  LINK_OPTION(CURLOPT_TIMEOUT, 20L);
+  LINK_OPTION(CURLOPT_CONNECTTIMEOUT_MS, std::min(5000L, timeout_ms));
+  LINK_OPTION(CURLOPT_TIMEOUT_MS, timeout_ms);
   LINK_OPTION(CURLOPT_NOSIGNAL, 1L);
   LINK_OPTION(CURLOPT_FOLLOWLOCATION, 0L);
+  LINK_OPTION(CURLOPT_PROXY, "");
   LINK_OPTION(CURLOPT_PROTOCOLS_STR, "http,https");
   LINK_OPTION(CURLOPT_SSL_VERIFYPEER, 1L);
   LINK_OPTION(CURLOPT_SSL_VERIFYHOST, 2L);

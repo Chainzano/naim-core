@@ -13,7 +13,7 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
 option(NAIM_FEATURE_DELEGATION
-       "Experimental: enable delegation support (plane delegation via naim-server-connector)"
+       "Enable authenticated task delegation between approved nodes"
        OFF)
 
 option(NAIM_BACKEND_AUTO_DETECT
@@ -125,7 +125,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
-set(DOCKER_BASE_IMAGE "ubuntu:26.04")
+
+set(DOCKER_BASE_IMAGE "ubuntu:26.04" CACHE STRING "Base image matching the artifact build environment")
 set(DOCKER_GPU_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
 set(BACK_END_DEPENDS_LIST "")
 set(NAIM_EXTRA_DEPENDS_LIB "")
@@ -405,12 +406,15 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Rocm Libraries: ${rocm_smi_LIBRARIES}")
 
     set(GGML_HIP ON CACHE BOOL "" FORCE)
-    set(AMDGPU_TARGETS="gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "" FORCE)
+    set(AMDGPU_TARGETS "gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201"
+        CACHE STRING "AMD GPU architectures for the HIP runtime")
+    set(NAIM_ROCM_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.1.1-complete"
+        CACHE STRING "ROCm base matching the HIP artifact build environment")
+    set(DOCKER_GPU_BASE_IMAGE "${NAIM_ROCM_BASE_IMAGE}")
 
     message(STATUS "Naim runtime: ROCm")
     add_definitions(-DNAIM_RUNTIME_ROCM)
 
-    set(BACK_END_DEPENDS_LIST rocm-dev)
     set(NAIM_EXTRA_DEPENDS_LIB amd_smi)
     set(NAIM_RUNTIME_BACKEND "rocm")
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "rocm")
@@ -501,7 +505,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   endif()
 endif()
 
-find_package(Boost REQUIRED COMPONENTS asio json regex)
+find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
@@ -576,7 +580,6 @@ add_library(
   common/src/state/state_json.cpp
   common/src/state/sqlite_store.cpp
   common/src/runtime/command_line.cpp
-  common/src/runtime/connector_session.cpp
 
 )
 
@@ -588,7 +591,6 @@ target_link_libraries(
     OpenSSL::Crypto
     unofficial-sodium::sodium
     unofficial::sqlite3::sqlite3
-    Boost::asio
     RocksDB::rocksdb
     Boost::headers
     ICU::uc
@@ -831,9 +833,9 @@ if(NAIM_FEATURE_DELEGATION)
     naim-controller
     PRIVATE
       controller/src/communication/communication_http_service.cpp
-      controller/src/communication/communication_http_support.cpp
       controller/src/app/controller_connector_service.cpp
-      controller/src/app/controller_connector_session.cpp
+      controller/src/delegation/task_delegation.cpp
+      controller/src/delegation/task_delegation_http.cpp
   )
   target_compile_definitions(naim-controller PRIVATE NAIM_FEATURE_DELEGATION=1)
 endif()
@@ -1251,10 +1253,10 @@ if(NOT WIN32)
     unset(_naim_voice_module_cmake_args)
   endif()
 
-  if(NAIM_FEATURE_DELEGATION)
-    include(cmake/connector-server.cmake)
-  endif()
+endif()
 
+if(NAIM_FEATURE_DELEGATION)
+  include(cmake/connector-server.cmake)
 endif()
 
 include(cmake/tests.cmake)

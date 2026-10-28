@@ -121,12 +121,7 @@ int infer_prewarm_profile_tests();
 int controller_language_support_tests();
 int knowledge_store_tests();
 #ifdef NAIM_FEATURE_DELEGATION
-int connector_server_tests();
-int connector_delegation_integration_tests();
-int connector_load_override_tests();
-int connector_pairing_state_tests();
-int connector_proxy_reconnect_tests();
-int controller_connector_session_tests();
+int connector_store_tests();
 #endif  // NAIM_FEATURE_DELEGATION
 int bounded_http_socket_tests();
 
@@ -169,6 +164,10 @@ class ScopedTestTemporaryRoot final {
 
 }  // namespace
 
+#ifdef NAIM_FEATURE_DELEGATION
+int task_delegation_http_tests();
+#endif
+
 int main(int argc, char** argv) {
 
   try {
@@ -200,14 +199,10 @@ int main(int argc, char** argv) {
          controller_language_support_tests},
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
+        {"bounded_http_socket_tests", bounded_http_socket_tests},
 #ifdef NAIM_FEATURE_DELEGATION
-        {"connector_server_tests", connector_server_tests},
-  {"connector_delegation_integration", connector_delegation_integration_tests},
-  {"connector_load_override", connector_load_override_tests},
-  {"connector_pairing_state", connector_pairing_state_tests},
-  {"connector_proxy_reconnect", connector_proxy_reconnect_tests},
-  {"controller_connector_session", controller_connector_session_tests},
-#endif  // NAIM_FEATURE_DELEGATION
+        {"task_delegation_http_tests", task_delegation_http_tests},
+#endif
         {"webauthn_service_tests", webauthn_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"web_ui_service_tests", web_ui_service_tests},
@@ -266,12 +261,8 @@ int main(int argc, char** argv) {
     }
 
 #ifdef NAIM_FEATURE_DELEGATION
-    connector_server_tests();
-    connector_delegation_integration_tests();
-    connector_load_override_tests();
-    connector_pairing_state_tests();
-    connector_proxy_reconnect_tests();
-    controller_connector_session_tests();
+    connector_store_tests();
+    task_delegation_http_tests();
 #endif  // NAIM_FEATURE_DELEGATION
     knowledge_store_tests();
     bounded_http_socket_tests();

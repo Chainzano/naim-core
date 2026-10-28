@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Check installer index selection and backend refusal without downloads."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'runtime/common/install-torch-backend.sh'
+
+
+class TorchInstaller(unittest.TestCase):
+    def run_installer(self, backend, actual=None, offline=False, validate=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shim = root / 'python3'
+            shim.write_text('''#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:3] == ['-m', 'pip']:
+    with open(os.environ['PIP_RECORD'], 'w') as record:
+        json.dump(sys.argv[3:], record)
+else:
+    os.execv(sys.executable, [sys.executable] + sys.argv[1:])
+''')
+            # The shim must invoke the real interpreter rather than itself.
+            import sys
+            shim.write_text(shim.read_text().replace('#!/usr/bin/env python3', '#!' + sys.executable))
+            shim.chmod(0o700)
+            actual = actual or backend
+            (root / 'torch.py').write_text(
+                'from types import SimpleNamespace\nversion = SimpleNamespace(hip=%r, cuda=%r)\n' %
+                ('7.1' if actual == 'rocm' else None,
+                 '13.0' if actual == 'cuda' else None))
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                       PYTHONPATH=str(root), PIP_RECORD=str(root / 'pip.json'),
+                       NAIM_RUNTIME_BACKEND=backend,
+                       NAIM_TORCH_NO_INDEX='1' if offline else '0',
+                       NAIM_TORCH_VALIDATE_ONLY='1' if validate else '0',
+                       NAIM_TORCH_FIND_LINKS=str(root / 'empty-wheelhouse'))
+            env.pop('NAIM_TORCH_PACKAGES', None)
+            result = subprocess.run(['bash', str(SCRIPT)], env=env, capture_output=True,
+                                    text=True, timeout=10)
+            record = root / 'pip.json'
+            return result, json.loads(record.read_text()) if record.exists() else []
+
+    def test_indexes(self):
+        for backend, index in [('cpu', 'cpu'), ('cuda', 'cu130'), ('rocm', 'rocm7.1')]:
+            with self.subTest(backend=backend):
+                result, args = self.run_installer(backend)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('https://download.pytorch.org/whl/' + index, args)
+                self.assertNotIn('--extra-index-url', args)
+                self.assertNotIn('--no-index', args)
+
+    def test_offline_empty_wheelhouse(self):
+        for backend in ['cpu', 'cuda', 'rocm']:
+            result, args = self.run_installer(backend, offline=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('--no-index', args)
+            self.assertNotIn('--index-url', args)
+
+    def test_wrong_backend_is_rejected(self):
+        for backend, actual in [('rocm', 'cuda'), ('cuda', 'cpu'), ('cpu', 'rocm')]:
+            result, _ = self.run_installer(backend, actual=actual)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_validation_does_not_install(self):
+        result, args = self.run_installer('rocm', validate=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(args, [])
+
+    def test_unknown_and_vulkan_pytorch_fail(self):
+        for backend in ['vulkan', 'unknown']:
+            result, args = self.run_installer(backend)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(args, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

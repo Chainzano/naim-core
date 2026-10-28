@@ -1,5 +1,10 @@
 ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${GPU_BASE_IMAGE}
+ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
+ARG NAIM_TORCH_PACKAGES=
+ARG VLLM_BACKEND_WHEEL=
+COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
+
 
 ARG VLLM_PIP_PACKAGE=vllm==0.26.0
 ARG VLLM_PIP_PACKAGES="vllm==0.26.0 transformers==5.13.0 ray==2.56.1 llguidance==1.7.6"
@@ -40,7 +45,29 @@ RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
         VLLM_PIP_EXTRA_ARGS=; \
       fi; \
     fi \
+    && if [[ "${VLLM_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+      pip_args+=(--no-index); \
+      VLLM_PIP_EXTRA_ARGS=; \
+    fi \
+    && NAIM_TORCH_FIND_LINKS="${VLLM_PIP_FIND_LINKS}" \
+       NAIM_TORCH_NO_INDEX="${VLLM_PIP_NO_INDEX}" \
+       bash /runtime/validation/install-torch-backend.sh \
+    && if [[ "${NAIM_RUNTIME_BACKEND}" == rocm || "${NAIM_RUNTIME_BACKEND}" == cpu ]]; then \
+      if [[ -z "${VLLM_BACKEND_WHEEL}" || "${VLLM_BACKEND_WHEEL}" == */* || \
+            ! -f "${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}" ]]; then \
+        echo 'Set VLLM_BACKEND_WHEEL to a compatible CPU or ROCm wheel in the local wheelhouse.' >&2; \
+        exit 1; \
+      fi; \
+      selected_packages=(); \
+      for package in ${packages}; do \
+        if [[ "${package}" != vllm && "${package}" != vllm\[* && "${package}" != vllm==* ]]; then \
+          selected_packages+=("${package}"); \
+        fi; \
+      done; \
+      packages="${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL} ${selected_packages[*]}"; \
+    fi \
     && python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages} \
+    && NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh \
     && python3 /runtime/validation/naim_vllm_runtime_contract.py \
       --vllm-version 0.26.0 \
       --transformers-version 5.13.0 \

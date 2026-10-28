@@ -1,6 +1,10 @@
 # syntax=docker/dockerfile:1.7
 ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${GPU_BASE_IMAGE}
+ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
+ARG NAIM_TORCH_PACKAGES=
+COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
+
 
 ARG TRAINING_PIP_PACKAGES="torch transformers==5.19.0 datasets accelerate peft==0.21.2 trl bitsandbytes==0.50.2 safetensors scipy soundfile sentencepiece jiwer"
 ARG TRAINING_PIP_EXTRA_ARGS=
@@ -38,7 +42,15 @@ RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
         TRAINING_PIP_EXTRA_ARGS=; \
       fi; \
     fi \
+    && if [[ "${TRAINING_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+      pip_args+=(--no-index); \
+      TRAINING_PIP_EXTRA_ARGS=; \
+    fi \
+    && NAIM_TORCH_FIND_LINKS="${TRAINING_PIP_FIND_LINKS}" \
+       NAIM_TORCH_NO_INDEX="${TRAINING_PIP_NO_INDEX}" \
+       bash /runtime/validation/install-torch-backend.sh \
     && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} ${TRAINING_PIP_PACKAGES} \
+    && NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh \
     && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=C.UTF-8

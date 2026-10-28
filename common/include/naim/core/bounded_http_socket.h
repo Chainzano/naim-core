@@ -56,6 +56,9 @@ struct BoundedHttpReadLimits {
   std::size_t max_request_bytes = 64 * 1024 * 1024;
   std::chrono::milliseconds idle_timeout = std::chrono::seconds(15);
   int poll_interval_ms = 250;
+  // Zero retains the caller's existing idle-only policy. Public relay
+  // listeners also set an absolute limit to reject slow trickle requests.
+  std::chrono::milliseconds total_timeout{0};
 };
 
 enum class BoundedHttpReadStatus {
@@ -108,11 +111,18 @@ ReadBoundedHttpRequest(const naim::platform::SocketHandle client_fd,
   std::size_t expected_request_bytes = 0;
   bool headers_handled = false;
   auto last_progress = std::chrono::steady_clock::now();
+  const auto started_at = last_progress;
   std::string request_data;
   request_data.reserve(8192);
   char buffer[8192];
 
   while (true) {
+    if (limits.total_timeout.count() > 0 &&
+        std::chrono::steady_clock::now() - started_at >= limits.total_timeout) {
+      result.status = BoundedHttpReadStatus::timed_out;
+      result.message = "request total read time exceeded";
+      return result;
+    }
     naim::platform::PollFd client_state{};
     client_state.fd = client_fd;
     client_state.events = POLLIN | POLLERR | POLLHUP;
