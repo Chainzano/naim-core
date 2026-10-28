@@ -118,6 +118,46 @@ class ArtifactIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             verify(root)
 
+    def test_materialization_checks_each_owned_payload_once_and_rechecks_later_changes(self):
+        from input_verification import verify_files
+        target = self.root / "attempt"
+        target.mkdir()
+        child = self.make("attempt/child")
+        parents = [self.make("attempt/" + name, name.encode(), dependencies=[self.reference(child)])
+                   for name in ["left", "right"]]
+        for parent in parents:
+            parent["dependency_bindings"] = {"source": child}
+        root = self.make("attempt/root", dependencies=[self.reference(parent, str(n)) for n, parent in enumerate(parents)])
+        root["dependency_bindings"] = {str(n): parent for n, parent in enumerate(parents)}
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(target)}), \
+                patch("input_verification.verify_files", wraps=verify_files) as measured:
+            output = materialize(root, target / "materialized")
+        self.assertEqual(measured.call_count, 4)
+        self.assertEqual(output["sha256"], root["sha256"])
+        self.assertEqual(output["dependency_bindings"]["0"]["dependency_bindings"]["source"]["sha256"], child["sha256"])
+        (Path(child["path"]) / "data").write_bytes(b"changed")
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(target)}), \
+                self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            materialize(root, target / "again")
+
+    def test_materialization_reports_checks_without_one_event_per_small_file(self):
+        import json
+        from executors.framework_support import FrameworkProgress
+        target = self.root / "attempt"
+        source_root = target / "input"; source_root.mkdir(parents=True)
+        for index in range(40):
+            (source_root / str(index)).write_bytes(b"payload")
+        source = artifact("dataset", source_root, format="fixture-records")
+        value = {"job_id": "prepare", "assignment_id": 1, "output_root": str(target)}
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(target),
+                "NAIM_TRAINING_JOB_ID": "prepare", "NAIM_EXECUTOR_ASSIGNMENT": "1"}):
+            materialize(source, target / "materialized", FrameworkProgress(value))
+        rows = [json.loads(line) for line in (target / "metrics.jsonl").read_text().splitlines()]
+        self.assertTrue(any(row.get("verification_file_bytes") for row in rows))
+        self.assertTrue(any(row.get("phase") == "verified-inputs" and row.get("checked_files") == 40 for row in rows))
+        events = target / "events.jsonl"
+        self.assertFalse(events.exists(), "Small input files must not each write a progress event.")
+
     def test_repeated_payload_still_checks_each_binding_and_each_location(self):
         child = self.make("shared")
         parent = self.make("parent", dependencies=[self.reference(child)])

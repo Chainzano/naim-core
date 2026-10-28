@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 from progress import atomic_json
@@ -47,7 +48,7 @@ def _verify_file(root, entry, progress):
         before = path.stat()
         if before.st_size != entry["size"]:
             raise ValueError("input file size changed: " + entry["path"])
-        if progress:
+        if progress and attempt:
             progress.emit("events", phase="verifying-inputs",
                           file=entry["path"], retry=attempt)
         digest = hashlib.sha256()
@@ -80,6 +81,7 @@ def _verify_files(root, files, version, progress, receipt, verified_version=None
     if not files:
         raise ValueError("input version has no file checksums")
     checked = []
+    last_update = time.monotonic()
     for entry in files:
         path = (root / entry["path"]).resolve()
         if not path.is_relative_to(root) or not path.is_file():
@@ -90,10 +92,19 @@ def _verify_files(root, files, version, progress, receipt, verified_version=None
         checked.append({"path": entry["path"], "sha256": entry["sha256"],
                         "size": stat.st_size, "mtime": stat.st_mtime_ns,
                         "ctime": stat.st_ctime_ns, "inode": stat.st_ino})
+        if progress and time.monotonic() - last_update >= 2:
+            if progress.should_stop():
+                raise InterruptedError("input metadata verification stopped")
+            progress.emit("metrics", phase="checking-input-metadata",
+                          checked_files=len(checked), total_files=len(files))
+            last_update = time.monotonic()
     state = {"root": str(root), "version": version, "files": checked}
     if receipt and receipt.is_file():
         try:
             if json.loads(receipt.read_text()) == state:
+                if progress:
+                    progress.emit("metrics", phase="verified-inputs", verification_reused=True,
+                                  checked_files=len(checked), total_files=len(files))
                 return
         except (OSError, json.JSONDecodeError):
             pass
@@ -108,6 +119,9 @@ def _verify_files(root, files, version, progress, receipt, verified_version=None
             if (previous["root"] == str(root) and previous["version"] == verified_version
                     and all(entries.get(entry["path"]) == entry for entry in checked)):
                 atomic_json(receipt, state)
+                if progress:
+                    progress.emit("metrics", phase="verified-inputs", verification_reused=True,
+                                  checked_files=len(checked), total_files=len(files))
                 return
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -116,6 +130,9 @@ def _verify_files(root, files, version, progress, receipt, verified_version=None
         entry.update(mtime=stat.st_mtime_ns, ctime=stat.st_ctime_ns, inode=stat.st_ino)
     if receipt:
         atomic_json(receipt, state)
+    if progress:
+        progress.emit("metrics", phase="verified-inputs", verification_reused=False,
+                      checked_files=len(checked), total_files=len(files))
 
 
 def artifact_fields(source):
