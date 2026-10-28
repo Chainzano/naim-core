@@ -82,7 +82,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "30", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "31", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -246,4 +246,8 @@ def build(image, catalogue):
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
     next(item for item in manifest["operations"] if item["id"] == "confirmation")["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
+    # Binding writes one small feature-set document. Cache and dataset payloads
+    # stay in their checked dependencies; missing input space is planned apart.
+    next(item for item in manifest["operations"] if item["id"] == "bind_features")["resources"]["disk_usage"].update(
+        input_multiplier=0, model_multiplier=0, checkpoint_copies=0, complete=True)
     return manifest

@@ -261,6 +261,61 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
       ledger.Read(waiting.at("experiment_budget_id")).at("reserved_gpu_ms") ==
           0,
       "storage admission reserved GPU allowance before capacity was available");
+  // A storage wait has no worker job yet. It must still be possible to select
+  // a compatible corrected estimate without fabricating a worker attempt.
+  auto corrected_executor = executor;
+  corrected_executor["version"] = "2";
+  corrected_executor["image"] =
+      "example.invalid/files@sha256:" + std::string(64, '2');
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({corrected_executor}).dump());
+  const auto pending_snapshot =
+      json::parse(call(Request("GET", "runs/" + run_id + "/snapshot")).body)
+          .at("run");
+  Check(pending_snapshot.at("stages")[0].at("executor_versions").size() == 2,
+        "an undispatched action hid compatible executor versions");
+  const auto before_update = store.LoadModelTrainingRun(run_id)->payload_json;
+  const auto recovery_route = "runs/" + run_id + "/blocks/work/recover";
+  Check(call(Request("POST", recovery_route,
+                     {{"action", "new_attempt"},
+                      {"executor_update", std::string(64, '0')}}))
+                .status_code == 422 &&
+            store.LoadModelTrainingRun(run_id)->payload_json == before_update,
+        "an undispatched action accepted an unregistered executor");
+  auto incompatible = corrected_executor;
+  incompatible["operations"][0]["resources"]["gpu"] = false;
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({incompatible}).dump());
+  Check(call(Request("POST", recovery_route,
+                     {{"action", "new_attempt"},
+                      {"executor_update",
+                       naim::ComputeSha256Hex(incompatible.dump())}}))
+                .status_code == 422 &&
+            store.LoadModelTrainingRun(run_id)->payload_json == before_update,
+        "an undispatched action changed its CUDA contract");
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({corrected_executor}).dump());
+  const json update = {
+      {"action", "new_attempt"},
+      {"executor_update", naim::ComputeSha256Hex(corrected_executor.dump())}};
+  const auto first_update = call(Request("POST", recovery_route, update));
+  Check(first_update.status_code == 200,
+        "a queued storage action could not select its corrected executor: " +
+            first_update.body);
+  Check(call(Request("POST", recovery_route, update)).status_code == 200,
+        "a repeated pending executor update was refused");
+  const auto updated =
+      json::parse(store.LoadModelTrainingRun(run_id)->payload_json);
+  Check(updated.at("stages")[0].at("executor_manifest") ==
+                corrected_executor &&
+            updated.at("stages")[0].at("attempt") == 1 &&
+            updated.at("stages")[0].at("job_ids").empty() &&
+            updated.at("executor_revisions").size() == 1 &&
+            store.LoadModelTrainingJobs().empty() &&
+            store.LoadHostAssignments().empty() &&
+            ledger.Read(waiting.at("experiment_budget_id"))
+                    .at("reserved_gpu_ms") == 0,
+        "a pending executor update created work, cost or duplicate history");
   auto disks = json::parse(observation.disk_telemetry_json);
   disks["items"][0]["free_bytes"] = 4ULL * 1024 * 1024;
   observation.disk_telemetry_json = "{}";
@@ -287,6 +342,15 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   Check(store.LoadModelTrainingJobs().size() == 2 &&
             store.LoadHostAssignments().size() == 1,
         "a storage wait did not dispatch once capacity became available");
+  const auto dispatched = store.LoadModelTrainingJobs();
+  const auto current = std::find_if(dispatched.begin(), dispatched.end(),
+      [&](const auto &job) { return job.id != other.id; });
+  Check(current != dispatched.end() &&
+            json::parse(current->training_config_json)
+                    .at("executor_manifest") == corrected_executor,
+        "the admitted job lost its selected pending executor");
+  Check(call(Request("POST", recovery_route, update)).status_code == 409,
+        "executor recovery bypassed an active worker job");
 }
 void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) {
   for (const bool allow_skipped : {false, true}) {
