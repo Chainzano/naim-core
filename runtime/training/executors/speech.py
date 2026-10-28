@@ -97,6 +97,7 @@ def native_job(value, data, model):
             config["vocabulary_root"] = model["path"]
         if not body_only and config.get("vocabulary_policy", "preserve") != "extend" and (Path(model["path"]) / "words.json").exists():
             config["word_vocabulary_source"] = str(Path(model["path"]) / "words.json")
+    cache_artifacts = []
     for key, items in value["inputs"].items():
         if key.startswith("features"):
             checked_input(value, key)
@@ -109,6 +110,7 @@ def native_job(value, data, model):
                         raise ValueError("audio feature set target binding changed")
                     config.setdefault("feature_cache_paths", []).extend(
                         child["path"] for name, child in sorted(bindings.items()) if name.startswith("cache-"))
+                    cache_artifacts.extend(child for name, child in sorted(bindings.items()) if name.startswith("cache-"))
                     feature_set = json.loads((Path(item["path"]) / "feature-set.json").read_text())
                     config.setdefault("source_config_documents", []).extend(feature_set.get("source_config_documents", []))
                     continue
@@ -116,6 +118,17 @@ def native_job(value, data, model):
                 if not meta.get("complete"): raise ValueError("audio feature cache is incomplete")
                 if item.get("dataset_id") != data["sha256"]: raise ValueError("audio cache belongs to different data")
                 config.setdefault("feature_cache_paths", []).append(item["path"])
+                cache_artifacts.append(item)
+    # The artifact check above covers these same payloads. Prepare the native
+    # manifest receipt before launching CUDA workers; do not hash all shards
+    # again under a different version key after the process group starts.
+    from input_verification import verify_files
+    import hashlib
+    for item in cache_artifacts:
+        cache_root = Path(item["path"])
+        manifest = (cache_root / "feature-cache.json").read_bytes()
+        verify_files(cache_root, json.loads(manifest)["files"], hashlib.sha256(manifest).hexdigest(),
+                     FrameworkProgress(value), verified_version=item["sha256"])
     split = config.get("split", "train")
     if value["operation"] == "calibrate": split = "validation"
     return {"job_id": value["job_id"], "assignment_id": value["assignment_id"],
