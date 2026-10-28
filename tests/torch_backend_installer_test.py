@@ -8,11 +8,43 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'runtime/common/install-torch-backend.sh'
 
 
 class TorchInstaller(unittest.TestCase):
+    def test_target_platforms_select_intermediate_glibc_wheels(self):
+        repo = SCRIPT.parents[2]
+        for arch in ['x86_64', 'aarch64']:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for version, minor in [('1.0', 24), ('2.0', 40)]:
+                    tag = f'py3-none-manylinux_2_{minor}_{arch}'
+                    wheel = root / f'naim_platform_fixture-{version}-{tag}.whl'
+                    info = f'naim_platform_fixture-{version}.dist-info/'
+                    with zipfile.ZipFile(wheel, 'w') as archive:
+                        archive.writestr(info + 'METADATA',
+                                         f'Metadata-Version: 2.1\nName: naim-platform-fixture\nVersion: {version}\n')
+                        archive.writestr(info + 'WHEEL',
+                                         f'Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {tag}\n')
+                        archive.writestr(info + 'RECORD', '')
+                args = subprocess.check_output(['bash', '-c',
+                    'source "$1"; naim_ci_vllm_wheelhouse_target_args "$2"',
+                    'bash', str(repo / 'scripts/ci/buildhost-build-common.sh'),
+                    'cp312-' + arch], text=True, timeout=10).splitlines()
+                command = [sys.executable, '-m', 'pip', '--isolated',
+                           '--disable-pip-version-check', 'download', '--no-index',
+                           '--no-deps', '--only-binary=:all:', '--find-links', str(root),
+                           '--dest', str(root / 'output'), *args]
+                accepted = subprocess.run([*command, 'naim-platform-fixture==1.0'],
+                                          capture_output=True, text=True, timeout=20)
+                self.assertEqual(accepted.returncode, 0, accepted.stderr)
+                refused = subprocess.run([*command, 'naim-platform-fixture==2.0'],
+                                         capture_output=True, text=True, timeout=20)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn('No matching distribution', refused.stderr)
+
     def test_training_wheelhouse_contains_the_runtime_package_set(self):
         repo = SCRIPT.parents[2]
         with tempfile.TemporaryDirectory() as directory:
