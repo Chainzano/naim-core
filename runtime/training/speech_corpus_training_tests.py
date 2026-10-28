@@ -79,6 +79,29 @@ class CorpusTrainingTests(unittest.TestCase):
         self.assertTrue(all(info["hours"] <= .45 / 3600 for info in first["inspection"]["training"].values()))
         self.assertEqual(first["splits"]["train"], 4)
 
+    def test_empty_normalized_transcripts_are_reported_before_sampling(self):
+        from audio_ctc import load_manifest
+        value = self.training_request()
+        source = Path(value["inputs"]["source"]["path"])
+        metadata = source / "transcript/ru/train.tsv"
+        with metadata.open(newline="") as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            fields, rows = reader.fieldnames, list(reader)
+        rows[1]["sentence"] = "?????? ???? ?????, ??? ????????? ???? ??? ??????"
+        with metadata.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, delimiter="\t", fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        value["inputs"]["source"] = artifact(
+            "dataset", source, provenance={"revision": "a" * 40})
+        output = prepare(value)
+        self.assertEqual(output["inspection"]["exclusions"]["ru:empty_transcript"], 1)
+        self.assertEqual(output["splits"]["train"], 7)
+        root = Path(output["path"])
+        prepared = load_manifest(root / "train.jsonl")
+        self.assertEqual(len(prepared), 7)
+        self.assertTrue(all(row["text"] for row in prepared))
+
     def test_source_selection_balances_speakers_and_limits_each(self):
         rows = [{"speaker_id": speaker, "source_id": speaker + str(index)} for speaker in ["a", "b", "c"] for index in range(5)]
         ordered = list(speaker_order(rows, 42, 2))
