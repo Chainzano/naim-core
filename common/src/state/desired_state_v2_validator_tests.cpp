@@ -148,15 +148,36 @@ int desired_state_v2_validator_tests() {
         instance.gpu_device = "/dev/dri/renderD130";
     }
     for (const auto& plan : naim::BuildNodeComposePlans(assigned)) {
-      for (const auto& service : plan.services) {
+      for (const auto&service : plan.services) {
         if (service.gpu_device !=
             std::optional<std::string>("/dev/dri/renderD130"))
           continue;
         Expect(service.gpu_backend == "vulkan" && !service.use_nvidia_runtime &&
-                   !service.environment.contains("NVIDIA_VISIBLE_DEVICES"),
+                   !service.environment.contains("NVIDIA_VISIBLE_DEVICES") &&
+                   !service.environment.contains("VK_DRIVER_FILES"),
                "Vulkan DRM assignment enabled the NVIDIA runtime");
       }
     }
+    for (auto&instance : assigned.instances) {
+      if (instance.role == naim::InstanceRole::Worker ||
+          instance.role == naim::InstanceRole::Infer)
+        instance.gpu_device = "0";
+    }
+    bool checked_nvidia = false;
+    for (const auto&plan : naim::BuildNodeComposePlans(assigned)) {
+      for (const auto&service : plan.services) {
+        if (service.gpu_device != std::optional<std::string>("0"))
+          continue;
+        Expect(service.use_nvidia_runtime &&
+                   service.environment.at("VK_DRIVER_FILES") ==
+                       "/runtime/vulkan/nvidia-headless-icd.json" &&
+                   service.environment.at("NVIDIA_DRIVER_CAPABILITIES") ==
+                       "compute,utility,graphics",
+               "Vulkan NVIDIA assignment lost its headless driver settings");
+        checked_nvidia = true;
+      }
+    }
+    Expect(checked_nvidia, "No NVIDIA Vulkan service was checked");
     Expect(naim::DesiredStateV2Projector::Project(
                state)["runtime"]["gpu_backend"] == "vulkan",
            "Vulkan backend was not projected");

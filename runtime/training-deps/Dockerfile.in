@@ -6,7 +6,7 @@ ARG NAIM_TORCH_PACKAGES=
 COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
 
 
-ARG TRAINING_PIP_PACKAGES="torch transformers==5.19.0 datasets accelerate peft==0.21.2 trl bitsandbytes==0.50.2 safetensors scipy soundfile sentencepiece jiwer"
+ARG TRAINING_PIP_PACKAGES="torch torchaudio transformers==5.19.0 datasets accelerate peft==0.21.2 trl bitsandbytes==0.50.2 safetensors scipy soundfile sentencepiece jiwer"
 ARG TRAINING_PIP_EXTRA_ARGS=
 ARG TRAINING_PIP_RETRIES=20
 ARG TRAINING_PIP_TIMEOUT=180

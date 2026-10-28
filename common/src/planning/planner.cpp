@@ -335,6 +335,11 @@ ComposeService BuildComposeService(
     if (service.use_nvidia_runtime) {
       service.environment["NVIDIA_DRIVER_CAPABILITIES"] =
           vulkan ? "compute,utility,graphics" : "compute,utility";
+      if (vulkan) {
+        // NVIDIA supports its EGL ICD for compute without an X11 display.
+        service.environment["VK_DRIVER_FILES"] =
+            "/runtime/vulkan/nvidia-headless-icd.json";
+      }
       service.environment["NVIDIA_VISIBLE_DEVICES"] =
           service.gpu_devices.empty() ? *service.gpu_device
                                       : JoinStrings(service.gpu_devices, ",");

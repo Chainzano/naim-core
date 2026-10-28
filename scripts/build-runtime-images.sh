@@ -825,10 +825,8 @@ fi
 if [[ "${skip_training}" == "yes" ]]; then
     echo "Skipping ${training_tag}: excluded from this architecture release"
 elif [ -f "${image_context}/runtime/training/Dockerfile" ]; then
-    training_build_args=()
-    if build_training_deps_image; then
-      training_build_args+=(--build-arg "TRAINING_DEPS_IMAGE=${training_deps_tag}")
-    fi
+    build_training_deps_image
+    training_build_args=(--build-arg "TRAINING_DEPS_IMAGE=${training_deps_tag}")
     echo "building ${training_tag}"
     build_runtime_image \
       -f "${image_context}/runtime/training/Dockerfile" \
