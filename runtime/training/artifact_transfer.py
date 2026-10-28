@@ -61,7 +61,7 @@ def verify(value, progress=None, *, _files_only=False, checked=None):
     return value
 
 
-def _materialize_files(value, output_root):
+def _materialize_files(value, output_root, progress=None, checked=None):
     root = Path(output_root)
     root.mkdir(parents=True)
     transfer = value.get("transfer")
@@ -115,7 +115,7 @@ def _materialize_files(value, output_root):
                 emit("metrics", phase="extracting-artifact", prepared_files=count)
     else:
         value = artifact_manifest(value)
-        verify(value, _files_only=True)
+        verify(value, progress, _files_only=True, checked=checked)
         source = Path(value["path"])
         for entry in value["files"]:
             if stopped():
@@ -138,10 +138,11 @@ def _materialize_files(value, output_root):
     return output
 
 
-def materialize(value, output_root):
+def materialize(value, output_root, progress=None):
     """Prepare dependency copies beside the payload, preserving its identity."""
     dependency_root = Path(output_root).parent / "dependencies"
     prepared = {}
+    checked_payloads = set()
 
     def prepare(item, target, ancestors=(), copy_current=False):
         identity = item["sha256"]
@@ -152,10 +153,10 @@ def materialize(value, output_root):
         assignment = os.environ.get("NAIM_EXECUTOR_OUTPUT")
         owned = assignment and Path(item["path"]).resolve().is_relative_to(Path(assignment).resolve())
         if item.get("transfer") or (copy_current and not owned):
-            output = _materialize_files(item, target)
+            output = _materialize_files(item, target, progress, checked_payloads)
         else:
             output = dict(artifact_manifest(item))
-            verify(output, _files_only=True)
+            verify(output, progress, _files_only=True, checked=checked_payloads)
         bindings = output.get("dependency_bindings", {})
         references = output.get("dependencies", [])
         if not isinstance(bindings, dict) or set(bindings) != {reference["key"] for reference in references}:
@@ -167,7 +168,7 @@ def materialize(value, output_root):
                 raise ValueError("artifact dependency binding differs from its immutable reference")
             checked[reference["key"]] = prepare(child, dependency_root / reference["sha256"], (*ancestors, identity))
         output["dependency_bindings"] = checked
-        verify(output)
+        verify(output, progress, checked=checked_payloads)
         prepared[identity] = output
         return output
 
