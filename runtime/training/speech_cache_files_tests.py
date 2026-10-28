@@ -110,7 +110,8 @@ class CacheVerificationTests(unittest.TestCase):
                           for name in [shard.name, "index-rank-0.json"]]}))
             selected = artifact("cache", cache, format="gemma-audio-features-v1", dataset_id=data["sha256"])
             value = {"job_id": "verification", "assignment_id": 1, "operation": "train",
-                     "output_root": str(root / "output"), "parameters": {}, "inputs": {"features": selected}}
+                     "output_root": str(root / "output"), "parameters": {}, "inputs": {"features": selected},
+                     "resources": {"gpu_ids": ["0", "3"], "image": "fixture"}}
             with patch.dict(os.environ, {"NAIM_TRAINING_VERIFICATION_ROOT": str(root / "receipts")}):
                 original_open = Path.open
                 reads = []

@@ -127,9 +127,12 @@ class FrameworkPlanTests(unittest.TestCase):
                     "audio_path": "audio/clip.wav", "text": "words", "source": "corpus-label"}) + "\n" for item in sources))
             caches = []
             for index in range(2):
+                from executor_sdk import artifact, checksum
                 cache = root / ("features-" + str(index)); cache.mkdir()
-                (cache / "feature-cache.json").write_text(json.dumps({"complete": True}))
-                caches.append({"path": str(cache), "dataset_id": "mixture-content"})
+                (cache / "shard").write_bytes(b"features")
+                (cache / "feature-cache.json").write_text(json.dumps({"complete": True,
+                    "files": [{"path": "shard", "sha256": checksum(cache / "shard")}]}))
+                caches.append(artifact("cache", cache, format="gemma-audio-features-v1", dataset_id="mixture-content"))
             value = {"parameters": {}, "output_root": str(root / "action"), "job_id": "action", "assignment_id": 1,
                 "resources": {"gpu_ids": ["0"], "image": "pinned"}, "inputs": {"features": caches}, "operation": "train"}
             dataset = {"path": str(data), "sha256": "mixture-content", "format": "naim-speech-mixture-v1",
