@@ -1,6 +1,10 @@
 # syntax=docker/dockerfile:1.7
 ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${GPU_BASE_IMAGE}
+ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
+ARG NAIM_TORCH_PACKAGES=
+COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
+
 
 ARG TRAINING_PIP_PACKAGES="torch transformers==5.19.0 datasets accelerate peft==0.21.2 trl bitsandbytes==0.50.2 safetensors scipy soundfile sentencepiece jiwer"
 ARG TRAINING_PIP_EXTRA_ARGS=
@@ -24,6 +28,7 @@ RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
       python3-pip \
       python3-venv \
       tini \
+      @BACK_END_DEPENDS_LIST@ \
     && pip_args=( \
       --break-system-packages \
       --prefer-binary \
@@ -37,34 +42,15 @@ RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
         TRAINING_PIP_EXTRA_ARGS=; \
       fi; \
     fi \
-    && backend_val="${NAIM_RUNTIME_BACKEND,,}" \
-    && pkgs=(${TRAINING_PIP_PACKAGES}) \
-    && if [[ ! "${TRAINING_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
-      case "${backend_val}" in \
-        cuda) \
-          # Standard PyPI index includes CUDA wheels for PyTorch
-          ;; \
-        rocm) \
-          # Add PyTorch ROCm and bitsandbytes ROCm index URLs
-          pip_args+=(--extra-index-url "https://download.pytorch.org/whl/rocm7.1"); \
-          pip_args+=(--extra-index-url "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.1/"); \
-          ;; \
-        cpu|vulkan) \
-          # Vulkan falls back to CPU index; exclude GPU-only packages like bitsandbytes
-          pip_args+=(--extra-index-url "https://download.pytorch.org/whl/cpu"); \
-          pkgs=("${pkgs[@]/bitsandbytes/}"); \
-          ;; \
-        *) \
-          echo "Error: Unsupported NAIM_RUNTIME_BACKEND='${NAIM_RUNTIME_BACKEND}'" >&2; exit 1; \
-          ;; \
-      esac; \
-    else \
-      # Offline mode: exclude bitsandbytes for CPU/Vulkan backends
-      if [[ "${backend_val}" == "cpu" || "${backend_val}" == "vulkan" ]]; then \
-        pkgs=("${pkgs[@]/bitsandbytes/}"); \
-      fi; \
+    && if [[ "${TRAINING_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+      pip_args+=(--no-index); \
+      TRAINING_PIP_EXTRA_ARGS=; \
     fi \
-    && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} "${pkgs[@]}" \
+    && NAIM_TORCH_FIND_LINKS="${TRAINING_PIP_FIND_LINKS}" \
+       NAIM_TORCH_NO_INDEX="${TRAINING_PIP_NO_INDEX}" \
+       bash /runtime/validation/install-torch-backend.sh \
+    && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} ${TRAINING_PIP_PACKAGES} \
+    && NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh \
     && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=C.UTF-8

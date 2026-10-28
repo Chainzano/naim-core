@@ -13,7 +13,7 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
 option(NAIM_FEATURE_DELEGATION
-       "Experimental: enable delegation support (plane delegation via naim-server-connector)"
+       "Enable authenticated task delegation between approved nodes"
        OFF)
 
 option(NAIM_BACKEND_AUTO_DETECT
@@ -126,14 +126,16 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 
-set(DOCKER_BASE_IMAGE "ubuntu:24.04" CACHE STRING "Base image name – can be changed for binary compatibility.")
-
+set(DOCKER_BASE_IMAGE "ubuntu:26.04" CACHE STRING "Base image matching the artifact build environment")
 set(DOCKER_GPU_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
 set(BACK_END_DEPENDS_LIST "")
 set(NAIM_EXTRA_DEPENDS_LIB "")
 set(NAIM_RUNTIME_BACKEND "cpu")
 set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
 set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
+set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+    "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
+set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
 set(NAIM_VLLM_JIT_SYSTEM_PACKAGES
     "g++ gcc python3-dev"
     CACHE STRING
@@ -349,7 +351,18 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
       set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
           "--index-url https://download.pytorch.org/whl/cu130")
     endif()
-
+    if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
+      if(_naim_voice_maker_cuda_deps_preloaded)
+        set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+            "python3 -m pip install --break-system-packages --prefer-binary --no-deps ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+      else()
+        set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+            "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+      endif()
+    else()
+      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+          "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
+    endif()
     if(_naim_voice_maker_cuda_deps_preloaded)
       set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
           "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
@@ -376,6 +389,14 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
     set(NAIM_RUNTIME_BACKEND "vulkan")
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "vulkan")
+    if(NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES)
+      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+          "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS}")
+    elseif(NAIM_ENABLE_VOICE_MODULE)
+      message(FATAL_ERROR
+        "Voice Maker Vulkan backend requires NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES. "
+        "CPU fallback is disabled for real Voice Maker synthesis.")
+    endif()
 
   elseif(NAIM_ENABLE_ROCM)
 
@@ -385,10 +406,12 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Rocm Libraries: ${rocm_smi_LIBRARIES}")
 
     set(GGML_HIP ON CACHE BOOL "" FORCE)
-    # set(DGGML_HIP_NO_DPP ON CACHE BOOL "" FORCE)
+    set(AMDGPU_TARGETS "gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201"
+        CACHE STRING "AMD GPU architectures for the HIP runtime")
+    set(NAIM_ROCM_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.1.1-complete"
+        CACHE STRING "ROCm base matching the HIP artifact build environment")
+    set(DOCKER_GPU_BASE_IMAGE "${NAIM_ROCM_BASE_IMAGE}")
 
-    set(AMDGPU_TARGETS="gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "" FORCE)
-    set(DOCKER_GPU_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.1.1-complete")
     message(STATUS "Naim runtime: ROCm")
     add_definitions(-DNAIM_RUNTIME_ROCM)
 
@@ -482,7 +505,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   endif()
 endif()
 
-find_package(Boost REQUIRED COMPONENTS asio json regex)
+find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
@@ -557,7 +580,6 @@ add_library(
   common/src/state/state_json.cpp
   common/src/state/sqlite_store.cpp
   common/src/runtime/command_line.cpp
-  common/src/runtime/connector_session.cpp
 
 )
 
@@ -569,7 +591,6 @@ target_link_libraries(
     OpenSSL::Crypto
     unofficial-sodium::sodium
     unofficial::sqlite3::sqlite3
-    Boost::asio
     RocksDB::rocksdb
     Boost::headers
     ICU::uc
@@ -812,9 +833,9 @@ if(NAIM_FEATURE_DELEGATION)
     naim-controller
     PRIVATE
       controller/src/communication/communication_http_service.cpp
-      controller/src/communication/communication_http_support.cpp
       controller/src/app/controller_connector_service.cpp
-      controller/src/app/controller_connector_session.cpp
+      controller/src/delegation/task_delegation.cpp
+      controller/src/delegation/task_delegation_http.cpp
   )
   target_compile_definitions(naim-controller PRIVATE NAIM_FEATURE_DELEGATION=1)
 endif()
@@ -1232,10 +1253,10 @@ if(NOT WIN32)
     unset(_naim_voice_module_cmake_args)
   endif()
 
-  if(NAIM_FEATURE_DELEGATION)
-    include(cmake/connector-server.cmake)
-  endif()
+endif()
 
+if(NAIM_FEATURE_DELEGATION)
+  include(cmake/connector-server.cmake)
 endif()
 
 include(cmake/tests.cmake)

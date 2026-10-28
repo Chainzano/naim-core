@@ -114,6 +114,34 @@ void TestIdleTimeout() {
   naim::platform::CloseSocket(sockets[0]);
   naim::platform::CloseSocket(sockets[1]);
 }
+
+void TestTotalTimeoutWithProgress() {
+  int sockets[2] = {-1, -1};
+  Require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+          "socketpair failed");
+  std::atomic<bool> stopped{false};
+  std::jthread sender([&] {
+    while (!stopped) {
+      (void)send(sockets[0], "x", 1, 0);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  });
+  auto limits = naim::core::BoundedHttpReadLimits{};
+  limits.idle_timeout = std::chrono::seconds(1);
+  limits.total_timeout = std::chrono::milliseconds(40);
+  limits.poll_interval_ms = 5;
+  const auto started = std::chrono::steady_clock::now();
+  const auto result =
+      naim::core::ReadBoundedHttpRequest(sockets[1], limits, ExpectedBytes);
+  stopped = true;
+  sender.join();
+  naim::platform::CloseSocket(sockets[0]);
+  naim::platform::CloseSocket(sockets[1]);
+  Require(result.status == naim::core::BoundedHttpReadStatus::timed_out,
+          "continuous input bypassed the absolute timeout");
+  Require(std::chrono::steady_clock::now() - started < std::chrono::seconds(1),
+          "absolute timeout fell back to the idle timeout");
+}
 #endif
 
 void TestConnectionLimiter() {
@@ -138,6 +166,7 @@ int bounded_http_socket_tests() {
   TestHeaderLimitWhenTerminatorArrivesInSameRead();
   TestRequestLengthOverflowIsRejected();
   TestIdleTimeout();
+  TestTotalTimeoutWithProgress();
 #endif
   return 0;
 }

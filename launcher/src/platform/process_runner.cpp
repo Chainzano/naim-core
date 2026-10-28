@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
-#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -240,8 +239,13 @@ int ProcessRunner::SpawnCommand(const std::vector<std::string>& args, bool debug
     throw std::runtime_error("cannot spawn empty command");
   }
 
-  if (debug)
-    std::cout << "SpawnCommand : " << (args | std::views::join_with(' ') | std::ranges::to<std::string>());
+  if (debug) {
+    std::cout << "SpawnCommand : ";
+    for (std::size_t index = 0; index < args.size(); ++index) {
+      if (index != 0) std::cout << ' ';
+      std::cout << args[index];
+    }
+  }
 
   std::vector<const char*> raw_args;
   raw_args.reserve(args.size() + 1);

@@ -5,14 +5,13 @@
 add_executable(
   naim-server-connector
   server-connector/src/main.cpp
-  server-connector/src/connector.cpp
   server-connector/src/signal_handler.cpp
   server-connector/src/connector_server.cpp
-  server-connector/src/connector_proxy_server.cpp
   server-connector/src/connector_store.cpp
+  server-connector/src/connector_relay.cpp
+  controller/src/training/training_controller_transport.cpp
   server-connector/src/connector_runtime_config_loader.cpp
   server-connector/src/connector_command_line.cpp
-  server-connector/src/connector_session.cpp
 
   # network
   controller/src/http/controller_http_transport.cpp
@@ -26,4 +25,5 @@ target_link_libraries(
   naim-server-connector
   PRIVATE
     naim-common
+    CURL::libcurl
 )

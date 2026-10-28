@@ -1,0 +1,467 @@
+#include "connector_relay.h"
+#include "delegation/task_delegation.h"
+#include "naim/security/crypto_utils.h"
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using naim::controller::TaskDelegation;
+using naim::controller::TaskDelegationError;
+using Json = nlohmann::json;
+using namespace std::chrono_literals;
+
+void Expect(bool condition, const std::string &message) {
+  if (!condition)
+    throw std::runtime_error(message);
+}
+template <typename Function>
+void Refuses(const std::string &code, Function function) {
+  try {
+    function();
+  } catch (const TaskDelegationError &error) {
+    Expect(error.code() == code,
+           "wrong refusal: " + error.code() + ", wanted " + code);
+    return;
+  }
+  throw std::runtime_error("missing refusal: " + code);
+}
+
+const Json Operations =
+    Json::array({"llm.generate", "training.run", "worker.run",
+                 "voice.transcribe", "voice.synthesize", "browsing.resolve",
+                 "skills.resolve", "app.execute", "knowledge.query"});
+
+struct Fixture {
+  std::atomic<std::int64_t> now{1000000};
+  std::atomic<int> calls{0};
+  std::atomic<int> prepared{0};
+  std::atomic<bool> busy{false};
+  std::atomic<bool> block{false};
+  std::atomic<bool> ready{true};
+  std::map<std::string, TaskDelegation *> network;
+  std::unique_ptr<TaskDelegation> a;
+  std::unique_ptr<TaskDelegation> b;
+  Json approval_a;
+  Json approval_b;
+
+  TaskDelegation::Adapter Adapter(bool empty) {
+    return {[this, empty](const std::string &requested_operation) {
+              Json result = Json::array();
+              if (empty)
+                return result;
+              for (const auto &operation : Operations) {
+                if (!requested_operation.empty() &&
+                    operation != requested_operation)
+                  continue;
+                result.push_back({{"operation", operation},
+                                  {"runtime", "amd-runtime"},
+                                  {"backend", "rocm"},
+                                  {"platform", "linux/amd64"},
+                                  {"model", "verified/model"},
+                                  {"available_memory_bytes", 8192},
+                                  {"available_slots", busy ? 0 : 2},
+                                  {"ready", ready.load()},
+                                  {"prepare_allowed", true}});
+              }
+              return result;
+            },
+            [this](const Json &, const Json &,
+                   const TaskDelegation::Cancelled &) { ++prepared; },
+            [this](const Json &task, const Json &capability,
+                   const TaskDelegation::Emit &emit,
+                   const TaskDelegation::Cancelled &cancelled) {
+              ++calls;
+              Expect(capability.at("backend") == "rocm", "AMD backend changed");
+              while (block && !cancelled())
+                std::this_thread::sleep_for(1ms);
+              if (cancelled())
+                return Json::object();
+              Expect(emit({{"delta", "first"}}), "first frame refused");
+              Expect(emit({{"delta", "second"}}), "second frame refused");
+              return Json{{"operation", task.at("operation")},
+                          {"value", task.at("input")}};
+            }};
+  }
+
+  Fixture() {
+    const auto exchange = [this](const std::string &endpoint,
+                                 const Json &message) {
+      return network.at(endpoint)->Receive(message);
+    };
+    const auto clock = [this] { return now.load(); };
+    a = std::make_unique<TaskDelegation>(":memory:", Adapter(true), exchange,
+                                         clock);
+    b = std::make_unique<TaskDelegation>(":memory:", Adapter(false), exchange,
+                                         clock);
+    network["a"] = a.get();
+    network["b"] = b.get();
+    const Json policy = {{"send_operations", Operations},
+                         {"receive_operations", Operations},
+                         {"max_concurrent", 2},
+                         {"max_duration_ms", 60000}};
+    approval_a = {
+        {"identity", a->Identity()}, {"endpoint", "a"}, {"policy", policy}};
+    approval_b = {
+        {"identity", b->Identity()}, {"endpoint", "b"}, {"policy", policy}};
+    a->Approve(approval_b);
+    b->Approve(approval_a);
+  }
+
+  Json Task(const std::string &id,
+            const std::string &operation = "llm.generate") {
+    return {{"id", id},
+            {"operation", operation},
+            {"requirements",
+             {{"backend", "rocm"},
+              {"platform", "linux/amd64"},
+              {"model", "verified/model"},
+              {"memory_bytes", 4096}}},
+            {"input", {{"text", "synthetic input"}}},
+            {"deadline_ms", now.load() + 30000}};
+  }
+
+  Json Wait(const std::string &owner, const std::string &id) {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto result = a->Read(owner, id);
+      if (result.at("phase") != "running" && result.at("phase") != "reserved")
+        return result;
+      std::this_thread::sleep_for(1ms);
+    }
+    throw std::runtime_error("task did not stop within two seconds");
+  }
+};
+
+void TestAllOperationsAndAMD() {
+  Fixture fixture;
+  int i = 0;
+  for (const auto &operation : Operations) {
+    const auto id = "task-" + std::to_string(++i);
+    fixture.a->Submit("user-1", fixture.Task(id, operation));
+    const auto result = fixture.Wait("user-1", id);
+    Expect(result.at("phase") == "completed", "task family did not complete");
+    Expect(result.at("result").at("operation") == operation,
+           "operation changed");
+    Expect(result.at("events").size() == 2, "stream frames missing");
+    Expect(result.at("events")[0].at("sequence") == 1,
+           "frame sequence changed");
+    Expect(result.at("events")[1].at("sequence") == 2,
+           "second frame sequence changed");
+    Expect(fixture.a->Read("user-1", id, 2).at("events").empty(), "ACK failed");
+  }
+  Expect(fixture.calls == static_cast<int>(Operations.size()),
+         "some families did not execute");
+  fixture.ready = false;
+  fixture.a->Submit("user-1", fixture.Task("prepare"));
+  fixture.Wait("user-1", "prepare");
+  Expect(fixture.prepared == 1, "permitted preparation did not run");
+}
+
+void TestCompatibilityAndNoCapacity() {
+  Fixture fixture;
+  auto task = fixture.Task("cuda-task");
+  task["requirements"]["backend"] = "cuda";
+  Refuses("no_capacity", [&] { fixture.a->Submit("user-1", task); });
+  fixture.busy = true;
+  const auto start = std::chrono::steady_clock::now();
+  Refuses("no_capacity",
+          [&] { fixture.a->Submit("user-1", fixture.Task("busy")); });
+  Expect(std::chrono::steady_clock::now() - start < 1s,
+         "busy task entered a wait queue");
+  fixture.busy = false;
+  task = fixture.Task("memory");
+  task["requirements"]["memory_bytes"] = 16384;
+  Refuses("no_capacity", [&] { fixture.a->Submit("user-1", task); });
+}
+
+void TestAuthenticationAndReplays() {
+  Fixture fixture;
+  auto envelope = fixture.a->Seal(fixture.b->Identity().at("fingerprint"),
+                                  {{"action", "capabilities"}});
+  Expect(envelope.dump().find("synthetic input") == std::string::npos,
+         "wire contains a plaintext task");
+  auto tampered = envelope;
+  tampered["nonce"] = naim::RandomTokenBase64(24);
+  Refuses("invalid_signature", [&] { fixture.b->Receive(tampered); });
+  fixture.b->Receive(envelope);
+  Refuses("replayed_envelope", [&] { fixture.b->Receive(envelope); });
+  envelope = fixture.a->Seal(fixture.b->Identity().at("fingerprint"),
+                             {{"action", "capabilities"}});
+  fixture.now += 120001;
+  Refuses("expired_envelope", [&] { fixture.b->Receive(envelope); });
+  fixture.b->Revoke(fixture.a->Identity().at("fingerprint"));
+  Refuses("peer_not_approved", [&] { fixture.b->Receive(envelope); });
+}
+
+void TestOwnershipAndSingleExecution() {
+  Fixture fixture;
+  const auto task = fixture.Task("same-id");
+  fixture.a->Submit("user-1", task);
+  fixture.a->Submit("user-1", task);
+  fixture.Wait("user-1", "same-id");
+  Expect(fixture.calls == 1, "duplicate task was executed twice");
+  auto changed = task;
+  changed["input"]["text"] = "changed";
+  Refuses("task_conflict", [&] { fixture.a->Submit("user-1", changed); });
+  Refuses("task_not_found", [&] { fixture.a->Read("user-2", "same-id"); });
+  fixture.a->Submit("user-2", task);
+  fixture.Wait("user-2", "same-id");
+  Expect(fixture.calls == 2, "different principals collided");
+  auto injected = fixture.Task("headers");
+  injected["headers"] = {{"Authorization", "synthetic-token"}};
+  Refuses("invalid_task", [&] { fixture.a->Submit("user-1", injected); });
+}
+
+void TestLimitsCancellationAndPermission() {
+  Fixture fixture;
+  fixture.block = true;
+  fixture.a->Submit("user-1", fixture.Task("first"));
+  fixture.a->Submit("user-1", fixture.Task("second"));
+  Refuses("no_capacity",
+          [&] { fixture.a->Submit("user-1", fixture.Task("third")); });
+  fixture.a->Cancel("user-1", "first");
+  Expect(fixture.Wait("user-1", "first").at("phase") == "cancelled",
+         "cancel failed");
+  fixture.block = false;
+  fixture.Wait("user-1", "second");
+  fixture.approval_a["policy"]["receive_operations"] = Json::array();
+  fixture.b->Approve(fixture.approval_a);
+  Refuses("no_capacity",
+          [&] { fixture.a->Submit("user-1", fixture.Task("denied")); });
+}
+
+void TestLostReceiptAndConcurrentSubmission() {
+  Fixture fixture;
+  // Drop a response only after the receiver durably records the reservation.
+  auto receiver = fixture.b.get();
+  // The first exchange is discovery. Deliver it, then drop the reservation.
+  std::atomic<int> number{0};
+  fixture.a = std::make_unique<TaskDelegation>(
+      ":memory:", fixture.Adapter(true),
+      [receiver, &number](const std::string &, const Json &envelope) {
+        const auto response = receiver->Receive(envelope);
+        if (++number == 2)
+          throw std::runtime_error("synthetic reservation reply loss");
+        return response;
+      },
+      [&fixture] { return fixture.now.load(); });
+  fixture.approval_a["identity"] = fixture.a->Identity();
+  fixture.a->Approve(fixture.approval_b);
+  fixture.b->Approve(fixture.approval_a);
+  const auto request = fixture.Task("lost-receipt");
+  Expect(fixture.a->Submit("user-1", request).at("phase") == "uncertain",
+         "lost receipt incorrectly reported success");
+  Expect(fixture.Wait("user-1", "lost-receipt").at("phase") == "completed",
+         "lost receipt did not recover through the original peer");
+  Expect(fixture.calls == 1, "receipt recovery executed a duplicate");
+
+  const auto concurrent = fixture.Task("concurrent");
+  std::exception_ptr first_error, second_error;
+  std::thread first([&] {
+    try {
+      fixture.a->Submit("user-1", concurrent);
+    } catch (...) {
+      first_error = std::current_exception();
+    }
+  });
+  std::thread second([&] {
+    try {
+      fixture.a->Submit("user-1", concurrent);
+    } catch (...) {
+      second_error = std::current_exception();
+    }
+  });
+  first.join();
+  second.join();
+  if (first_error)
+    std::rethrow_exception(first_error);
+  if (second_error)
+    std::rethrow_exception(second_error);
+  fixture.Wait("user-1", "concurrent");
+  Expect(fixture.calls == 2, "concurrent submission executed a duplicate");
+}
+
+void TestCancellationAfterLostReceipt() {
+  Fixture fixture;
+  auto receiver = fixture.b.get();
+  std::atomic<int> number{0};
+  fixture.a = std::make_unique<TaskDelegation>(
+      ":memory:", fixture.Adapter(true),
+      [receiver, &number](const std::string &, const Json &envelope) {
+        const int call = ++number;
+        if (call == 3)
+          throw std::runtime_error("synthetic cancellation loss");
+        const auto response = receiver->Receive(envelope);
+        if (call == 2)
+          throw std::runtime_error("synthetic reservation receipt loss");
+        return response;
+      },
+      [&fixture] { return fixture.now.load(); });
+  fixture.approval_a["identity"] = fixture.a->Identity();
+  fixture.a->Approve(fixture.approval_b);
+  fixture.b->Approve(fixture.approval_a);
+  Expect(fixture.a->Submit("user-1", fixture.Task("cancel-lost")).at("phase") ==
+             "uncertain",
+         "reservation loss was not retained");
+  bool lost = false;
+  try {
+    fixture.a->Cancel("user-1", "cancel-lost");
+  } catch (const std::runtime_error &) {
+    lost = true;
+  }
+  Expect(lost, "cancellation loss fixture did not run");
+  Expect(fixture.a->Read("user-1", "cancel-lost").at("phase") == "cancelled",
+         "cancelled reservation was started during receipt recovery");
+  Expect(fixture.calls == 0, "cancelled reserved work was executed");
+}
+
+void TestUnknownExecutionReconciliation() {
+  Fixture fixture;
+  auto adapter = fixture.Adapter(false);
+  adapter.execute = [](const Json &, const Json &, const TaskDelegation::Emit &,
+                       const TaskDelegation::Cancelled &) -> Json {
+    throw TaskDelegationError("executor_state_unknown",
+                              "Synthetic unknown outcome.");
+  };
+  TaskDelegation local(":memory:", adapter, {},
+                       [&fixture] { return fixture.now.load(); });
+  const auto task = fixture.Task("unknown");
+  local.Submit("user-1", task);
+  Json state;
+  for (int step = 0; step < 1000; ++step) {
+    state = local.Read("user-1", "unknown");
+    if (state.at("phase") == "interrupted")
+      break;
+    std::this_thread::sleep_for(1ms);
+  }
+  Expect(state.at("phase") == "interrupted",
+         "unknown execution released its reservation");
+  Expect(local.Interrupted().size() == 1, "interrupted work was not listed");
+  const auto id = state.at("id").get<std::string>();
+  Expect(local.ConfirmStopped("local", id, "user-1").at("phase") == "failed",
+         "confirmed backend stop did not release the reservation");
+  Expect(local.Interrupted().empty(), "confirmed work remained interrupted");
+  Refuses("reconciliation_denied",
+          [&] { local.ConfirmStopped("local", id, "user-1"); });
+}
+
+void TestOutboundPolicyAfterBadCursor() {
+  Fixture fixture;
+  fixture.approval_b["policy"]["max_concurrent"] = 1;
+  fixture.a->Approve(fixture.approval_b);
+  fixture.block = true;
+  fixture.a->Submit("user-1", fixture.Task("policy-first"));
+  Refuses("invalid_cursor",
+          [&] { fixture.a->Read("user-1", "policy-first", 999); });
+  Refuses("no_capacity",
+          [&] { fixture.a->Submit("user-1", fixture.Task("policy-second")); });
+  Expect(fixture.a->Read("user-1", "policy-first").at("phase") == "running",
+         "an invalid cursor changed the execution state");
+  fixture.a->Cancel("user-1", "policy-first");
+  fixture.Wait("user-1", "policy-first");
+  fixture.block = false;
+  fixture.a->Submit("user-1", fixture.Task("policy-second"));
+  Expect(fixture.Wait("user-1", "policy-second").at("phase") == "completed",
+         "confirmed cancellation did not release send policy capacity");
+}
+
+void TestOpaqueRelay() {
+  Fixture fixture;
+  const auto identity_a = fixture.a->Identity();
+  const auto identity_b = fixture.b->Identity();
+  const auto route = [](const Json &identity, int port) {
+    return Json{{"fingerprint", identity.at("fingerprint")},
+                {"public_key_base64", identity.at("public_key_base64")},
+                {"endpoint", "http://127.0.0.1:" + std::to_string(port)}};
+  };
+  int deliveries = 0;
+  naim::connector_server::ConnectorRelay relay(
+      Json::array({route(identity_a, 19001), route(identity_b, 19002)}), "", 16,
+      [&fixture, &deliveries](const std::string &endpoint,
+                              const Json &envelope) {
+        Expect(endpoint == "http://127.0.0.1:19002",
+               "relay destination was not pinned");
+        ++deliveries;
+        return fixture.b->Receive(envelope);
+      });
+  const auto envelope = fixture.a->Seal(identity_b.at("fingerprint"),
+                                        {{"action", "capabilities"}});
+  const auto response = relay.Forward(envelope);
+  Expect(response.at("from") == identity_b.at("fingerprint"),
+         "relay changed sender");
+  Expect(deliveries == 1, "relay did not deliver the sealed request");
+  auto forged = envelope;
+  forged["from"] = identity_b.at("fingerprint");
+  forged["to"] = identity_a.at("fingerprint");
+  bool refused = false;
+  try {
+    relay.Forward(forged);
+  } catch (const std::invalid_argument &) {
+    refused = true;
+  }
+  Expect(refused && deliveries == 1, "relay forwarded a forged node identity");
+}
+
+void TestDeadlineAndPersistence() {
+  Fixture fixture;
+  fixture.block = true;
+  fixture.a->Submit("user-1", fixture.Task("deadline"));
+  fixture.now += 30001;
+  Expect(fixture.Wait("user-1", "deadline").at("phase") == "cancelled",
+         "expired task did not cancel");
+  const auto file =
+      std::filesystem::temp_directory_path() /
+      ("naim-task-journal-" +
+       naim::ComputeSha256Hex(naim::RandomTokenBase64(16)).substr(0, 16));
+  Json identity;
+  {
+    TaskDelegation saved(file.string(), fixture.Adapter(false), {},
+                         [&fixture] { return fixture.now.load(); });
+    identity = saved.Identity();
+    fixture.block = false;
+    saved.Submit("owner", fixture.Task("durable"));
+    for (int step = 0; step < 1000; ++step) {
+      if (saved.Read("owner", "durable").at("phase") == "completed")
+        break;
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+  {
+    TaskDelegation restored(file.string(), fixture.Adapter(false), {},
+                            [&fixture] { return fixture.now.load(); });
+    Expect(restored.Identity() == identity,
+           "controller identity changed on restart");
+    Expect(restored.Read("owner", "durable").at("phase") == "completed",
+           "completed receipt was lost on restart");
+  }
+  std::filesystem::remove(file);
+}
+} // namespace
+
+int main() {
+  try {
+    TestAllOperationsAndAMD();
+    TestCompatibilityAndNoCapacity();
+    TestAuthenticationAndReplays();
+    TestOwnershipAndSingleExecution();
+    TestLimitsCancellationAndPermission();
+    TestLostReceiptAndConcurrentSubmission();
+    TestCancellationAfterLostReceipt();
+    TestUnknownExecutionReconciliation();
+    TestOutboundPolicyAfterBadCursor();
+    TestOpaqueRelay();
+    TestDeadlineAndPersistence();
+    std::cout << "Task delegation: 11 suites passed\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << "Task delegation test failed: " << error.what() << '\n';
+    return 1;
+  }
+}

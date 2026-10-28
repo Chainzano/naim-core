@@ -136,27 +136,6 @@ bool IsPlaneInteractionRequest(const std::string &path) {
           path.find("/subjects/") != std::string::npos);
 }
 
-// Pair-proxy trust (delegation): the customer node already authenticated the
-// user; the executor node only runs the proxied control-plane action on their
-// behalf. remote_address "pair-node" is set exclusively by the connector
-// proxy path (ControllerConnectorService), never by external clients.
-bool IsPairProxyControlRequest(const HttpRequest &request) {
-  if (request.remote_address != "pair-node") {
-    return false;
-  }
-  for (const auto &kv : request.headers) {
-    std::string lowered;
-    lowered.reserve(kv.first.size());
-    for (unsigned char ch : kv.first) {
-      lowered.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    if (lowered == "x-naim-pair-proxy" && kv.second == "1") {
-      return true;
-    }
-  }
-  return false;
-}
-
 bool IsPlaneSkillsRequest(const std::string &path) {
   return ExtractPlaneFeatureRequestName(path, "/skills").has_value();
 }
@@ -1271,7 +1250,6 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         if (request.method != "GET" && request.method != "HEAD" &&
             authenticated_user.has_value() &&
             !(request.mcp_identity && request.mcp_identity->read_only) &&
-            !IsPairProxyControlRequest(request) &&
             authenticated_user->first.role != "admin" &&
             !(authenticated_user->first.role == "training_operator" &&
               request.path.starts_with("/api/v1/training/") &&

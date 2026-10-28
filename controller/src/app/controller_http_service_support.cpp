@@ -81,7 +81,7 @@ ControllerConnectorService CreateConnectorService(const std::string &db_path,
 }
 
 CommunicationHttpService CreateCommunicationService(ControllerConnectorService& conenctor) {
-  return CommunicationHttpService(CommunicationHttpSupport(),
+  return CommunicationHttpService(
                                   conenctor);
 
 }
