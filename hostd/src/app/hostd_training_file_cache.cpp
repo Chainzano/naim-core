@@ -80,6 +80,8 @@ bool Checked(const fs::path &path, const std::string &sha,
 void Evict(const fs::path &root, std::uintmax_t required,
            const std::set<std::string> &selected,
            const std::function<bool()> &may_continue = {}) {
+  if (fs::space(root).available >= required)
+    return;
   FileLock maintenance(root / "maintenance.lock", false);
   if (!maintenance.held())
     return;

@@ -1,5 +1,6 @@
 #include "backend/local_db_hostd_backend.h"
 #include "state_apply/hostd_assignment_service.h"
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -14,15 +15,99 @@ void Check(bool value, const char *message) {
   if (!value)
     throw std::runtime_error(message);
 }
+// Exercise the polling loop through the real local store. The injected claim
+// failure has the same boundary as a failed Controller HTTP request.
+class InterruptedBackend final : public HostdBackend {
+public:
+  InterruptedBackend(std::string path, std::atomic<bool> &interrupt,
+                     std::atomic<bool> &injected)
+      : local_(std::move(path)), interrupt_(interrupt), injected_(injected) {}
+  std::optional<naim::HostAssignment>
+  ClaimNextHostAssignment(const std::string &node, bool control_only,
+                          bool release_allowed) override {
+    if (interrupt_.exchange(false)) {
+      injected_ = true;
+      throw std::runtime_error("The Controller connection was interrupted.");
+    }
+    return local_.ClaimNextHostAssignment(node, control_only, release_allowed);
+  }
+  bool TransitionClaimedHostAssignment(int id, naim::HostAssignmentStatus state,
+                                       const std::string &message) override {
+    return local_.TransitionClaimedHostAssignment(id, state, message);
+  }
+  bool UpdateHostAssignmentProgress(int id, const Json &progress) override {
+    return local_.UpdateHostAssignmentProgress(id, progress);
+  }
+  bool MayContinueTrainingPublication(int id, bool saving) override {
+    return local_.MayContinueTrainingPublication(id, saving);
+  }
+  Json RequestModelArtifactChunk(const std::string &, const std::string &,
+                                 const std::string &, std::uintmax_t,
+                                 std::uintmax_t) override {
+    throw std::runtime_error("Unexpected artifact chunk request.");
+  }
+  Json LoadModelArtifactChunk(const std::string &, int) override {
+    throw std::runtime_error("Unexpected artifact chunk read.");
+  }
+  Json RequestModelArtifactManifest(const std::string &, const std::string &,
+                                    const std::vector<std::string> &) override {
+    throw std::runtime_error("Unexpected artifact manifest request.");
+  }
+  Json LoadModelArtifactManifest(const std::string &, int) override {
+    throw std::runtime_error("Unexpected artifact manifest read.");
+  }
+  Json RequestFileTransferTicket(const std::string &, const std::string &,
+                                 const std::vector<std::string> &) override {
+    throw std::runtime_error("Unexpected transfer request.");
+  }
+  Json ValidateFileTransferTicket(const std::string &,
+                                  const std::string &) override {
+    throw std::runtime_error("Unexpected transfer check.");
+  }
+  Json RequestFileUploadTicket(const std::string &, const std::string &,
+                               const std::string &, const std::string &,
+                               std::uintmax_t, bool) override {
+    throw std::runtime_error("Unexpected upload request.");
+  }
+  Json ValidateFileUploadTicket(const std::string &,
+                                const std::string &) override {
+    throw std::runtime_error("Unexpected upload check.");
+  }
+  void UpsertHostObservation(const naim::HostObservation &value) override {
+    local_.UpsertHostObservation(value);
+  }
+  void UpsertHostTelemetry(const naim::HostTelemetryFrame &value) override {
+    local_.UpsertHostTelemetry(value);
+  }
+  void AppendEvent(const naim::EventRecord &value) override {
+    local_.AppendEvent(value);
+  }
+  void UpsertDiskRuntimeState(const naim::DiskRuntimeState &value) override {
+    local_.UpsertDiskRuntimeState(value);
+  }
+  std::optional<naim::DiskRuntimeState>
+  LoadDiskRuntimeState(const std::string &disk,
+                       const std::string &node) override {
+    return local_.LoadDiskRuntimeState(disk, node);
+  }
+
+private:
+  LocalDbHostdBackend local_;
+  std::atomic<bool> &interrupt_;
+  std::atomic<bool> &injected_;
+};
 class LocalFactory final : public IHostdBackendFactory {
 public:
   explicit LocalFactory(std::string path) : path_(std::move(path)) {}
+  mutable std::atomic<bool> interrupt_claim{false};
+  mutable std::atomic<bool> claim_interrupted{false};
   std::unique_ptr<HostdBackend> CreateBackend(
       const std::optional<std::string> &, const std::optional<std::string> &,
       const std::optional<std::string> &, const std::optional<std::string> &,
       const std::optional<std::string> &, const std::optional<std::string> &,
       const std::string &, const std::string &) const override {
-    return std::make_unique<LocalDbHostdBackend>(path_);
+    return std::make_unique<InterruptedBackend>(path_, interrupt_claim,
+                                                claim_interrupted);
   }
 
 private:
@@ -43,6 +128,7 @@ public:
   bool maintenance_case = false;
   std::string training_output;
   mutable int releases_started = 0;
+  std::atomic<bool> *interrupt_claim = nullptr;
   mutable int training_assignment = 0;
   mutable bool reconciled_after_launch = false;
   naim::DesiredState
@@ -129,9 +215,8 @@ public:
     return {{"state", "absent"}};
   }
   nlohmann::json ReleaseModelTrainingFiles(const nlohmann::json &payload,
-                                               const std::string &,
-                                               HostdBackend *,
-                                               int) const override {
+                                           const std::string &, HostdBackend *,
+                                           int) const override {
     std::unique_lock lock(mutex);
     if (maintenance_case) {
       if (++releases_started == 2) {
@@ -167,6 +252,8 @@ public:
       throw std::runtime_error("The first release failed.");
     }
     second_started = true;
+    if (interrupt_claim)
+      *interrupt_claim = true;
     changed.notify_all();
     if (!changed.wait_for(lock, std::chrono::seconds(5),
                           [&] { return failure_recorded; }))
@@ -318,6 +405,7 @@ int hostd_assignment_service_tests() {
   LocalFactory factory(database);
   Support support;
   support.database = database;
+  support.interrupt_claim = &factory.interrupt_claim;
   HostdObservationService observations(factory, support);
   HostdAssignmentService service(factory, support, observations);
   bool failure_returned = false;
@@ -330,6 +418,8 @@ int hostd_assignment_service_tests() {
     failure_returned = true;
   }
   Check(failure_returned, "The worker hid an asynchronous assignment failure.");
+  Check(factory.claim_interrupted,
+        "The fixture did not interrupt polling while a long task was active.");
   Check(support.second_started && support.control_before_release,
         "A failed async assignment blocked control until another long task "
         "ended.");

@@ -1,5 +1,6 @@
 #include "app/controller_time_support.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
 #include "training/training_executor_contract.h"
@@ -598,8 +599,14 @@ void CheckResourceSourceNames(const std::filesystem::path &root) {
 }
 void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     const json &executor) {
-  for (const std::string state : {"absent", "exited", "running"}) {
-    const auto directory = root / ("stopped-file-" + state);
+  for (const auto &[state, gpu] :
+       std::vector<std::pair<std::string, bool>>{{"absent", false},
+                                                 {"exited", false},
+                                                 {"running", false},
+                                                 {"absent", true},
+                                                 {"exited", true}}) {
+    const auto directory =
+        root / ("stopped-file-" + state + (gpu ? "-gpu" : ""));
     std::filesystem::create_directories(directory);
     const auto path = (directory / "controller.sqlite").string();
     naim::ControllerStore store(path);
@@ -612,8 +619,10 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
     host.capabilities_json =
         R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
     RegisterObservedHost(store, host);
+    auto selected_executor = executor;
+    selected_executor["operations"][0]["resources"]["gpu"] = gpu;
     store.UpsertControllerSetting("training.executors.v1",
-                                  json::array({executor}).dump());
+                                  json::array({selected_executor}).dump());
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
     const auto call = [&](const HttpRequest &request) {
@@ -622,18 +631,20 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
       Check(response.has_value(), "file stop request was not routed");
       return *response;
     };
-    const json graph = {
+    json graph = {
         {"nodes", json::array({{{"id", "work"},
                                 {"type", "runtime.files.prepare"},
                                 {"settings",
                                  {{"node_name", "store01"},
                                   {"parameters", json::object()}}}}})},
         {"edges", json::array()}};
+    if (gpu)
+      graph["nodes"][0]["settings"]["gpu_ids"] = json::array({"0"});
     const auto draft =
         json::parse(call(Request("POST", "drafts",
                                  {{"output_name", "Stopped file check"},
                                   {"storage_node", "store01"},
-                                  {"gpu_budget_hours", 0},
+                                  {"gpu_budget_hours", gpu ? .1 : 0},
                                   {"graph", graph}}))
                         .body)
             .at("draft");
@@ -649,15 +660,25 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
         store
             .LoadHostAssignments("store01", std::nullopt, "training:" + job.id)
             .back();
-    store.UpdateHostAssignmentStatus(assignment.id,
-                                     naim::HostAssignmentStatus::Claimed);
-    job.status = "running";
-    job.phase = "preparing-inputs";
+    if (!gpu)
+      store.UpdateHostAssignmentStatus(assignment.id,
+                                       naim::HostAssignmentStatus::Claimed);
+    job.status = gpu ? "queued" : "running";
+    job.phase = gpu ? "queued" : "preparing-inputs";
     store.UpsertModelTrainingJob(job);
     Check(call(Request("POST", "runs/" + run_id + "/stop")).status_code == 200,
           "file stop fixture did not accept stop");
     Check(store.LoadModelTrainingJob(job.id)->status == "stopping",
           "file operation stopped without worker confirmation");
+    if (gpu) {
+      naim::controller::TrainingBudgetLedger expired(path, [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count() +
+               600001;
+      });
+      expired.ExpireQueued();
+    }
     const auto probe =
         call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
                      {{"action", "reconcile"}}));
@@ -692,11 +713,23 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     "training:" + job.id)
                   .size() == 1,
           "file reconciliation dispatched another attempt");
+    if (state != "running")
+      Check(!store.RetryFailedHostAssignment(
+                assignment.id, "retry confirmed stopped work"),
+            "a confirmed stopped assignment could retry after reconciliation");
     Check(!run.at("can_continue").get<bool>() &&
               call(Request("POST", "runs/" + run_id + "/resume"))
                       .status_code == 409,
           "whole-workflow continuation bypassed interrupted action recovery");
-    if (state == "exited") {
+    if (gpu) {
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 200,
+            "a confirmed unclaimed GPU action could not recover");
+      service.PumpWorkflows(path, directory.string());
+      Check(store.LoadModelTrainingJob(run_id + "-work-1").has_value(),
+            "unclaimed GPU recovery did not dispatch a fresh attempt");
+    } else if (state == "exited") {
       // The worker has confirmed termination. Model a checked workspace
       // release, then exercise the normal recovery and dispatch path.
       naim::controller::TrainingArtifacts artifacts(store);
@@ -1155,8 +1188,55 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "an active native recovery could allocate a duplicate attempt");
   const auto continued_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
       "training:" + next_native.id).back();
+  const auto set_start_before = [&](const std::string &lease_id,
+                                    std::int64_t before) {
+    sqlite3 *database = nullptr;
+    Check(sqlite3_open(path.c_str(), &database) == SQLITE_OK,
+          "pending reservation fixture could not open its database");
+    {
+      naim::SqliteStatement update(
+          database,
+          "UPDATE training_gpu_leases SET start_before_ms=?2 WHERE id=?1");
+      update.BindText(1, lease_id);
+      update.BindInt64(2, before);
+      update.StepDone();
+    }
+    sqlite3_close(database);
+  };
+  const auto soon = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count() +
+                    30000;
+  set_start_before(continued_config.at("gpu_lease_id"), soon);
+  service.PumpWorkflows(path, directory.string());
+  const auto renewed = native_ledger.Lease(continued_config.at("gpu_lease_id"));
+  Check(renewed.at("state") == "queued" &&
+            renewed.at("start_before_ms").get<std::int64_t>() > soon &&
+            renewed.at("assignment_id") == continued_assignment.id &&
+            store.LoadHostAssignment(continued_assignment.id)->status ==
+                naim::HostAssignmentStatus::Pending &&
+            native_ledger.Read(original_config.at("experiment_budget_id"))
+                    .at("used_gpu_ms") == 1000,
+        "a pending worker launch lost its reservation or was charged GPU time");
+  auto paused_fixture =
+      json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  const auto before_pause = paused_fixture;
+  paused_fixture["control"] = "stopped";
+  store.UpsertModelTrainingRun({native_id, paused_fixture.dump()});
+  set_start_before(continued_config.at("gpu_lease_id"), soon);
+  service.PumpWorkflows(path, directory.string());
+  Check(native_ledger.Lease(continued_config.at("gpu_lease_id"))
+                .at("start_before_ms") == soon,
+        "a stopped run renewed an unclaimed GPU reservation");
+  store.UpsertModelTrainingRun({native_id, before_pause.dump()});
+  service.PumpWorkflows(path, directory.string());
   store.UpdateHostAssignmentStatus(continued_assignment.id, naim::HostAssignmentStatus::Claimed);
-  native_ledger.Activate(continued_config.at("gpu_lease_id"), continued_assignment.id, "buildhost");
+  const auto activated = native_ledger.Activate(
+      continued_config.at("gpu_lease_id"), continued_assignment.id, "buildhost");
+  service.PumpWorkflows(path, directory.string());
+  Check(native_ledger.Lease(continued_config.at("gpu_lease_id"))
+                .at("deadline_ms") == activated.at("deadline_ms"),
+        "queue renewal extended an active GPU deadline");
   native_ledger.Settle(continued_config.at("gpu_lease_id"), continued_assignment.id, 2000, "continued-fixture-final");
   auto later_state = state_output;
   later_state["sha256"] = std::string(64, 'd');

@@ -64,6 +64,71 @@ std::vector<ModelTrainingJobRecord> ActiveTrainingJobs(ControllerStore &store) {
         jobs.push_back(std::move(job));
   return jobs;
 }
+void RenewPendingReservations(
+    ControllerStore &store, TrainingBudgetLedger &ledger,
+    const std::vector<ModelTrainingRunRecord> &records) {
+  const auto now = Now() * 1000;
+  for (const auto &record : records) {
+    const auto run = Json::parse(record.payload_json);
+    if (!run.contains("graph") || run.value("hidden", false) ||
+        run.value("workflow_finished", false) ||
+        run.value("control", std::string{}) != "running")
+      continue;
+    for (const auto &stage : run.at("stages")) {
+      if (stage.at("job_ids").empty())
+        continue;
+      const auto job = store.LoadModelTrainingJob(stage.at("job_ids").back());
+      if (!job || job->status != "queued")
+        continue;
+      const auto config = Json::parse(job->training_config_json);
+      if (!config.contains("gpu_lease_id") ||
+          config.contains("controller_budget_source"))
+        continue;
+      const auto lease = ledger.Lease(config.at("gpu_lease_id"));
+      const auto deadline = lease.at("start_before_ms").get<std::int64_t>();
+      if (lease.at("state") != "queued" || deadline <= now ||
+          deadline > now + 60000 || lease.at("run_id") != record.id ||
+          lease.at("budget_id") != run.at("experiment_budget_id"))
+        continue;
+      if (run.contains("mcp_key_id") &&
+          !McpKeys(store.db_path()).CanTrainRun(record.id))
+        continue;
+      for (const auto &assignment : store.LoadHostAssignments(
+               job->node_name, HostAssignmentStatus::Pending,
+               "training:" + job->id)) {
+        if (assignment.assignment_type != "model-training-run" ||
+            (lease.at("assignment_id") != 0 &&
+             lease.at("assignment_id") != assignment.id))
+          continue;
+        const auto payload = Json::parse(assignment.desired_state_json);
+        if (payload.value("job_id", Json()) != job->id ||
+            payload.value("training_config", Json::object())
+                    .value("gpu_lease_id", Json()) != config.at("gpu_lease_id"))
+          continue;
+        ledger.RenewQueued(config.at("gpu_lease_id"), assignment.id,
+                           job->node_name, job->id);
+        break;
+      }
+    }
+  }
+}
+bool ClosedUnstartedReservation(TrainingBudgetLedger &ledger, const Json &run,
+                                const Json &job,
+                                const HostAssignment &assignment) {
+  const auto config = job.at("training_config");
+  if (assignment.status != HostAssignmentStatus::Pending ||
+      assignment.attempt_count != 0 || !config.contains("gpu_lease_id") ||
+      config.contains("controller_budget_source"))
+    return false;
+  const auto lease = ledger.Lease(config.at("gpu_lease_id"));
+  return (lease.at("state") == "expired" || lease.at("state") == "cancelled") &&
+         lease.at("assignment_id") == 0 && lease.at("deadline_ms") == 0 &&
+         lease.at("observed_gpu_ms") == 0 && lease.at("charged_gpu_ms") == 0 &&
+         lease.at("run_id") == run.at("id") &&
+         lease.at("budget_id") == run.at("experiment_budget_id") &&
+         lease.at("job_id") == job.at("id") &&
+         lease.at("node_name") == job.at("node_name");
+}
 Json StorageCapacityWait(ControllerStore &store, const Json &job,
                          const std::vector<ModelTrainingJobRecord> &active_jobs) {
   const auto required =
@@ -2814,8 +2879,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
   }
   db.Renew();
   TrainingBudgetLedger ledger(db_path);
-  ledger.ExpireQueued();
   const auto records = store.LoadModelTrainingRuns(true);
+  RenewPendingReservations(store, ledger, records);
+  ledger.ExpireQueued();
   admission.unlock();
   for (const auto &listed : records) {
     // Let History and run controls proceed between independent runs. Reload
@@ -2919,18 +2985,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                        saved.status == "stopping" &&
                        job.value("runner_profile", std::string{}) ==
                            "naim-executor" &&
-                       job.at("training_config")
-                           .value("gpu_ids", Json::array())
-                           .empty() &&
-                       !job.at("training_config").contains("gpu_lease_id") &&
+                       ((job.at("training_config")
+                             .value("gpu_ids", Json::array())
+                             .empty() &&
+                         !job.at("training_config").contains("gpu_lease_id")) ||
+                        ClosedUnstartedReservation(ledger, raw, job,
+                                                   *target)) &&
                        (probe.value("state", std::string{}) == "absent" ||
                         probe.value("state", std::string{}) == "exited")) {
-              // A file operation has no GPU receipt to settle. Do not declare
-              // exported output: only close its confirmed stopped execution.
+              // No compute started. Keep closed GPU reservations and all
+              // exported-output rules unchanged.
               store.UpdateHostAssignmentStatus(
-                  target->id, HostAssignmentStatus::Failed,
-                  "The worker confirmed no execution container for the stopped "
-                  "file operation.");
+                  target->id, HostAssignmentStatus::Superseded,
+                  "The worker confirmed no execution container for the "
+                  "unstarted operation.");
               saved.status = "stopped";
               saved.phase = "stopped";
               saved.error_message.clear();
