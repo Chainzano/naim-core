@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
     kfd = devices / "kfd"
     for node in (render, kfd, devices / "null"):
         os.mknod(node, stat.S_IFCHR | 0o660, os.makedev(1, 3))
+        node.chmod(0o660)
         os.chown(node, 0, 4444)
     (devices / "null").chmod(0o666)
     subprocess.run(["/usr/bin/mount", "--bind", str(devices), "/dev"], check=True)
