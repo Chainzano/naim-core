@@ -80,5 +80,53 @@ class CacheVocabularyTests(unittest.TestCase):
             self.assertEqual({path.name for path in target.iterdir()}, {"words.json", "prototypes.safetensors"})
 
 
+class CacheVerificationTests(unittest.TestCase):
+    def test_prepared_workflow_cache_is_not_hashed_again_by_native_workers(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import torch
+        from safetensors.torch import save_file
+        from executor_sdk import artifact, checksum
+        from executors.framework_support import FrameworkProgress
+        from executors.speech import native_job
+        from speech_cache import CachedSpeechDataset
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data_root = root / "data"; data_root.mkdir()
+            row = {"sha256": "recording", "text": "hello", "language": "en"}
+            (data_root / "train.jsonl").write_text(json.dumps(row) + "\n")
+            data = artifact("dataset", data_root, format="naim-speech-dataset-v1")
+            cache = root / "cache"; cache.mkdir()
+            (cache / "vocabulary").mkdir()
+            (cache / "vocabulary/preprocessor_config.json").write_text('{"sampling_rate":16000}')
+            shard = cache / "shard.safetensors"
+            save_file({"features": torch.ones(3, 8, dtype=torch.bfloat16)}, str(shard))
+            (cache / "index-rank-0.json").write_text(json.dumps([
+                {"id": "recording", "shard": shard.name, "offset": 0, "frames": 3}]))
+            (cache / "feature-cache.json").write_text(json.dumps({"complete": True,
+                "encoder_sha256": "encoder", "base_config_sha256": "config", "audio_feature_layer": "last",
+                "files": [{"path": name, "sha256": checksum(cache / name)}
+                          for name in [shard.name, "index-rank-0.json"]]}))
+            selected = artifact("cache", cache, format="gemma-audio-features-v1", dataset_id=data["sha256"])
+            value = {"job_id": "verification", "assignment_id": 1, "operation": "train",
+                     "output_root": str(root / "output"), "parameters": {}, "inputs": {"features": selected}}
+            with patch.dict(os.environ, {"NAIM_TRAINING_VERIFICATION_ROOT": str(root / "receipts")}):
+                original_open = Path.open
+                reads = []
+                def trace(path, *args, **kwargs):
+                    if path == shard: reads.append(path)
+                    return original_open(path, *args, **kwargs)
+                with patch.object(Path, "open", trace):
+                    job = native_job(value, data, {"path": str(root / "model")})
+                self.assertEqual(len(reads), 1)
+                reads.clear()
+                with patch.object(Path, "open", trace):
+                    dataset = CachedSpeechDataset(job["training_config"]["feature_cache_paths"], [row],
+                        SimpleNamespace(encode=lambda _: [1]), FrameworkProgress(value))
+                self.assertEqual(reads, [])
+                self.assertEqual(dataset[0]["cached_features"].shape, (3, 8))
+
+
 if __name__ == "__main__":
     unittest.main()
