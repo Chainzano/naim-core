@@ -389,8 +389,8 @@ TaskDelegation::Json TaskDelegation::ValidateTask(const Json &request,
       requirements.at("backend") != "vulkan")
     Fail("invalid_backend", "Choose CPU, CUDA, ROCm or Vulkan.");
   if (requirements.value("backend", std::string{}) == "vulkan" &&
-      request.at("operation").get<std::string>().starts_with("training."))
-    Fail("unsupported_backend", "Vulkan supports inference, not training.");
+      !request.at("operation").get<std::string>().starts_with("llm."))
+    Fail("unsupported_backend", "Vulkan supports LLM inference only.");
   return request;
 }
 

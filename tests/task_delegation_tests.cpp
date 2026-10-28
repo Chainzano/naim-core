@@ -170,6 +170,9 @@ void TestCompatibilityAndNoCapacity() {
   training["requirements"]["backend"] = "vulkan";
   Refuses("unsupported_backend",
           [&] { fixture.a->Submit("user-1", training); });
+  auto worker = fixture.Task("vulkan-worker", "worker.run");
+  worker["requirements"]["backend"] = "vulkan";
+  Refuses("unsupported_backend", [&] { fixture.a->Submit("user-1", worker); });
   auto task = fixture.Task("cuda-task");
   task["requirements"]["backend"] = "cuda";
   Refuses("no_capacity", [&] { fixture.a->Submit("user-1", task); });

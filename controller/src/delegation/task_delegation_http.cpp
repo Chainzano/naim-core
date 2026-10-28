@@ -190,7 +190,11 @@ void TaskDelegationHttp::SetLocalRequest(LocalRequest request) {
 Json TaskDelegationHttp::Profiles() const {
   ControllerStore store(database_);
   const auto profiles = store.LoadControllerSetting(ProfilesKey);
-  return profiles ? Json::parse(*profiles) : Json::array();
+  auto loaded = profiles ? Json::parse(*profiles) : Json::array();
+  if (!loaded.is_array() || loaded.size() > 32)
+    Fail("invalid_profile", "Use a bounded executor profile list.");
+  for (const auto &profile : loaded) CheckedProfile(profile);
+  return loaded;
 }
 
 Json TaskDelegationHttp::CheckedProfile(const Json &profile) {

@@ -1238,6 +1238,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     followUserLanguage:
       value?.interaction?.follow_user_language ?? defaults.followUserLanguage,
     runtimeEngine: runtime.engine || defaults.runtimeEngine,
+    gpuBackend: runtime.gpu_backend || "cuda",
     distributedBackend:
       runtime.distributed_backend ||
       (runtime.engine === "vllm" ? "mp" : defaults.distributedBackend),
@@ -1388,6 +1389,7 @@ export function buildDesiredStateV2FromForm(form) {
     protected: Boolean(form.protectedPlane || form.securedConnectionEnabled),
     runtime: {
       engine: form.planeMode === "compute" ? "custom" : form.runtimeEngine || "llama.cpp",
+      gpu_backend: form.gpuBackend || "cuda",
       workers: parseNumber(form.workers, 1),
       ...(form.planeMode === "llm"
         ? {
@@ -1396,7 +1398,7 @@ export function buildDesiredStateV2FromForm(form) {
                 ? (form.distributedBackend === "ray" || form.distributedBackend === "local"
                     ? form.distributedBackend
                     : "mp")
-                : "llama_rpc",
+                : form.distributedBackend === "local" ? "local" : "llama_rpc",
           }
         : {}),
       max_model_len: parseNumber(form.maxModelLen, 8192),

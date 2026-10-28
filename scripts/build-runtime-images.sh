@@ -8,11 +8,16 @@ source "${script_dir}/build-context.sh"
 skip_web_ui="no"
 skip_training="no"
 inference_only="no"
+full_release="no"
 if [[ "${NAIM_ENABLE_VULKAN:-OFF}" =~ ^(1|ON|On|on|TRUE|True|true|YES|Yes|yes)$ ]]; then
   inference_only="yes"
 fi
 while [[ "${1:-}" == --* ]]; do
   case "${1:-}" in
+    --full-release)
+      full_release="yes"
+      shift
+      ;;
     --inference-only)
       inference_only="yes"
       shift
@@ -182,6 +187,10 @@ if [[ "${runtime_backend}" == vulkan ]]; then
     echo "error: the Vulkan inference image does not include TurboQuant" >&2
     exit 1
   fi
+fi
+if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
+  echo "error: a full release cannot publish an inference-only image set (backend=${runtime_backend})" >&2
+  exit 1
 fi
 if [[ "${inference_only}" == yes ]]; then
   "${cmake_exe}" --build "${build_dir}" --parallel "${NAIM_BUILD_JOBS:-4}" \
