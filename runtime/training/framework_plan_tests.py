@@ -137,7 +137,9 @@ class FrameworkPlanTests(unittest.TestCase):
                 "resources": {"gpu_ids": ["0"], "image": "pinned"}, "inputs": {"features": caches}, "operation": "train"}
             dataset = {"path": str(data), "sha256": "mixture-content", "format": "naim-speech-mixture-v1",
                 "dependency_bindings": bindings, "splits": {"train": 2, "validation": 2, "test": 2}}
-            with patch("executors.speech.checked_input") as checked:
+            import os
+            with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": value["output_root"]}), \
+                    patch("executors.speech.checked_input") as checked:
                 job = native_job(value, dataset, {"path": str(root / "model")})
                 checked.assert_called_once_with(value, "features")
             config = job["training_config"]
