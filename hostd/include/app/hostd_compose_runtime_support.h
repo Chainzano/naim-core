@@ -20,6 +20,9 @@ class HostdComposeRuntimeSupport final {
   void EnsureComposeMeshNetworkAvailable(
       const naim::NodeComposePlan& compose_plan,
       ComposeMode compose_mode) const;
+  void PrepareModelState(
+      const naim::NodeComposePlan& compose_plan,
+      ComposeMode compose_mode) const;
   void RemoveComposeMeshNetworkIfUnused(
       const std::string& plane_name,
       ComposeMode compose_mode) const;

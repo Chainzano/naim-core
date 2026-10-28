@@ -334,7 +334,7 @@ class InteractionStreamSegmentExecutor {
       const nlohmann::json& payload,
       int segment_index,
       SendDeltaFn send_delta,
-      SendEventFn send_event) const;
+      SendEventFn send_event, std::function<bool()> context_acknowledged = {}) const;
 
  private:
   BuildInteractionUpstreamBodyFn build_interaction_upstream_body_;

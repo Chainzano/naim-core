@@ -667,8 +667,8 @@ int hostd_bootstrap_model_support_factory_tests() {
 
     const fs::path active_model_path =
       temp_root / "shared" / "control" / "plane-a" / "active-model.json";
-    Expect(fs::exists(active_model_path), "factory-created support should write active-model");
-    const auto contents = ReadFile(active_model_path);
+    Expect(!fs::exists(active_model_path), "factory-created support must not write shared active metadata");
+    const auto contents = support.PreparedModelSeed(state, "node-a").value();
     Expect(
       contents.find(source_model_path.string()) != std::string::npos,
       "active-model should reference configured source path");
@@ -778,9 +778,7 @@ int hostd_bootstrap_model_support_factory_tests() {
     Expect(
       ReadFile(target_model_path) == "remote-model-data",
       "relay bootstrap should preserve remote artifact contents");
-    const fs::path active_model_path =
-      temp_root / "shared-remote" / "control" / "plane-a" / "active-model.json";
-    const auto contents = ReadFile(active_model_path);
+    const auto contents = support.PreparedModelSeed(state, "node-a").value();
     Expect(
       contents.find(target_model_path.string()) != std::string::npos,
       "active-model should reference relayed model in shared disk");
@@ -813,10 +811,8 @@ int hostd_bootstrap_model_support_factory_tests() {
       temp_root / "shared-multipart" / "models" / "gguf" / "llama-00002-of-00002.gguf";
     Expect(ReadFile(first_part) == "part-one", "relay bootstrap should write first multipart part");
     Expect(ReadFile(second_part) == "part-two", "relay bootstrap should write second multipart part");
-    const fs::path active_model_path =
-      temp_root / "shared-multipart" / "control" / "plane-a" / "active-model.json";
     Expect(
-      ReadFile(active_model_path).find(first_part.string()) != std::string::npos,
+      support.PreparedModelSeed(state, "node-a").value().find(first_part.string()) != std::string::npos,
       "active-model should reference first multipart part");
   }
 
@@ -843,10 +839,8 @@ int hostd_bootstrap_model_support_factory_tests() {
     Expect(
       ReadFile(target_root / "nested" / "tokenizer.json") == "tokens",
       "relay bootstrap should preserve directory relative paths");
-    const fs::path active_model_path =
-      temp_root / "shared-directory" / "control" / "plane-a" / "active-model.json";
     Expect(
-      ReadFile(active_model_path).find(target_root.string()) != std::string::npos,
+      support.PreparedModelSeed(state, "node-a").value().find(target_root.string()) != std::string::npos,
       "active-model should reference relayed directory");
   }
 
@@ -900,10 +894,8 @@ int hostd_bootstrap_model_support_factory_tests() {
     Expect(
       fs::exists(target_root.string() + ".naim-prep.json"),
       "vLLM directory preparation should record a reusable directory signature");
-    const fs::path active_model_path =
-      temp_root / "shared-vllm-directory" / "control" / "plane-a" / "active-model.json";
     Expect(
-      ReadFile(active_model_path).find(target_root.string()) != std::string::npos,
+      support.PreparedModelSeed(state, "node-a").value().find(target_root.string()) != std::string::npos,
       "active-model should reference the preserved vLLM model directory");
     Expect(
       backend.upload_ticket_requests == 0,
@@ -945,14 +937,16 @@ int hostd_bootstrap_model_support_factory_tests() {
   {
     auto state = BuildBootstrapState((temp_root / "shared").string(), source_model_path.string());
     state.bootstrap_model.reset();
+    const auto legacy = temp_root / "shared" / "control" / "plane-a" / "active-model.json";
+    fs::create_directories(legacy.parent_path());
+    std::ofstream(legacy) << "stored-legacy-unassigned";
     auto support = factory.Create();
     support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
 
-    const fs::path active_model_path =
-      temp_root / "shared" / "control" / "plane-a" / "active-model.json";
+    Expect(ReadFile(legacy) == "stored-legacy-unassigned", "legacy metadata must not be deleted or admitted");
     Expect(
-      !fs::exists(active_model_path),
-      "factory-created support should remove active-model when bootstrap config is absent");
+      !support.PreparedModelSeed(state, "node-a").has_value(),
+      "factory-created support should clear the private receipt when bootstrap config is absent");
   }
 
   fs::remove_all(temp_root, cleanup_error);

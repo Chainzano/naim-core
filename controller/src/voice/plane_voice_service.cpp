@@ -6,6 +6,7 @@
 
 #include "infra/controller_local_node.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/security/operator_service_token.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -56,17 +57,16 @@ const InstanceSpec* FindVoiceMakerInstance(const DesiredState& desired_state) {
 }
 
 std::string NormalizeVoicePathSuffix(const std::string& path_suffix) {
-  if (path_suffix.empty() || path_suffix == "/" || path_suffix == "/transcribe") {
-    return "/v1/transcribe";
+  const auto query_start = path_suffix.find('?');
+  const auto path = path_suffix.substr(0, query_start);
+  const auto query = query_start == std::string::npos ? std::string{} : path_suffix.substr(query_start);
+  if (path.empty() || path == "/" || path == "/transcribe") {
+    return "/v1/transcribe" + query;
   }
-  if (path_suffix == "/health" || path_suffix == "/v1/transcribe" ||
-      path_suffix == "/api/asr/transcribe") {
-    return path_suffix;
+  if (path == "/transcribe/pcm") {
+    return "/v1/transcribe/pcm" + query;
   }
-  if (path_suffix.front() == '/') {
-    return path_suffix;
-  }
-  return "/" + path_suffix;
+  return (path.front() == '/' ? path : "/" + path) + query;
 }
 
 std::string NormalizeVoiceMakerPathSuffix(const std::string& path_suffix) {
@@ -79,6 +79,9 @@ std::string NormalizeVoiceMakerPathSuffix(const std::string& path_suffix) {
   }
   if (path_suffix == "/audio/speech") {
     return "/v1/audio/speech";
+  }
+  if (path_suffix == "/audio/alignment") {
+    return "/v1/audio/alignment";
   }
   if (path_suffix == "/audio/voices") {
     return "/v1/audio/voices";
@@ -158,7 +161,12 @@ HttpResponse SendPlaneVoiceRequest(
     const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers) {
   if (!target.route_via_hostd_proxy) {
-    return SendControllerHttpRequest(target, method, path, body, headers);
+    auto private_headers = headers;
+    if (policy_name == "voice-maker") {
+      private_headers.emplace_back("Authorization", "Bearer " +
+          naim::security::VoiceMakerServiceTokenForPlane(plane_name));
+    }
+    return SendControllerHttpRequest(target, method, path, body, private_headers);
   }
   if (db_path.empty() || target.node_name.empty()) {
     return BuildProxyErrorResponse(
@@ -189,6 +197,7 @@ HttpResponse SendPlaneVoiceRequest(
   assignment.assignment_type = "runtime-http-proxy";
   assignment.desired_state_json =
       json{
+          {"plane_name", plane_name},
           {"target_host", target.host},
           {"target_port", target.port},
           {"method", method},

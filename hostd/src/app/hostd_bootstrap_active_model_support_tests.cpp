@@ -15,15 +15,6 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-std::string ReadFile(const std::filesystem::path& path) {
-  std::ifstream input(path, std::ios::binary);
-  if (!input.is_open()) {
-    throw std::runtime_error("failed to open file: " + path.string());
-  }
-  return std::string(
-    std::istreambuf_iterator<char>(input),
-    std::istreambuf_iterator<char>());
-}
 
 naim::DesiredState BuildState(const std::string& shared_root) {
   naim::DesiredState state;
@@ -61,12 +52,8 @@ int hostd_bootstrap_active_model_support_tests() {
   namespace fs = std::filesystem;
 
   const naim::hostd::HostdDesiredStatePathSupport path_support;
-  const naim::hostd::HostdFileSupport file_support;
   const naim::hostd::HostdBootstrapModelArtifactSupport artifact_support(path_support);
-  const naim::hostd::HostdBootstrapActiveModelSupport support(
-    path_support,
-    file_support,
-    artifact_support);
+  const naim::hostd::HostdBootstrapActiveModelSupport support(artifact_support);
 
   const fs::path temp_root =
     fs::temp_directory_path() /
@@ -79,26 +66,40 @@ int hostd_bootstrap_active_model_support_tests() {
   auto state = BuildState((temp_root / "shared").string());
   state.interaction = naim::InteractionSettings{};
   state.interaction->thinking_enabled = false;
-  support.WriteBootstrapActiveModel(
+  support.PrepareBootstrapActiveModel(
     state,
     "node-a",
     (temp_root / "shared" / "models" / "gguf" / "model.gguf").string());
 
   const fs::path active_model_path =
     temp_root / "shared" / "control" / "plane-a" / "active-model.json";
-  Expect(fs::exists(active_model_path), "WriteBootstrapActiveModel should create active-model");
-  const auto contents = ReadFile(active_model_path);
+  Expect(!fs::exists(active_model_path), "PrepareBootstrapActiveModel must not write shared metadata");
+  const auto contents = support.PreparedModelSeed(state, "node-a").value();
   Expect(
     contents.find("\"runtime_model_path\": \"/workspace/shared/models/gguf/model.gguf\"") !=
       std::string::npos,
-    "WriteBootstrapActiveModel should store runtime model path");
+    "PrepareBootstrapActiveModel should store runtime model path");
   Expect(
     contents.find("\"--reasoning\"") != std::string::npos &&
       contents.find("\"off\"") != std::string::npos,
-    "WriteBootstrapActiveModel should disable runtime thinking when interaction thinking is off");
-  Expect(
-    support.ActiveModelPathForNode(state, "node-a") == active_model_path.string(),
-    "ActiveModelPathForNode should resolve control file location");
+    "PrepareBootstrapActiveModel should disable runtime thinking when interaction thinking is off");
+
+
+  Expect(support.PreparedModelSeed(state, "node-a") == std::optional<std::string>(contents),
+         "the private seed must use the exact bootstrap body and selected path/llama arguments");
+  auto changed_model = state;
+  changed_model.bootstrap_model->model_id = "foreign-selected-model";
+  Expect(!support.PreparedModelSeed(changed_model, "node-a").has_value() &&
+             !support.PreparedModelSeed(state, "foreign-node").has_value(),
+         "a private seed must not cross the admitted model state or node");
+  // An attacker can change the legacy shared copy without changing this receipt.
+  fs::create_directories(active_model_path.parent_path());
+  { std::ofstream planted(active_model_path); planted << "{\"model_id\":\"unrelated\"}"; }
+  Expect(support.PreparedModelSeed(state, "node-a") == std::optional<std::string>(contents),
+         "shared metadata must not replace the trusted seed");
+  support.ClearPreparedModelSeed(state, "node-a");
+  Expect(!support.PreparedModelSeed(state, "node-a").has_value(),
+         "a new bootstrap attempt must not reuse a stale receipt");
 
   auto vllm_state = BuildState((temp_root / "shared").string());
   vllm_state.inference.runtime_engine = "vllm";
@@ -106,23 +107,23 @@ int hostd_bootstrap_active_model_support_tests() {
   naim::TurboQuantFeatureSpec turboquant;
   turboquant.enabled = true;
   vllm_state.turboquant = turboquant;
-  support.WriteBootstrapActiveModel(
+  support.PrepareBootstrapActiveModel(
     vllm_state,
     "node-a",
     (temp_root / "shared" / "models" / "vllm" / "model").string());
-  const auto vllm_contents = ReadFile(active_model_path);
+  const auto vllm_contents = support.PreparedModelSeed(vllm_state, "node-a").value();
   Expect(
     vllm_contents.find("\"turboquant_enabled\": true") != std::string::npos,
-    "WriteBootstrapActiveModel should mark vLLM TurboQuant active");
+    "PrepareBootstrapActiveModel should mark vLLM TurboQuant active");
   Expect(
     vllm_contents.find("\"active_cache_type_k\": \"turboquant_k8v4\"") != std::string::npos &&
       vllm_contents.find("\"active_cache_type_v\": \"turboquant_k8v4\"") != std::string::npos,
-    "WriteBootstrapActiveModel should store vLLM TurboQuant KV preset");
+    "PrepareBootstrapActiveModel should store vLLM TurboQuant KV preset");
 
   fs::remove_all(temp_root, cleanup_error);
 
   std::cout << "ok: hostd-bootstrap-active-model-support-write-active-model\n";
-  std::cout << "ok: hostd-bootstrap-active-model-support-active-model-path\n";
+  std::cout << "ok: hostd-bootstrap-active-model-support-trusted-receipt-binding\n";
   std::cout << "ok: hostd-bootstrap-active-model-support-vllm-turboquant\n";
   return 0;
 

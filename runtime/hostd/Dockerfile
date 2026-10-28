@@ -16,6 +16,7 @@ RUN apt-get update \
       e2fsprogs \
       iproute2 \
       libarchive13t64 \
+      nftables \
       python3-venv \
       tini \
       util-linux \
@@ -33,6 +34,8 @@ ENV NAIM_HF_CLI_PATH=/opt/naim/huggingface/bin/hf
 ENV HF_HOME=/opt/naim/hostd/huggingface
 
 COPY runtime/common/hugging_face_auth.py /runtime/common/hugging_face_auth.py
+
+COPY scripts/naim-runtime-network.py /usr/lib/naim/security/runtime-network.py
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-hostd /runtime/bin/naim-hostd
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-node /runtime/bin/naim-node

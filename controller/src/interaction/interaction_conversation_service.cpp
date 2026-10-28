@@ -1,3 +1,4 @@
+#include "interaction/provided_context.h"
 #include "interaction/interaction_conversation_service.h"
 
 #include <algorithm>
@@ -121,6 +122,25 @@ InteractionConversationService::PrepareRequest(
   const InteractionRequestIdentitySupport request_identity_support;
   if (context == nullptr) {
     throw std::invalid_argument("interaction request context is required");
+  }
+
+  if (ProvidedContextOnly(context->payload)) {
+    try { ValidateProvidedContext(context->payload); }
+    catch (const std::invalid_argument& error) {
+      return InteractionValidationError{"invalid_context_mode", error.what(), false, json::object()};
+    }
+    if (context->requested_session_id.has_value())
+      return InteractionValidationError{"store_session_conflict", "provided context cannot continue a saved session", false, json::object()};
+    context->persist_conversation = false;
+    context->owner_kind = principal.owner_kind;
+    context->owner_user_id = principal.owner_user_id;
+    context->auth_session_kind = principal.auth_session_kind;
+    context->delta_messages = context->client_messages;
+    // Keep all correlation in the trusted request context. The closed payload
+    // must reach the final runtime without session or history references.
+    context->conversation_session_id.clear();
+    context->session_context_state = json::object();
+    return std::nullopt;
   }
 
   if (context->payload.contains("store") &&

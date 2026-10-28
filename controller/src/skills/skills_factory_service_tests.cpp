@@ -415,6 +415,20 @@ int skills_factory_service_tests() {
         [](const std::string &, const std::string &,
            const std::string &fallback) { return fallback; });
 
+    const auto nullable_catalog_skill = catalog_service.CreateSkill(
+        db_path.string(), "catalog-plane",
+        json{{"name", "Nullable catalog skill"},
+             {"description", "Current client optional fields"},
+             {"content", "Use the supplied source."},
+             {"output_contract", nullptr}, {"execution_mode", nullptr}},
+        temp_root.string());
+    Expect(nullable_catalog_skill.at("output_contract") == "" &&
+               nullable_catalog_skill.at("execution_mode") == "",
+           "catalog create should accept absent optional client contracts as null");
+    (void)catalog_service.DeleteSkill(
+        db_path.string(), "catalog-plane",
+        nullable_catalog_skill.at("id").get<std::string>(), temp_root.string());
+
     json catalog_match_terms = json::array();
     for (std::size_t index = 0; index < 128; ++index) {
       catalog_match_terms.push_back("catalog-term-" + std::to_string(index));

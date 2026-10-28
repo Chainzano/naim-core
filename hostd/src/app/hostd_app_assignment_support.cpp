@@ -190,9 +190,11 @@ naim::HostObservation HostdAppAssignmentSupport::BuildObservedStateSnapshot(
       assignment_id);
 }
 
-std::map<std::string, int> HostdAppAssignmentSupport::CaptureServiceHostPids(
-    const std::vector<std::string>& service_names) const {
-  return reporting_support_.CaptureServiceHostPids(service_names);
+HostdServiceProcessSnapshot HostdAppAssignmentSupport::CaptureServiceHostPids(
+    const std::vector<std::string>& service_names,
+    const std::string& state_root, const std::string& node_name,
+    const std::string& plane_name) const {
+  return reporting_support_.CaptureServiceHostPids(service_names, state_root, node_name, plane_name);
 }
 
 bool HostdAppAssignmentSupport::VerifyEvictionAssignment(
@@ -200,7 +202,7 @@ bool HostdAppAssignmentSupport::VerifyEvictionAssignment(
     const std::string& node_name,
     const std::string& state_root,
     const std::string& tagged_message,
-    const std::map<std::string, int>& expected_victim_host_pids) const {
+    const HostdServiceProcessSnapshot& expected_victim_host_pids) const {
   return reporting_support_.VerifyEvictionAssignment(
       desired_state,
       node_name,
@@ -2270,7 +2272,10 @@ void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
         publish_stream(false);
     };
   const HostdRuntimeHttpResponse response = runtime_http_proxy_.Send(
-      host, port, method, path, body, headers, policy, receive);
+      host, port, method, path, body, headers, policy, receive,
+      // This payload comes from the authenticated controller assignment, not
+      // caller headers. The controller resolves the plane before queueing it.
+      payload.value("plane_name", std::string{}));
   if (streaming) {
     publish_stream(true);
     return;

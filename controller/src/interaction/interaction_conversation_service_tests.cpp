@@ -1,3 +1,4 @@
+#include "interaction/provided_context.h"
 #include "interaction/interaction_conversation_service.h"
 
 #include <chrono>
@@ -37,6 +38,18 @@ int interaction_conversation_service_tests() {
   try {
     // A directory is not a valid database. Stateless requests must never open
     // it.
+    auto provided = Request(false);
+    provided.payload.update({{"context_mode", "provided_only"}, {"auto_skills", false}, {"web_lookup_disabled", true},
+                             {"messages", provided.client_messages}});
+    const auto original = provided.payload;
+    Expect(!service.PrepareRequest(root.string(), resolution, principal, &provided),
+           "provided context must not open the conversation database");
+    Expect(provided.payload == original && !provided.persist_conversation && provided.conversation_session_id.empty(),
+           "provided context acquired session or history metadata");
+    ValidateProvidedContext(provided.payload);
+    provided.requested_session_id = "foreign-session";
+    Expect(service.PrepareRequest(root.string(), resolution, principal, &provided).has_value(),
+           "provided context admitted an ambient saved session");
     auto ephemeral = Request(false);
     Expect(!service.PrepareRequest(root.string(), resolution, principal,
                                    &ephemeral),

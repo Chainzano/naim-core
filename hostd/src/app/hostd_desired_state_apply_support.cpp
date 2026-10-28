@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "app/hostd_file_support.h"
+#include "app/hostd_model_device_admission.h"
 #include "app/hostd_desired_state_display_support.h"
 #include "app/hostd_runtime_telemetry_support.h"
 #include "naim/core/platform_compat.h"
@@ -1306,7 +1307,8 @@ void HostdDesiredStateApplySupport::AdoptDesiredNodeState(
   const std::string node_name =
       local_state_repository_.RequireSingleNodeName(desired_node_state);
   const std::string& plane_name = desired_node_state.plane_name;
-  const auto compose_plan = RequireNodeComposePlan(desired_node_state, node_name);
+  const auto compose_plan = HostdModelDeviceAdmission{}.Admit(
+      RequireNodeComposePlan(desired_node_state, node_name));
   const std::filesystem::path compose_path =
       std::filesystem::path(artifacts_root) / plane_name / node_name / "docker-compose.yml";
 
@@ -1392,7 +1394,15 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
       desired_node_state,
       node_name,
       artifacts_root);
-  const auto compose_plan = RequireNodeComposePlan(desired_node_state, node_name);
+  auto compose_plan = RequireNodeComposePlan(desired_node_state, node_name);
+  const auto bind_prepared_model = [&] {
+    const auto active = bootstrap_model_support_.PreparedModelSeed(desired_node_state, node_name);
+    for (auto& seed : compose_plan.model_control_seeds) {
+      if (!active.has_value() && !seed.runtime_configs.empty() && compose_mode == ComposeMode::Exec)
+        throw std::runtime_error("Model startup needs the current trusted bootstrap receipt");
+      seed.active_model_json = active.value_or("");
+    }
+  };
   const bool generation_changed =
       desired_generation.has_value() &&
       (!applied_generation.has_value() || *desired_generation != *applied_generation);
@@ -1463,13 +1473,9 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     if (compose_mode != ComposeMode::Exec || !NodeHasInferInstance(desired_node_state)) {
       return;
     }
-    const auto active_model_path = path_support_.ControlFilePathForNode(
-        desired_node_state, node_name, "active-model.json");
-    if (!active_model_path.has_value() ||
-        !std::filesystem::is_regular_file(*active_model_path) ||
-        std::filesystem::file_size(*active_model_path) == 0) {
-      throw std::runtime_error(
-          "refusing to start infer before a non-empty active-model.json is materialized");
+    const auto active = bootstrap_model_support_.PreparedModelSeed(desired_node_state, node_name);
+    if (!active.has_value() || active->empty()) {
+      throw std::runtime_error("Refusing to start infer without the current trusted bootstrap receipt");
     }
   };
 
@@ -1504,9 +1510,11 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           node_name,
           backend,
           assignment_id);
+      bind_prepared_model();
+      apply_plan_support_.PrepareModelState(compose_plan, compose_mode);
       require_infer_model_ready();
       for (const auto& instance : desired_node_state.instances) {
-        if (instance.role != naim::InstanceRole::Infer) {
+        if (instance.role != naim::InstanceRole::Infer || compose_mode == ComposeMode::Exec) {
           continue;
         }
         const auto runtime_config_path = path_support_.ControlFilePathForNode(
@@ -1528,7 +1536,8 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           "docker-compose.yml";
       file_support.WriteTextFile(
           compose_artifact_path.string(),
-          naim::RenderComposeYaml(compose_plan));
+          naim::RenderComposeYaml(compose_mode == ComposeMode::Exec
+              ? HostdModelDeviceAdmission{}.Admit(compose_plan) : compose_plan));
     }
     MaterializeAppModelMounts(
         desired_node_state,
@@ -1585,6 +1594,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
       node_name,
       backend,
       assignment_id);
+  bind_prepared_model();
   require_infer_model_ready();
   MaterializeAppModelMounts(
       desired_node_state,

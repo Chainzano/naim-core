@@ -1,3 +1,6 @@
+#include "interaction/provided_context.h"
+#include "interaction/interaction_http_service.h"
+#include <array>
 #include <chrono>
 #include <atomic>
 #include <filesystem>
@@ -179,6 +182,247 @@ class SsePathCaptureServer final {
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
   int port_ = 0;
   std::atomic<bool> stop_requested_{false};
+  std::thread thread_;
+  std::string request_line_;
+};
+
+class ProvidedPayloadCaptureServer final {
+ public:
+  explicit ProvidedPayloadCaptureServer(int mode = 0)
+      : mode_(mode), json_reply_(mode == 0) {
+    naim::platform::EnsureSocketsInitialized();
+    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (!naim::platform::IsSocketValid(listen_fd_)) {
+      throw std::runtime_error("failed to create SSE capture server socket");
+    }
+
+    int yes = 1;
+#if defined(_WIN32)
+    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&yes), sizeof(yes));
+#else
+    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#endif
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(0);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) !=
+        0) {
+      const auto error = naim::platform::LastSocketErrorMessage();
+      naim::platform::CloseSocket(listen_fd_);
+      throw std::runtime_error("failed to bind SSE capture server: " + error);
+    }
+    if (listen(listen_fd_, 1) != 0) {
+      const auto error = naim::platform::LastSocketErrorMessage();
+      naim::platform::CloseSocket(listen_fd_);
+      throw std::runtime_error("failed to listen SSE capture server: " + error);
+    }
+
+    sockaddr_in bound_addr{};
+    socklen_t bound_size = sizeof(bound_addr);
+    if (getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound_addr),
+                    &bound_size) != 0) {
+      const auto error = naim::platform::LastSocketErrorMessage();
+      naim::platform::CloseSocket(listen_fd_);
+      throw std::runtime_error("failed to inspect SSE capture server: " +
+                               error);
+    }
+    port_ = ntohs(bound_addr.sin_port);
+    thread_ = std::thread([this]() { Serve(); });
+  }
+
+  ~ProvidedPayloadCaptureServer() {
+    stop_requested_.store(true);
+    if (port_ > 0) {
+      const auto wake_fd = socket(AF_INET, SOCK_STREAM, 0);
+      if (naim::platform::IsSocketValid(wake_fd)) {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<uint16_t>(port_));
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        (void)connect(wake_fd, reinterpret_cast<sockaddr*>(&addr),
+                      sizeof(addr));
+        naim::platform::CloseSocket(wake_fd);
+      }
+    }
+    if (naim::platform::IsSocketValid(listen_fd_)) {
+      naim::platform::CloseSocket(listen_fd_);
+    }
+    Wait();
+  }
+
+  int port() const { return port_; }
+  bool request_received() const { return request_received_.load(); }
+  bool connection_pending() const {
+    naim::platform::PollFd pending{};
+    pending.fd = listen_fd_;
+    pending.events = POLLIN;
+    return connection_received_.load() ||
+           naim::platform::Poll(&pending, 1, 0) > 0;
+  }
+  void Wait() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+  std::string request_line() const { return request_line_; }
+  std::string request_body() const { return request_body_; }
+  bool client_disconnected() const { return client_disconnected_.load(); }
+
+ private:
+  void Serve() {
+    // A fixture failure must not hide the execution error in an unbounded
+    // accept.
+    naim::platform::PollFd listener{};
+    listener.fd = listen_fd_;
+    listener.events = POLLIN;
+    if (naim::platform::Poll(&listener, 1, 3000) <= 0) return;
+    sockaddr_in client_addr{};
+    socklen_t client_size = sizeof(client_addr);
+    const auto client_fd = accept(
+        listen_fd_, reinterpret_cast<sockaddr*>(&client_addr), &client_size);
+    if (!naim::platform::IsSocketValid(client_fd)) {
+      return;
+    }
+    connection_received_.store(true);
+    if (stop_requested_.load()) {
+      naim::platform::CloseSocket(client_fd);
+      return;
+    }
+
+    char buffer[4096];
+    const auto read_count = recv(client_fd, buffer, sizeof(buffer), 0);
+    std::string request =
+        read_count > 0
+            ? std::string(buffer, static_cast<std::size_t>(read_count))
+            : "";
+    const std::size_t line_end = request.find("\r\n");
+    request_line_ = request.substr(
+        0, line_end == std::string::npos ? request.size() : line_end);
+
+    const auto headers_end = request.find("\r\n\r\n");
+    const auto length_at = request.find("Content-Length:");
+    if (headers_end != std::string::npos && length_at != std::string::npos) {
+      const auto length = std::stoul(request.substr(length_at + 15));
+      if (length > 512 * 1024)
+        throw std::runtime_error("test request exceeds capture limit");
+      while (request.size() < headers_end + 4 + length) {
+        const auto count = recv(client_fd, buffer, sizeof(buffer), 0);
+        if (count <= 0) break;
+        request.append(buffer, static_cast<std::size_t>(count));
+      }
+      request_body_ = request.substr(headers_end + 4, length);
+    }
+    request_received_.store(true);
+    if (mode_ >= 14) {
+      std::string headers;
+      if (mode_ == 15)
+        headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: "
+            "text/event-stream\r\nx-naim-context-mode: "
+            "provided_only\r\nConnection: close\r\n\r\n";
+      else if (mode_ == 16)
+        headers =
+            "HTTP/1.1 100 Continue\r\nx-naim-context-mode: "
+            "provided_only\r\n\r\n";
+      if (!headers.empty())
+        (void)send(client_fd, headers.data(), headers.size(), 0);
+      naim::platform::PollFd waiting{};
+      waiting.fd = client_fd;
+      waiting.events = POLLIN;
+      if (naim::platform::Poll(&waiting, 1, 2500) > 0)
+        client_disconnected_.store(recv(client_fd, buffer, sizeof(buffer), 0) ==
+                                   0);
+      naim::platform::CloseSocket(client_fd);
+      return;
+    }
+    if (mode_ == 3 || mode_ == 4) {
+      if (mode_ == 4) {
+        const std::string headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: "
+            "close\r\n\r\n";
+        (void)send(client_fd, headers.data(), headers.size(), 0);
+      }
+      naim::platform::PollFd poll_fd{};
+      poll_fd.fd = client_fd;
+      poll_fd.events = POLLIN;
+      if (naim::platform::Poll(&poll_fd, 1, 2500) > 0)
+        client_disconnected_.store(recv(client_fd, buffer, sizeof(buffer), 0) ==
+                                   0);
+      naim::platform::CloseSocket(client_fd);
+      return;
+    }
+    const std::string body =
+        json_reply_
+            ? R"({"choices":[{"message":{"role":"assistant","content":"{\"answer\":\"public result\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})"
+            : "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n"
+              "data: [DONE]\n\n";
+    const std::string controller_body =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"" +
+        std::string(mode_ == 5 || mode_ == 10
+                        ? "{\\\"answer\\\":\\\"public result\\\"}"
+                        : "LEAK_PRIVATE_DRAFT") +
+        "\"}}]}\n\ndata: [DONE]\n\n";
+    const auto& reply_body = mode_ >= 5 ? controller_body : body;
+    std::ostringstream response;
+    if (mode_ == 9 || mode_ == 10)
+      response << "HTTP/1.1 100 Continue\r\nx-naim-context-mode: "
+                  "provided_only\r\n\r\n";
+    response << "HTTP/1.1 200 OK\r\n";
+    response << (json_reply_ ? "Content-Type: application/json\r\n"
+                             : "Content-Type: text/event-stream\r\n");
+    if (mode_ == 2)
+      response << "Transfer-Encoding: chunked\r\n";
+    else
+      response << "Content-Length: " << reply_body.size() << "\r\n";
+    if (mode_ == 5 || mode_ == 8 || mode_ == 10 || mode_ == 12)
+      response << "x-naim-context-mode: provided_only\r\n";
+    if (mode_ == 7 || mode_ == 8) response << "X-Naim-Context-Mode: wrong\r\n";
+    if (mode_ == 11) response << "x-naim-context-mode: provided_only_extra\r\n";
+    if (mode_ == 12) response << "X-Naim-Context-Mode: provided_only\r\n";
+    response << "Connection: close\r\n\r\n";
+    if (mode_ == 2) {
+      for (std::size_t offset = 0; offset < body.size(); offset += 5) {
+        const auto bytes = std::min<std::size_t>(5, body.size() - offset);
+        response << std::hex << bytes << "\r\n"
+                 << body.substr(offset, bytes) << "\r\n";
+      }
+      response << "0\r\n\r\n";
+    } else
+      response << reply_body;
+    const std::string serialized = response.str();
+    const char* data = serialized.c_str();
+    std::size_t remaining = serialized.size();
+    while (remaining > 0) {
+      const auto written = send(client_fd, data, remaining, 0);
+      if (written <= 0) {
+        break;
+      }
+      data += written;
+      remaining -= static_cast<std::size_t>(written);
+    }
+    if (mode_ >= 6 && mode_ != 10) {
+      naim::platform::PollFd poll_fd{};
+      poll_fd.fd = client_fd;
+      poll_fd.events = POLLIN;
+      if (naim::platform::Poll(&poll_fd, 1, 2500) > 0)
+        client_disconnected_.store(recv(client_fd, buffer, sizeof(buffer), 0) ==
+                                   0);
+    }
+    naim::platform::CloseSocket(client_fd);
+  }
+
+  naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
+  int port_ = 0;
+  std::atomic<bool> stop_requested_{false};
+  int mode_ = 0;
+  std::atomic<bool> request_received_{false};
+  std::atomic<bool> connection_received_{false};
+  bool json_reply_ = true;
+  std::string request_body_;
+  std::atomic<bool> client_disconnected_{false};
   std::thread thread_;
   std::string request_line_;
 };
@@ -474,6 +718,546 @@ void TestRuntimePreservesPlaneThinking() {
   }
 }
 
+nlohmann::json ProvidedPayload() {
+  return {{"context_mode", "provided_only"},
+          {"store", false},
+          {"auto_skills", false},
+          {"web_lookup_disabled", true},
+          {"response_format", {{"type", "json_object"}}},
+          {"messages",
+           nlohmann::json::array(
+               {{{"role", "system"},
+                 {"content", "Use only supplied public evidence."}},
+                {{"role", "user"}, {"content", "synthetic public seed"}}})}};
+}
+void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
+  const std::string secret = "SYNTHETIC_PRIVATE_CONTEXT_DO_NOT_RELEASE";
+  for (const auto& protocol : {"default", "public-v1"}) {
+    for (const bool wrapped : {false, true}) {
+      TempDir temp;
+      auto state = BuildDesiredState();
+      state.interaction->response_protocol = protocol;
+      state.interaction->response_skill_id = secret;
+      state.interaction->system_prompt = secret;
+      state.interaction->analysis_system_prompt = secret;
+      state.interaction->default_response_language = secret;
+      state.interaction->max_prompt_tokens =
+          0;  // No tokenizer request in this socket fixture.
+      state.skills->factory_skill_ids = {secret};
+      WriteSnapshot(temp.path(), state);
+      ProvidedPayloadCaptureServer capture;
+      naim::interaction_runtime::InteractionRuntimeConfig config;
+      config.plane_name = "test-plane";
+      config.control_root = temp.path().string();
+      config.upstream_base =
+          "http://127.0.0.1:" + std::to_string(capture.port()) + "/v1";
+      naim::interaction_runtime::InteractionRuntimeServer runtime(config);
+      const auto original = ProvidedPayload();
+      auto body = original.dump();
+      if (wrapped) {
+        naim::controller::InteractionRuntimeExecutionRequest request;
+        request.desired_state = state;
+        request.payload = original;
+        // Private state in the controller/runtime envelope must not become
+        // provided messages. The payload itself remains closed.
+        request.status_payload = {{"synthetic_private_knowledge", secret}};
+        request.structured_output_json = true;
+        request.resolved_policy =
+            naim::controller::InteractionCompletionPolicySupport{}
+                .ResolvePolicy(state, original);
+        body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
+            request);
+      }
+      const auto response = runtime.ExecuteNonStream(RawChatRequest(body));
+      capture.Wait();
+      Expect(
+          response.status_code == 200 &&
+              response.headers.at("x-naim-context-mode") == "provided_only",
+          "provided context must be confirmed at the final runtime transport");
+      const auto actual = nlohmann::json::parse(capture.request_body());
+      Expect(actual.at("messages") == original.at("messages") &&
+                 actual.dump().find(secret) == std::string::npos,
+             "final inference request leaked profile, KV, skills or "
+             "saved-session data");
+      Expect(capture.request_line() == "POST /v1/chat/completions HTTP/1.1",
+             "provided context used a different inference destination");
+    }
+  }
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = BuildDesiredState();
+  resolution.desired_state.interaction->default_temperature = 0.37;
+  resolution.desired_state.interaction->default_top_p = 0.73;
+  for (const bool streaming : {false, true}) {
+    for (const bool explicit_knobs : {false, true}) {
+      auto pure = ProvidedPayload();
+      pure["stream"] = streaming;
+      pure["stream_options"] = {{"include_usage", true}};
+      pure["thinking_budget_tokens"] = 731;
+      pure["interaction_profile"] = "result_review";
+      naim::controller::ValidateProvidedContext(pure);
+      if (explicit_knobs)
+        pure.update({{"temperature", 0.19},
+                     {"top_p", 0.83},
+                     {"max_tokens", 127},
+                     {"seed", 42},
+                     {"stop", nlohmann::json::array({"synthetic-stop"})}});
+      auto normal = pure;
+      normal.erase("context_mode");
+      const auto policy =
+          naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+              resolution.desired_state, pure);
+      const auto provided = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              resolution, pure, streaming, policy, true));
+      const auto baseline = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              resolution, normal, streaming, policy, true));
+      for (const auto* key :
+           {"model", "max_tokens", "temperature", "top_p", "seed", "stop",
+            "chat_template_kwargs", "response_format", "response_mode",
+            "thinking_budget_tokens", "stream", "stream_options"})
+        Expect(provided.value(key, nlohmann::json{}) ==
+                   baseline.value(key, nlohmann::json{}),
+               "provided context changed a generation control");
+      Expect(baseline.at("messages") != pure.at("messages"),
+             "normal private path lost its configured enrichment");
+    }
+  }
+  for (const auto& field : {"session_id", "skill_ids", "knowledge_scope_id",
+                            "tools", "context", "principal"}) {
+    auto invalid = ProvidedPayload();
+    invalid[field] = secret;
+    bool denied = false;
+    try {
+      naim::controller::ValidateProvidedContext(invalid);
+    } catch (const std::invalid_argument&) {
+      denied = true;
+    }
+    Expect(denied, "provided context admitted a private context reference");
+  }
+}
+
+#if !defined(_WIN32)
+std::array<int, 2> ProvidedDownstreamTcpPair() {
+  const int listener = socket(AF_INET, SOCK_STREAM, 0);
+  Expect(listener >= 0, "create downstream listener");
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  Expect(bind(listener, reinterpret_cast<sockaddr*>(&address),
+              sizeof(address)) == 0 &&
+             listen(listener, 1) == 0,
+         "listen on downstream loopback");
+  socklen_t size = sizeof(address);
+  Expect(
+      getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0,
+      "read downstream address");
+  const int client = socket(AF_INET, SOCK_STREAM, 0);
+  Expect(connect(client, reinterpret_cast<sockaddr*>(&address), size) == 0,
+         "connect downstream client");
+  const int server = accept(listener, nullptr, nullptr);
+  close(listener);
+  Expect(server >= 0, "accept downstream client");
+  return {server, client};
+}
+
+void TestRuntimeHttpTokenGateCoversAllExecutionPaths() {
+  const auto exchange = [](auto& runtime, const std::string& request) {
+    const auto sockets = ProvidedDownstreamTcpPair();
+    std::thread worker([&] { runtime.HandleClient(sockets[0]); });
+    const char* data = request.data();
+    std::size_t remaining = request.size();
+    while (remaining > 0) {
+      const auto count = send(sockets[1], data, remaining, 0);
+      if (count <= 0) break;
+      data += count;
+      remaining -= static_cast<std::size_t>(count);
+    }
+    std::string response;
+    char buffer[4096];
+    for (;;) {
+      const auto count = recv(sockets[1], buffer, sizeof(buffer), 0);
+      if (count <= 0) break;
+      response.append(buffer, static_cast<std::size_t>(count));
+    }
+    close(sockets[1]);
+    worker.join();
+    return response;
+  };
+  for (const bool wrapped : {false, true}) {
+    for (const bool streaming : {false, true}) {
+      for (const int token_case : {0, 1, 2, 3}) {
+        TempDir temp;
+        auto state = BuildDesiredState();
+        state.interaction->max_prompt_tokens = 0;
+        WriteSnapshot(temp.path(), state);
+        ProvidedPayloadCaptureServer upstream(streaming ? 1 : 0);
+        naim::interaction_runtime::InteractionRuntimeConfig config;
+        config.plane_name = "test-plane";
+        config.control_root = temp.path().string();
+        config.upstream_base =
+            "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+        config.direct_proxy_token = token_case == 3 ? "" : "expected-test-token";
+        naim::interaction_runtime::InteractionRuntimeServer runtime(config);
+        auto payload = ProvidedPayload();
+        payload["stream"] = streaming;
+        auto body = payload.dump();
+        if (wrapped) {
+          naim::controller::InteractionRuntimeExecutionRequest execution;
+          execution.desired_state = state;
+          execution.payload = payload;
+          execution.force_stream = streaming;
+          execution.structured_output_json = true;
+          execution.resolved_policy =
+              naim::controller::InteractionCompletionPolicySupport{}
+                  .ResolvePolicy(state, payload);
+          body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(execution);
+        }
+        std::ostringstream wire;
+        wire << "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+             << "Content-Type: application/json\r\nContent-Length: "
+             << body.size() << "\r\n";
+        if (token_case == 1 || token_case == 2)
+          wire << "x-naim-interaction-direct-proxy-token: "
+               << (token_case == 1 ? "wrong-test-token" : "expected-test-token")
+               << "\r\n";
+        wire << "\r\n" << body;
+        const auto response = exchange(runtime, wire.str());
+        if (token_case < 2) {
+          Expect(response.starts_with("HTTP/1.1 401") &&
+                     response.find("unauthorized") != std::string::npos,
+                 "missing or wrong runtime token must return 401 on raw/wrapped "
+                 "streaming and nonstreaming requests");
+          Expect(!upstream.connection_pending(),
+                 "rejected runtime token reached inference transport");
+        } else {
+          Expect(response.starts_with("HTTP/1.1 200"),
+                 "valid runtime token or existing unconfigured-token mode was rejected");
+          Expect(upstream.request_received(),
+                 "authorized runtime request did not reach synthetic peer");
+          Expect(response.find("x-naim-context-mode: provided_only") != std::string::npos,
+                 "authorized provided request lost context acknowledgement");
+        }
+      }
+    }
+  }
+  TempDir temp;
+  naim::interaction_runtime::InteractionRuntimeConfig config;
+  config.plane_name = "test-plane";
+  config.control_root = temp.path().string();
+  config.direct_proxy_token = "expected-test-token";
+  ProvidedPayloadCaptureServer upstream;
+  config.upstream_base =
+      "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+  naim::interaction_runtime::InteractionRuntimeServer runtime(config);
+  const auto health = exchange(runtime, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  Expect(health.starts_with("HTTP/1.1 200"), "health must stay available without a token");
+  const auto malformed = exchange(runtime,
+      "POST /v1/chat/completions/stream HTTP/1.1\r\nHost: localhost\r\n"
+      "Content-Length: 1\r\nx-naim-interaction-direct-proxy-token: wrong-test-token\r\n\r\n{");
+  Expect(malformed.starts_with("HTTP/1.1 401"),
+         "explicit stream must reject wrong token before execution parsing");
+  Expect(!upstream.connection_pending(), "health or denied malformed stream reached upstream");
+}
+
+void TestProvidedContextRejectsInvalidWrappedRequestsBeforeConnect() {
+  TempDir temp;
+  auto state = BuildDesiredState();
+  WriteSnapshot(temp.path(), state);
+  ProvidedPayloadCaptureServer upstream;
+  naim::interaction_runtime::InteractionRuntimeConfig config;
+  config.plane_name = "test-plane";
+  config.control_root = temp.path().string();
+  config.upstream_base =
+      "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+  naim::interaction_runtime::InteractionRuntimeServer runtime(config);
+  for (const bool wrapped : {false, true}) {
+    for (const bool streaming : {false, true}) {
+      for (const int invalid_case : {0, 1, 2}) {
+        auto payload = ProvidedPayload();
+        payload["stream"] = streaming;
+        if (invalid_case == 0)
+          payload["private_history"] = "synthetic-private-canary";
+        if (invalid_case == 1) payload["store"] = true;
+        if (invalid_case == 2)
+          payload["messages"][0]["tool_call_id"] = "unsupported";
+        auto body = payload.dump();
+        if (wrapped) {
+          naim::controller::InteractionRuntimeExecutionRequest execution;
+          execution.desired_state = state;
+          execution.payload = payload;
+          execution.force_stream = streaming;
+          execution.structured_output_json = true;
+          body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
+              execution);
+        }
+        bool rejected = false;
+        const auto downstream = ProvidedDownstreamTcpPair();
+        try {
+          if (streaming)
+            runtime.ExecuteStream(downstream[0], RawChatRequest(body));
+          else
+            (void)runtime.ExecuteNonStream(RawChatRequest(body));
+        } catch (const std::invalid_argument&) {
+          rejected = true;
+        }
+        close(downstream[0]);
+        close(downstream[1]);
+        Expect(rejected,
+               "invalid provided context was accepted or fell back from a "
+               "wrapped request");
+        Expect(!upstream.connection_pending(),
+               "invalid provided context reached the inference transport");
+      }
+    }
+  }
+}
+void TestProvidedStreamFinalPayloadAndCancellation() {
+  const std::string secret = "SYNTHETIC_PRIVATE_STREAM_CONTEXT";
+  for (const auto& protocol : {"default", "public-v1"}) {
+    for (const bool wrapped : {false, true}) {
+      for (const int mode : {1, 2, 3, 4}) {
+        TempDir temp;
+        auto state = BuildDesiredState();
+        state.interaction->response_protocol = protocol;
+        state.interaction->response_skill_id = secret;
+        state.interaction->system_prompt = secret;
+        state.interaction->default_response_language = secret;
+        state.interaction->max_prompt_tokens = 0;
+        state.skills->factory_skill_ids = {secret};
+        WriteSnapshot(temp.path(), state);
+        ProvidedPayloadCaptureServer upstream(mode);
+        naim::interaction_runtime::InteractionRuntimeConfig config;
+        config.plane_name = "test-plane";
+        config.control_root = temp.path().string();
+        config.upstream_base =
+            "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+        naim::interaction_runtime::InteractionRuntimeServer runtime(config);
+        auto pure = ProvidedPayload();
+        pure["stream"] = true;
+        pure["stream_options"] = {{"include_usage", true}};
+        auto body = pure.dump();
+        if (wrapped) {
+          naim::controller::InteractionRuntimeExecutionRequest request;
+          request.desired_state = state;
+          request.payload = pure;
+          request.force_stream = true;
+          request.status_payload = {{"synthetic_private_knowledge", secret}};
+          request.structured_output_json = true;
+          request.resolved_policy =
+              naim::controller::InteractionCompletionPolicySupport{}
+                  .ResolvePolicy(state, pure);
+          body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
+              request);
+        }
+        const auto downstream = ProvidedDownstreamTcpPair();
+        std::exception_ptr runtime_failure;
+        std::thread relay([&] {
+          try {
+            runtime.ExecuteStream(downstream[0], RawChatRequest(body));
+          } catch (...) {
+            runtime_failure = std::current_exception();
+            naim::platform::CloseSocket(downstream[0]);
+          }
+        });
+        std::string response;
+        if (mode >= 3) {
+          const auto wait_started = std::chrono::steady_clock::now();
+          while (!upstream.request_received() &&
+                 std::chrono::steady_clock::now() - wait_started <
+                     std::chrono::seconds(2))
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          // The request has been fully consumed by the server. A new byte is
+          // unsupported pipelining and must not conceal FIN in MSG_PEEK.
+          const char extra = 'x';
+          (void)send(downstream[1], &extra, 1, 0);
+          const auto cancelled_at = std::chrono::steady_clock::now();
+          close(downstream[1]);
+          relay.join();
+          upstream.Wait();
+          Expect(upstream.client_disconnected(),
+                 "provided stream retained a blocked upstream after extra byte "
+                 "plus FIN");
+          Expect(std::chrono::steady_clock::now() - cancelled_at <
+                     std::chrono::milliseconds(1500),
+                 "provided cancellation waited for upstream headers or a body "
+                 "delta");
+        } else {
+          timeval timeout{2, 0};
+          setsockopt(downstream[1], SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                     sizeof(timeout));
+          std::array<char, 4096> bytes{};
+          for (;;) {
+            const auto count =
+                recv(downstream[1], bytes.data(), bytes.size(), 0);
+            if (count <= 0) break;
+            response.append(bytes.data(), static_cast<std::size_t>(count));
+          }
+          close(downstream[1]);
+          relay.join();
+          if (runtime_failure) std::rethrow_exception(runtime_failure);
+          upstream.Wait();
+          Expect(response.find("x-naim-context-mode: provided_only") !=
+                     std::string::npos,
+                 "provided runtime did not acknowledge the stream boundary: " +
+                     response);
+          const auto header_end = response.find("\r\n\r\n");
+          Expect(
+              header_end != std::string::npos &&
+                  response.substr(header_end + 4) ==
+                      "data: "
+                      "{\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}"
+                      "\n\ndata: [DONE]\n\n",
+              "provided stream changed SSE bytes or leaked HTTP chunk framing");
+        }
+        const auto actual = nlohmann::json::parse(upstream.request_body());
+        Expect(actual.at("messages") == pure.at("messages") &&
+                   actual.at("stream") == true &&
+                   actual.dump().find(secret) == std::string::npos,
+               "provided stream leaked ambient context or changed its model "
+               "messages");
+      }
+    }
+  }
+}
+#endif
+
+#if !defined(_WIN32)
+void TestControllerProvidedStreamAcknowledgementBeforePublication() {
+  naim::controller::ControllerRuntimeSupportService runtime_support;
+  naim::controller::DesiredStatePolicyService desired_policy;
+  naim::controller::InteractionRuntimeSupportService interaction_support;
+  InteractionHttpSupport support(runtime_support, desired_policy,
+                                 interaction_support);
+  InteractionHttpService controller(support);
+  naim::controller::PlaneInteractionResolution response_resolution;
+  response_resolution.desired_state = BuildDesiredState();
+  response_resolution.status_payload = {{"plane_name", "test-plane"},
+                                        {"ready", true}};
+  naim::controller::InteractionRequestContext response_context;
+  response_context.payload = ProvidedPayload();
+  response_context.request_id = "synthetic-provided-response";
+  response_context.structured_output_json = true;
+  naim::controller::InteractionSessionResult response_result;
+  response_result.completion_status = "completed";
+  response_result.content = R"({"answer":"public result"})";
+  const auto response = controller.BuildSessionResponse(
+      response_resolution, response_context, response_result);
+  Expect(response.status_code == 200 &&
+             response.headers.at("x-naim-context-mode") == "provided_only" &&
+             nlohmann::json::parse(response.body).at("context_mode") ==
+                 "provided_only",
+         "nonstream controller response omitted its boundary acknowledgement");
+  response_context.payload.erase("context_mode");
+  const auto normal_response = controller.BuildSessionResponse(
+      response_resolution, response_context, response_result);
+  Expect(!normal_response.headers.contains("x-naim-context-mode"),
+         "ordinary response falsely claimed provided context");
+  for (const auto& protocol : {"default", "public-v1"}) {
+    for (const int mode : {5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16}) {
+      TempDir temp;
+      ProvidedPayloadCaptureServer upstream(mode);
+      auto pure = ProvidedPayload();
+      pure["stream"] = true;
+      naim::controller::InteractionStreamSetup setup;
+      setup.plane_name = "test-plane";
+      setup.resolution.desired_state = BuildDesiredState();
+      setup.resolution.desired_state.interaction->response_protocol = protocol;
+      setup.resolution.desired_state.interaction->response_skill_id =
+          "synthetic-private-response-skill";
+      setup.resolution.status_payload = {{"plane_name", "test-plane"},
+                                         {"ready", true},
+                                         {"interaction_enabled", true}};
+      setup.resolution.target = ParseControllerEndpointTarget(
+          "http://127.0.0.1:" + std::to_string(upstream.port()));
+      setup.request_context.request_id = "provided-stream-test";
+      setup.request_context.payload = pure;
+      setup.request_context.original_payload = pure;
+      setup.request_context.client_messages = pure.at("messages");
+      setup.request_context.persist_conversation = false;
+      setup.request_context.structured_output_json = true;
+      setup.resolved_policy =
+          naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+              setup.resolution.desired_state, pure);
+      const auto downstream = ProvidedDownstreamTcpPair();
+      std::exception_ptr failure;
+      std::thread relay([&] {
+        try {
+          controller.StreamPreparedInteractionSse(
+              downstream[0], temp.path().string(), "provided-stream-test",
+              std::move(setup));
+        } catch (...) {
+          failure = std::current_exception();
+          close(downstream[0]);
+        }
+      });
+      if (mode >= 14) {
+        const auto waiting_at = std::chrono::steady_clock::now();
+        while (!upstream.request_received() &&
+               std::chrono::steady_clock::now() - waiting_at <
+                   std::chrono::seconds(2))
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        bool gate_held = true;
+        if (mode != 15) {
+          naim::platform::PollFd waiting{};
+          waiting.fd = downstream[1];
+          waiting.events = POLLIN;
+          gate_held = naim::platform::Poll(&waiting, 1, 100) == 0;
+        }
+        const char extra = 'x';
+        (void)send(downstream[1], &extra, 1, 0);
+        const auto cancelled_at = std::chrono::steady_clock::now();
+        close(downstream[1]);
+        relay.join();
+        upstream.Wait();
+        Expect(gate_held,
+               "controller published headers or progress before "
+               "final runtime acknowledgement");
+        Expect(upstream.client_disconnected() &&
+                   std::chrono::steady_clock::now() - cancelled_at <
+                       std::chrono::milliseconds(1500),
+               "controller did not close a blocked header/body connection "
+               "after downstream cancellation");
+        continue;
+      }
+      timeval timeout{3, 0};
+      setsockopt(downstream[1], SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                 sizeof(timeout));
+      std::string response;
+      std::array<char, 4096> bytes{};
+      for (;;) {
+        const auto count = recv(downstream[1], bytes.data(), bytes.size(), 0);
+        if (count <= 0) break;
+        response.append(bytes.data(), static_cast<std::size_t>(count));
+      }
+      close(downstream[1]);
+      relay.join();
+      if (failure) std::rethrow_exception(failure);
+      upstream.Wait();
+      if (mode == 5 || mode == 10) {
+        Expect(response.starts_with("HTTP/1.1 200") &&
+                   response.find("x-naim-context-mode: provided_only") !=
+                       std::string::npos,
+               "controller did not confirm the final runtime boundary");
+        Expect(
+            response.find("event: delta") != std::string::npos &&
+                response.find("public result") != std::string::npos,
+            "controller changed the established SSE structured delta protocol");
+      } else {
+        Expect(response.starts_with("HTTP/1.1 502") &&
+                   response.find("HTTP/1.1 200") == std::string::npos &&
+                   response.find("LEAK_PRIVATE_DRAFT") == std::string::npos &&
+                   response.find("event: delta") == std::string::npos,
+               "controller published HTTP200 or partial model output before "
+               "final context acknowledgement");
+        Expect(upstream.client_disconnected(),
+               "controller retained an unacknowledged runtime connection");
+      }
+    }
+  }
+}
+#endif
+
 void TestRawStructuredOutputsUsesMachineContract() {
   TempDir temp;
   WriteSnapshot(temp.path(), BuildDesiredState());
@@ -744,6 +1528,13 @@ void TestToolDisclosureLoadsOnlySelectedSchemas() {
 int interaction_runtime_server_tests() {
   TestRawRequestUsesLocalSnapshot();
   TestRuntimePreservesPlaneThinking();
+  TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy();
+#if !defined(_WIN32)
+  TestRuntimeHttpTokenGateCoversAllExecutionPaths();
+  TestProvidedContextRejectsInvalidWrappedRequestsBeforeConnect();
+  TestProvidedStreamFinalPayloadAndCancellation();
+  TestControllerProvidedStreamAcknowledgementBeforePublication();
+#endif
   TestRawStructuredOutputsUsesMachineContract();
   TestStructuredOutputBrowsingReviewIsMetadataOnly();
   TestRawRequestAutoSkillsUsesContextualResolver();

@@ -1,3 +1,4 @@
+#include "interaction/provided_context.h"
 #include "interaction/interaction_payload_builder.h"
 
 #include <map>
@@ -32,6 +33,31 @@ std::string BuildInteractionUpstreamBodyPayload(
     const ResolvedInteractionPolicy& resolved_policy,
     bool structured_output_json) {
   const auto& policy = resolved_policy.policy;
+  if (ProvidedContextOnly(payload)) {
+    auto upstream = ProvidedContextUpstreamFields(payload);
+    // Keep plane generation policy. Only context ownership changes.
+    upstream["stream"] = force_stream;
+    if (force_stream && resolution.desired_state.inference.runtime_engine == "vllm")
+      upstream["stream_options"]["include_usage"] = true;
+    upstream["max_tokens"] = policy.max_tokens;
+    if (resolution.desired_state.interaction && resolution.desired_state.interaction->max_prompt_tokens > 0)
+      upstream["__naim_max_prompt_tokens"] = resolution.desired_state.interaction->max_prompt_tokens;
+    upstream.erase("max_completion_tokens");
+    if (!upstream.contains("temperature")) upstream["temperature"] =
+        resolution.desired_state.interaction.has_value()
+        ? resolution.desired_state.interaction->default_temperature.value_or(0.2) : 0.2;
+    if (!upstream.contains("top_p")) upstream["top_p"] =
+        resolution.desired_state.interaction.has_value()
+        ? resolution.desired_state.interaction->default_top_p.value_or(0.8) : 0.8;
+    if (structured_output_json && resolution.desired_state.inference.runtime_engine == "vllm" &&
+        upstream.value("response_format", nlohmann::json::object()).value("type", std::string{}) == "json_schema")
+      upstream["structured_outputs"] = {{"json", upstream.at("response_format").at("json_schema").at("schema")}};
+    upstream["response_mode"] = policy.response_mode;
+    naim::runtime::ModelAdapter::AdaptInteractionPayload(&upstream,
+        InteractionModelIdentityBuilder{}.BuildStatusPreferred(resolution),
+        naim::runtime::ModelAdapterPolicy{InteractionThinkingEnabled(resolution.desired_state)});
+    return InteractionUtf8PayloadSanitizer{}.SanitizeJson(upstream).dump();
+  }
   if (!payload.contains("messages") || !payload.at("messages").is_array()) {
     payload["messages"] = nlohmann::json::array();
   }

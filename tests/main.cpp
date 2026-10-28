@@ -123,6 +123,8 @@ int knowledge_store_tests();
 #ifdef NAIM_FEATURE_DELEGATION
 int connector_store_tests();
 #endif  // NAIM_FEATURE_DELEGATION
+int knowledge_client_sync_access_tests();
+int knowledge_client_sync_version_tests();
 int bounded_http_socket_tests();
 
 namespace {
@@ -207,8 +209,11 @@ int main(int argc, char** argv) {
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"web_ui_service_tests", web_ui_service_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
+        {"skills_factory_service_tests", skills_factory_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
         {"model_library_service_tests", model_library_service_tests},
+        {"knowledge_client_sync_access_tests", knowledge_client_sync_access_tests},
+        {"knowledge_client_sync_version_tests", knowledge_client_sync_version_tests},
         {"training_service_tests", training_service_tests},
         {"training_workflow_tests", training_workflow_tests},
         {"training_storage_tests", training_storage_tests},
@@ -265,6 +270,8 @@ int main(int argc, char** argv) {
     task_delegation_http_tests();
 #endif  // NAIM_FEATURE_DELEGATION
     knowledge_store_tests();
+    knowledge_client_sync_access_tests();
+    knowledge_client_sync_version_tests();
     bounded_http_socket_tests();
     knowledge_contract_tests();
     compose_renderer_tests();

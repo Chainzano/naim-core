@@ -198,10 +198,10 @@ std::optional<std::string> HostdDesiredStatePathSupport::InferRuntimeStatusPathF
   if (infer_instance.role != naim::InstanceRole::Infer || infer_instance.name.empty()) {
     return std::nullopt;
   }
-  return ControlFilePathForNode(
-      state,
-      infer_instance.node_name,
-      naim::InferRuntimeStatusRelativePath(infer_instance.name));
+  const auto* shared = FindSharedDiskForNode(state, infer_instance.node_name);
+  if (shared == nullptr) return std::nullopt;
+  return (std::filesystem::path(naim::ModelRuntimeControlHostRoot(state.plane_name)) /
+          naim::InferRuntimeStatusRelativePath(infer_instance.name)).string();
 }
 
 std::optional<std::string> HostdDesiredStatePathSupport::RuntimeStatusPathForNode(

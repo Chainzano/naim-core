@@ -16,6 +16,7 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/core/runtime_http_policy.h"
+#include "naim/security/operator_service_token.h"
 
 namespace naim::hostd {
 
@@ -95,7 +96,8 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     const std::string& path, const std::string& body,
     const std::map<std::string, std::string>& headers,
     HostdRuntimeProxyPolicy policy,
-    const std::function<void(std::string_view)>& on_chunk) const {
+    const std::function<void(std::string_view)>& on_chunk,
+    const std::string& authenticated_plane) const {
   const std::string proxy_label = PolicyLabel(policy);
   if (!IsLoopbackRuntimeHost(host)) {
     throw std::runtime_error(proxy_label + " target host must be loopback");
@@ -107,6 +109,11 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     throw std::runtime_error(proxy_label + " rejected unsupported path: " +
                              path.substr(0, path.find('?')));
   }
+
+  const std::string private_service_token = policy == HostdRuntimeProxyPolicy::KnowledgeVault
+      ? naim::security::KnowledgeServiceTokenFromEnvironment()
+      : policy == HostdRuntimeProxyPolicy::VoiceMaker
+          ? naim::security::VoiceMakerServiceTokenForPlane(authenticated_plane) : std::string{};
 
   naim::platform::EnsureSocketsInitialized();
   addrinfo hints{};
@@ -143,7 +150,20 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   request << "Host: " << host << ":" << port << "\r\n";
   request << "Connection: close\r\n";
   for (const auto& [key, value] : headers) {
-    request << key << ": " << value << "\r\n";
+    const auto lowered = LowercaseAscii(key);
+    if (lowered != "x-naim-knowledge-service-token" &&
+        !(policy == HostdRuntimeProxyPolicy::VoiceMaker &&
+          (lowered == "authorization" || lowered == "x-naim-session-token" || lowered == "cookie"))) {
+      request << key << ": " << value << "\r\n";
+    }
+  }
+  if (policy == HostdRuntimeProxyPolicy::KnowledgeVault) {
+    // Do not store the private runtime token in assignment JSON or take it from a caller.
+    request << "x-naim-knowledge-service-token: "
+            << private_service_token << "\r\n";
+  }
+  if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
+    request << "Authorization: Bearer " << private_service_token << "\r\n";
   }
   if (!body.empty()) {
     if (headers.find("Content-Type") == headers.end() &&
@@ -306,7 +326,7 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
       return true;
     }
     if (method == "POST" &&
-        (route == "/v1/audio/speech" ||
+        (route == "/v1/audio/speech" || route == "/v1/audio/alignment" ||
          route == "/v1/audio/voices")) {
       return true;
     }

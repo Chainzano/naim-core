@@ -1,5 +1,7 @@
 #pragma once
 
+#include "naim/knowledge/client_sync_access.h"
+
 #include <map>
 #include <optional>
 #include <string>
@@ -50,6 +52,11 @@ class KnowledgeVaultService final {
       const HttpRequest& request,
       const std::string& upstream_path,
       int timeout_ms = 120000) const;
+  HttpResponse ProxyServiceRequest(
+      const std::string& db_path, const HttpRequest& request,
+      const std::string& upstream_path, int timeout_ms,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+
   static HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload);
 
 
@@ -60,6 +67,10 @@ class KnowledgeVaultService final {
     const std::string& db_path) const;
 
  private:
+  HttpResponse ProxyServiceRequestWithAccess(
+      const std::string& db_path, const HttpRequest& request,
+      const std::string& upstream_path, int timeout_ms,
+      const naim::knowledge::ClientSyncAccessContext* access) const;
   HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static std::string DefaultKnowledgeImage();

@@ -7,6 +7,23 @@
 #include <vector>
 
 #include "interaction/interaction_types.h"
+#include "naim/core/platform_compat.h"
+
+// Bound to the downstream connection for one streaming interaction only.
+class ScopedInteractionClientCancellation {
+ public:
+  explicit ScopedInteractionClientCancellation(naim::platform::SocketHandle fd);
+  ~ScopedInteractionClientCancellation();
+  ScopedInteractionClientCancellation(
+      const ScopedInteractionClientCancellation&) = delete;
+  ScopedInteractionClientCancellation& operator=(
+      const ScopedInteractionClientCancellation&) = delete;
+
+ private:
+  naim::platform::SocketHandle previous_;
+};
+bool InteractionClientDisconnected();
+void CheckInteractionClient();
 
 struct HttpResponse {
   int status_code = 200;
@@ -29,7 +46,8 @@ HttpResponse SendControllerHttpRequest(
     const std::string& method,
     const std::string& path_and_query,
     const std::string& body = "",
-    const std::vector<std::pair<std::string, std::string>>& headers = {});
+    const std::vector<std::pair<std::string, std::string>>& headers = {},
+    int timeout_ms = 0);
 
 naim::controller::InteractionStreamingUpstreamConnection
 OpenInteractionStreamRequest(

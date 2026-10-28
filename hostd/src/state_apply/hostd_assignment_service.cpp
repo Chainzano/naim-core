@@ -808,8 +808,9 @@ void HostdAssignmentService::ApplyClaimedAssignment(
             ? support_.ParseTaggedCsv(assignment->status_message, "victims")
             : std::vector<std::string>{};
     const auto victim_host_pids =
-        is_eviction_assignment ? support_.CaptureServiceHostPids(victim_names)
-                               : std::map<std::string, int>{};
+        is_eviction_assignment ? support_.CaptureServiceHostPids(
+            victim_names, state_root, node_name, rebased_state.plane_name)
+                               : HostdServiceProcessSnapshot{};
     const std::string applying_status_message =
         (is_drain_assignment ? "draining node for desired generation "
                              : (is_stop_assignment
