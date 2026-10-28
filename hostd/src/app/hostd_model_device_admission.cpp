@@ -37,7 +37,7 @@ void HostdModelDeviceAdmission::AdmitDevice(
     throw std::runtime_error("Selected GPU device is not a root-owned device node");
   }
   if ((state.st_mode & 0006) == 0006 ||
-      (state.st_uid == model_uid && (state.st_mode & 0600) == 0600)) return;
+      (state.st_gid == model_uid && (state.st_mode & 0060) == 0060)) return;
   if ((state.st_mode & 0060) != 0060 || state.st_gid == 0 ||
       state.st_gid == 10002 || state.st_gid == 10003 || state.st_gid == 10004) {
     throw std::runtime_error("Selected GPU device needs a separate operator hardware group");

@@ -2,6 +2,7 @@
 
 #include <exception>
 #include <iostream>
+#include <string_view>
 
 #include "naim/planning/compose_renderer.h"
 
@@ -14,8 +15,12 @@ int main(int argc, char** argv) {
     naim::ComposeService model;
     model.name = "synthetic-model";
     model.image = "synthetic/no-model:fixture";
-    model.inference_component = argc == 4 ? naim::InferenceComponent::None
-                                          : naim::InferenceComponent::Model;
+    const bool voice = argc == 4 && std::string_view(argv[3]) == "voice";
+    const bool ordinary = argc == 4 && std::string_view(argv[3]) == "ordinary";
+    if (argc == 4 && !voice && !ordinary) return 2;
+    model.inference_component = voice || ordinary ? naim::InferenceComponent::None
+                                                : naim::InferenceComponent::Model;
+    if (voice) model.voice_maker_component = naim::VoiceMakerComponent::Model;
     model.gpu_backend = argv[1];
     model.gpu_devices = {argv[2]};
     // Caller data must not survive the local host admission.

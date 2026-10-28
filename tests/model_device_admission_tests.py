@@ -30,16 +30,17 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
     (devices / "null").chmod(0o666)
     subprocess.run(["/usr/bin/mount", "--bind", str(devices), "/dev"], check=True)
     try:
-        def invoke(backend="vulkan", allowed=True, group=True, ordinary=False):
+        def invoke(backend="vulkan", allowed=True, group=True, ordinary=False, voice=False):
             global controls
             argv = [probe, backend, "/dev/dri/renderD129" if ordinary else "/dev/dri/renderD128"]
-            if ordinary:
-                argv.append("ordinary")
+            if ordinary or voice:
+                argv.append("ordinary" if ordinary else "voice")
             result = subprocess.run(argv,
                                     capture_output=True, text=True, timeout=5)
             assert (result.returncode == 0) == allowed, result.stderr
             if allowed:
-                assert ('user: "10004:10004"' in result.stdout) != ordinary
+                expected_user = 'user: "10003:10003"' if voice else 'user: "10004:10004"'
+                assert (expected_user in result.stdout) != ordinary
                 assert ('      - "4444"' in result.stdout) == group
                 assert '      - "0"' not in result.stdout
                 assert '      - "10002"' not in result.stdout
@@ -53,7 +54,12 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
         invoke(group=False)
         os.chown(render, 0, 4444)
         render.chmod(0o660)
-        for group in (0, 10002, 10003, 10004):
+        os.chown(render, 0, 10004)
+        invoke(group=False)
+        invoke(voice=True, allowed=False)
+        os.chown(render, 0, 10003)
+        invoke(voice=True, group=False)
+        for group in (0, 10002, 10003):
             os.chown(render, 0, group)
             invoke(allowed=False)
         os.chown(render, 10003, 4444)
