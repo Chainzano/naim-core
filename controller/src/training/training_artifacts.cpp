@@ -711,8 +711,11 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
     if (assignment.assignment_type == "model-training-run" &&
         (!receipt || receipt->id < assignment.id))
       receipt = assignment;
-  const auto disposable = receipt && DisposableMaterialization(
-      *job, Json::parse(receipt->progress_json).value("report", Json::object()));
+  const auto disposable =
+      receipt &&
+      DisposableMaterialization(
+          *job,
+          Json::parse(receipt->progress_json).value("report", Json::object()));
   if (!preview && !disposable)
     RegisterJob(job_id, job->output_name);
   Exec(db_.get(), preview ? "BEGIN" : "BEGIN IMMEDIATE");
@@ -860,16 +863,17 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
       throw std::invalid_argument(
           "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
-    if (disposable &&
-        (original->id != receipt->id ||
-         !DisposableMaterialization(*job, report)))
-      throw std::invalid_argument("Reload the changed materialization receipt before release.");
+    if (disposable && (original->id != receipt->id ||
+                       !DisposableMaterialization(*job, report)))
+      throw std::invalid_argument(
+          "Reload the changed materialization receipt before release.");
     const auto publication =
         report.value("storage_publication", Json::object());
     const auto storage_node = config.at("storage_publication").at("node_name");
     if (disposable) {
       if (!copies.empty())
-        throw std::invalid_argument("Keep registered results from this preparation.");
+        throw std::invalid_argument(
+            "Keep registered results from this preparation.");
       // No learned weights were produced. Retain every checked source, and let
       // the release worker publish the failed receipt and logs before deletion.
       std::function<void(const Json &)> retain_inputs = [&](const Json &input) {
@@ -886,7 +890,8 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
       for (const auto &input : inputs)
         retain_inputs(input);
       if (checked.empty())
-        throw std::invalid_argument("Keep a checked canonical materialization source.");
+        throw std::invalid_argument(
+            "Keep a checked canonical materialization source.");
     } else if (publication.empty()) {
       // RegisterJob checked these unchanged selected inputs against their
       // canonical publications. Keep the original receipt; the release worker

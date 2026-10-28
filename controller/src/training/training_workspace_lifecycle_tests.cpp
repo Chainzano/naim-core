@@ -722,26 +722,31 @@ int training_workspace_lifecycle_tests() {
     preparation_manifest["id"] = "naim-files";
     preparation_manifest["operations"][0]["id"] = "materialize";
     preparation_manifest["operations"][0]["outputs"][0]["type"] = "artifact";
-    auto preparation_config = Json{
-        {"executor_manifest", preparation_manifest},
-        {"executor_operation", "materialize"},
-        {"executor_inputs", {{"artifact", artifacts.Resolve(sha, "store01", true)}}},
-        {"gpu_ids", Json::array()},
-        {"storage_publication", {{"format", "files-v2"}, {"node_name", "store01"}}}};
+    auto preparation_config =
+        Json{{"executor_manifest", preparation_manifest},
+             {"executor_operation", "materialize"},
+             {"executor_inputs",
+              {{"artifact", artifacts.Resolve(sha, "store01", true)}}},
+             {"gpu_ids", Json::array()},
+             {"storage_publication",
+              {{"format", "files-v2"}, {"node_name", "store01"}}}};
     preparation.training_config_json = preparation_config.dump();
     store.UpsertModelTrainingJob(preparation);
     auto preparation_assignment = original;
     preparation_assignment.plane_name = "training:" + preparation.id;
-    preparation_assignment.desired_state_json = Json{{"job_id", preparation.id}}.dump();
-    const auto preparation_id = store.EnsureHostAssignment(preparation_assignment);
+    preparation_assignment.desired_state_json =
+        Json{{"job_id", preparation.id}}.dump();
+    const auto preparation_id =
+        store.EnsureHostAssignment(preparation_assignment);
     auto preparation_report = Json{{"job_id", preparation.id},
                                    {"assignment_id", preparation_id},
-                                   {"status", "failed"}, {"gpu_count", 0}};
+                                   {"status", "failed"},
+                                   {"gpu_count", 0}};
     const auto save_preparation_report = [&] {
       store.UpdateHostAssignmentStatus(preparation_id,
                                        naim::HostAssignmentStatus::Claimed);
-      store.UpdateHostAssignmentProgress(preparation_id,
-                                        Json{{"report", preparation_report}}.dump());
+      store.UpdateHostAssignmentProgress(
+          preparation_id, Json{{"report", preparation_report}}.dump());
       store.UpdateHostAssignmentStatus(preparation_id,
                                        naim::HostAssignmentStatus::Failed);
     };
@@ -754,7 +759,8 @@ int training_workspace_lifecycle_tests() {
                                      naim::HostAssignmentStatus::Failed);
     check(artifacts.CanRetireWorkspace(preparation.id),
           "a confirmed failed input copy could not be released");
-    const auto preparation_plan = artifacts.PreviewWorkspaceRelease(preparation.id);
+    const auto preparation_plan =
+        artifacts.PreviewWorkspaceRelease(preparation.id);
     check(preparation_plan.at("copies").empty() &&
               preparation_plan.at("source_report_sha256") ==
                   naim::ComputeSha256Hex(preparation_report.dump()),
@@ -773,11 +779,13 @@ int training_workspace_lifecycle_tests() {
       preparation_report = previous;
     }
     save_preparation_report();
-    preparation_config["executor_inputs"]["artifact"]["sha256"] = std::string(64, 'f');
+    preparation_config["executor_inputs"]["artifact"]["sha256"] =
+        std::string(64, 'f');
     preparation.training_config_json = preparation_config.dump();
     store.UpsertModelTrainingJob(preparation);
-    rejects([&] { artifacts.PreviewWorkspaceRelease(preparation.id); },
-            "partial preparation release accepted an unavailable canonical source");
+    rejects(
+        [&] { artifacts.PreviewWorkspaceRelease(preparation.id); },
+        "partial preparation release accepted an unavailable canonical source");
 
   } catch (...) {
     std::filesystem::remove_all(directory);

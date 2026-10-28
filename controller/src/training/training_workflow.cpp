@@ -693,7 +693,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     config["executor_mounts"] = TrainingExecutorMounts(operation, config.at("executor_parameters"),
         std::filesystem::path(root).parent_path().parent_path().string());
     auto resolved_inputs = runtime_inputs;
-    config["executor_owned_inputs"] = operation.value("owned_input_views", false);
+    config["executor_owned_inputs"] =
+        operation.value("owned_input_views", false);
     PrepareTrainingExecutorInputs(store, node, job.at("output_root"), resolved_inputs, config, gpu);
     config["executor_inputs"] = resolved_inputs;
     std::set<std::string> cached_versions;
