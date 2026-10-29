@@ -417,8 +417,22 @@ int main(int argc, char **argv) {
     wait_text("normal-ready");
     expect(call("process_terminal_input", key_input).at("input") == key_receipt,
            "A key retry was re-encoded in the new application mode");
-    key_input["operationId"] = "keys-input-000002";
-    call("process_terminal_input", key_input);
+    const Json ordered_key{{"sessionId", keys_session},
+                           {"sequence", 1},
+                           {"input", key_input.at("input")},
+                           {"timeoutMs", 1000}};
+    const auto ordered_receipt =
+        call("process_terminal_ordered_input", ordered_key);
+    expect(
+        ordered_receipt.at("sequence") == 1 &&
+            ordered_receipt.at("input").at("finished") &&
+            call("process_terminal_ordered_input", ordered_key).at("input") ==
+                ordered_receipt.at("input"),
+        "The ordered protocol repeated input after its reply was lost");
+    expect(call("process_input_cursor", {{"sessionId", keys_session}})
+                   .at("inputCursor")
+                   .at("sequence") == 1,
+           "A reconnect could not open the current ordered-input receipt");
     key_input["operationId"] = "keys-input-000003";
     key_input["input"] = {{"type", "paste"}, {"codepoints", {233}}};
     call("process_terminal_input", key_input);

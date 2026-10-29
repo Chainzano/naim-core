@@ -85,6 +85,7 @@ std::filesystem::path prepare(const LinuxHandsTaskConfig &config) {
 bool process_input(std::string_view operation) {
   return operation == "process_write" ||
          operation == "process_terminal_input" ||
+         operation == "process_terminal_ordered_input" ||
          operation == "process_resize" || operation == "process_close_input";
 }
 LinuxHandsTask::Authority
@@ -187,6 +188,8 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
             {"principal", owner.config.principal},
             {"stopped", owner.stopped.load()},
             {"network", "broker_required"},
+            {"platform", "linux"},
+            {"defaultShell", "/bin/sh"},
             {"launcherVersion", owner.sandbox.LauncherVersion()},
             {"scopeAccess",
              owner.config.scope.access == ProcessResourceAccess::Change

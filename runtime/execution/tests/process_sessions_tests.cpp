@@ -98,6 +98,13 @@ int fixture(const std::string &name) {
               << std::flush;
     return 7;
   }
+  if (name == "--ordered") {
+    std::cout << "ordered-ready" << std::flush;
+    std::string input;
+    std::getline(std::cin, input);
+    std::cout << "received:" << input << ":end" << std::flush;
+    return 0;
+  }
   if (name == "--oneshot") {
     std::ofstream("effects", std::ios::app) << 'x';
     std::cout << "one effect\n" << std::flush;
@@ -500,6 +507,66 @@ int main(int argc, char **argv) {
                         request(executable, "budget-launch-0003", "--oneshot"));
           },
           "Process journal budget was ignored");
+    }
+    {
+      phase("bounded ordered terminal input");
+      ProcessSessionLimits limits;
+      limits.input_receipts = 2;
+      const auto directory = root / "ordered-input";
+      std::string id;
+      TerminalInput input;
+      input.kind = TerminalInput::Kind::Text;
+      input.text = U"x";
+      {
+        ProcessSessions owner(directory, "alice", admit, limits);
+        id =
+            owner
+                .Start("alice", request(executable, "ordered-input-launch-0001",
+                                        "--ordered", ProcessMode::Terminal))
+                .session_id;
+        wait_output(owner, id, "ordered-ready");
+        expect(owner.InputCursor("alice", id).sequence == 0,
+               "A new session invented an input sequence");
+        for (std::uint64_t sequence = 1; sequence <= 32; ++sequence) {
+          const auto receipt =
+              owner.WriteTerminalOrdered("alice", id, sequence, input, 1s);
+          expect(receipt.finished && receipt.bytes_written == 1 &&
+                     receipt.error.empty(),
+                 "An ordered input failed at the old lifetime receipt limit");
+          expect(owner.WriteTerminalOrdered("alice", id, sequence, input, 1s)
+                         .bytes_written == 1,
+                 "A lost ordered-input reply could not recover its receipt");
+        }
+        rejects([&] { owner.WriteTerminalOrdered("alice", id, 1, input, 1s); },
+                "An old input sequence was allowed to execute again");
+        rejects([&] { owner.WriteTerminalOrdered("alice", id, 34, input, 1s); },
+                "An out-of-order input crossed the owner cursor");
+        auto changed = input;
+        changed.text = U"y";
+        rejects(
+            [&] { owner.WriteTerminalOrdered("alice", id, 32, changed, 1s); },
+            "The same input sequence changed its intent");
+        rejects(
+            [&] { owner.Write("alice", id, "terminal-sequence-1", "y", 1s); },
+            "A raw input bypassed ordered-stream replay protection");
+        input.text = U"\n";
+        owner.WriteTerminalOrdered("alice", id, 33, input, 1s);
+        expect(owner.Wait("alice", id, 5s).process.exit_code == 0,
+               "The ordered terminal fixture did not finish");
+        expect(owner.Read("alice", id, 0, 16384)
+                       .bytes.find("received:" + std::string(32, 'x') +
+                                   ":end") != std::string::npos,
+               "Repeated or reordered input changed real process bytes");
+      }
+      ProcessSessions restored(directory, "alice", admit, limits);
+      const auto cursor = restored.InputCursor("alice", id);
+      expect(cursor.sequence == 33 && cursor.receipt &&
+                 cursor.receipt->finished,
+             "Owner restart lost the durable ordered-input cursor");
+      expect(restored.WriteTerminalOrdered("alice", id, 33, input, 1s).finished,
+             "A completed input receipt required replay after owner restart");
+      rejects([&] { restored.WriteTerminalOrdered("alice", id, 1, input, 1s); },
+              "Owner restart permitted an old input replay");
     }
     {
       phase("uncertain input barrier");

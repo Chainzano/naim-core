@@ -61,6 +61,7 @@ Json request_terminal_snapshot(const ProcessExchange &exchange,
     if (!chunk || !size || descriptor.at("sessionId") != session_id ||
         descriptor.at("captureId") != capture_id ||
         !descriptor.at("current").is_boolean() ||
+        !descriptor.at("inputOpen").is_boolean() ||
         descriptor.at("format") != "maglev-terminal-cbor-base64-v2")
       throw std::runtime_error(
           "The terminal snapshot names another source or format");

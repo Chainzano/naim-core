@@ -87,6 +87,7 @@ bool is_process_session_operation(std::string_view operation) {
   constexpr auto names = std::to_array<std::string_view>(
       {"process_start", "process_list", "process_state", "process_wait",
        "process_read", "process_write", "process_terminal_input",
+       "process_terminal_ordered_input", "process_input_cursor",
        "process_resize", "process_close_input", "process_stop",
        "process_reconcile", "process_terminal_capture", "process_terminal_part",
        "process_terminal_release"});
@@ -135,6 +136,7 @@ struct ProcessProtocol::Impl {
                     {"partBytes", limits.part_bytes},
                     {"outputOffset", frame.output_offset},
                     {"current", frame.current},
+                    {"inputOpen", frame.input_open},
                     {"format", "maglev-terminal-cbor-base64-v2"}};
     snapshots.emplace(id, Snapshot{principal, session, capture,
                                    std::move(bytes), descriptor});
@@ -164,6 +166,7 @@ Json ProcessProtocol::Call(const std::string &principal,
        {{"pageBytes", std::min(limits.page_bytes, impl_->limits.part_bytes)},
         {"requestBytes", 512 * 1024},
         {"inputReceiptRecords", limits.input_receipts},
+        {"orderedInputReceiptRecords", 1},
         {"journalBytes", limits.journal_bytes},
         {"waitTimeoutMs", limits.wait_timeout.count()},
         {"inputTimeoutMs", limits.input_timeout.count()},
@@ -215,6 +218,17 @@ Json ProcessProtocol::Call(const std::string &principal,
                        request, "timeoutMs", limits.wait_timeout.count())));
     result["session"] = state(observed);
     result["waitTimedOut"] = observed.disposition == ProcessDisposition::Live;
+  } else if (operation == "process_input_cursor") {
+    fields(request, {"sessionId"});
+    const auto cursor = owner.InputCursor(principal, session);
+    result["inputCursor"] = {{"sessionId", session},
+                             {"sequence", cursor.sequence}};
+    if (cursor.receipt)
+      result["inputCursor"]["receipt"] = {
+          {"operationId", cursor.receipt->operation_id},
+          {"bytesWritten", cursor.receipt->bytes_written},
+          {"finished", cursor.receipt->finished},
+          {"error", cursor.receipt->error}};
   } else if (operation == "process_read") {
     fields(request, {"sessionId", "cursor", "count"});
     const auto output = owner.Read(
@@ -229,10 +243,18 @@ Json ProcessProtocol::Call(const std::string &principal,
                         {"expired", output.expired},
                         {"contentBase64", encode_binary_base64(output.bytes)}};
   } else if (operation == "process_write" ||
-             operation == "process_terminal_input") {
+             operation == "process_terminal_input" ||
+             operation == "process_terminal_ordered_input") {
     const auto timeout = std::chrono::milliseconds(
         number(request, "timeoutMs", limits.input_timeout.count()));
-    const auto id = identifier(request, "operationId");
+    const auto sequence =
+        operation == "process_terminal_ordered_input"
+            ? number(request, "sequence",
+                     std::numeric_limits<std::uint64_t>::max())
+            : 0;
+    const auto id = operation == "process_terminal_ordered_input"
+                        ? "terminal-sequence-" + std::to_string(sequence)
+                        : identifier(request, "operationId");
     ProcessInputReceipt receipt;
     if (operation == "process_write") {
       fields(request,
@@ -243,6 +265,12 @@ Json ProcessProtocol::Call(const std::string &principal,
               request.at("contentBase64").get<std::string>(),
               std::min(limits.page_bytes, impl_->limits.part_bytes)),
           timeout);
+    } else if (operation == "process_terminal_ordered_input") {
+      fields(request, {"sessionId", "sequence", "input", "timeoutMs"});
+      receipt = owner.WriteTerminalOrdered(
+          principal, session, sequence,
+          parse_terminal_input(request.at("input")), timeout);
+      result["sequence"] = sequence;
     } else {
       fields(request, {"sessionId", "operationId", "input", "timeoutMs"});
       receipt = owner.WriteTerminal(principal, session, id,

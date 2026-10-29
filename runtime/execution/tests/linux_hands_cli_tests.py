@@ -97,6 +97,19 @@ def check(binary, launcher):
                                        "contentBase64": base64.b64encode(b"native-input\n").decode(), "timeoutMs": 1000})
                 assert call("process_wait", {"sessionId": session, "timeoutMs": 2000})["session"]["exitCode"] == 0
                 assert (work / "input.txt").read_bytes() == b"native-input"
+                terminal_command = dict(command, operationId="cli-ordered-terminal-0001", terminal=True,
+                                        arguments=["-c", "read first; read second; printf '%s|%s' \"$first\" \"$second\" > /workspace/ordered.txt"])
+                terminal = call("process_start", terminal_command)["session"]["sessionId"]
+                assert call("process_input_cursor", {"sessionId": terminal})["inputCursor"]["sequence"] == 0
+                ordered = {"sessionId": terminal, "sequence": 1,
+                           "input": {"type": "paste", "codepoints": list(b"first\n")}, "timeoutMs": 1000}
+                receipt = call("process_terminal_ordered_input", ordered)["input"]
+                assert receipt["finished"] and call("process_terminal_ordered_input", ordered)["input"] == receipt
+                ordered["sequence"] = 2
+                ordered["input"]["codepoints"] = list(b"second\n")
+                call("process_terminal_ordered_input", ordered)
+                assert call("process_wait", {"sessionId": terminal, "timeoutMs": 2000})["session"]["exitCode"] == 0
+                assert (work / "ordered.txt").read_bytes() == b"first|second", "A repeated terminal input reached stdin twice"
                 process.send_signal(signal.SIGTERM)
                 assert process.wait(timeout=5) == 0
                 assert not (root / "state/stopped").exists(), "Service shutdown cancelled the retained task grant"

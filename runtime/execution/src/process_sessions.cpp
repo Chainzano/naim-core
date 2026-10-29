@@ -140,7 +140,13 @@ struct ProcessSessions::Impl {
                             const std::string &operation_id,
                             const std::string &fingerprint,
                             const std::function<std::string()> &prepare,
-                            std::chrono::milliseconds timeout);
+                            std::chrono::milliseconds timeout,
+                            std::uint64_t sequence = 0);
+  ProcessInputReceipt write_terminal(const std::shared_ptr<Record> &record,
+                                     const std::string &operation_id,
+                                     const TerminalInput &input,
+                                     std::chrono::milliseconds timeout,
+                                     std::uint64_t sequence = 0);
   std::filesystem::path directory;
   std::string principal;
   Admission admission;
@@ -326,6 +332,18 @@ ProcessSessions::ProcessSessions(std::filesystem::path private_state,
           input.at("written").get<std::uint64_t>() > limits.page_bytes)
         throw std::runtime_error("Invalid saved process input receipt");
     }
+    const auto &ordered = data.at("orderedInput");
+    if (!ordered.is_object() || !ordered.at("sequence").is_number_unsigned())
+      throw std::runtime_error("Invalid saved terminal input cursor");
+    if (ordered.at("sequence").get<std::uint64_t>()) {
+      const auto &receipt = ordered.at("receipt");
+      if (!receipt.at("fingerprint").is_string() ||
+          receipt.at("fingerprint").get<std::string>().size() != 64 ||
+          !receipt.at("finished").is_boolean() ||
+          !receipt.at("written").is_number_unsigned() ||
+          receipt.at("written").get<std::uint64_t>() > limits.page_bytes)
+        throw std::runtime_error("Invalid saved ordered terminal receipt");
+    }
     if (!data.at("outputCapacity").is_number_unsigned() ||
         !data.at("outputCapacity").get<std::uint64_t>() ||
         data.at("outputCapacity").get<std::uint64_t>() > limits.output_bytes)
@@ -455,6 +473,7 @@ OwnedProcessState ProcessSessions::Start(const std::string &principal,
                       {"disposition", "launch_uncertain"},
                       {"process", state_json({})},
                       {"inputs", Json::object()},
+                      {"orderedInput", {{"sequence", std::uint64_t{0}}}},
                       {"outputCapacity", owner.limits.output_bytes}};
   record->data["terminalComplete"] = false;
   record->data["runtimeLimitMs"] = launch.runtime_limit.count();
@@ -572,13 +591,16 @@ ProcessSessions::TerminalEncoded(const std::string &principal,
   const auto record = impl_->get(principal, session_id);
   std::lock_guard guard(record->mutex);
   const auto current = impl_->capture_terminal(*record);
+  const auto process = parse_state(record->data.at("process"));
   return {record->data.at("terminalFrameCbor").get<std::string>(),
-          record->snapshot->output_offset, current};
+          record->snapshot->output_offset, current,
+          current && record->process && !process.exited &&
+              !process.input_closed};
 }
 ProcessInputReceipt ProcessSessions::Impl::write(
     const std::shared_ptr<Record> &record, const std::string &operation_id,
     const std::string &fingerprint, const std::function<std::string()> &prepare,
-    std::chrono::milliseconds timeout) {
+    std::chrono::milliseconds timeout, std::uint64_t sequence) {
   identifier(operation_id);
   if (timeout.count() < 0 || timeout > limits.input_timeout)
     throw std::invalid_argument("Process input exceeds the execution policy");
@@ -586,8 +608,17 @@ ProcessInputReceipt ProcessSessions::Impl::write(
   {
     std::lock_guard guard(record->mutex);
     auto &inputs = record->data.at("inputs");
-    if (inputs.contains(operation_id)) {
-      const auto &saved = inputs.at(operation_id);
+    auto &ordered = record->data.at("orderedInput");
+    const auto prior = ordered.at("sequence").get<std::uint64_t>();
+    if (sequence &&
+        (sequence < prior || (sequence > prior && sequence - prior != 1)))
+      throw std::runtime_error(
+          "Input sequence is stale or out of order; observe the input cursor");
+    const bool repeated =
+        sequence ? sequence == prior : inputs.contains(operation_id);
+    if (repeated) {
+      const auto &saved =
+          sequence ? ordered.at("receipt") : inputs.at(operation_id);
       if (saved.at("fingerprint") != fingerprint)
         throw std::runtime_error(
             "Process input ID was reused with another intent");
@@ -596,15 +627,23 @@ ProcessInputReceipt ProcessSessions::Impl::write(
               saved.at("finished").get<bool>(),
               saved.value("error", std::string{})};
     }
+    if (prior && !ordered.at("receipt").at("finished").get<bool>())
+      throw std::runtime_error(
+          "Uncertain ordered input must be observed before another input");
     for (const auto &saved : inputs)
       if (!saved.at("finished").get<bool>())
         throw std::runtime_error("Uncertain process input must be observed "
                                  "before another input operation");
     process = attached(*record);
-    if (inputs.size() >= limits.input_receipts)
+    if (!sequence && inputs.size() >= limits.input_receipts)
       throw std::runtime_error("Process input receipt storage is full");
-    inputs[operation_id] =
-        Json{{"fingerprint", fingerprint}, {"written", 0}, {"finished", false}};
+    const Json intent{{"fingerprint", fingerprint},
+                      {"written", std::uint64_t{0}},
+                      {"finished", false}};
+    if (sequence)
+      ordered = {{"sequence", sequence}, {"receipt", intent}};
+    else
+      inputs[operation_id] = intent;
     record->dirty = true;
     persist(*record);
   }
@@ -632,7 +671,8 @@ ProcessInputReceipt ProcessSessions::Impl::write(
     }
   }
   std::lock_guard guard(record->mutex);
-  auto &saved = record->data.at("inputs").at(operation_id);
+  auto &saved = sequence ? record->data.at("orderedInput").at("receipt")
+                         : record->data.at("inputs").at(operation_id);
   saved["written"] = receipt.bytes_written;
   saved["finished"] = receipt.finished;
   saved["error"] = receipt.error;
@@ -645,6 +685,9 @@ ProcessInputReceipt ProcessSessions::Write(const std::string &principal,
                                            const std::string &operation_id,
                                            std::string_view bytes,
                                            std::chrono::milliseconds timeout) {
+  if (operation_id.starts_with("terminal-sequence-"))
+    throw std::invalid_argument(
+        "This input ID is reserved for the ordered terminal stream");
   if (bytes.size() > impl_->limits.page_bytes)
     throw std::invalid_argument("Process input exceeds the execution policy");
   return impl_->write(
@@ -656,21 +699,57 @@ ProcessInputReceipt ProcessSessions::WriteTerminal(
     const std::string &principal, const std::string &session_id,
     const std::string &operation_id, const TerminalInput &input,
     std::chrono::milliseconds timeout) {
+  if (operation_id.starts_with("terminal-sequence-"))
+    throw std::invalid_argument(
+        "This input ID is reserved for the ordered terminal stream");
+  return impl_->write_terminal(impl_->get(principal, session_id), operation_id,
+                               input, timeout);
+}
+ProcessInputReceipt ProcessSessions::Impl::write_terminal(
+    const std::shared_ptr<Record> &record, const std::string &operation_id,
+    const TerminalInput &input, std::chrono::milliseconds timeout,
+    std::uint64_t sequence) {
   const auto intent = terminal_input_json(input);
   const auto checked = parse_terminal_input(intent);
-  const auto serialized = intent.dump();
-  if (serialized.size() > impl_->limits.page_bytes)
+  if (intent.dump().size() > limits.page_bytes)
     throw std::invalid_argument("Terminal input exceeds the execution policy");
-  const auto record = impl_->get(principal, session_id);
-  if (!record->terminal)
-    throw std::runtime_error("This process has no attached terminal");
-  return impl_->write(
+  return write(
       record, operation_id, digest(Json::array({"terminal", intent}).dump()),
       [terminal = record->terminal, checked] {
+        if (!terminal)
+          throw std::runtime_error("This process has no attached terminal");
         std::lock_guard guard(terminal->mutex);
         return encode_terminal_input(terminal->screen, checked);
       },
-      timeout);
+      timeout, sequence);
+}
+ProcessInputReceipt ProcessSessions::WriteTerminalOrdered(
+    const std::string &principal, const std::string &session_id,
+    std::uint64_t sequence, const TerminalInput &input,
+    std::chrono::milliseconds timeout) {
+  if (!sequence)
+    throw std::invalid_argument(
+        "Ordered terminal input starts at sequence one");
+  return impl_->write_terminal(impl_->get(principal, session_id),
+                               "terminal-sequence-" + std::to_string(sequence),
+                               input, timeout, sequence);
+}
+ProcessInputCursor ProcessSessions::InputCursor(const std::string &principal,
+                                                const std::string &session_id) {
+  const auto record = impl_->get(principal, session_id);
+  std::lock_guard guard(record->mutex);
+  impl_->persist(*record);
+  const auto &ordered = record->data.at("orderedInput");
+  ProcessInputCursor cursor{ordered.at("sequence").get<std::uint64_t>(), {}};
+  if (cursor.sequence) {
+    const auto &receipt = ordered.at("receipt");
+    cursor.receipt = ProcessInputReceipt{
+        "terminal-sequence-" + std::to_string(cursor.sequence),
+        receipt.at("written").get<std::size_t>(),
+        receipt.at("finished").get<bool>(),
+        receipt.value("error", std::string{})};
+  }
+  return cursor;
 }
 void ProcessSessions::Resize(const std::string &principal,
                              const std::string &session_id, unsigned short rows,

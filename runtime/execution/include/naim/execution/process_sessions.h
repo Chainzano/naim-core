@@ -55,12 +55,18 @@ struct EncodedTerminalSnapshot {
   std::string cbor_base64;
   std::uint64_t output_offset = 0;
   bool current = false;
+  bool input_open = false;
 };
 struct ProcessInputReceipt {
   std::string operation_id;
   std::size_t bytes_written = 0;
   bool finished = false;
   std::string error;
+};
+
+struct ProcessInputCursor {
+  std::uint64_t sequence = 0;
+  std::optional<ProcessInputReceipt> receipt;
 };
 
 // A long-lived Head owner, not a view. The caller passes a verified principal.
@@ -104,6 +110,15 @@ public:
                                     const std::string &operation_id,
                                     const TerminalInput &input,
                                     std::chrono::milliseconds timeout);
+  // One ordered input stream per session. Only its latest receipt is retained.
+  // Older sequences cannot execute again. A lost current reply is recoverable.
+  ProcessInputReceipt WriteTerminalOrdered(const std::string &principal,
+                                           const std::string &session_id,
+                                           std::uint64_t sequence,
+                                           const TerminalInput &input,
+                                           std::chrono::milliseconds timeout);
+  ProcessInputCursor InputCursor(const std::string &principal,
+                                 const std::string &session_id);
   void Resize(const std::string &principal, const std::string &session_id,
               unsigned short rows, unsigned short columns);
   void CloseInput(const std::string &principal, const std::string &session_id);

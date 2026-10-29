@@ -84,7 +84,8 @@ std::string request_id() {
 }
 bool blocking(std::string_view operation) {
   return operation == "process_wait" || operation == "process_write" ||
-         operation == "process_terminal_input";
+         operation == "process_terminal_input" ||
+         operation == "process_terminal_ordered_input";
 }
 LocalHandsLimits checked_limits(LocalHandsLimits limits) {
   if (!limits.workers || limits.workers > 64 || !limits.blocking_workers ||
