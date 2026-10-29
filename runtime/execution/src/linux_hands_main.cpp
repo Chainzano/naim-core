@@ -49,7 +49,8 @@ void protect(const std::filesystem::path &path,
       throw std::invalid_argument(
           "Runtime mounts cannot expose Head control files");
 }
-int serve(const std::filesystem::path &configuration) {
+int serve(const std::filesystem::path &configuration,
+          const std::function<void()> &ready) {
   const auto source = owner_json(configuration);
   if (source.at("version") != 1)
     throw std::invalid_argument("Unsupported Hands configuration version");
@@ -83,13 +84,14 @@ int serve(const std::filesystem::path &configuration) {
   protect(authorization, config.scope);
   protect(endpoint, config.scope);
   auto authority = [authorization, principal = config.principal,
-                    grant = config.grant_id,
+                    grant = config.grant_id, source_id = config.source_id,
                     task = config.scope.task_id](bool changing) {
     // A materialized Head grant, not a second model policy. Head owns this
     // private file and must stop the scope when it revokes running work.
     const auto current = owner_json(authorization);
     if (current.at("principal") != principal ||
         current.at("grantId") != grant || current.at("taskId") != task ||
+        current.at("sourceId") != source_id ||
         !current.at("read").get<bool>() ||
         (changing && !current.at("write").get<bool>()))
       throw std::runtime_error(
@@ -108,7 +110,9 @@ int serve(const std::filesystem::path &configuration) {
                           });
   boost::asio::io_context io;
   boost::asio::steady_timer grant_watch(io);
+  boost::asio::signal_set signals(io, SIGINT, SIGTERM);
   bool shutting_down = false;
+  bool write_revoked = false;
   std::function<void()> check_grant;
   check_grant = [&] {
     grant_watch.expires_after(std::chrono::milliseconds(250));
@@ -116,18 +120,32 @@ int serve(const std::filesystem::path &configuration) {
       if (error || shutting_down)
         return;
       try {
-        authority(changing);
+        authority(false);
       } catch (const std::exception &) {
-        task.Call("scope_stop", Json::object());
+        try {
+          task.Call("scope_stop", Json::object());
+        } catch (...) {
+          task.Shutdown();
+        }
+        shutting_down = true;
+        signals.cancel();
+        io.stop();
         std::cerr << "The current Head grant is unavailable; task admission is "
                      "closed\n";
         return;
+      }
+      if (changing && !write_revoked) {
+        try {
+          authority(true);
+        } catch (const std::exception &) {
+          task.Call("scope_stop", Json::object());
+          write_revoked = true;
+        }
       }
       check_grant();
     });
   };
   check_grant();
-  boost::asio::signal_set signals(io, SIGINT, SIGTERM);
   signals.async_wait([&](const boost::system::error_code &error, int) {
     if (!error) {
       shutting_down = true;
@@ -136,14 +154,42 @@ int serve(const std::filesystem::path &configuration) {
     }
   });
   std::cout << "Local execution service ready\n" << std::flush;
+  ready();
   io.run();
   return 0;
+}
+int service(const std::filesystem::path &configuration, bool background) {
+  const auto source = owner_json(configuration);
+  const auto startup = configuration.filename().string() + ".startup.json";
+  const auto folder = configuration.parent_path();
+  auto status = [&](const std::string &state, const std::string &message = "") {
+    TaskFile::write(folder, startup,
+                    Json{{"state", state},
+                         {"bindingId", source.at("bindingId")},
+                         {"pid", ::getpid()},
+                         {"message", message}}
+                        .dump(),
+                    {});
+  };
+  status("starting");
+  if (background && ::daemon(0, 0) != 0)
+    throw std::runtime_error("Cannot start the background execution owner");
+  try {
+    const auto result = serve(configuration, [&] { status("ready"); });
+    status("stopped");
+    return result;
+  } catch (const std::exception &error) {
+    status("failed", error.what());
+    throw;
+  }
 }
 } // namespace
 int main(int argc, char **argv) {
   try {
     if (argc == 3 && std::string(argv[1]) == "serve")
-      return serve(argv[2]);
+      return service(argv[2], false);
+    if (argc == 3 && std::string(argv[1]) == "daemon")
+      return service(argv[2], true);
     if (argc == 6 && std::string(argv[1]) == "call") {
       std::string payload;
       char bytes[8192];

@@ -18,7 +18,7 @@ def check(binary, launcher):
         work.mkdir(mode=0o700)
         (work / "initial.txt").write_bytes(b"initial\r\n")
         grant = {"principal": "cli-owner", "grantId": "cli-retained-grant-0001",
-                 "taskId": "cli-task", "read": True, "write": True}
+                 "taskId": "cli-task", "sourceId": "cli-source-0001", "read": True, "write": True}
 
         def private_json(path, value):
             temporary = path.with_suffix(".new")
@@ -41,10 +41,13 @@ def check(binary, launcher):
                               ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache")
                               if Path(p).exists()]}
         configuration = root / "service.json"
-        identity = ["naim.hands.binding.v1", config["principal"], config["taskId"],
-                    config["grantId"], config["sourceId"]]
-        config["bindingId"] = hashlib.sha256(json.dumps(
-            identity, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        def binding_id(value):
+            identity = ["naim.hands.binding.v1", value["principal"], value["taskId"],
+                        value["grantId"], value["sourceId"]]
+            return hashlib.sha256(json.dumps(identity, separators=(",", ":"),
+                                             ensure_ascii=False).encode()).hexdigest()
+
+        config["bindingId"] = binding_id(config)
         invalid = dict(config, bindingId="wrong-binding")
         private_json(configuration, invalid)
         rejected = subprocess.run([binary, "serve", str(configuration)],
@@ -132,7 +135,48 @@ def check(binary, launcher):
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=5)
-            print("Linux Hands executable: exact files, interactive process, restart and live revocation PASS")
+            # A separate background owner must outlive the bootstrap process.
+            config["privateState"] = str(root / "background-state")
+            config["taskId"] = grant["taskId"] = "cli-background-task"
+            config["grantId"] = grant["grantId"] = "cli-background-grant-0001"
+            config["bindingId"] = binding_id(config)
+            private_json(configuration, config)
+            grant["write"] = True
+            private_json(authority, grant)
+            bootstrap = subprocess.run([binary, "daemon", str(configuration)],
+                                       capture_output=True, text=True, timeout=6)
+            assert bootstrap.returncode == 0, bootstrap.stderr[-4000:]
+            try:
+                until = time.monotonic() + 6
+                while True:
+                    try:
+                        assert call("scope_state", {}, 1000)["sourceId"] == grant["sourceId"]
+                        break
+                    except AssertionError:
+                        if time.monotonic() >= until:
+                            raise
+                        time.sleep(0.03)
+                startup = json.loads(configuration.with_name(configuration.name + ".startup.json").read_text())
+                assert startup["state"] == "ready" and startup["bindingId"] == config["bindingId"]
+                assert call("file_read", {"path": "initial.txt"})["file"]["exists"]
+                background_command = dict(terminal_command, taskId=grant["taskId"],
+                    operationId="cli-background-terminal-0001",
+                    arguments=["-c", "test -t 0 && printf background > /workspace/background.txt"])
+                background_session = call("process_start", background_command)["session"]["sessionId"]
+                assert call("process_wait", {"sessionId": background_session, "timeoutMs": 2000})["session"]["exitCode"] == 0
+                assert (work / "background.txt").read_bytes() == b"background"
+            finally:
+                grant["read"] = False
+                private_json(authority, grant)
+                until = time.monotonic() + 6
+                while time.monotonic() < until:
+                    state = json.loads(configuration.with_name(configuration.name + ".startup.json").read_text())["state"]
+                    if not Path(config["endpoint"]).exists() and state in ("stopped", "failed"):
+                        break
+                    time.sleep(0.03)
+                assert not Path(config["endpoint"]).exists() and state == "stopped", \
+                    "A revoked background owner did not finish its shutdown"
+            print("Linux Hands executable: exact files, ordered PTY, restart, revocation and background owner PASS")
 
 
 if __name__ == "__main__":
