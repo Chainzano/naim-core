@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <thread>
 #include <unistd.h>
 
@@ -44,6 +45,12 @@ int fixture(const std::string &name, int argc, char **argv) {
   if (name == "terminal") {
     if (!::isatty(STDIN_FILENO) || !::isatty(STDOUT_FILENO))
       return 91;
+#ifdef IUTF8
+    termios attributes{};
+    if (::tcgetattr(STDIN_FILENO, &attributes) != 0 ||
+        !(attributes.c_iflag & IUTF8))
+      return 92;
+#endif
     winsize size{};
     ::ioctl(STDIN_FILENO, TIOCGWINSZ, &size);
     std::cout << "initial:" << size.ws_row << ':' << size.ws_col << '\n'
@@ -142,7 +149,8 @@ int fixture(const std::string &name, int argc, char **argv) {
 std::string output(naim::execution::ProcessSession &process) {
   return process.Read(0, 1024 * 1024).bytes;
 }
-void await_text(naim::execution::ProcessSession &process, std::string_view text) {
+void await_text(naim::execution::ProcessSession &process,
+                std::string_view text) {
   const auto deadline = std::chrono::steady_clock::now() + 3s;
   while (std::chrono::steady_clock::now() < deadline) {
     if (output(process).find(text) != std::string::npos)

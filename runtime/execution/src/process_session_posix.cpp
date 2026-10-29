@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <system_error>
+#include <termios.h>
 #include <thread>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -131,6 +132,14 @@ public:
         system_error("Open process terminal");
       output_.Reset(master);
       child_output.Reset(slave);
+#ifdef IUTF8
+      termios attributes{};
+      if (::tcgetattr(slave, &attributes) < 0)
+        system_error("Read terminal input mode");
+      attributes.c_iflag |= IUTF8;
+      if (::tcsetattr(slave, TCSANOW, &attributes) < 0)
+        system_error("Configure Unicode terminal input");
+#endif
       configure_fd(output_, true);
       configure_fd(child_output, false);
     } else {
