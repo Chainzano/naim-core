@@ -1,0 +1,121 @@
+#pragma once
+
+#include "naim/execution/process_session.h"
+#include "naim/execution/terminal_input.h"
+#include "naim/execution/terminal_screen.h"
+
+namespace naim::execution {
+
+struct ProcessStartRequest {
+  std::string operation_id;
+  std::string task_id;
+  std::filesystem::path executable;
+  std::vector<std::string> arguments;
+  std::filesystem::path working_directory = ".";
+  ProcessMode mode = ProcessMode::Pipe;
+  unsigned short rows = 24, columns = 80;
+};
+
+struct ProcessSessionLimits {
+  std::uint64_t output_bytes = 8 * 1024 * 1024;
+  std::size_t records = 128, live_sessions = 8;
+  std::size_t input_receipts = 4096;
+  std::size_t page_bytes = 256 * 1024;
+  std::size_t journal_bytes = 16 * 1024 * 1024;
+  std::size_t terminal_cells = 80000;
+  std::chrono::milliseconds wait_timeout{30000};
+  std::chrono::milliseconds input_timeout{5000};
+};
+
+enum class ProcessDisposition {
+  Live,
+  Finished,
+  Interrupted,
+  LaunchUncertain,
+  NotStarted
+};
+enum class ProcessInspectionEffect { Unknown, NotStarted, Finished };
+struct ProcessInspection {
+  ProcessInspectionEffect effect = ProcessInspectionEffect::Unknown;
+  ProcessState process;
+  std::string evidence;
+};
+struct OwnedProcessState {
+  std::string session_id, operation_id, task_id;
+  ProcessDisposition disposition = ProcessDisposition::LaunchUncertain;
+  ProcessState process;
+  std::string error;
+};
+struct OwnedTerminalSnapshot {
+  TerminalFrame frame;
+  std::uint64_t output_offset = 0;
+  bool current = false;
+};
+struct EncodedTerminalSnapshot {
+  std::string cbor_base64;
+  std::uint64_t output_offset = 0;
+  bool current = false;
+};
+struct ProcessInputReceipt {
+  std::string operation_id;
+  std::size_t bytes_written = 0;
+  bool finished = false;
+  std::string error;
+};
+
+// A long-lived Head owner, not a view. The caller passes a verified principal.
+// Admission MUST return a launcher confined by Hands under the current task
+// grant. The owner never turns an untrusted request into an unrestricted
+// executable, environment, journal path or output path itself.
+class ProcessSessions final {
+public:
+  using Admission = std::function<ProcessLaunch(const ProcessStartRequest &)>;
+  // Trusted Hands inspection only. User/model text cannot supply this result.
+  using Inspector = std::function<ProcessInspection(
+      const std::string &session_id, const ProcessStartRequest &)>;
+  ProcessSessions(std::filesystem::path private_state, std::string principal,
+                  Admission admission, ProcessSessionLimits limits = {},
+                  Inspector inspector = {});
+  ~ProcessSessions();
+  ProcessSessions(const ProcessSessions &) = delete;
+  ProcessSessions &operator=(const ProcessSessions &) = delete;
+
+  OwnedProcessState Start(const std::string &principal,
+                          const ProcessStartRequest &request);
+  OwnedProcessState State(const std::string &principal,
+                          const std::string &session_id);
+  OwnedProcessState Wait(const std::string &principal,
+                         const std::string &session_id,
+                         std::chrono::milliseconds timeout);
+  ProcessOutputSlice Read(const std::string &principal,
+                          const std::string &session_id, std::uint64_t cursor,
+                          std::size_t count);
+  OwnedTerminalSnapshot Terminal(const std::string &principal,
+                                 const std::string &session_id);
+  EncodedTerminalSnapshot TerminalEncoded(const std::string &principal,
+                                          const std::string &session_id);
+  ProcessInputReceipt Write(const std::string &principal,
+                            const std::string &session_id,
+                            const std::string &operation_id,
+                            std::string_view bytes,
+                            std::chrono::milliseconds timeout);
+  ProcessInputReceipt WriteTerminal(const std::string &principal,
+                                    const std::string &session_id,
+                                    const std::string &operation_id,
+                                    const TerminalInput &input,
+                                    std::chrono::milliseconds timeout);
+  void Resize(const std::string &principal, const std::string &session_id,
+              unsigned short rows, unsigned short columns);
+  void CloseInput(const std::string &principal, const std::string &session_id);
+  OwnedProcessState Stop(const std::string &principal,
+                         const std::string &session_id);
+  OwnedProcessState Reconcile(const std::string &principal,
+                              const std::string &session_id);
+  std::vector<OwnedProcessState> List(const std::string &principal);
+  const ProcessSessionLimits &Limits() const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+} // namespace naim::execution

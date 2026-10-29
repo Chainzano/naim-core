@@ -1,0 +1,298 @@
+#include "naim/execution/process_protocol.h"
+#include "naim/execution/binary_codec.h"
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <mutex>
+#include <openssl/rand.h>
+#include <stdexcept>
+
+namespace naim::execution {
+namespace {
+std::uint64_t number(const Json &object, const char *key,
+                     std::uint64_t maximum) {
+  const auto &value = object.at(key);
+  if (!value.is_number_integer() ||
+      (!value.is_number_unsigned() && value.get<std::int64_t>() < 0) ||
+      value.get<std::uint64_t>() > maximum)
+    throw std::invalid_argument(std::string("Invalid process field: ") + key);
+  return value.get<std::uint64_t>();
+}
+void fields(const Json &request,
+            std::initializer_list<std::string_view> accepted) {
+  for (const auto &[name, value] : request.items()) {
+    (void)value;
+    if (std::find(accepted.begin(), accepted.end(), name) == accepted.end())
+      throw std::invalid_argument("Unexpected process field: " + name);
+  }
+}
+std::string identifier(const Json &request, const char *key) {
+  const auto value = request.at(key).get<std::string>();
+  if (value.size() < 16 || value.size() > 128 ||
+      value.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+          "0123456789-_") != std::string::npos)
+    throw std::invalid_argument(std::string("Invalid process ID: ") + key);
+  return value;
+}
+std::string nonce() {
+  std::array<unsigned char, 16> bytes{};
+  if (RAND_bytes(bytes.data(), bytes.size()) != 1)
+    throw std::runtime_error("A terminal snapshot ID is unavailable");
+  constexpr char hex[] = "0123456789abcdef";
+  std::string result;
+  for (const auto byte : bytes) {
+    result += hex[byte >> 4];
+    result += hex[byte & 15];
+  }
+  return result;
+}
+const char *disposition(ProcessDisposition value) {
+  switch (value) {
+  case ProcessDisposition::Live:
+    return "live";
+  case ProcessDisposition::Finished:
+    return "finished";
+  case ProcessDisposition::Interrupted:
+    return "interrupted";
+  case ProcessDisposition::LaunchUncertain:
+    return "launch_uncertain";
+  case ProcessDisposition::NotStarted:
+    return "not_started";
+  }
+  throw std::logic_error("Invalid process disposition");
+}
+Json state(const OwnedProcessState &owned) {
+  const auto &process = owned.process;
+  Json result{{"sessionId", owned.session_id},
+              {"operationId", owned.operation_id},
+              {"taskId", owned.task_id},
+              {"disposition", disposition(owned.disposition)},
+              {"exited", process.exited},
+              {"outputClosed", process.output_closed},
+              {"inputClosed", process.input_closed},
+              {"runtimeExpired", process.runtime_expired},
+              {"outputError", process.output_error},
+              {"observerError", process.observer_error},
+              {"error", owned.error}};
+  if (process.exit_code)
+    result["exitCode"] = *process.exit_code;
+  if (process.termination_signal)
+    result["signal"] = *process.termination_signal;
+  return result;
+}
+} // namespace
+bool is_process_session_operation(std::string_view operation) {
+  constexpr auto names = std::to_array<std::string_view>(
+      {"process_start", "process_list", "process_state", "process_wait",
+       "process_read", "process_write", "process_terminal_input",
+       "process_resize", "process_close_input", "process_stop",
+       "process_reconcile", "process_terminal_capture", "process_terminal_part",
+       "process_terminal_release"});
+  return std::find(names.begin(), names.end(), operation) != names.end();
+}
+struct ProcessProtocol::Impl {
+  struct Snapshot {
+    std::string principal, session, capture_id, bytes;
+    Json descriptor;
+  };
+  ProcessSessions &owner;
+  ProcessProtocolLimits limits;
+  std::mutex mutex;
+  std::map<std::string, Snapshot> snapshots;
+  Impl(ProcessSessions &owner, ProcessProtocolLimits limits)
+      : owner(owner), limits(limits) {}
+  Json capture(const std::string &principal, const std::string &session,
+               const std::string &capture) {
+    // Authentication precedes cache lookup. A cached frame grants no process
+    // authority, and a resumed capture must retain its original source.
+    owner.State(principal, session);
+    std::lock_guard guard(mutex);
+    std::size_t used = 0;
+    for (const auto &[id, snapshot] : snapshots) {
+      (void)id;
+      used += snapshot.bytes.size();
+      if (snapshot.principal == principal && snapshot.capture_id == capture) {
+        if (snapshot.session != session)
+          throw std::runtime_error("A capture ID cannot name another session");
+        return snapshot.descriptor;
+      }
+    }
+    if (snapshots.size() >= limits.snapshots)
+      throw std::runtime_error(
+          "Release a terminal snapshot before another capture");
+    auto frame = owner.TerminalEncoded(principal, session);
+    auto bytes = std::move(frame.cbor_base64);
+    if (used > limits.snapshot_bytes ||
+        bytes.size() > limits.snapshot_bytes - used)
+      throw std::runtime_error("Terminal snapshot storage is full");
+    const auto id = nonce();
+    Json descriptor{{"snapshotId", id},
+                    {"sessionId", session},
+                    {"captureId", capture},
+                    {"encodedBytes", bytes.size()},
+                    {"partBytes", limits.part_bytes},
+                    {"outputOffset", frame.output_offset},
+                    {"current", frame.current},
+                    {"format", "maglev-terminal-cbor-base64-v2"}};
+    snapshots.emplace(id, Snapshot{principal, session, capture,
+                                   std::move(bytes), descriptor});
+    return descriptor;
+  }
+};
+ProcessProtocol::ProcessProtocol(ProcessSessions &owner,
+                                 ProcessProtocolLimits limits)
+    : impl_(std::make_unique<Impl>(owner, limits)) {
+  if (!limits.part_bytes || limits.part_bytes > 256 * 1024 ||
+      !limits.snapshots || !limits.snapshot_bytes ||
+      limits.snapshot_bytes > 64ULL * 1024 * 1024)
+    throw std::invalid_argument("Invalid process transport policy");
+}
+ProcessProtocol::~ProcessProtocol() = default;
+Json ProcessProtocol::Call(const std::string &principal,
+                           const std::string &operation, const Json &request) {
+  auto &owner = impl_->owner;
+  const auto &limits = owner.Limits();
+  if (!request.is_object() || !is_process_session_operation(operation) ||
+      request.dump().size() > 512 * 1024)
+    throw std::invalid_argument(
+        "Invalid process request or control frame size");
+  Json result{
+      {"status", "ok"},
+      {"policy",
+       {{"pageBytes", std::min(limits.page_bytes, impl_->limits.part_bytes)},
+        {"requestBytes", 512 * 1024},
+        {"inputReceiptRecords", limits.input_receipts},
+        {"journalBytes", limits.journal_bytes},
+        {"waitTimeoutMs", limits.wait_timeout.count()},
+        {"inputTimeoutMs", limits.input_timeout.count()},
+        {"liveSessions", limits.live_sessions},
+        {"sessionRecords", limits.records},
+        {"outputBytes", limits.output_bytes},
+        {"terminalCells", limits.terminal_cells},
+        {"snapshotBytes", impl_->limits.snapshot_bytes},
+        {"snapshotRecords", impl_->limits.snapshots}}}};
+  if (operation == "process_list") {
+    fields(request, {});
+    result["sessions"] = Json::array();
+    for (const auto &session : owner.List(principal))
+      result["sessions"].push_back(state(session));
+    return result;
+  }
+  if (operation == "process_start") {
+    fields(request, {"operationId", "taskId", "executable", "arguments",
+                     "directory", "terminal", "rows", "columns"});
+    ProcessStartRequest start;
+    start.operation_id = identifier(request, "operationId");
+    start.task_id = request.at("taskId").get<std::string>();
+    start.executable = request.at("executable").get<std::string>();
+    start.arguments = request.at("arguments").get<std::vector<std::string>>();
+    start.working_directory = request.at("directory").get<std::string>();
+    start.mode = request.at("terminal").get<bool>() ? ProcessMode::Terminal
+                                                    : ProcessMode::Pipe;
+    start.rows = number(request, "rows", 1000);
+    start.columns = number(request, "columns", 1000);
+    result["session"] = state(owner.Start(principal, start));
+    return result;
+  }
+  const auto session = identifier(request, "sessionId");
+  if (operation == "process_state" || operation == "process_stop" ||
+      operation == "process_reconcile" || operation == "process_close_input") {
+    fields(request, {"sessionId"});
+    if (operation == "process_close_input")
+      owner.CloseInput(principal, session);
+    const auto observed =
+        operation == "process_stop"        ? owner.Stop(principal, session)
+        : operation == "process_reconcile" ? owner.Reconcile(principal, session)
+                                           : owner.State(principal, session);
+    result["session"] = state(observed);
+  } else if (operation == "process_wait") {
+    fields(request, {"sessionId", "timeoutMs"});
+    const auto observed =
+        owner.Wait(principal, session,
+                   std::chrono::milliseconds(number(
+                       request, "timeoutMs", limits.wait_timeout.count())));
+    result["session"] = state(observed);
+    result["waitTimedOut"] = observed.disposition == ProcessDisposition::Live;
+  } else if (operation == "process_read") {
+    fields(request, {"sessionId", "cursor", "count"});
+    const auto output = owner.Read(
+        principal, session,
+        number(request, "cursor", std::numeric_limits<std::uint64_t>::max()),
+        number(request, "count",
+               std::min(limits.page_bytes, impl_->limits.part_bytes)));
+    result["output"] = {{"sessionId", session},
+                        {"firstOffset", output.first_offset},
+                        {"nextOffset", output.next_offset},
+                        {"endOffset", output.end_offset},
+                        {"expired", output.expired},
+                        {"contentBase64", encode_binary_base64(output.bytes)}};
+  } else if (operation == "process_write" ||
+             operation == "process_terminal_input") {
+    const auto timeout = std::chrono::milliseconds(
+        number(request, "timeoutMs", limits.input_timeout.count()));
+    const auto id = identifier(request, "operationId");
+    ProcessInputReceipt receipt;
+    if (operation == "process_write") {
+      fields(request,
+             {"sessionId", "operationId", "contentBase64", "timeoutMs"});
+      receipt = owner.Write(
+          principal, session, id,
+          decode_binary_base64(
+              request.at("contentBase64").get<std::string>(),
+              std::min(limits.page_bytes, impl_->limits.part_bytes)),
+          timeout);
+    } else {
+      fields(request, {"sessionId", "operationId", "input", "timeoutMs"});
+      receipt = owner.WriteTerminal(principal, session, id,
+                                    parse_terminal_input(request.at("input")),
+                                    timeout);
+    }
+    result["input"] = {{"sessionId", session},
+                       {"operationId", receipt.operation_id},
+                       {"bytesWritten", receipt.bytes_written},
+                       {"finished", receipt.finished},
+                       {"error", receipt.error}};
+  } else if (operation == "process_resize") {
+    fields(request, {"sessionId", "rows", "columns"});
+    owner.Resize(principal, session, number(request, "rows", 1000),
+                 number(request, "columns", 1000));
+  } else if (operation == "process_terminal_capture") {
+    fields(request, {"sessionId", "captureId"});
+    result["snapshot"] =
+        impl_->capture(principal, session, identifier(request, "captureId"));
+  } else if (operation == "process_terminal_part") {
+    fields(request, {"sessionId", "snapshotId", "offset", "count"});
+    owner.State(principal, session);
+    const auto id = identifier(request, "snapshotId");
+    const auto offset = number(request, "offset", impl_->limits.snapshot_bytes);
+    const auto count = number(request, "count", impl_->limits.part_bytes);
+    std::lock_guard guard(impl_->mutex);
+    const auto found = impl_->snapshots.find(id);
+    if (found == impl_->snapshots.end() ||
+        found->second.principal != principal ||
+        found->second.session != session || offset > found->second.bytes.size())
+      throw std::runtime_error(
+          "Terminal snapshot or part is unavailable for this session");
+    result["snapshot"] = found->second.descriptor;
+    result["offset"] = offset;
+    result["encodedPart"] = found->second.bytes.substr(offset, count);
+  } else if (operation == "process_terminal_release") {
+    fields(request, {"sessionId", "captureId"});
+    owner.State(principal, session);
+    const auto capture = identifier(request, "captureId");
+    std::lock_guard guard(impl_->mutex);
+    for (auto it = impl_->snapshots.begin(); it != impl_->snapshots.end();) {
+      if (it->second.principal == principal &&
+          it->second.capture_id == capture) {
+        if (it->second.session != session)
+          throw std::runtime_error("A capture ID belongs to another session");
+        it = impl_->snapshots.erase(it);
+      } else
+        ++it;
+    }
+  }
+  return result;
+}
+} // namespace naim::execution

@@ -1,0 +1,422 @@
+#include "naim/execution/binary_codec.h"
+#include "naim/execution/detail/terminal_snapshot.h"
+#include "naim/execution/process_protocol.h"
+#include <chrono>
+#include <fstream>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+#include <termios.h>
+#include <thread>
+#include <unistd.h>
+
+using namespace naim::execution;
+using namespace std::chrono_literals;
+namespace {
+int checks = 0;
+void expect(bool value, const char *message) {
+  ++checks;
+  if (!value)
+    throw std::runtime_error(message);
+}
+template <class F> void rejects(F run, const char *message) {
+  bool rejected = false;
+  try {
+    run();
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+  expect(rejected, message);
+}
+Json launch(const std::filesystem::path &executable, const std::string &id,
+            const std::string &fixture, bool terminal = false) {
+  return {{"operationId", id},
+          {"taskId", "scratch-task"},
+          {"executable", executable.string()},
+          {"arguments", {fixture}},
+          {"directory", "."},
+          {"terminal", terminal},
+          {"rows", terminal ? 200 : 24},
+          {"columns", terminal ? 200 : 80}};
+}
+int fixture(const std::string &name) {
+  if (name == "--echo") {
+    std::ofstream("effects", std::ios::app) << 'x';
+    std::cout << "ready\n" << std::flush;
+    std::string text;
+    std::getline(std::cin, text);
+    std::cout << "received:" << text << '\n' << std::flush;
+    return 7;
+  }
+  if (name == "--terminal") {
+    std::cout << "\033[?1049h\033[2J";
+    for (int row = 0; row < 200; ++row) {
+      std::cout << "\033[" << row + 1 << ";1H";
+      for (int column = 0; column < 199; ++column) {
+        const unsigned color = 1 + row * 200 + column;
+        std::cout << "\033[38;2;" << (color >> 16) << ';'
+                  << ((color >> 8) & 255) << ';' << (color & 255) << "mX";
+      }
+    }
+    std::cout << "\033[0m\033[1;1Hready" << std::flush;
+    std::string text;
+    std::getline(std::cin, text);
+    std::cout << "\033[2;1Hchanged" << std::flush;
+    return 11;
+  }
+  if (name == "--keys") {
+    termios settings{};
+    if (::tcgetattr(STDIN_FILENO, &settings) != 0)
+      return 92;
+    settings.c_lflag &= ~(ICANON | ECHO);
+    settings.c_cc[VMIN] = 1;
+    settings.c_cc[VTIME] = 0;
+    if (::tcsetattr(STDIN_FILENO, TCSANOW, &settings) != 0)
+      return 93;
+    auto read = [](std::size_t count) {
+      std::string bytes(count, '\0');
+      std::cin.read(bytes.data(), count);
+      if (std::cin.gcount() != static_cast<std::streamsize>(count))
+        throw std::runtime_error("Terminal key fixture input ended early");
+      return bytes;
+    };
+    std::cout << "\033[?1h\033[?2004h\033[?1004hkeys-ready" << std::flush;
+    const auto application = read(3);
+    std::cout << "\033[?1lnormal-ready" << std::flush;
+    const auto normal = read(3);
+    const auto paste = read(14);
+    const auto focus = read(3);
+    std::cout << "application=" << encode_binary_base64(application)
+              << ";normal=" << encode_binary_base64(normal)
+              << ";paste=" << encode_binary_base64(paste)
+              << ";focus=" << encode_binary_base64(focus) << std::flush;
+    return 0;
+  }
+  if (name == "--wait") {
+    std::string text;
+    std::getline(std::cin, text);
+    return 0;
+  }
+  return 91;
+}
+std::string read_file(const std::filesystem::path &path) {
+  std::ifstream input(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(input),
+          std::istreambuf_iterator<char>()};
+}
+} // namespace
+int main(int argc, char **argv) {
+  if (argc > 1)
+    return fixture(argv[1]);
+  const auto executable = std::filesystem::canonical(argv[0]);
+  std::string pattern = (std::filesystem::temp_directory_path() /
+                         "maglev-process-protocol-XXXXXX")
+                            .string();
+  if (!::mkdtemp(pattern.data()))
+    throw std::runtime_error("Scratch directory failed");
+  const std::filesystem::path root(pattern);
+  try {
+    const auto started_at = std::chrono::steady_clock::now();
+    const auto step = [&](const char *name) {
+      std::cerr << "process protocol: " << name << " at "
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - started_at)
+                       .count()
+                << " ms\n";
+    };
+    int admissions = 0;
+    ProcessSessionLimits limits;
+    limits.output_bytes = 8192;
+    ProcessSessions owner(
+        root / "owner", "alice",
+        [&](const ProcessStartRequest &request) {
+          // This is a scratch fixture admission, not a production sandbox.
+          ++admissions;
+          if (request.executable != executable ||
+              request.task_id != "scratch-task")
+            throw std::runtime_error("Scratch admission denied");
+          ProcessLaunch result;
+          result.executable = executable;
+          result.arguments = request.arguments;
+          result.working_directory = root;
+          return result;
+        },
+        limits);
+    ProcessProtocol protocol(owner, {4096, 8 * 1024 * 1024, 1});
+    auto call = [&](const std::string &operation, const Json &request) {
+      auto response = protocol.Call("alice", operation, request);
+      expect(response.dump().size() < 1024 * 1024,
+             "A process response exceeds the control frame");
+      return response;
+    };
+    expect(is_process_session_operation("process_start") &&
+               !is_process_session_operation("exec"),
+           "The structural process registry differs");
+    expect(call("process_list", Json::object()).at("sessions").empty(),
+           "A fresh owner has sessions");
+    auto request = launch(executable, "start-echo-000001", "--echo");
+    auto forbidden = request;
+    forbidden["environment"] = {{"LD_PRELOAD", "outside"}};
+    rejects([&] { call("process_start", forbidden); },
+            "The wire selected an environment");
+    forbidden = request;
+    forbidden["principal"] = "alice";
+    rejects([&] { protocol.Call("bob", "process_start", forbidden); },
+            "The wire selected a principal");
+    rejects([&] { protocol.Call("bob", "process_start", request); },
+            "Another principal started a process");
+    forbidden = request;
+    forbidden["taskId"] = "ungranted-task";
+    rejects([&] { call("process_start", forbidden); },
+            "The process route bypassed admission");
+    forbidden = request;
+    forbidden["rows"] = -1;
+    rejects([&] { call("process_start", forbidden); },
+            "Negative terminal dimensions wrapped");
+    const auto started = call("process_start", request).at("session");
+    const auto session = started.at("sessionId").get<std::string>();
+    const Json selected{{"sessionId", session}};
+    const auto admitted = admissions;
+    expect(call("process_start", request).at("session").at("sessionId") ==
+                   session &&
+               admissions == admitted,
+           "A duplicate launch ran admission or another process");
+    forbidden = request;
+    forbidden["arguments"] = {"--wait"};
+    rejects([&] { call("process_start", forbidden); },
+            "Changed launch intent reused an ID");
+    const auto timed =
+        call("process_wait", {{"sessionId", session}, {"timeoutMs", 5}});
+    expect(timed.at("waitTimedOut") &&
+               !timed.at("session").at("exited").get<bool>(),
+           "Observation timeout reported process completion");
+    rejects(
+        [&] {
+          call("process_wait", {{"sessionId", session}, {"timeoutMs", -1}});
+        },
+        "Negative wait wrapped");
+    const Json input{{"sessionId", session},
+                     {"operationId", "echo-input-000001"},
+                     {"contentBase64", encode_binary_base64("one\n")},
+                     {"timeoutMs", 1000}};
+    const auto written = call("process_write", input).at("input");
+    expect(written.at("finished") && written.at("bytesWritten") == 4,
+           "Input delivery receipt differs");
+    expect(call("process_write", input).at("input") == written,
+           "Lost input reply repeated input");
+    forbidden = input;
+    forbidden["contentBase64"] = encode_binary_base64("two\n");
+    rejects([&] { call("process_write", forbidden); },
+            "Changed input reused a receipt");
+    const auto finished =
+        call("process_wait", {{"sessionId", session}, {"timeoutMs", 5000}})
+            .at("session");
+    expect(finished.at("exitCode") == 7 &&
+               finished.at("disposition") == "finished",
+           "The native exit was lost");
+    auto output = call("process_read",
+                       {{"sessionId", session}, {"cursor", 0}, {"count", 4096}})
+                      .at("output");
+    expect(decode_binary_base64(output.at("contentBase64").get<std::string>())
+                   .find("received:one") != std::string::npos,
+           "Paged output differs from native output");
+    expect(read_file(root / "effects") == "x",
+           "The process effect was repeated");
+    rejects([&] { protocol.Call("bob", "process_state", selected); },
+            "Another principal observed a session");
+    rejects(
+        [&] {
+          call("process_read",
+               {{"sessionId", session}, {"cursor", -1}, {"count", 1}});
+        },
+        "Negative output cursor wrapped");
+    rejects(
+        [&] {
+          call("process_read",
+               {{"sessionId", session}, {"cursor", 0}, {"count", 4097}});
+        },
+        "An oversized output page was accepted");
+    step("pipe complete");
+    const auto terminal =
+        call("process_start",
+             launch(executable, "terminal-start-0001", "--terminal", true))
+            .at("session")
+            .at("sessionId")
+            .get<std::string>();
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    for (;;) {
+      const auto tail = owner.Read("alice", terminal, 0, 8192);
+      if (tail.bytes.find("ready") != std::string::npos)
+        break;
+      if (std::chrono::steady_clock::now() >= deadline)
+        throw std::runtime_error("Terminal fixture not ready");
+      std::this_thread::sleep_for(5ms);
+    }
+    step("large terminal ready");
+    const Json capture{{"sessionId", terminal},
+                       {"captureId", "capture-screen-0001"}};
+    step("capture start");
+    const auto descriptor =
+        call("process_terminal_capture", capture).at("snapshot");
+    expect(descriptor.at("encodedBytes").get<std::size_t>() > 1024 * 1024,
+           "The terminal fixture did not require snapshot paging");
+    expect(call("process_terminal_capture", capture).at("snapshot") ==
+               descriptor,
+           "A repeated capture changed source after a lost reply");
+    rejects(
+        [&] {
+          call("process_terminal_capture",
+               {{"sessionId", terminal}, {"captureId", "capture-screen-0002"}});
+        },
+        "The active snapshot limit was ignored");
+    call("process_write", {{"sessionId", terminal},
+                           {"operationId", "terminal-input-0001"},
+                           {"contentBase64", encode_binary_base64("go\n")},
+                           {"timeoutMs", 1000}});
+    expect(call("process_wait", {{"sessionId", terminal}, {"timeoutMs", 5000}})
+                   .at("session")
+                   .at("exitCode") == 11,
+           "Terminal fixture did not finish");
+    step("download start");
+    std::string encoded;
+    while (encoded.size() < descriptor.at("encodedBytes").get<std::size_t>()) {
+      const auto part = call("process_terminal_part",
+                             {{"sessionId", terminal},
+                              {"snapshotId", descriptor.at("snapshotId")},
+                              {"offset", encoded.size()},
+                              {"count", 4096}});
+      expect(part.at("snapshot") == descriptor &&
+                 part.at("offset") == encoded.size(),
+             "A snapshot part changed source");
+      encoded += part.at("encodedPart").get<std::string>();
+    }
+    step("decode start");
+    const auto screen = detail::decode_terminal_snapshot(encoded, limits);
+    expect(screen.frame.rows == 200 && screen.frame.columns == 200 &&
+               screen.frame.alternate_screen &&
+               screen.output_offset == descriptor.at("outputOffset"),
+           "Retained terminal metadata differs");
+    expect(screen.frame.cells[200].text == U"X",
+           "A later frame replaced the captured version");
+    const auto color = screen.frame.cells[200].foreground;
+    expect(color.red == 0 && color.green == 0 && color.blue == 201,
+           "Terminal colors were lost");
+    rejects(
+        [&] {
+          call("process_terminal_part",
+               {{"sessionId", session},
+                {"snapshotId", descriptor.at("snapshotId")},
+                {"offset", 0},
+                {"count", 1}});
+        },
+        "Another session read a snapshot");
+    rejects(
+        [&] {
+          protocol.Call("bob", "process_terminal_part",
+                        {{"sessionId", terminal},
+                         {"snapshotId", descriptor.at("snapshotId")},
+                         {"offset", 0},
+                         {"count", 1}});
+        },
+        "Another principal read a snapshot");
+    call("process_terminal_release", capture);
+    call("process_terminal_release", capture);
+    rejects(
+        [&] {
+          call("process_terminal_part",
+               {{"sessionId", terminal},
+                {"snapshotId", descriptor.at("snapshotId")},
+                {"offset", 0},
+                {"count", 1}});
+        },
+        "Released snapshot bytes remain readable");
+    expect(call("process_terminal_capture",
+                {{"sessionId", terminal}, {"captureId", "capture-screen-0002"}})
+                   .at("snapshot")
+                   .at("snapshotId") != descriptor.at("snapshotId"),
+           "Release did not free snapshot capacity");
+    step("large snapshot complete");
+    auto keys_request = launch(executable, "keys-start-000001", "--keys", true);
+    keys_request["rows"] = 8;
+    keys_request["columns"] = 80;
+    const auto keys_session = call("process_start", keys_request)
+                                  .at("session")
+                                  .at("sessionId")
+                                  .get<std::string>();
+    auto wait_text = [&](const std::string &text) {
+      const auto end = std::chrono::steady_clock::now() + 5s;
+      for (;;) {
+        if (owner.Read("alice", keys_session, 0, 8192).bytes.find(text) !=
+            std::string::npos)
+          break;
+        if (std::chrono::steady_clock::now() >= end)
+          throw std::runtime_error("Key fixture output did not arrive");
+        std::this_thread::sleep_for(5ms);
+      }
+    };
+    wait_text("keys-ready");
+    Json key_input{
+        {"sessionId", keys_session},
+        {"operationId", "keys-input-000001"},
+        {"input", {{"type", "key"}, {"key", "up"}, {"modifiers", 0}}},
+        {"timeoutMs", 1000}};
+    const auto key_receipt =
+        call("process_terminal_input", key_input).at("input");
+    expect(key_receipt.at("finished") && key_receipt.at("bytesWritten") == 3,
+           "Owner key encoding failed");
+    wait_text("normal-ready");
+    expect(call("process_terminal_input", key_input).at("input") == key_receipt,
+           "A key retry was re-encoded in the new application mode");
+    key_input["operationId"] = "keys-input-000002";
+    call("process_terminal_input", key_input);
+    key_input["operationId"] = "keys-input-000003";
+    key_input["input"] = {{"type", "paste"}, {"codepoints", {233}}};
+    call("process_terminal_input", key_input);
+    key_input["operationId"] = "keys-input-000004";
+    key_input["input"] = {{"type", "focus"}, {"focused", true}};
+    call("process_terminal_input", key_input);
+    expect(
+        call("process_wait", {{"sessionId", keys_session}, {"timeoutMs", 5000}})
+                .at("session")
+                .at("exitCode") == 0,
+        "Typed terminal fixture failed");
+    const auto key_output = owner.Read("alice", keys_session, 0, 8192).bytes;
+    expect(
+        key_output.find(
+            "application=" + encode_binary_base64("\033OA") +
+            ";normal=" + encode_binary_base64("\033[A") +
+            ";paste=" + encode_binary_base64("\033[200~é\033[201~") +
+            ";focus=" + encode_binary_base64("\033[I")) != std::string::npos,
+        "Owner parser modes were not used for cursor, paste and focus input");
+    key_input["operationId"] = "invalid-key-input-01";
+    key_input["input"] = {{"type", "paste"}, {"codepoints", {0xd800}}};
+    rejects([&] { call("process_terminal_input", key_input); },
+            "A surrogate became terminal input");
+    key_input["input"] = {{"type", "key"}, {"key", "up"}, {"modifiers", -1}};
+    rejects([&] { call("process_terminal_input", key_input); },
+            "Negative key modifiers wrapped");
+    step("typed input complete");
+    const auto waiting =
+        call("process_start",
+             launch(executable, "waiting-start-0001", "--wait"))
+            .at("session")
+            .at("sessionId")
+            .get<std::string>();
+    auto wait = std::async(std::launch::async, [&] {
+      return protocol.Call("alice", "process_wait",
+                           {{"sessionId", waiting}, {"timeoutMs", 5000}});
+    });
+    std::this_thread::sleep_for(20ms);
+    call("process_stop", {{"sessionId", waiting}});
+    expect(wait.wait_for(2s) == std::future_status::ready &&
+               wait.get().at("session").at("exited"),
+           "A wait blocked stop or stop claimed rollback");
+    expect(call("process_list", Json::object()).at("sessions").size() == 4,
+           "A view-independent session disappeared");
+    std::cout << "Native process protocol: " << checks << " checks PASS\n";
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+  std::filesystem::remove_all(root);
+}

@@ -1,0 +1,13 @@
+@PACKAGE_INIT@
+if(CMAKE_VERSION VERSION_LESS 4.3)
+  set(NaimExecution_FOUND FALSE)
+  set(NaimExecution_NOT_FOUND_MESSAGE "NaimExecution requires CMake 4.3 or later")
+  return()
+endif()
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(OpenSSL)
+find_dependency(SQLite3)
+find_dependency(nlohmann_json @nlohmann_json_VERSION@ EXACT CONFIG)
+include("${CMAKE_CURRENT_LIST_DIR}/NaimExecutionTargets.cmake")
+check_required_components(NaimExecution)

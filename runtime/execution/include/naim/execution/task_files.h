@@ -1,0 +1,54 @@
+#pragma once
+#include <filesystem>
+#include <functional>
+#include <stop_token>
+#include <string>
+#include <vector>
+
+namespace naim::execution {
+// Constructed by the execution owner. This policy is not a tool argument.
+struct TaskFilePolicy {
+  std::vector<std::filesystem::path> protected_paths;
+  std::stop_token cancellation;
+  bool allow_hard_links = false;
+};
+// The opened inode stays pinned while a parser or stream reads its fd path.
+class TaskFile {
+public:
+  TaskFile(const std::filesystem::path &root,
+           const std::filesystem::path &target, const TaskFilePolicy &policy);
+  ~TaskFile();
+  TaskFile(const TaskFile &) = delete;
+  TaskFile &operator=(const TaskFile &) = delete;
+  std::filesystem::path descriptor_path() const;
+  std::uintmax_t size() const;
+  std::string read_bytes(std::uintmax_t max_bytes) const;
+  void copy_to_private(const std::filesystem::path &destination,
+                       std::uintmax_t max_bytes) const;
+  static bool exists(const std::filesystem::path &root,
+                     const std::filesystem::path &target,
+                     const TaskFilePolicy &policy);
+  static void copy_from_private(const std::filesystem::path &root,
+                                const std::filesystem::path &target,
+                                const std::filesystem::path &source,
+                                const TaskFilePolicy &policy,
+                                std::uintmax_t max_bytes);
+  // The callback returns whether a directory should be expanded. Names are
+  // obtained through pinned directory descriptors; symbolic links are skipped.
+  using Visitor = std::function<bool(const std::filesystem::path &, bool,
+                                     std::uintmax_t, std::size_t)>;
+  static void visit(const std::filesystem::path &root,
+                    const std::filesystem::path &target,
+                    const TaskFilePolicy &policy, const Visitor &visitor);
+  static void write(const std::filesystem::path &root,
+                    const std::filesystem::path &target,
+                    const std::string &content, const TaskFilePolicy &policy);
+  static void remove(const std::filesystem::path &root,
+                     const std::filesystem::path &target,
+                     const TaskFilePolicy &policy);
+
+private:
+  int descriptor_ = -1;
+  std::stop_token cancellation_;
+};
+} // namespace naim::execution

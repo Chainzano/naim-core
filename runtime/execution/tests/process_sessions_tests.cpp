@@ -1,0 +1,559 @@
+#include "naim/execution/process_sessions.h"
+#include "naim/execution/task_files.h"
+
+#include <chrono>
+#include <fstream>
+#include <future>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <termios.h>
+#include <thread>
+#include <unistd.h>
+
+using namespace naim::execution;
+using namespace std::chrono_literals;
+namespace {
+int checks = 0;
+void expect(bool value, const char *message) {
+  ++checks;
+  if (!value)
+    throw std::runtime_error(message);
+}
+template <class F> void rejects(F run, const char *message) {
+  bool rejected = false;
+  try {
+    run();
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+  expect(rejected, message);
+}
+ProcessStartRequest request(const std::filesystem::path &executable,
+                            const std::string &operation,
+                            const std::string &fixture,
+                            ProcessMode mode = ProcessMode::Pipe) {
+  ProcessStartRequest result;
+  result.operation_id = operation;
+  result.task_id = "authorized-test-task";
+  result.executable = executable;
+  result.arguments = {fixture};
+  result.mode = mode;
+  result.rows = 8;
+  result.columns = 40;
+  return result;
+}
+ProcessSessions::Admission admission(const std::filesystem::path &root,
+                                     const std::filesystem::path &fixture) {
+  // Trusted scratch fixtures only. This admission adapter is deliberately
+  // not a production process sandbox or a model-facing executor.
+  return [root, fixture](const ProcessStartRequest &request) {
+    if (request.task_id != "authorized-test-task" ||
+        request.executable != fixture)
+      throw std::runtime_error("Test authority denied");
+    ProcessLaunch launch;
+    launch.executable = request.executable;
+    launch.arguments = request.arguments;
+    launch.working_directory = root;
+    return launch;
+  };
+}
+std::string file_bytes(const std::filesystem::path &path) {
+  std::ifstream input(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(input),
+          std::istreambuf_iterator<char>()};
+}
+std::u32string line(const TerminalFrame &frame, int row) {
+  std::u32string value;
+  for (int column = 0; column < frame.columns; ++column) {
+    const auto &text =
+        frame.cells.at(std::size_t(row) * frame.columns + column).text;
+    value += text.empty() ? U" " : text;
+  }
+  return value;
+}
+void wait_output(ProcessSessions &owner, const std::string &id,
+                 std::string_view text) {
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto output = owner.Read("alice", id, 0, 16384);
+    if (output.bytes.find(text) != std::string::npos)
+      return;
+    std::this_thread::sleep_for(5ms);
+  }
+  throw std::runtime_error("Fixture did not produce expected output");
+}
+int fixture(const std::string &name) {
+  if (name == "--no-read") {
+    std::cout << "not-reading" << std::flush;
+    std::this_thread::sleep_for(20s);
+    return 0;
+  }
+  if (name == "--echo") {
+    std::cout << "ready\n" << std::flush;
+    std::string first, second;
+    std::getline(std::cin, first);
+    std::getline(std::cin, second);
+    std::cout << "first:" << first << ";second:" << second << '\n'
+              << std::flush;
+    return 7;
+  }
+  if (name == "--oneshot") {
+    std::ofstream("effects", std::ios::app) << 'x';
+    std::cout << "one effect\n" << std::flush;
+    return 9;
+  }
+  if (name == "--terminal") {
+    std::cout << "\033[?1049h\033[2J\033[Hanchor";
+    for (int i = 0; i < 10000; ++i)
+      std::cout << "\033[2;1Hprogress";
+    // Output is a stream: seeing ready must also prove the Unicode suffix
+    // before it has been parsed. A PTY read can split this flush anywhere.
+    std::cout << "\033[6;1HПривет é 界"
+                 "\033[7;1H\033[1;3;4;8;9;38;2;120;190;255mZ\033[0m"
+                 "\033[3;1Hready"
+              << std::flush;
+    std::string text;
+    std::getline(std::cin, text);
+    std::cout << "\033[4;1Hreceived:" << text << std::flush;
+    return 11;
+  }
+  if (name == "--query") {
+    termios settings{};
+    if (::tcgetattr(STDIN_FILENO, &settings) < 0)
+      return 91;
+    settings.c_lflag &= ~(ICANON | ECHO);
+    settings.c_cc[VMIN] = 1;
+    settings.c_cc[VTIME] = 0;
+    if (::tcsetattr(STDIN_FILENO, TCSANOW, &settings) < 0)
+      return 92;
+    std::cout << "\033[6n" << std::flush;
+    std::string reply(6, '\0');
+    std::size_t offset = 0;
+    while (offset < reply.size()) {
+      const auto count =
+          ::read(STDIN_FILENO, reply.data() + offset, reply.size() - offset);
+      if (count <= 0)
+        return 93;
+      offset += static_cast<std::size_t>(count);
+    }
+    return reply == "\033[1;1R" ? 33 : 94;
+  }
+  if (name == "--wait") {
+    std::cout << "waiting\n" << std::flush;
+    std::string input;
+    std::getline(std::cin, input);
+    return 0;
+  }
+  if (name == "--observer") {
+    std::cout << "first\n" << std::flush;
+    std::this_thread::sleep_for(30ms);
+    std::cout << "second\n" << std::flush;
+    return 17;
+  }
+  if (name == "--delayed-effect") {
+    std::cout << "ready\n" << std::flush;
+    std::this_thread::sleep_for(150ms);
+    std::ofstream("crash-effects", std::ios::app) << 'x';
+    return 0;
+  }
+  return 99;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc == 2)
+    return fixture(argv[1]);
+  if (argc == 4 && std::string_view(argv[1]) == "--crash-owner") {
+    const auto executable = std::filesystem::canonical(argv[0]);
+    ProcessSessions owner(argv[2], "alice", admission(argv[3], executable));
+    const auto started =
+        owner.Start("alice", request(executable, "crashed-launch-0001",
+                                     "--delayed-effect"));
+    wait_output(owner, started.session_id, "ready");
+    ::_exit(69); // Simulate a crash after launch, before any terminal receipt.
+  }
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("maglev-process-owners-" + std::to_string(std::random_device{}()));
+  if (!std::filesystem::create_directory(root))
+    throw std::runtime_error("Temporary directory collision");
+  const auto executable = std::filesystem::canonical(argv[0]);
+  const auto started_at = std::chrono::steady_clock::now();
+  const auto phase = [&](const char *name) {
+    std::cout << std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - started_at)
+                     .count()
+              << " ms: " << name << std::endl;
+  };
+  try {
+    phase("owner admission and interactive input");
+    const auto admit = admission(root, executable);
+    rejects([&] { ProcessSessions denied(root / "no-admission", "alice", {}); },
+            "Missing trusted admission was accepted");
+    std::string completed, terminal_id;
+    {
+      ProcessSessionLimits limits;
+      limits.output_bytes = 1024;
+      ProcessSessions owner(root / "state", "alice", admit, limits);
+      rejects(
+          [&] {
+            ProcessSessions other(root / "state", "alice", admit, limits);
+          },
+          "Two process owners accepted the same private state");
+      auto start = request(executable, "interactive-launch-0001", "--echo");
+      const auto state = owner.Start("alice", start);
+      wait_output(owner, state.session_id, "ready");
+      expect(owner.Wait("alice", state.session_id, 1ms).disposition ==
+                 ProcessDisposition::Live,
+             "Observation timeout completed a live process");
+      expect(owner.Start("alice", start).session_id == state.session_id &&
+                 owner.List("alice").size() == 1,
+             "Repeated launch created another process");
+      rejects([&] { owner.State("bob", state.session_id); },
+              "Wrong principal observed a process");
+      rejects(
+          [&] {
+            owner.Write("bob", state.session_id, "input-operation-0001",
+                        "bad\n", 0ms);
+          },
+          "Wrong principal wrote process input");
+      start.arguments = {"--oneshot"};
+      rejects([&] { owner.Start("alice", start); },
+              "Changed launch reused an operation ID");
+      const auto input = owner.Write("alice", state.session_id,
+                                     "input-operation-0001", "one\n", 1s);
+      expect(input.finished && input.bytes_written == 4,
+             "Interactive input receipt lost the actual write count");
+      expect(owner.Write("alice", state.session_id, "input-operation-0001",
+                         "one\n", 1s)
+                     .bytes_written == 4,
+             "Repeated input did not return the original receipt");
+      rejects(
+          [&] {
+            owner.Write("alice", state.session_id, "input-operation-0001",
+                        "two\n", 1s);
+          },
+          "Changed input reused an operation ID");
+      owner.Write("alice", state.session_id, "input-operation-0002", "two\n",
+                  1s);
+      expect(owner.Wait("alice", state.session_id, 5s).process.exit_code == 7,
+             "Interactive fixture did not finish");
+      expect(owner.Read("alice", state.session_id, 0, 1024)
+                     .bytes.find("first:one;second:two") != std::string::npos,
+             "Repeated delivery wrote interactive input twice");
+      completed = state.session_id;
+
+      phase("terminal snapshot and output eviction");
+      const auto terminal =
+          owner.Start("alice", request(executable, "terminal-launch-0001",
+                                       "--terminal", ProcessMode::Terminal));
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      OwnedTerminalSnapshot screen;
+      do {
+        screen = owner.Terminal("alice", terminal.session_id);
+        if (line(screen.frame, 2).starts_with(U"ready"))
+          break;
+        std::this_thread::sleep_for(5ms);
+      } while (std::chrono::steady_clock::now() < deadline);
+      if (!line(screen.frame, 5).starts_with(U"Привет é 界")) {
+        std::cerr << "terminal offset=" << screen.output_offset
+                  << ", current=" << screen.current << ", Unicode row:";
+        for (const auto codepoint : line(screen.frame, 5))
+          std::cerr << ' ' << std::hex << static_cast<std::uint32_t>(codepoint);
+        std::cerr << std::dec << std::endl;
+      }
+      expect(screen.current && screen.frame.alternate_screen &&
+                 line(screen.frame, 0).starts_with(U"anchor") &&
+                 line(screen.frame, 2).starts_with(U"ready") &&
+                 line(screen.frame, 5).starts_with(U"Привет é 界"),
+             "Retained terminal lost a screen prefix after log eviction");
+      const auto styled = screen.frame.cells.at(6 * screen.frame.columns);
+      expect(styled.text == U"Z" && styled.bold && styled.italic &&
+                 styled.underline && styled.strike && styled.conceal &&
+                 styled.foreground.red == 120 &&
+                 styled.foreground.green == 190 &&
+                 styled.foreground.blue == 255,
+             "Owner terminal snapshot lost cell style or true color");
+      expect(owner.Read("alice", terminal.session_id, 0, 1024).expired,
+             "Flood fixture did not expire the raw output prefix");
+      phase("terminal resize and input");
+      owner.Resize("alice", terminal.session_id, 12, 60);
+      expect(owner.Terminal("alice", terminal.session_id).frame.columns == 60,
+             "Owner resize did not update retained terminal");
+      owner.Write("alice", terminal.session_id, "terminal-input-0001", "done\n",
+                  1s);
+      expect(owner.Wait("alice", terminal.session_id, 5s).process.exit_code ==
+                 11,
+             "Interactive terminal fixture did not finish");
+      terminal_id = terminal.session_id;
+
+      const auto query =
+          owner.Start("alice", request(executable, "query-launch-0001",
+                                       "--query", ProcessMode::Terminal));
+      phase("client-independent VT query");
+      const auto query_state = owner.Wait("alice", query.session_id, 5s);
+      expect(query_state.process.exit_code == 33 &&
+                 query_state.process.observer_error.empty(),
+             "Detached terminal did not answer a cursor-position query");
+
+      const auto waiting = owner.Start(
+          "alice", request(executable, "waiting-launch-0001", "--wait"));
+      wait_output(owner, waiting.session_id, "waiting");
+      phase("concurrent wait and cancellation");
+      auto observation = std::async(std::launch::async, [&] {
+        return owner.Wait("alice", waiting.session_id, 10s);
+      });
+      owner.Stop("alice", waiting.session_id);
+      expect(observation.wait_for(2s) == std::future_status::ready,
+             "A wait blocked cancellation on the process registry");
+      expect(observation.get().process.exited,
+             "Cancelled process remained live");
+      rejects([&] { owner.Resize("alice", terminal_id, 1000, 1000); },
+              "Terminal exceeded the visible resource policy");
+      rejects(
+          [&] {
+            owner.Read("alice", terminal_id, 0, owner.Limits().page_bytes + 1);
+          },
+          "Oversized output page was silently accepted");
+      auto denied = request(executable, "denied-task-0001", "--oneshot");
+      denied.task_id = "other-task";
+      rejects([&] { owner.Start("alice", denied); },
+              "Admission did not own task authorization");
+    }
+    {
+      ProcessSessionLimits limits;
+      limits.output_bytes = 1024;
+      ProcessSessions owner(root / "state", "alice", admit, limits);
+      phase("completed archive and snapshot recovery");
+      expect(owner.State("alice", completed).disposition ==
+                     ProcessDisposition::Finished &&
+                 owner.Read("alice", completed, 0, 1024)
+                         .bytes.find("first:one;second:two") !=
+                     std::string::npos,
+             "Completed process result or archive did not survive restart");
+      const auto terminal = owner.Terminal("alice", terminal_id);
+      expect(terminal.current && terminal.frame.alternate_screen &&
+                 terminal.frame.columns == 60,
+             "Completed terminal snapshot did not survive restart");
+      const auto styled = terminal.frame.cells.at(6 * terminal.frame.columns);
+      expect(styled.text == U"Z" && styled.bold && styled.italic &&
+                 styled.underline && styled.strike && styled.conceal &&
+                 styled.foreground.red == 120 &&
+                 styled.foreground.green == 190 &&
+                 styled.foreground.blue == 255,
+             "Restart changed retained terminal style or true color");
+      expect(
+          owner.Write("alice", completed, "input-operation-0001", "one\n", 0ms)
+                  .bytes_written == 4,
+          "Restart lost an acknowledged input receipt");
+      std::ofstream(root / "state" / (terminal_id + ".output"),
+                    std::ios::binary | std::ios::trunc)
+          << "changed";
+      rejects([&] { owner.Read("alice", terminal_id, 0, 1024); },
+              "Modified archive was accepted under its old cursor");
+    }
+    {
+      ProcessLaunch launch;
+      launch.executable = executable;
+      launch.working_directory = root;
+      launch.output_path = root / "observer-output";
+      phase("output observer failure");
+      launch.arguments = {"--observer"};
+      ProcessSession process(launch, [](std::string_view) -> std::string {
+        throw std::runtime_error("Injected terminal failure");
+      });
+      const auto state = process.Wait(5s);
+      expect(state.exit_code == 17 && state.output_closed &&
+                 !state.observer_error.empty() &&
+                 process.Read(0, 1024).bytes.find("second") !=
+                     std::string::npos,
+             "Observer failure stopped draining or changed the actual exit");
+    }
+    {
+      ProcessLaunch launch;
+      launch.executable = executable;
+      launch.working_directory = root;
+      phase("crashed owner recovery");
+      launch.output_path = root / "crash-owner-output";
+      launch.arguments = {"--crash-owner", (root / "crashed-state").string(),
+                          root.string()};
+      ProcessSession crashing(launch);
+      expect(crashing.Wait(5s).exit_code == 69,
+             "Crash fixture did not stop its owner");
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (!std::filesystem::exists(root / "crash-effects") &&
+             std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+      expect(file_bytes(root / "crash-effects") == "x",
+             "Crash fixture lost the original effect");
+      ProcessSessions owner(root / "crashed-state", "alice", admit);
+      const auto retained =
+          owner.Start("alice", request(executable, "crashed-launch-0001",
+                                       "--delayed-effect"));
+      expect(retained.disposition == ProcessDisposition::Interrupted &&
+                 !retained.process.exit_code && !retained.error.empty(),
+             "Crash was reported as successful or caused another launch");
+      rejects([&] { owner.Read("alice", retained.session_id, 0, 128); },
+              "A crashed ring was reopened from an unverified cursor");
+      rejects(
+          [&] {
+            owner.Write("alice", retained.session_id, "after-crash-input-0001",
+                        "repeat", 0ms);
+          },
+          "A stale process handle authorized input after owner restart");
+      rejects(
+          [&] {
+            owner.Start("alice", request(executable, "new-crash-launch-0001",
+                                         "--delayed-effect"));
+          },
+          "A new ID bypassed the unresolved process effect");
+      rejects([&] { owner.Reconcile("alice", retained.session_id); },
+              "An unavailable Hands service was treated as a successful "
+              "inspection");
+      expect(file_bytes(root / "crash-effects") == "x",
+             "Repeated launch duplicated the effect");
+    }
+    {
+      phase("trusted inspection and safe observations");
+      ProcessInspection proof;
+      const auto scoped_admit = [&](const ProcessStartRequest &original) {
+        auto launch = admit(original);
+        // This exact fixture only answers a terminal query. This injected
+        // adapter checks admission behavior, not a production sandbox.
+        if (original.arguments == std::vector<std::string>{"--query"})
+          launch.resource_access = ProcessResourceAccess::Observe;
+        return launch;
+      };
+      ProcessSessions owner(
+          root / "crashed-state", "alice", scoped_admit, {},
+          [&](const std::string &, const ProcessStartRequest &original) {
+            expect(original.operation_id == "crashed-launch-0001",
+                   "Inspection lost the exact original process request");
+            return proof;
+          });
+      const auto id =
+          owner
+              .Start("alice", request(executable, "crashed-launch-0001",
+                                      "--delayed-effect"))
+              .session_id;
+      expect(owner.Reconcile("alice", id).disposition ==
+                 ProcessDisposition::Interrupted,
+             "Unknown Hands observation cleared the write barrier");
+      const auto read =
+          owner.Start("alice", request(executable, "pending-safe-read-0001",
+                                       "--query", ProcessMode::Terminal));
+      expect(
+          owner.Wait("alice", read.session_id, 5s).process.exit_code == 33,
+          "An unknown changing process prevented an admitted safe observation");
+      proof.effect = ProcessInspectionEffect::Finished;
+      proof.evidence = "injected-kernel-inspection-receipt";
+      rejects([&] { owner.Reconcile("alice", id); },
+              "A nonterminal inspection released an unresolved process");
+      proof.process.exited = true;
+      proof.process.output_closed = true;
+      proof.process.exit_code = 0;
+      expect(owner.Reconcile("alice", id).disposition ==
+                 ProcessDisposition::Finished,
+             "Trusted terminal observation did not resolve a stopped owner");
+      const auto query =
+          owner.Start("alice", request(executable, "resolved-query-0001",
+                                       "--query", ProcessMode::Terminal));
+      expect(owner.Wait("alice", query.session_id, 5s).process.exit_code ==
+                     33 &&
+                 file_bytes(root / "crash-effects") == "x",
+             "Reconciliation repeated the original effect or blocked new work");
+      const auto changing = owner.Start(
+          "alice", request(executable, "resolved-change-0001", "--wait"));
+      owner.Stop("alice", changing.session_id);
+      expect(owner.Wait("alice", changing.session_id, 5s).process.exited,
+             "A resolved process barrier still blocked changing admission");
+    }
+    {
+      ProcessSessionLimits limits;
+      phase("execution and storage policy");
+      limits.live_sessions = 1;
+      limits.records = 2;
+      ProcessSessions owner(root / "limited", "alice", admit, limits);
+      const auto waiting = owner.Start(
+          "alice", request(executable, "budget-launch-0001", "--wait"));
+      rejects(
+          [&] {
+            owner.Start("alice",
+                        request(executable, "budget-launch-0002", "--oneshot"));
+          },
+          "Live-process budget was ignored");
+      owner.Stop("alice", waiting.session_id);
+      owner.Wait("alice", waiting.session_id, 5s);
+      const auto once = request(executable, "budget-launch-0002", "--oneshot");
+      const auto state = owner.Start("alice", once);
+      owner.Wait("alice", state.session_id, 5s);
+      expect(owner.Start("alice", once).session_id == state.session_id &&
+                 file_bytes(root / "effects") == "x",
+             "Repeated completed launch duplicated a file effect");
+      rejects(
+          [&] {
+            owner.Start("alice",
+                        request(executable, "budget-launch-0003", "--oneshot"));
+          },
+          "Process journal budget was ignored");
+    }
+    {
+      phase("uncertain input barrier");
+      ProcessSessions owner(root / "uncertain-input", "alice", admit);
+      const auto waiting = owner.Start(
+          "alice", request(executable, "input-failure-launch-0001", "--echo"));
+      wait_output(owner, waiting.session_id, "ready");
+      owner.CloseInput("alice", waiting.session_id);
+      const auto failed =
+          owner.Write("alice", waiting.session_id, "uncertain-input-0001",
+                      "unconfirmed", 0ms);
+      expect(!failed.finished && !failed.error.empty(),
+             "A failed input was labelled as delivered");
+      rejects(
+          [&] {
+            owner.Write("alice", waiting.session_id, "uncertain-input-0002",
+                        "new attempt", 0ms);
+          },
+          "A new input ID bypassed an uncertain prior input");
+      owner.Wait("alice", waiting.session_id, 5s);
+    }
+    {
+      ProcessSessions owner(root / "blocked-input", "alice",
+                            admission(root, executable));
+      const auto session = owner.Start(
+          "alice", request(executable, "blocked-input-0001", "--no-read"));
+      wait_output(owner, session.session_id, "not-reading");
+      auto writing = std::async(std::launch::async, [&] {
+        return owner.Write("alice", session.session_id, "blocked-write-0001",
+                           std::string(256 * 1024, 'x'), 5s);
+      });
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
+      for (;;) {
+        const auto path =
+            root / "blocked-input" / (session.session_id + ".json");
+        if (file_bytes(path).find("blocked-write-0001") != std::string::npos)
+          break;
+        if (std::chrono::steady_clock::now() >= deadline)
+          throw std::runtime_error("Input was not prepared");
+        std::this_thread::sleep_for(5ms);
+      }
+      const auto before = std::chrono::steady_clock::now();
+      owner.State("alice", session.session_id);
+      owner.Stop("alice", session.session_id);
+      expect(std::chrono::steady_clock::now() - before < 1s,
+             "Blocked native input held the owner stop lock");
+      expect(writing.wait_for(2s) == std::future_status::ready,
+             "Stop did not release blocked input");
+      const auto receipt = writing.get();
+      expect(!receipt.finished && !receipt.error.empty(),
+             "A partial input interrupted by stop was labelled delivered");
+      owner.Wait("alice", session.session_id, 5s);
+    }
+    std::filesystem::remove_all(root);
+    std::cout << "Retained process owners: " << checks << " checks PASS\n";
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+}

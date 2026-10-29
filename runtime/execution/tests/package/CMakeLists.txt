@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.3)
+project(ExecutionPackageConsumer LANGUAGES CXX)
+find_package(NaimExecution 0.1.0 EXACT CONFIG REQUIRED)
+add_executable(consumer main.cpp)
+target_link_libraries(consumer PRIVATE NaimExecution::Runtime)
+enable_testing()
+add_test(NAME installed_execution_runtime COMMAND consumer)
+set_tests_properties(installed_execution_runtime PROPERTIES TIMEOUT 15)

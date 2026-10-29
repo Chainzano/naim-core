@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 4.3)
+function(run)
+  execute_process(COMMAND ${ARGV} RESULT_VARIABLE result)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Installed execution runtime check failed: ${result}")
+  endif()
+endfunction()
+if(IS_SYMLINK "${work}")
+  message(FATAL_ERROR "The package check folder must not be a symbolic link")
+endif()
+file(MAKE_DIRECTORY "${work}")
+file(REMOVE_RECURSE "${work}/original" "${work}/relocated" "${work}/build")
+set(build_config)
+set(test_config)
+if(config)
+  list(APPEND build_config --config "${config}")
+  list(APPEND test_config --build-config "${config}")
+endif()
+run("${CMAKE_COMMAND}" --install "${parent_build}" --prefix "${work}/original"
+  --component NaimExecution ${build_config})
+file(RENAME "${work}/original" "${work}/relocated")
+set(generator_options)
+if(platform)
+  list(APPEND generator_options -A "${platform}")
+endif()
+if(toolset)
+  list(APPEND generator_options -T "${toolset}")
+endif()
+# Pass flags and the prefix list directly, without a shell or list expansion.
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${consumer_source}" -B "${work}/build" -G "${generator}"
+  ${generator_options} "-DCMAKE_CXX_COMPILER=${compiler}" "-DCMAKE_BUILD_TYPE=${config}"
+  "-DCMAKE_CXX_FLAGS=${flags}" "-DCMAKE_PREFIX_PATH=${work}/relocated;${prefixes}"
+  RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "Installed execution runtime configuration failed: ${result}")
+endif()
+# The independent consumer uses two jobs without the parent make jobserver.
+run("${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS -- "${CMAKE_COMMAND}"
+  --build "${work}/build" ${build_config} -j 2)
+run("${ctest}" --test-dir "${work}/build" ${test_config} --output-on-failure)
