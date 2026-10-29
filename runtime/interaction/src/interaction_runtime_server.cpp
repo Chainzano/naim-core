@@ -1,7 +1,8 @@
 #include "interaction/interaction_runtime_server.h"
 
+#include "interaction/interaction_prompt_budget.h"
 #include "interaction/interaction_upstream_event_parser.h"
-#include "interaction/provided_context.h"
+#include "interaction/provided_context_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -25,37 +26,11 @@
 #include "interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 #include "naim/runtime/runtime_status.h"
-#include "naim/runtime/prompt_token_budget.h"
 #include "skills/plane_skill_contextual_resolver_service.h"
 
 namespace naim::interaction_runtime {
 
 namespace {
-
-std::optional<HttpResponse> PreparePromptBudget(
-    const naim::controller::ControllerEndpointTarget& upstream, std::string* body) {
-  auto payload = nlohmann::json::parse(*body);
-  if (!payload.contains("__naim_max_prompt_tokens")) return std::nullopt;
-  auto tokenizer = upstream;
-  tokenizer.base_path.clear();
-  try {
-    *body = naim::runtime::PreparePromptTokenBudget(
-        std::move(payload),
-        [&](const std::string& method, const std::string& path, const nlohmann::json& request) {
-          const auto response = SendControllerHttpRequest(
-              tokenizer, method, path, method == "GET" ? std::string{} : request.dump(), {}, 10000);
-          if (response.status_code != 200) throw std::runtime_error("tokenizer endpoint unavailable");
-          return nlohmann::json::parse(response.body);
-        }).dump();
-  } catch (const naim::runtime::PromptTokenBudgetError& error) {
-    HttpResponse response;
-    response.status_code = error.status_code;
-    response.content_type = "application/json";
-    response.body = error.payload.dump();
-    return response;
-  }
-  return std::nullopt;
-}
 
 std::atomic<bool>* g_stop_requested = nullptr;
 constexpr const char* kSkillsSystemInstructionPayloadKey =
@@ -686,13 +661,13 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
   }
   const auto local_started_at = std::chrono::steady_clock::now();
   auto execution = BuildRuntimeExecution(request);
-  if (naim::controller::ProvidedContextOnly(execution.request_context.payload)) {
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(execution.request_context.payload)) {
     auto body = naim::controller::BuildInteractionUpstreamBodyPayload(
         execution.resolution, execution.request_context.payload, false,
         execution.resolved_policy, execution.structured_output_json);
     // No browsing, compression, profile or tool-disclosure callback runs in
     // this stateless path. The controller requires this downstream ack.
-    if (const auto error = PreparePromptBudget(UpstreamTarget(), &body)) return *error;
+    if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&body)) return *error;
     auto response = SendControllerHttpRequest(UpstreamTarget(), "POST", "/chat/completions", body,
                                               {{"Accept", "application/json"}});
     response.headers["x-naim-context-mode"] = "provided_only";
@@ -733,7 +708,7 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
   auto disclosure = ResolveToolDisclosure(
       upstream_body, execution.resolution.desired_state, UpstreamTarget());
   if (!disclosure.completed) {
-    if (const auto error = PreparePromptBudget(UpstreamTarget(), &disclosure.body)) return *error;
+    if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&disclosure.body)) return *error;
   }
   HttpResponse response = disclosure.completed.has_value()
       ? *disclosure.completed
@@ -795,11 +770,11 @@ void InteractionRuntimeServer::ExecuteStream(
   }
   const auto local_started_at = std::chrono::steady_clock::now();
   auto execution = BuildRuntimeExecution(request);
-  if (naim::controller::ProvidedContextOnly(execution.request_context.payload)) {
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(execution.request_context.payload)) {
     auto body = naim::controller::BuildInteractionUpstreamBodyPayload(
         execution.resolution, execution.request_context.payload, true,
         execution.resolved_policy, execution.structured_output_json);
-    if (const auto error = PreparePromptBudget(UpstreamTarget(), &body)) {
+    if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&body)) {
       naim::controller::ControllerNetworkManager::SendHttpResponse(client_fd, *error);
       naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
       return;
@@ -870,7 +845,7 @@ void InteractionRuntimeServer::ExecuteStream(
     std::string reviewed_body = naim::controller::BuildInteractionUpstreamBodyPayload(
         execution.resolution, execution.request_context.payload, false,
         execution.resolved_policy, false);
-    const auto budget_error = PreparePromptBudget(UpstreamTarget(), &reviewed_body);
+    const auto budget_error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&reviewed_body);
     HttpResponse reviewed_response = budget_error ? *budget_error : SendControllerHttpRequest(
         UpstreamTarget(), "POST", "/chat/completions", reviewed_body,
         {{"Accept", "application/json"}});
@@ -940,7 +915,7 @@ void InteractionRuntimeServer::ExecuteStream(
       return;
     }
   }
-  if (const auto error = PreparePromptBudget(UpstreamTarget(), &disclosure.body)) {
+  if (const auto error = InteractionPromptBudget{UpstreamTarget()}.Prepare(&disclosure.body)) {
     naim::controller::ControllerNetworkManager::SendHttpResponse(client_fd, *error);
     naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
     return;
@@ -1126,7 +1101,7 @@ InteractionRuntimeServer::TryBuildWrappedRuntimeExecution(
   // back to a different execution path.
   const auto request =
       naim::controller::InteractionRuntimeRequestCodec{}.Deserialize(body);
-  naim::controller::ValidateProvidedContext(request.payload);
+  naim::controller::ProvidedContextPolicy{}.Validate(request.payload);
   RuntimeExecution execution;
   execution.resolution.desired_state = request.desired_state;
   execution.resolution.status_payload = request.status_payload;
@@ -1162,7 +1137,7 @@ InteractionRuntimeServer::BuildDirectRuntimeExecution(const HttpRequest& request
   execution.resolution.desired_state =
       naim::DeserializeDesiredStateJson(state_payload.at("desired_state").dump());
   execution.resolution.status_payload = state_payload;
-  naim::controller::ValidateProvidedContext(payload);
+  naim::controller::ProvidedContextPolicy{}.Validate(payload);
   execution.request_context.original_payload = payload;
   execution.request_context.payload = payload;
   execution.request_context.structured_output_json =

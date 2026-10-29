@@ -1,4 +1,6 @@
 #include <algorithm>
+
+#include "naim/runtime/model_runtime_paths.h"
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -558,7 +560,7 @@ int compose_renderer_tests() {
   only_brain.node_name = split_plan.node_name;
   only_brain.services = {brain};
   for (const auto& seed : split_plan.model_control_seeds) {
-    Expect(seed.target_root == naim::ModelRuntimeControlHostRoot(split_state.plane_name) &&
+    Expect(seed.target_root == naim::ModelRuntimePaths{}.ControlRoot(split_state.plane_name) &&
                seed.active_model_json.empty(),
            "only hostd bootstrap may attach a current selected-model receipt to the plan");
     for (const auto& [name, body] : seed.runtime_configs) {

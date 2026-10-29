@@ -581,7 +581,12 @@ add_library(
   common/src/importing/import_bundle.cpp
   common/src/knowledge/knowledge_interfaces.cpp
   common/src/knowledge/knowledge_types.cpp
+  common/src/knowledge/client_sync_access_codec.cpp
   common/src/runtime/infer_runtime_config.cpp
+  common/src/runtime/model_runtime_paths.cpp
+  common/src/runtime/prompt_token_budget.cpp
+  common/src/runtime/prompt_token_budget_error.cpp
+  common/src/runtime/prompt_tokenizer.cpp
   common/src/runtime/model_adapter.cpp
   common/src/planning/planner.cpp
   common/src/planning/reconcile.cpp
@@ -786,6 +791,7 @@ add_executable(
   controller/src/interaction/interaction_http_support.cpp
   controller/src/interaction/interaction_model_identity_builder.cpp
   controller/src/interaction/interaction_payload_builder.cpp
+  controller/src/interaction/provided_context_policy.cpp
   controller/src/interaction/interaction_request_contract_support.cpp
   controller/src/interaction/interaction_request_identity_support.cpp
   controller/src/interaction/interaction_request_payload_support.cpp
@@ -1085,6 +1091,7 @@ if(NOT WIN32)
     controller/src/interaction/interaction_conversation_payload_builder.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_runtime_request_codec.cpp
@@ -1094,6 +1101,7 @@ if(NOT WIN32)
     controller/src/skills/plane_skill_contextual_resolver_service.cpp
     controller/src/skills/plane_skills_target_resolver.cpp
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
     runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/main.cpp
   )
@@ -1121,6 +1129,7 @@ if(NOT WIN32)
     runtime/knowledge/src/knowledge_store_keys.cpp
     runtime/knowledge/src/knowledge_store.cpp
     runtime/knowledge/src/knowledge_client_sync_access.cpp
+    runtime/knowledge/src/client_sync_record_policy.cpp
     runtime/knowledge/src/knowledge_text_processor.cpp
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/main.cpp

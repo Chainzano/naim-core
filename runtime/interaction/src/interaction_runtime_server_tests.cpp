@@ -1,4 +1,4 @@
-#include "interaction/provided_context.h"
+#include "interaction/provided_context_policy.h"
 #include "interaction/interaction_http_service.h"
 #include <array>
 #include <chrono>
@@ -794,7 +794,7 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
       pure["stream_options"] = {{"include_usage", true}};
       pure["thinking_budget_tokens"] = 731;
       pure["interaction_profile"] = "result_review";
-      naim::controller::ValidateProvidedContext(pure);
+      naim::controller::ProvidedContextPolicy{}.Validate(pure);
       if (explicit_knobs)
         pure.update({{"temperature", 0.19},
                      {"top_p", 0.83},
@@ -829,7 +829,7 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
     invalid[field] = secret;
     bool denied = false;
     try {
-      naim::controller::ValidateProvidedContext(invalid);
+      naim::controller::ProvidedContextPolicy{}.Validate(invalid);
     } catch (const std::invalid_argument&) {
       denied = true;
     }

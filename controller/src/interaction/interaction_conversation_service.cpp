@@ -1,5 +1,6 @@
-#include "interaction/provided_context.h"
 #include "interaction/interaction_conversation_service.h"
+
+#include "interaction/provided_context_policy.h"
 
 #include <algorithm>
 #include <cctype>
@@ -124,8 +125,8 @@ InteractionConversationService::PrepareRequest(
     throw std::invalid_argument("interaction request context is required");
   }
 
-  if (ProvidedContextOnly(context->payload)) {
-    try { ValidateProvidedContext(context->payload); }
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(context->payload)) {
+    try { naim::controller::ProvidedContextPolicy{}.Validate(context->payload); }
     catch (const std::invalid_argument& error) {
       return InteractionValidationError{"invalid_context_mode", error.what(), false, json::object()};
     }

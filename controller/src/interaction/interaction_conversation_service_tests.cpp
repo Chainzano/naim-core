@@ -1,4 +1,4 @@
-#include "interaction/provided_context.h"
+#include "interaction/provided_context_policy.h"
 #include "interaction/interaction_conversation_service.h"
 
 #include <chrono>
@@ -46,7 +46,7 @@ int interaction_conversation_service_tests() {
            "provided context must not open the conversation database");
     Expect(provided.payload == original && !provided.persist_conversation && provided.conversation_session_id.empty(),
            "provided context acquired session or history metadata");
-    ValidateProvidedContext(provided.payload);
+    naim::controller::ProvidedContextPolicy{}.Validate(provided.payload);
     provided.requested_session_id = "foreign-session";
     Expect(service.PrepareRequest(root.string(), resolution, principal, &provided).has_value(),
            "provided context admitted an ambient saved session");

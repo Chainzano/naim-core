@@ -384,7 +384,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
 
     def test_gateway_and_final_runtime_closed_field_sets_match(self):
         source = (Path(__file__).resolve().parents[2] /
-                  "controller/include/interaction/provided_context.h").read_text()
+                  "controller/src/interaction/provided_context_policy.cpp").read_text()
         fields = source.split("static const std::set<std::string> fields{", 1)[1].split("};", 1)[0]
         self.assertEqual(PROVIDED_FIELDS, frozenset(re.findall(r'"([a-z_]+)"', fields)))
 

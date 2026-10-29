@@ -1,5 +1,7 @@
 #include "knowledge/knowledge_store.h"
 
+#include "naim/knowledge/client_sync_access_codec.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -682,7 +684,7 @@ nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
 nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& payload,
     const naim::knowledge::ClientSyncAccessContext* access) {
   std::lock_guard lock(mutation_mutex_);
-  if (access != nullptr) access->Validate();
+  if (access != nullptr) naim::knowledge::ClientSyncAccessCodec{}.Validate(*access);
   auto relation = naim::knowledge::KnowledgeJsonCodec::RelationFromJson(payload);
   if (relation.relation_id.empty()) {
     relation.relation_id = NewId("rel");

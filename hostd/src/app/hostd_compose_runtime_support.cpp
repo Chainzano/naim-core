@@ -15,11 +15,8 @@
 
 namespace naim::hostd {
 
-namespace {
-
-constexpr const char* kRuntimeNetworkProgram = "/usr/lib/naim/security/runtime-network.py";
-
-void RequireTrustedRuntimeProgram(const std::filesystem::path& path) {
+void HostdComposeRuntimeSupport::RequireTrustedRuntimeProgram(
+    const std::filesystem::path& path) const {
 #if defined(__linux__)
   if (!path.is_absolute()) throw std::runtime_error("runtime security program path is invalid");
   std::filesystem::path current = "/";
@@ -38,7 +35,8 @@ void RequireTrustedRuntimeProgram(const std::filesystem::path& path) {
 #endif
 }
 
-std::string RuntimeNetworkCommand(const HostdCommandSupport& commands) {
+std::string HostdComposeRuntimeSupport::RuntimeNetworkCommand() const {
+  const auto& commands = command_support_;
   const auto interpreter = std::filesystem::canonical("/usr/bin/python3");
   RequireTrustedRuntimeProgram(interpreter);
   RequireTrustedRuntimeProgram(kRuntimeNetworkProgram);
@@ -46,9 +44,9 @@ std::string RuntimeNetworkCommand(const HostdCommandSupport& commands) {
          commands.ShellQuote(kRuntimeNetworkProgram);
 }
 
-std::vector<std::string> ModelBoundaryCommands(
-    const HostdCommandSupport& commands, const NodeComposePlan& compose_plan,
-    const std::string& operation) {
+std::vector<std::string> HostdComposeRuntimeSupport::ModelBoundaryCommands(
+    const NodeComposePlan& compose_plan, const std::string& operation) const {
+  const auto& commands = command_support_;
   std::vector<std::string> result;
   auto seeds = nlohmann::json::array();
   for (const auto& seed : compose_plan.model_control_seeds)
@@ -72,7 +70,7 @@ std::vector<std::string> ModelBoundaryCommands(
     }
     if (!needed) continue;
     const auto name = "naim-" + compose_plan.plane_name + "-" + purpose + "-private-mesh-v1";
-    const auto command = RuntimeNetworkCommand(commands) + " " +
+    const auto command = RuntimeNetworkCommand() + " " +
         commands.ShellQuote(name) + " --purpose " + purpose + " " + operation + " --plane " +
         commands.ShellQuote(compose_plan.plane_name) + " --mounts-json " +
         commands.ShellQuote(mounts.dump()) + " --control-seeds-json " +
@@ -81,8 +79,6 @@ std::vector<std::string> ModelBoundaryCommands(
   }
   return result;
 }
-
-}  // namespace
 
 HostdComposeRuntimeSupport::HostdComposeRuntimeSupport(
     const HostdCommandSupport& command_support)
@@ -125,7 +121,7 @@ void HostdComposeRuntimeSupport::EnsureComposeMeshNetworkAvailable(
     if (!command_support_.RunCommandOk(create_command))
       throw std::runtime_error("failed to create compose mesh network: " + network_name);
   }
-  for (const auto& command : ModelBoundaryCommands(command_support_, compose_plan, "--ensure")) {
+  for (const auto& command : ModelBoundaryCommands(compose_plan, "--ensure")) {
     if (!command_support_.RunCommandOk(command))
       throw std::runtime_error("model network admission failed; runtime was not started");
   }
@@ -134,7 +130,7 @@ void HostdComposeRuntimeSupport::EnsureComposeMeshNetworkAvailable(
 void HostdComposeRuntimeSupport::PrepareModelState(
     const NodeComposePlan& compose_plan, ComposeMode compose_mode) const {
   if (compose_mode != ComposeMode::Exec) return;
-  for (const auto& command : ModelBoundaryCommands(command_support_, compose_plan, "--prepare-model-state")) {
+  for (const auto& command : ModelBoundaryCommands(compose_plan, "--prepare-model-state")) {
     if (!command_support_.RunCommandOk(command))
       throw std::runtime_error("private model state admission failed; runtime was not started");
   }
@@ -155,7 +151,7 @@ void HostdComposeRuntimeSupport::RemoveComposeMeshNetworkIfUnused(
     const auto admission = std::filesystem::path("/run/naim/runtime-networks") /
         (naim::ComputeSha256Hex(model_name) + ".json");
     if (command_support_.RunCommandOk(inspect_model) || std::filesystem::exists(admission)) {
-      const auto cleanup = RuntimeNetworkCommand(command_support_) + " " +
+      const auto cleanup = RuntimeNetworkCommand() + " " +
           command_support_.ShellQuote(model_name) + " --purpose " + purpose + " --remove";
       if (!command_support_.RunCommandOk(cleanup))
         throw std::runtime_error("model network cleanup failed; its guard was retained");

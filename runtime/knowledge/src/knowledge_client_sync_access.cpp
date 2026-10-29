@@ -1,5 +1,8 @@
 #include "knowledge/knowledge_store.h"
 
+#include "knowledge/client_sync_record_policy.h"
+#include "naim/knowledge/client_sync_access_codec.h"
+
 #include <algorithm>
 #include <map>
 #include <set>
@@ -14,41 +17,6 @@ namespace {
 using nlohmann::json;
 using Access = naim::knowledge::ClientSyncAccessContext;
 using Denied = naim::knowledge::ClientSyncAccessDenied;
-
-bool Deleted(const json& value) {
-  return value.value("deleted", false) || value.value("status", std::string{}) == "deleted" ||
-         value.value("tombstone", false);
-}
-
-void Fields(const json& value, const std::set<std::string>& allowed) {
-  if (!value.is_object()) throw std::invalid_argument("Invalid client sync request");
-  for (const auto& [name, item] : value.items()) {
-    (void)item;
-    if (!allowed.contains(name)) throw std::invalid_argument("Unsupported client sync field");
-  }
-}
-
-bool PrivateMarker(const json& record) {
-  if (!record.is_object()) return false;
-  for (const auto* key : {"principal_id", "owner_scope", "external_subject_id"}) {
-    if (record.contains(key) && record.at(key) != "" && !record.at(key).is_null()) return true;
-  }
-  if (record.contains("payload") && record.at("payload").is_object()) {
-    const auto& payload = record.at("payload");
-    if (PrivateMarker(payload)) return true;
-    if (payload.contains("_maglev_client_record") &&
-        PrivateMarker(payload.at("_maglev_client_record"))) return true;
-  }
-  return false;
-}
-
-json ClientMetadata(json record) {
-  for (const auto* name : {"_sync_hash", "_sync_visibility", "_sync_owner_scope"}) record.erase(name);
-  if (record.contains("payload") && record.at("payload").is_object()) {
-    record["payload"].erase("_maglev_client_record");
-  }
-  return record;
-}
 }  // namespace
 
 bool KnowledgeStore::ClientSyncBlockOwned(const json& block, const Access& access) const {
@@ -57,11 +25,11 @@ bool KnowledgeStore::ClientSyncBlockOwned(const json& block, const Access& acces
 }
 
 bool KnowledgeStore::ClientSyncBlockVisible(const json& block, const Access& access) const {
-  if (!block.is_object() || Deleted(block)) return false;
+  if (!block.is_object() || ClientSyncRecordPolicy{}.IsDeleted(block)) return false;
   if (ClientSyncBlockOwned(block, access)) return true;
   const auto id = block.value("knowledge_id", std::string{});
   if (std::find(access.selected_knowledge_ids.begin(), access.selected_knowledge_ids.end(), id) ==
-          access.selected_knowledge_ids.end() || PrivateMarker(block)) return false;
+          access.selected_knowledge_ids.end() || ClientSyncRecordPolicy{}.HasPrivateMarker(block)) return false;
   // An operator selection does not override a private scope or its existing ACL.
   const auto scopes = block.value("scope_ids", json::array());
   if (!scopes.is_array() || std::any_of(scopes.begin(), scopes.end(), [](const json& scope) {
@@ -71,10 +39,10 @@ bool KnowledgeStore::ClientSyncBlockVisible(const json& block, const Access& acc
 }
 
 bool KnowledgeStore::ClientSyncRelationVisible(const json& relation, const Access& access) const {
-  if (!relation.is_object() || Deleted(relation)) return false;
+  if (!relation.is_object() || ClientSyncRecordPolicy{}.IsDeleted(relation)) return false;
   const auto scopes = relation.value("scope_ids", json::array());
   const bool private_relation = scopes == json::array({access.owner_scope});
-  if (!private_relation && (PrivateMarker(relation) || !scopes.is_array() ||
+  if (!private_relation && (ClientSyncRecordPolicy{}.HasPrivateMarker(relation) || !scopes.is_array() ||
       std::any_of(scopes.begin(), scopes.end(), [](const json& scope) {
         return !scope.is_string() || scope.get_ref<const std::string&>().starts_with("external_subject:");
       }) || !ScopeAllowed(scopes, {access.owner_scope}))) return false;
@@ -90,7 +58,7 @@ json KnowledgeStore::ClientSyncRelationRecord(const json& relation, const Access
   if (owner.has_value() && (owner->value("plane_id", std::string{}) != access.plane_id ||
       owner->value("owner_scope", std::string{}) != access.owner_scope)) throw Denied();
   json item;
-  if (Deleted(relation)) {
+  if (ClientSyncRecordPolicy{}.IsDeleted(relation)) {
     // A deletion version must not disclose the old endpoints or client metadata.
     item = {{"relation_id", id}, {"deleted", true}};
   } else {
@@ -104,13 +72,13 @@ json KnowledgeStore::ClientSyncRelationRecord(const json& relation, const Access
     }
   }
   item["_sync_visibility"] = "subject";
-  item["_sync_hash"] = naim::ComputeSha256Hex(Deleted(relation) ? relation.dump() : item.dump());
+  item["_sync_hash"] = naim::ComputeSha256Hex(ClientSyncRecordPolicy{}.IsDeleted(relation) ? relation.dump() : item.dump());
   return item;
 }
 
 void KnowledgeStore::IndexClientSyncRelationWrite(rocksdb::WriteBatch& batch,
     const json& relation, const json& client_record, const Access& access) const {
-  access.Validate();
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
   const auto id = relation.at("relation_id").get<std::string>();
   const auto owner = repository_->GetJson("client-sync-relation-ownership:" + id);
   if (owner.has_value() && (owner->value("plane_id", std::string{}) != access.plane_id ||
@@ -118,7 +86,7 @@ void KnowledgeStore::IndexClientSyncRelationWrite(rocksdb::WriteBatch& batch,
   const auto prefix = "client-sync-relations:" +
       naim::ComputeSha256Hex(access.plane_id + ":" + access.owner_scope) + ":";
   batch.Put(prefix + id, json{{"relation_id", id},
-                            {"client_record", ClientMetadata(client_record)}}.dump());
+                            {"client_record", ClientSyncRecordPolicy{}.ClientMetadata(client_record)}}.dump());
   batch.Put("client-sync-relation-ownership:" + id,
       json{{"plane_id", access.plane_id}, {"owner_scope", access.owner_scope}}.dump());
 }
@@ -131,7 +99,7 @@ void KnowledgeStore::IndexClientSyncBlockDeletion(rocksdb::WriteBatch& batch,
       !scopes.front().is_string() ||
       !scopes.front().get_ref<const std::string&>().starts_with("external_subject:")) return;
   Access access{plane, scopes.front().get<std::string>(), {}, false, false, false};
-  access.Validate();
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
   const auto owner = json{{"plane_id", plane}, {"owner_scope", access.owner_scope}};
   const auto prefix = "client-sync-block-deletions:" +
       naim::ComputeSha256Hex(plane + ":" + access.owner_scope) + ":";
@@ -148,7 +116,7 @@ void KnowledgeStore::IndexClientSyncRelationDeletion(rocksdb::WriteBatch& batch,
   if (!owner.has_value()) return;  // No plane inference or legacy admission.
   Access access{owner->at("plane_id").get<std::string>(),
                 owner->at("owner_scope").get<std::string>(), {}, false, false, false};
-  access.Validate();
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
   if (relation.value("scope_ids", json::array()) != json::array({access.owner_scope})) return;
   const auto prefix = "client-sync-relations:" +
       naim::ComputeSha256Hex(access.plane_id + ":" + access.owner_scope) + ":";
@@ -156,7 +124,7 @@ void KnowledgeStore::IndexClientSyncRelationDeletion(rocksdb::WriteBatch& batch,
 }
 
 std::string KnowledgeStore::ClientSyncFingerprint(const Access& access) const {
-  return naim::ComputeSha256Hex(access.ToJson().dump());
+  return naim::ComputeSha256Hex(naim::knowledge::ClientSyncAccessCodec{}.Serialize(access).dump());
 }
 
 json KnowledgeStore::ClientSyncDecodeCursor(const std::string& cursor,
@@ -165,7 +133,7 @@ json KnowledgeStore::ClientSyncDecodeCursor(const std::string& cursor,
   try {
     const auto bytes = naim::DecodeBytesBase64(cursor);
     const auto wire = json::parse(bytes.begin(), bytes.end());
-    Fields(wire, {"nonce", "ciphertext"});
+    ClientSyncRecordPolicy{}.ValidateFields(wire, {"nonce", "ciphertext"});
     const naim::EncryptedEnvelope envelope{wire.at("nonce").get<std::string>(),
                                          wire.at("ciphertext").get<std::string>()};
     return json::parse(naim::DecryptEnvelopeBase64(envelope,
@@ -186,9 +154,9 @@ std::string KnowledgeStore::ClientSyncEncodeCursor(const json& position,
 
 json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access) const {
   std::lock_guard lock(mutation_mutex_);
-  access.Validate();
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
   if (!access.may_read) throw Denied();
-  Fields(payload, {"include_blocks", "include_relations", "limit", "block_start_after", "relation_start_after"});
+  ClientSyncRecordPolicy{}.ValidateFields(payload, {"include_blocks", "include_relations", "limit", "block_start_after", "relation_start_after"});
   const auto limit = std::clamp<std::size_t>(payload.value("limit", std::size_t{500}), 1, 1000);
   const auto scope = ClientSyncFingerprint(access);
   json blocks = json::array(), relations = json::array();
@@ -213,7 +181,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
       for (const auto& [key, reference] : rows) {
         block_position["after"] = key;
         const auto block = repository_->GetJson("blocks:" + reference.at("block_id").get<std::string>());
-        if (block.has_value() && ClientSyncBlockOwned(*block, access) && !Deleted(*block)) {
+        if (block.has_value() && ClientSyncBlockOwned(*block, access) && !ClientSyncRecordPolicy{}.IsDeleted(*block)) {
           auto item = *block;
           item["_sync_hash"] = naim::ComputeSha256Hex(block->dump());
           item["_sync_visibility"] = "subject";
@@ -233,7 +201,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
       for (const auto& [key, reference] : rows) {
         block_position["deleted_after"] = key;
         const auto block = repository_->GetJson("blocks:" + reference.at("block_id").get<std::string>());
-        if (block.has_value() && ClientSyncBlockOwned(*block, access) && Deleted(*block)) {
+        if (block.has_value() && ClientSyncBlockOwned(*block, access) && ClientSyncRecordPolicy{}.IsDeleted(*block)) {
           blocks.push_back({{"block_id", block->at("block_id")}, {"deleted", true},
                             {"_sync_visibility", "subject"},
                             {"_sync_hash", naim::ComputeSha256Hex(block->dump())}});
@@ -269,7 +237,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
         const auto primary = repository_->GetRaw("relations:" + reference.at("relation_id").get<std::string>());
         const auto relation = primary.has_value() ? repository_->GetJson(*primary)
             : repository_->GetJson("tombstones:relations:" + reference.at("relation_id").get<std::string>());
-        if (reference.value("deleted", false) && relation.has_value() && Deleted(*relation) &&
+        if (reference.value("deleted", false) && relation.has_value() && ClientSyncRecordPolicy{}.IsDeleted(*relation) &&
             relation->value("scope_ids", json::array()) == json::array({access.owner_scope})) {
           relations.push_back(ClientSyncRelationRecord(*relation, access));
         } else if (relation.has_value() && ClientSyncRelationVisible(*relation, access)) {
@@ -318,8 +286,8 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
 
 json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   std::lock_guard lock(mutation_mutex_);
-  access.Validate();
-  Fields(payload, {"writes"});
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
+  ClientSyncRecordPolicy{}.ValidateFields(payload, {"writes"});
   if (!payload.contains("writes") || !payload.at("writes").is_array()) {
     throw std::invalid_argument("Client sync writes must be an array");
   }
@@ -344,7 +312,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   };
   // Validate the full batch before a conflict payload or a mutation can escape.
   for (const auto& write : payload.at("writes")) {
-    Fields(write, {"outbox_id", "entity_type", "entity_id", "operation", "base_hash", "payload"});
+    ClientSyncRecordPolicy{}.ValidateFields(write, {"outbox_id", "entity_type", "entity_id", "operation", "base_hash", "payload"});
     const auto id = write.at("entity_id").get<std::string>();
     const auto type = write.at("entity_type").get<std::string>();
     const auto operation = write.value("operation", std::string{"upsert"});
@@ -384,7 +352,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
       if (owner.has_value() && (owner->value("plane_id", std::string{}) != access.plane_id ||
           owner->value("owner_scope", std::string{}) != access.owner_scope)) throw Denied();
       if (current.has_value() && (current->value("scope_ids", json::array()) != json::array({access.owner_scope}) ||
-          (Deleted(*current) ? !owner.has_value() : !ClientSyncRelationVisible(*current, access)))) throw Denied();
+          (ClientSyncRecordPolicy{}.IsDeleted(*current) ? !owner.has_value() : !ClientSyncRelationVisible(*current, access)))) throw Denied();
       if (operation == "upsert") {
         if (incoming.value("relation_id", id) != id) throw Denied();
         if (!endpoint_visible(incoming.value("from_block_id", std::string{})) ||
@@ -419,7 +387,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
         continue;
       }
       if (operation == "delete") {
-        if (current.has_value() && !Deleted(*current)) {
+        if (current.has_value() && !ClientSyncRecordPolicy{}.IsDeleted(*current)) {
           if (type == "kv_block") {
             DeleteBlock(id, {{"reason", "subject client sync delete"}});
           } else {
@@ -434,7 +402,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
         block["scope_ids"] = json::array({access.owner_scope});
         auto data = incoming.value("payload", json::object());
         if (!data.is_object()) data = {{"value", data}};
-        data["_maglev_client_record"] = ClientMetadata(incoming);
+        data["_maglev_client_record"] = ClientSyncRecordPolicy{}.ClientMetadata(incoming);
         block["payload"] = std::move(data);
         block["version_id"] = NewId("v");
         block.erase("expected_version_id");

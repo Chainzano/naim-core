@@ -141,11 +141,12 @@ if (NAIM_ENABLE_TESTS)
 
   add_executable(naim-http-transport-probe
     tests/controller_http_transport_probe.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
     controller/src/voice/plane_voice_service.cpp
     hostd/src/app/hostd_runtime_http_proxy.cpp
     controller/src/http/controller_http_transport.cpp
     controller/src/infra/controller_network_manager.cpp)
-  target_include_directories(naim-http-transport-probe PRIVATE common/include controller/include hostd/include)
+  target_include_directories(naim-http-transport-probe PRIVATE common/include controller/include hostd/include runtime/interaction/include)
   target_link_libraries(naim-http-transport-probe PRIVATE naim-common Threads::Threads)
   if(WIN32)
     target_link_libraries(naim-http-transport-probe PRIVATE ws2_32)
@@ -174,6 +175,10 @@ if (NAIM_ENABLE_TESTS)
     add_test(NAME voice-runtime-boundary COMMAND "${Python3_EXECUTABLE}" -I
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/voice_runtime_boundary_tests.py")
     set_tests_properties(voice-runtime-boundary PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    add_test(NAME prompt-token-budget-contract COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/prompt_token_budget_contract.py"
+      "$<TARGET_FILE:naim-http-transport-probe>")
+    set_tests_properties(prompt-token-budget-contract PROPERTIES TIMEOUT 60)
     add_test(NAME controller-buffered-http-framing COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/controller_http_transport_contract.py"
       "$<TARGET_FILE:naim-http-transport-probe>")
@@ -213,6 +218,7 @@ if (NAIM_ENABLE_TESTS)
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/knowledge_store.cpp
     runtime/knowledge/src/knowledge_client_sync_access.cpp
+    runtime/knowledge/src/client_sync_record_policy.cpp
     runtime/knowledge/src/knowledge_client_sync_access_tests.cpp
 
     # controller
@@ -301,6 +307,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_contract_responder.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
@@ -562,6 +569,7 @@ if (NAIM_ENABLE_TESTS)
     runtime/interaction/src/interaction_runtime_server_tests.cpp
 
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
     runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/interaction_runtime_server_tests.cpp
 

@@ -1,5 +1,6 @@
-#include "interaction/provided_context.h"
 #include "interaction/interaction_service.h"
+
+#include "interaction/provided_context_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -407,7 +408,7 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
     };
   }
 
-  try { ValidateProvidedContext(original_payload); }
+  try { naim::controller::ProvidedContextPolicy{}.Validate(original_payload); }
   catch (const std::invalid_argument& error) {
     return InteractionValidationError{"invalid_context_mode", error.what(), false, nlohmann::json::object()};
   }
@@ -1118,7 +1119,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     if (upstream.status_code != 200) {
       throw InteractionUpstreamHttpError(upstream.status_code, upstream.body);
     }
-    if (ProvidedContextOnly(original_payload) &&
+    if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(original_payload) &&
         FindHeaderValue(upstream.headers, "x-naim-context-mode").value_or("") != "provided_only")
       throw std::runtime_error("The inference boundary did not confirm provided context");
     const nlohmann::json upstream_payload = upstream.body.empty()
@@ -2025,7 +2026,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
 
   const auto run_non_stream_fallback = [&](bool assign_only = false)
       -> std::optional<StreamedInteractionSegmentResult> {
-    if (ProvidedContextOnly(payload)) return std::nullopt;
+    if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(payload)) return std::nullopt;
     // A public stream is one attempt. A retry could duplicate a delivered draft or tool call.
     if (resolution.desired_state.interaction &&
         resolution.desired_state.interaction->response_protocol == "public-v1")
@@ -2127,7 +2128,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const auto upstream_request_started_at = std::chrono::steady_clock::now();
     InteractionStreamingUpstreamConnection stream = open_streaming_request_(
         resolution, *resolution.target, request_id, upstream_body);
-    if (ProvidedContextOnly(payload)) {
+    if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(payload)) {
       if (FindHeaderValue(stream.headers, "x-naim-context-mode").value_or("") != "provided_only") {
         if (stream.close) stream.close();
         throw std::runtime_error("The inference stream did not confirm provided context");

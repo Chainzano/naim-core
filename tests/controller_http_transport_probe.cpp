@@ -1,9 +1,11 @@
 #include "http/controller_http_transport.h"
+#include "interaction/interaction_prompt_budget.h"
 #include "voice/plane_voice_service.h"
 #include "app/hostd_runtime_http_proxy.h"
 #include "naim/security/crypto_utils.h"
 
 #include <iostream>
+#include <iterator>
 #include <nlohmann/json.hpp>
 
 int main(int argc, char** argv) {
@@ -11,6 +13,14 @@ int main(int argc, char** argv) {
   try {
     const auto target = ParseControllerEndpointTarget(argv[1]);
     HttpResponse response;
+    if (argc == 3 && std::string(argv[2]) == "prompt-budget") {
+      std::string body{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+      const auto error = naim::interaction_runtime::InteractionPromptBudget{target}.Prepare(&body);
+      std::cout << nlohmann::json{{"status", error ? error->status_code : 200},
+          {"body", nlohmann::json::parse(error ? error->body : body)},
+          {"body_text", error ? error->body : body}}.dump() << '\n';
+      return 0;
+    }
     if (argc == 3) {
       const std::string body = R"({"text":"a","language":"de","sampleRate":24000,"pcmBase64":"AP8BgA==","phonemes":[{"phoneme":"a"}]})";
       const bool foreign = std::string(argv[2]).find("foreign") != std::string::npos;

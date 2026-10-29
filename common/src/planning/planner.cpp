@@ -1,5 +1,7 @@
 #include "naim/planning/planner.h"
 
+#include "naim/runtime/model_runtime_paths.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -439,7 +441,7 @@ ComposeService BuildComposeService(
             (std::filesystem::path(shared_disk.container_path) / "models").string(), true});
       }
       service.volumes.push_back({
-          ModelRuntimeControlHostRoot(state.plane_name), state.control_root, false});
+          naim::ModelRuntimePaths{}.ControlRoot(state.plane_name), state.control_root, false});
     } else if (instance.role != InstanceRole::VoiceMaker) {
       service.volumes.push_back({shared_disk.host_path, shared_disk.container_path, false});
     }
@@ -455,7 +457,7 @@ ComposeService BuildComposeService(
     if (std::none_of(service.volumes.begin(), service.volumes.end(), [](const auto& volume) {
           return volume.target == "/naim/private";
         })) {
-      service.volumes.push_back({ModelRuntimeDataHostRoot(state.plane_name, instance.name),
+      service.volumes.push_back({naim::ModelRuntimePaths{}.DataRoot(state.plane_name, instance.name),
                                 "/naim/private", false});
     }
   }
@@ -568,7 +570,7 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
       if (instance.role != InstanceRole::Infer && instance.role != InstanceRole::Worker) continue;
       if (instance.shared_disk_name.empty())
         throw std::runtime_error("The private model edge needs its managed artifact disk");
-      const auto target = ModelRuntimeControlHostRoot(state.plane_name);
+      const auto target = naim::ModelRuntimePaths{}.ControlRoot(state.plane_name);
       auto seed = std::find_if(plan.model_control_seeds.begin(), plan.model_control_seeds.end(),
           [&](const auto& value) { return value.target_root == target; });
       if (seed == plan.model_control_seeds.end()) {

@@ -1,7 +1,5 @@
 #include "naim/runtime/infer_runtime_config.h"
 
-#include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <stdexcept>
 #include <set>
@@ -276,23 +274,6 @@ json BuildWorkerGroupJson(const DesiredState& state, const std::string& infer_in
 }
 
 }  // namespace
-
-std::string ModelRuntimeControlHostRoot(const std::string& plane_name) {
-  if (plane_name.empty() || !std::all_of(plane_name.begin(), plane_name.end(), [](unsigned char ch) {
-        return std::isalnum(ch) || ch == '_' || ch == '-';
-      })) {
-    throw std::invalid_argument("Model runtime needs an admitted plane name");
-  }
-  return (std::filesystem::path("/var/lib/naim-node/model-runtime-control") / plane_name).string();
-}
-
-std::string ModelRuntimeDataHostRoot(const std::string& plane_name, const std::string& instance_name) {
-  // Reuse the exact identifier check for both trusted path components.
-  (void)ModelRuntimeControlHostRoot(instance_name);
-  (void)ModelRuntimeControlHostRoot(plane_name);
-  return (std::filesystem::path("/var/lib/naim-node/model-runtime-data") /
-          plane_name / instance_name).string();
-}
 
 std::string InferRuntimeConfigRelativePath(const std::string& infer_instance_name) {
   if (infer_instance_name.empty()) {

@@ -1,5 +1,7 @@
 #include "knowledge/knowledge_server.h"
 
+#include "naim/knowledge/client_sync_access_codec.h"
+
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -368,7 +370,7 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
       throw ApiError(403, "client_sync_authority_required", "Invalid client sync authority");
     }
     try {
-      const auto access = naim::knowledge::ClientSyncAccessContext::FromAuthenticatedJson(
+      const auto access = naim::knowledge::ClientSyncAccessCodec{}.FromAuthenticatedJson(
           nlohmann::json::parse(context->second));
       const auto payload = ParseJsonBody(request);
       return BuildJsonResponse(200, exporting ? store_.ClientSyncExport(payload, access)

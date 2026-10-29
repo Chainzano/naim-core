@@ -1,5 +1,6 @@
-#include "interaction/provided_context.h"
 #include "interaction/interaction_payload_builder.h"
+
+#include "interaction/provided_context_policy.h"
 
 #include <map>
 #include <string>
@@ -33,8 +34,8 @@ std::string BuildInteractionUpstreamBodyPayload(
     const ResolvedInteractionPolicy& resolved_policy,
     bool structured_output_json) {
   const auto& policy = resolved_policy.policy;
-  if (ProvidedContextOnly(payload)) {
-    auto upstream = ProvidedContextUpstreamFields(payload);
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(payload)) {
+    auto upstream = naim::controller::ProvidedContextPolicy{}.UpstreamFields(payload);
     // Keep plane generation policy. Only context ownership changes.
     upstream["stream"] = force_stream;
     if (force_stream && resolution.desired_state.inference.runtime_engine == "vllm")

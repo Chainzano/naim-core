@@ -1,5 +1,8 @@
-#include "naim/security/operator_service_token_reader.h"
 #include "knowledge/knowledge_vault_service.h"
+
+#include "naim/security/operator_service_token_reader.h"
+
+#include "naim/knowledge/client_sync_access_codec.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1175,7 +1178,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
     const std::string& db_path, const HttpRequest& request,
     const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::ClientSyncAccessContext& access) const {
-  access.Validate();
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, &access);
 }
 
@@ -1206,7 +1209,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
   // Public request auth/context headers are not forwarded. Only this typed parameter
   // can add a context on the authenticated controller-to-runtime channel.
   if (access != nullptr) {
-    headers["x-naim-knowledge-client-sync-access"] = access->ToJson().dump();
+    headers["x-naim-knowledge-client-sync-access"] = naim::knowledge::ClientSyncAccessCodec{}.Serialize(*access).dump();
     headers["x-naim-knowledge-client-sync-mode"] = "subject";
   } else if (upstream_path == "/v1/client-sync/export" || upstream_path == "/v1/client-sync/push") {
     // This overload is reached only after the controller admits an operator

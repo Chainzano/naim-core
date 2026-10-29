@@ -1,5 +1,6 @@
-#include "interaction/provided_context.h"
 #include "interaction/interaction_http_service.h"
+
+#include "interaction/provided_context_policy.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_knowledge_context.h"
 #include "interaction/interaction_public_response.h"
@@ -100,7 +101,7 @@ naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSessio
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context) const {
   if (naim::controller::PublicResponseEnabled(resolution) &&
-      !naim::controller::ProvidedContextOnly(request_context.payload)) {
+      !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload)) {
     const auto factory = naim::controller::InteractionHttpExecutorFactory(support_);
     const auto executor = factory.MakeStreamSegmentExecutor();
     return naim::controller::ExecutePublicResponse(resolution, request_context,
@@ -198,7 +199,7 @@ std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestContext(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
-  if (naim::controller::ProvidedContextOnly(request_context->payload)) return std::nullopt;
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context->payload)) return std::nullopt;
   if (const auto error = naim::controller::PreparePublicResponse(resolution, request_context)) return error;
   const auto skills_started_at = std::chrono::steady_clock::now();
   const auto skills_error = ResolveRequestSkills(resolution, request_context);
@@ -217,7 +218,7 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
     const naim::controller::InteractionRequestContext& request_context,
     const naim::controller::InteractionSessionResult& result) const {
   if (naim::controller::PublicResponseEnabled(resolution) &&
-      !naim::controller::ProvidedContextOnly(request_context.payload)) {
+      !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload)) {
     auto headers =
         naim::controller::InteractionRequestContractSupport{}
             .BuildInteractionResponseHeaders(request_context.request_id);
@@ -232,7 +233,7 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
   }
   const naim::controller::InteractionSessionPresenter presenter;
   auto response_spec = presenter.BuildResponseSpec(resolution, request_context, result);
-  if (naim::controller::ProvidedContextOnly(request_context.payload))
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload))
     response_spec.payload["context_mode"] = "provided_only";
   auto headers =
       naim::controller::InteractionRequestContractSupport{}
@@ -245,7 +246,7 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
   }
   headers["x-naim-skills-resolve-ms"] =
       std::to_string(request_context.skills_resolve_ms);
-  if (naim::controller::ProvidedContextOnly(request_context.payload))
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload))
     headers["x-naim-context-mode"] = "provided_only";
   return support_.BuildJsonResponse(
       response_spec.status_code,
@@ -335,7 +336,7 @@ void InteractionHttpService::StreamPreparedInteractionSse(
   }
   stream_headers["x-naim-skills-resolve-ms"] =
       std::to_string(request_context.skills_resolve_ms);
-  const bool provided_context = naim::controller::ProvidedContextOnly(request_context.payload);
+  const bool provided_context = naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload);
   bool headers_sent = !provided_context;
   std::vector<std::string> pending_frames;
   const auto send_frame = [&](const std::string& frame) {
@@ -358,7 +359,7 @@ void InteractionHttpService::StreamPreparedInteractionSse(
   }
 
   if (naim::controller::PublicResponseEnabled(resolution) &&
-      !naim::controller::ProvidedContextOnly(request_context.payload)) {
+      !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload)) {
     const naim::controller::InteractionSseFrameBuilder frames;
     try {
       const auto executor = executor_factory.MakeStreamSegmentExecutor();

@@ -1,5 +1,6 @@
 #include "knowledge/knowledge_store.h"
 #include "naim/knowledge/client_sync_access.h"
+#include "naim/knowledge/client_sync_access_codec.h"
 
 #include <algorithm>
 #include <chrono>
@@ -505,6 +506,23 @@ void RelationCommitPersistenceTest() {
 }  // namespace
 
 int knowledge_client_sync_access_tests() {
+  const naim::knowledge::ClientSyncAccessCodec codec;
+  const Access wire_context{"plane-a", "external_subject:account:alice", {"kb-2", "kb-1"},
+                            true, true, false};
+  const std::string expected_wire =
+      R"({"may_delete":false,"may_read":true,"may_write":true,"owner_scope":"external_subject:account:alice","plane_id":"plane-a","selected_knowledge_ids":["kb-2","kb-1"]})";
+  Expect(codec.Serialize(wire_context).dump() == expected_wire,
+         "authenticated context bytes must retain cursor and header identity");
+  Expect(codec.Serialize(codec.FromAuthenticatedJson(json::parse(expected_wire))).dump() == expected_wire,
+         "authenticated context roundtrip must preserve field and selected-ID order");
+  auto invalid_wire = json::parse(expected_wire);
+  invalid_wire["caller_role"] = "admin";
+  ExpectThrows<std::invalid_argument>([&] { codec.FromAuthenticatedJson(invalid_wire); },
+                                     "an extra context field must remain rejected");
+  invalid_wire = json::parse(expected_wire);
+  invalid_wire["selected_knowledge_ids"] = json::array({3});
+  ExpectThrows<nlohmann::json::exception>([&] { codec.FromAuthenticatedJson(invalid_wire); },
+                                         "typed array failure must retain its exception contract");
   TwoTenantIsolationTest();
   CursorAndConflictTest();
   DeletionPropagationTest();
