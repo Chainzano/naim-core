@@ -3,6 +3,7 @@
 #include "naim/execution/binary_codec.h"
 #include "naim/execution/buffer_diff.h"
 #include "naim/execution/hands_workspace.h"
+#include "naim/execution/reviewed_file_changes.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include <limits>
 #include <map>
@@ -148,6 +149,19 @@ struct WorkspaceTaskHost::Impl {
             {"sourceId", record.at("sourceId")},
             {"read", active},
             {"write", active && record.at("access") == "change"}};
+  }
+  void require_read(const Json &record, const std::string &binding) const {
+    const auto current = Json::parse(
+        TaskFile(directory(record.at("operationId").get<std::string>()),
+                 "control/grant.json", {})
+            .read_bytes(65536));
+    if (record.at("status") != "ok" || record.at("bindingId") != binding ||
+        current.at("principal") != config.principal ||
+        current.at("taskId") != record.at("taskId") ||
+        current.at("grantId") != record.at("grantId") ||
+        current.at("sourceId") != record.at("sourceId") ||
+        !current.at("read").get<bool>())
+      throw std::runtime_error("This task has no current read grant");
   }
   void cancelled(const std::filesystem::path &folder, std::stop_token stop) {
     if (stop.stop_requested() || TaskFile::exists(folder, "cancelled", {}))
@@ -529,15 +543,7 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   const auto record = host.read(folder);
   const auto control = folder / "control";
   const auto require_read = [&] {
-    const auto current =
-        Json::parse(TaskFile(control, "grant.json", {}).read_bytes(65536));
-    if (record.at("status") != "ok" || record.at("bindingId") != binding_id ||
-        current.at("principal") != host.config.principal ||
-        current.at("taskId") != record.at("taskId") ||
-        current.at("grantId") != record.at("grantId") ||
-        current.at("sourceId") != record.at("sourceId") ||
-        !current.at("read").get<bool>())
-      throw std::runtime_error("This task has no current read grant");
+    host.require_read(record, binding_id);
     if (source_policy.cancellation.stop_requested())
       throw std::runtime_error("Task preview was cancelled");
   };
@@ -579,20 +585,22 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   }
   // The original is a separate observation, never a fallback for task bytes.
   Json original{{"state", "unavailable"}};
+  std::unique_ptr<ReviewedFileChanges> changes;
+  std::optional<FileVersion> original_version;
+  source_policy.protected_paths.push_back(host.config.private_state);
+  source_policy.protected_paths.push_back(host.config.runtime_root);
   try {
     HandsWorkspace source(host.config.bindings_directory, host.config.principal,
                           record.at("sourceRoot").get<std::string>());
     if (source.SourceId() == record.at("sourceId").get<std::string>()) {
-      const auto root = record.at("sourceRoot").get<std::string>();
-      bool matches = !before.exists;
-      if (TaskFile::exists(root, path, source_policy)) {
-        const TaskFile file(root, path, source_policy);
-        matches = before.exists && file.size() == before.bytes.size() &&
-                  file.mode() == before_mode &&
-                  file.content_sha256(policy.input_bytes) == before.revision;
-      } else {
-        matches = !before.exists;
-      }
+      changes = std::make_unique<ReviewedFileChanges>(
+          record.at("sourceRoot").get<std::string>(), control / "source-apply",
+          host.config.principal, binding_id, source_policy);
+      original_version = changes->Read(path);
+      const bool matches =
+          original_version->exists == before.exists &&
+          original_version->bytes == before.bytes &&
+          (!before.exists || original_version->permissions == before_mode);
       original = {{"state", matches ? "matches_baseline" : "changed"}};
     } else {
       original["state"] = "source_replaced";
@@ -641,6 +649,14 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   result["beforeMode"] = before_mode;
   result["afterMode"] = after_mode;
   result["modeChanged"] = before_mode != after_mode;
+  if (result.at("status") == "ok" &&
+      (result.at("changed").get<bool>() || before_mode != after_mode) &&
+      changes && original_version &&
+      original.at("state") == "matches_baseline") {
+    after.permissions =
+        after.exists ? std::optional<unsigned>(after_mode) : std::nullopt;
+    result["applyReview"] = changes->Prepare(path, *original_version, after);
+  }
   result["original"] = std::move(original);
   return result;
 #else
@@ -650,6 +666,37 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   (void)source_policy;
   return {{"status", "unavailable"},
           {"message", "Native task preview is unavailable on this owner"}};
+#endif
+}
+Json WorkspaceTaskHost::ApplyFile(const std::string &operation_id,
+                                  const std::string &binding_id,
+                                  const std::string &review_id, bool check,
+                                  TaskFilePolicy source_policy) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  const auto folder = host.directory(operation_id);
+  const auto record = host.read(folder);
+  host.require_read(record, binding_id);
+  HandsWorkspace source(host.config.bindings_directory, host.config.principal,
+                        record.at("sourceRoot").get<std::string>());
+  if (source.SourceId() != record.at("sourceId").get<std::string>())
+    throw std::runtime_error("The original source was replaced");
+  source_policy.protected_paths.push_back(host.config.private_state);
+  source_policy.protected_paths.push_back(host.config.runtime_root);
+  ReviewedFileChanges changes(record.at("sourceRoot").get<std::string>(),
+                              folder / "control/source-apply",
+                              host.config.principal, binding_id,
+                              std::move(source_policy));
+  return check ? changes.Check(review_id) : changes.Apply(review_id);
+#else
+  (void)operation_id;
+  (void)binding_id;
+  (void)review_id;
+  (void)check;
+  (void)source_policy;
+  return {
+      {"status", "unavailable"},
+      {"message", "Native source application is unavailable on this owner"}};
 #endif
 }
 } // namespace naim::execution

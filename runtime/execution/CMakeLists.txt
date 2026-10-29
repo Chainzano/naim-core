@@ -42,7 +42,7 @@ add_library(naim_execution_runtime STATIC
   src/binary_codec.cpp src/code_buffer.cpp src/buffer_diff.cpp src/baseline_store.cpp src/process_output_log.cpp src/linux_sandbox.cpp
   src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp src/process_client.cpp
   src/terminal_screen.cpp src/terminal_input.cpp src/task_files.cpp src/task_copy.cpp
-  src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp
+  src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp src/reviewed_file_changes.cpp
   src/detail/task_file_descriptor.cpp src/detail/terminal_snapshot.cpp src/detail/file_transfer_store.cpp)
 if(UNIX)
   target_sources(naim_execution_runtime PRIVATE src/process_session_posix.cpp)
@@ -166,7 +166,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     set_tests_properties(naim_${check} PROPERTIES TIMEOUT 15)
   endforeach()
   if(UNIX)
-    foreach(check IN ITEMS process_session process_storage_failure task_file workspace_file workspace_transfer process_sessions process_protocol buffer_diff baseline_store)
+    foreach(check IN ITEMS process_session process_storage_failure task_file workspace_file workspace_transfer process_sessions process_protocol buffer_diff baseline_store reviewed_file_changes)
       add_executable(naim_${check}_tests tests/${check}_tests.cpp)
       target_link_libraries(naim_${check}_tests PRIVATE NaimExecution::Runtime)
       add_test(NAME naim_${check} COMMAND naim_${check}_tests)

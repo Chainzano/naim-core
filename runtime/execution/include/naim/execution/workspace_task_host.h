@@ -36,6 +36,11 @@ public:
   Json Preview(const std::string &operation_id, const std::string &binding_id,
                const std::filesystem::path &path,
                TaskFilePolicy source_policy = {});
+  // Head must check original-source write authority before ApplyFile(false).
+  // Check mode closes/observes an already selected immutable intent.
+  Json ApplyFile(const std::string &operation_id, const std::string &binding_id,
+                 const std::string &review_id, bool check,
+                 TaskFilePolicy source_policy = {});
 
 private:
   struct Impl;

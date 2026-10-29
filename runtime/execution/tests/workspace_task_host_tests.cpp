@@ -206,6 +206,13 @@ int main(int argc, char **argv) {
       }
       expect(invalid_path, "A preview accepted a non-exact task path");
     }
+    const auto review_id =
+        preview.at("applyReview").at("reviewId").get<std::string>();
+    expect(
+        restored.ApplyFile(operation, binding, review_id, false).at("effect") ==
+                "applied" &&
+            TaskFile(source, "original.txt", {}).read_bytes(64) == "changed",
+        "Explicit source apply did not use the exact reviewed task bytes");
     const auto control = config.private_state /
                          workspace_file_content_sha256(config.principal) /
                          workspace_file_content_sha256(operation) / "control";
@@ -217,6 +224,12 @@ int main(int argc, char **argv) {
                        .get<std::uintmax_t>() > 0,
            "The private command changed or lost the retained starting version");
     TaskFile::write(source, "original.txt", "external edit\r\n", {});
+    expect(
+        restored.ApplyFile(operation, binding, review_id, true).at("effect") ==
+                "applied" &&
+            TaskFile(source, "original.txt", {}).read_bytes(64) ==
+                "external edit\r\n",
+        "The retained source apply receipt overwrote a later source change");
     expect(baseline.Read(original_sha, 10, 64) == "original\r\n",
            "An outside source edit changed the task baseline");
     expect(restored.Preview(operation, binding, "original.txt")
