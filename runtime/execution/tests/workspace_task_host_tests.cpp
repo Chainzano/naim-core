@@ -3,7 +3,9 @@
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/workspace_task_host.h"
+#include <fcntl.h>
 #include <iostream>
+#include <sys/file.h>
 #include <thread>
 #include <unistd.h>
 
@@ -284,6 +286,50 @@ int main(int argc, char **argv) {
            "Cancelled creation remained pending");
     expect(owner.Current()->binding_id == binding,
            "Cancelled creation replaced the retained task");
+    const auto task_folder = control.parent_path();
+    auto retained_record =
+        Json::parse(TaskFile(task_folder, "record.json", {}).read_bytes(65536));
+    retained_record["status"] = "creating";
+    retained_record["phase"] = "starting";
+    TaskFile::write(task_folder, "record.json", retained_record.dump(), {});
+    const auto lease_path = task_folder / "worker.lock";
+    const int lease = ::open(lease_path.c_str(), O_RDWR | O_CLOEXEC);
+    expect(lease >= 0 && ::flock(lease, LOCK_EX | LOCK_NB) == 0,
+           "Cannot hold the test creation lease");
+    const auto active_creation = restored.State(operation);
+    ::close(lease);
+    expect(active_creation.at("status") == "creating",
+           "Status recovery interrupted another live creation worker");
+    const auto recovered = restored.State(operation);
+    expect(recovered.at("status") == "ok" &&
+               recovered.at("taskBindingId") == binding &&
+               recovered.at("phase") == "ready" &&
+               owner.Call(binding, "process_list", Json::object(), 3s)
+                       .at("sessions")
+                       .size() == 1,
+           "Creation recovery restarted or replaced the existing owner");
+    const std::string interrupted = "host-interrupted-copy-001";
+    const auto interrupted_folder =
+        task_folder.parent_path() / workspace_file_content_sha256(interrupted);
+    std::filesystem::create_directories(interrupted_folder / "control");
+    for (const auto &folder :
+         {interrupted_folder, interrupted_folder / "control"})
+      std::filesystem::permissions(folder, std::filesystem::perms::owner_all);
+    auto partial = retained_record;
+    partial["operationId"] = partial["taskId"] = interrupted;
+    partial["phase"] = "copying";
+    TaskFile::write(interrupted_folder, "record.json", partial.dump(), {});
+    const auto failed_copy = restored.State(interrupted);
+    expect(failed_copy.at("status") == "error" &&
+               failed_copy.at("phase") == "failed" &&
+               restored.State(interrupted).at("phase") == "failed",
+           "An interrupted copy remained pending or restarted preparation");
+    const auto revoked_partial =
+        Json::parse(TaskFile(interrupted_folder / "control", "grant.json", {})
+                        .read_bytes(65536));
+    expect(revoked_partial.at("read") == false &&
+               revoked_partial.at("write") == false,
+           "Interrupted preparation retained an active grant");
     auto bounded_config = config;
     bounded_config.active_tasks = 1;
     WorkspaceTaskHost bounded(bounded_config);

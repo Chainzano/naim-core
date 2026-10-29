@@ -5,6 +5,8 @@
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/reviewed_file_changes.h"
 #include "naim/execution/workspace_file_protocol.h"
+#include <atomic>
+#include <cerrno>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -45,20 +47,27 @@ void private_directory(const std::filesystem::path &path) {
 }
 class RecordLock final {
 public:
-  explicit RecordLock(const std::filesystem::path &path)
+  explicit RecordLock(const std::filesystem::path &path, bool wait = true)
       : file_(::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
                      0600)) {
     struct stat metadata{};
     if (file_.value < 0 || ::fstat(file_.value, &metadata) != 0 ||
         !S_ISREG(metadata.st_mode) || metadata.st_uid != ::geteuid() ||
-        metadata.st_nlink != 1 || (metadata.st_mode & 0077) != 0 ||
-        ::flock(file_.value, LOCK_EX) != 0)
+        metadata.st_nlink != 1 || (metadata.st_mode & 0077) != 0)
       throw std::runtime_error(
           "The task creation record is locked or unavailable");
+    if (::flock(file_.value, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0) {
+      if (!wait && (errno == EWOULDBLOCK || errno == EAGAIN))
+        return;
+      throw std::runtime_error("The task creation record lock is unavailable");
+    }
+    owned_ = true;
   }
+  explicit operator bool() const { return owned_; }
 
 private:
   detail::TaskFileDescriptor file_;
+  bool owned_ = false;
 };
 const char *access_name(ProcessResourceAccess access) {
   if (access == ProcessResourceAccess::Observe)
@@ -83,6 +92,7 @@ struct WorkspaceTaskHost::Impl {
   std::filesystem::path root;
   std::mutex workers_mutex;
   std::map<std::string, std::jthread> workers;
+  std::map<std::string, std::shared_ptr<std::atomic<bool>>> completed;
   std::map<std::string, std::string> worker_errors;
   explicit Impl(WorkspaceTaskHostConfig settings)
       : config(std::move(settings)) {
@@ -114,6 +124,19 @@ struct WorkspaceTaskHost::Impl {
       (void)id;
       if (worker.joinable())
         worker.join();
+    }
+  }
+  void reap_workers() {
+    std::lock_guard lock(workers_mutex);
+    for (auto worker = workers.begin(); worker != workers.end();) {
+      if (!completed.at(worker->first)->load(std::memory_order_acquire)) {
+        ++worker;
+        continue;
+      }
+      // Completion is set after the worker's last shared-state access.
+      // Joining here cannot wait for another acquisition of workers_mutex.
+      completed.erase(worker->first);
+      worker = workers.erase(worker);
     }
   }
   std::filesystem::path directory(const std::string &id) const {
@@ -391,6 +414,7 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
                                TaskFilePolicy source_policy) {
 #if defined(__linux__)
   auto &host = *impl_;
+  host.reap_workers();
   const auto prepared = Prepare(source, access);
   if (prepared.at("status") != "ok")
     return prepared;
@@ -427,6 +451,9 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
         {"status", "error"},
         {"code", "task_resource_limit"},
         {"message", "Close an existing coding task before opening another"}};
+  // Acquire before publishing the record. A second Head can then distinguish
+  // an active copy worker from an interrupted record without starting work.
+  auto lease = std::make_shared<RecordLock>(folder / "worker.lock");
   private_directory(folder / "control");
   const auto grant_id = workspace_file_content_sha256(
       Json::array({host.config.principal, operation_id, expected_source_id})
@@ -449,19 +476,23 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
   TaskFile::write(folder / "control", "grant.json",
                   host.grant(record, false).dump(), {});
   std::lock_guard workers(host.workers_mutex);
-  host.workers.emplace(operation_id,
-                       std::jthread([&host, folder, operation_id,
-                                     policy = std::move(source_policy)](
-                                        std::stop_token stop) mutable {
-                         try {
-                           host.create(folder, std::move(policy), stop);
-                         } catch (const std::exception &error) {
-                           // A failed private journal must not terminate the
-                           // Head process.
-                           std::lock_guard errors(host.workers_mutex);
-                           host.worker_errors[operation_id] = error.what();
-                         }
-                       }));
+  auto finished = std::make_shared<std::atomic<bool>>(false);
+  host.completed.emplace(operation_id, finished);
+  host.workers.emplace(
+      operation_id, std::jthread([&host, folder, operation_id, lease, finished,
+                                  policy = std::move(source_policy)](
+                                     std::stop_token stop) mutable {
+        (void)lease;
+        try {
+          host.create(folder, std::move(policy), stop);
+        } catch (const std::exception &error) {
+          // A failed private journal must not terminate the
+          // Head process.
+          std::lock_guard errors(host.workers_mutex);
+          host.worker_errors[operation_id] = error.what();
+        }
+        finished->store(true, std::memory_order_release);
+      }));
   return host.public_state(record);
 #else
   (void)source;
@@ -476,6 +507,7 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
 Json WorkspaceTaskHost::State(const std::string &operation_id) {
 #if defined(__linux__)
   auto &host = *impl_;
+  host.reap_workers();
   identifier(operation_id);
   {
     std::lock_guard errors(host.workers_mutex);
@@ -492,7 +524,55 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
       TaskFile::exists(folder, "cancelled", {}) &&
       !TaskFile::exists(folder, "record.json", {}))
     return closed_creation(operation_id);
-  const auto record = host.read(folder);
+  auto record = host.read(folder);
+  if (record.at("status") == "creating") {
+    const RecordLock lease(folder / "worker.lock", false);
+    if (!lease)
+      return host.public_state(record);
+    const RecordLock lock(folder / "record.lock");
+    record = host.read(folder);
+    if (record.at("status") == "creating") {
+      const bool owner_attempted = record.at("phase") == "starting";
+      try {
+        if (TaskFile::exists(folder, "cancelled", {}) || !owner_attempted)
+          throw std::runtime_error(
+              "The task preparation was interrupted. Create a new task after "
+              "reviewing its source.");
+        const auto scope =
+            LocalHandsClient(record.at("endpoint"), ::geteuid(),
+                             record.at("bindingId"))
+                .Call("scope_state", Json::object(), std::chrono::seconds(3));
+        if (scope.at("principal") != host.config.principal ||
+            scope.at("taskId") != record.at("taskId") ||
+            scope.at("grantId") != record.at("grantId") ||
+            scope.at("sourceId") != record.at("sourceId") ||
+            scope.at("stopped") != false)
+          throw std::runtime_error(
+              "The retained task owner does not match this creation");
+        HandsWorkspace bindings(host.config.bindings_directory,
+                                host.config.principal,
+                                record.at("sourceRoot").get<std::string>());
+        bindings.Publish({record.at("bindingId"), record.at("taskId"),
+                          record.at("grantId"), record.at("sourceId"),
+                          record.at("endpoint").get<std::string>(),
+                          static_cast<std::uint64_t>(::geteuid())});
+        record["status"] = "ok";
+        record["phase"] = "ready";
+        record["message"] = "Recovered the existing private task owner. No "
+                            "process was restarted.";
+      } catch (const std::exception &error) {
+        TaskFile::write(folder / "control", "grant.json",
+                        host.grant(record, false).dump(), {});
+        record["status"] = "error";
+        record["phase"] =
+            TaskFile::exists(folder, "cancelled", {}) ? "cancelled" : "failed";
+        record["message"] = error.what();
+        record["cleanupPending"] = owner_attempted;
+        record["interrupted"] = true;
+      }
+      host.save(folder, record);
+    }
+  }
   auto result = host.public_state(record);
   if (record.at("status") == "ok") {
     const auto scope =
