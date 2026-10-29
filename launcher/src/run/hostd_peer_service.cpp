@@ -1727,6 +1727,12 @@ bool HostdPeerService::IsPathAllowed(
     const std::string& source_path,
     const std::vector<std::string>& allowed_paths) const {
   const auto source = std::filesystem::weakly_canonical(source_path);
+  // Exact file grants need no filesystem lookup of the other ticket paths.
+  // ValidateTicketForPath checks storage containment before reaching here.
+  if (std::find(allowed_paths.begin(), allowed_paths.end(), source_path) !=
+      allowed_paths.end()) {
+    return true;
+  }
   for (const auto& allowed_path : allowed_paths) {
     const auto allowed = std::filesystem::weakly_canonical(allowed_path);
     if (source == allowed) {

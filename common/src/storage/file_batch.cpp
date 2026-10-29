@@ -12,6 +12,7 @@
 #include <set>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <vector>
 
 namespace naim::storage {
 namespace {
@@ -330,7 +331,7 @@ void WriteBatchArchive(const std::vector<BatchFile> &files,
               archive_write_open_filename(writer.get(),
                                           path.string().c_str()) == ARCHIVE_OK,
           "The batch archive could not be opened.");
-  std::array<char, 1024 * 1024> buffer;
+  std::vector<char> buffer(1024 * 1024);
   for (std::size_t i = 0; i < files.size(); ++i) {
     if (check)
       check();
@@ -383,7 +384,7 @@ void ReadBatchArchive(const fs::path &path, const std::vector<BatchFile> &files,
           "The received batch could not be opened.");
   archive_entry *entry = nullptr;
   std::size_t i = 0;
-  std::array<char, 1024 * 1024> buffer;
+  std::vector<char> buffer(1024 * 1024);
   int status;
   while ((status = archive_read_next_header(reader.get(), &entry)) ==
          ARCHIVE_OK) {

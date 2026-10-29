@@ -677,4 +677,10 @@ if(NAIM_FEATURE_DELEGATION)
   target_compile_definitions(naim-tests PRIVATE NAIM_FEATURE_DELEGATION=1)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME file-batch-small-stack
+    COMMAND bash -c "ulimit -s 512 && exec \"$1\" file_batch_tests"
+      naim-file-batch-stack "$<TARGET_FILE:naim-tests>")
+endif()
+
 endif()

@@ -434,6 +434,26 @@ void TestScopedFileTransfers() {
              {"source_paths", {(storage / "dataset/empty.jsonl").string()}}}.dump())
                  .find(" 403 ") != std::string::npos,
          "a file outside the selected grant entered a manifest");
+  // A selected exact file must not resolve unrelated paths in the same grant.
+  const auto unused = storage / "unused-loop";
+  std::filesystem::create_symlink(unused, unused);
+  service.AuthorizeDownloadForTesting(
+      "exact", {unused.string(), manifest_path.string()});
+  Expect(exchange("manifest", nlohmann::json{
+             {"ticket_id", "exact"},
+             {"source_paths", {manifest_path.string()}}}.dump())
+                 .find(" 200 ") != std::string::npos,
+         "an unused broken path blocked an authorized exact file");
+  const auto outside = temporary.path() / "outside.bin";
+  std::ofstream(outside) << "private";
+  const auto escape = storage / "escape.bin";
+  std::filesystem::create_symlink(outside, escape);
+  service.AuthorizeDownloadForTesting("escape", {escape.string()});
+  Expect(exchange("manifest", nlohmann::json{
+             {"ticket_id", "escape"},
+             {"source_paths", {escape.string()}}}.dump())
+                 .find(" 403 ") != std::string::npos,
+         "an exact file grant followed a link outside storage");
   {
     std::ofstream changed(std::filesystem::path(options.storage_root) /
                           "model/shared.bin");
