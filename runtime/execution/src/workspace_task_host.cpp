@@ -418,7 +418,8 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
     if (entry.is_directory() &&
         TaskFile::exists(entry.path(), "record.json", {})) {
       const auto record = host.read(entry.path());
-      if (record.at("status") == "creating" || record.at("status") == "ok")
+      if (record.at("status") == "creating" ||
+          (record.at("status") == "ok" && record.at("phase") != "stopped"))
         ++active;
     }
   if (active >= host.config.active_tasks)
@@ -549,6 +550,48 @@ Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
   (void)operation_id;
   return {{"status", "unavailable"},
           {"message", "Native task creation is unavailable on this owner"}};
+#endif
+}
+Json WorkspaceTaskHost::Stop(const std::string &operation_id,
+                             const std::string &binding_id) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  const auto folder = host.directory(operation_id);
+  const RecordLock lock(folder / "record.lock");
+  auto record = host.read(folder);
+  if (record.at("status") != "ok" || record.at("bindingId") != binding_id)
+    throw std::runtime_error(
+        "Select the retained ready task before stopping it");
+  const auto stopped =
+      LocalHandsClient(record.at("endpoint"), ::geteuid(), binding_id)
+          .Call("scope_stop", Json::object(), std::chrono::seconds(30));
+  bool confirmed = stopped.value("status", std::string{}) == "ok" &&
+                   stopped.value("admissionClosed", false) &&
+                   stopped.contains("sessions") &&
+                   stopped.at("sessions").is_array();
+  if (confirmed)
+    for (const auto &session : stopped.at("sessions"))
+      if (!session.contains("session") ||
+          session.at("session").value("disposition", std::string{}) !=
+              "finished")
+        confirmed = false;
+  if (confirmed) {
+    record["phase"] = "stopped";
+    record["message"] = "Task execution is stopped. Files and historical "
+                        "receipts are retained.";
+    host.save(folder, record);
+  }
+  auto result = host.public_state(record);
+  result["status"] = confirmed ? "ok" : "partial";
+  result["stopped"] = confirmed;
+  result["executionSlotReleased"] = confirmed;
+  result["stopResult"] = stopped;
+  return result;
+#else
+  (void)operation_id;
+  (void)binding_id;
+  return {{"status", "unavailable"},
+          {"message", "Native task ownership is unavailable on this owner"}};
 #endif
 }
 Json WorkspaceTaskHost::Preview(const std::string &operation_id,

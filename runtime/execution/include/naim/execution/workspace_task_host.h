@@ -31,6 +31,10 @@ public:
               TaskFilePolicy source_policy);
   Json State(const std::string &operation_id);
   Json Cancel(const std::string &operation_id);
+  // Closes execution admission and waits for owner stop receipts. Retained
+  // files and historical effects remain readable. Only a confirmed stop frees
+  // the active execution slot; an unavailable or uncertain owner does not.
+  Json Stop(const std::string &operation_id, const std::string &binding_id);
   // Observes captured bytes only. This does not authorize or apply changes to
   // the original source. The binding and current read grant must still match.
   Json Preview(const std::string &operation_id, const std::string &binding_id,

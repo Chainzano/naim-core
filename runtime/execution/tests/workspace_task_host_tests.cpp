@@ -284,6 +284,40 @@ int main(int argc, char **argv) {
            "Cancelled creation remained pending");
     expect(owner.Current()->binding_id == binding,
            "Cancelled creation replaced the retained task");
+    auto bounded_config = config;
+    bounded_config.active_tasks = 1;
+    WorkspaceTaskHost bounded(bounded_config);
+    const std::string next = "host-next-operation-00001";
+    expect(bounded.Create(source, prepared.at("sourceId"), next,
+                          ProcessResourceAccess::Change, {})
+                   .at("code") == "task_resource_limit",
+           "A live task did not retain its execution slot");
+    bool wrong_stop = false;
+    try {
+      bounded.Stop(operation, "another-task-binding-0001");
+    } catch (const std::exception &) {
+      wrong_stop = true;
+    }
+    expect(wrong_stop, "Another binding stopped the retained task");
+    const auto closed = bounded.Stop(operation, binding);
+    expect(closed.at("executionSlotReleased") == true &&
+               bounded.Stop(operation, binding).at("stopped") == true &&
+               bounded.State(operation).at("stopped") == true,
+           "Confirmed task stop did not retain its closed execution state");
+    expect(
+        owner.Call(binding, "file_read", {{"path", "original.txt"}})
+                    .at("status") == "ok" &&
+            bounded.Preview(operation, binding, "original.txt").at("status") ==
+                "ok",
+        "Stopping execution removed retained file readback");
+    expect(bounded.Create(source, prepared.at("sourceId"), next,
+                          ProcessResourceAccess::Change, {})
+                   .at("status") == "creating",
+           "A confirmed stop did not free the active task slot");
+    ready(bounded, next);
+    expect(bounded.Stop(next, bounded.State(next).at("taskBindingId"))
+                   .at("executionSlotReleased") == true,
+           "An empty task could not release its execution slot");
     std::cout << "Head task host: private copy, real PTY, retained owner, "
                  "identity and cancellation PASS\n";
     return 0;
