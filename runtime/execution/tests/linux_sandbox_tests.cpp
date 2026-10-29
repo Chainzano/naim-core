@@ -304,7 +304,7 @@ int main(int argc, char **argv) {
                           [&](const ProcessStartRequest &command) {
                             return internal_links.Admit(command);
                           });
-    request.operation_id = "shell-command";
+    request.operation_id = "sandbox-shell-command-0001";
     request.executable = "/bin/sh";
     request.arguments = {
         "-c", "printf '%s\\n' \"$1\" >> /workspace/shell-output; exit 7", "sh",
