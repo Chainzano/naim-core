@@ -183,8 +183,8 @@ int main(int argc, char **argv) {
     expect(
         preview.at("status") == "ok" && preview.at("changed") &&
             preview.at("original").at("state") == "matches_baseline" &&
-            decode_binary_base64(preview.at("patchBase64")).find("+changed") !=
-                std::string::npos,
+            decode_binary_base64(preview.at("patchBase64").get<std::string>())
+                    .find("+changed") != std::string::npos,
         "The task preview lost the baseline, binding or exact change");
     const auto added = restored.Preview(operation, binding, "continued.txt");
     expect(!added.at("beforeExists").get<bool>() && added.at("afterExists") &&
