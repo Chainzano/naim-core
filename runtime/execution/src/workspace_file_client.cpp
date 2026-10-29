@@ -25,6 +25,9 @@ std::uint64_t number(const Json &object, const char *key,
   return value.get<std::uint64_t>();
 }
 void same_snapshot(const Json &expected, const Json &actual) {
+  if (expected.value("permissions", Json()) !=
+      actual.value("permissions", Json()))
+    throw std::runtime_error("A file part has different permissions");
   for (const auto *key : {"transferId", "path", "revision", "sha256",
                           "sourceId", "size", "exists", "upload", "closed"})
     if (expected.at(key) != actual.at(key))
@@ -91,6 +94,7 @@ Json upload_metadata(const Json &request, std::string_view bytes) {
           {"path", request.at("path")},
           {"expectedRevision", request.at("expectedRevision")},
           {"exists", request.at("exists")},
+          {"permissions", request.value("permissions", Json())},
           {"size", bytes.size()},
           {"sha256", workspace_file_content_sha256(bytes)}};
 }
@@ -100,6 +104,7 @@ void check_upload(const Json &info, const Json &intent) {
       info.at("sha256") != intent.at("sha256") ||
       info.at("size") != intent.at("size") ||
       info.at("exists") != intent.at("exists") ||
+      info.value("permissions", Json()) != intent.at("permissions") ||
       !info.at("upload").get<bool>())
     throw std::runtime_error("The owner returned another upload intent");
 }

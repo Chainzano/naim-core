@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -60,7 +61,8 @@ public:
                             const EntryVisitor &visitor);
   static void write(const std::filesystem::path &root,
                     const std::filesystem::path &target,
-                    const std::string &content, const TaskFilePolicy &policy);
+                    const std::string &content, const TaskFilePolicy &policy,
+                    std::optional<unsigned> permissions = {});
   static void remove(const std::filesystem::path &root,
                      const std::filesystem::path &target,
                      const TaskFilePolicy &policy);

@@ -53,6 +53,20 @@ public:
   sqlite3_int64 number(int index) const {
     return sqlite3_column_int64(statement_.get(), index);
   }
+  std::optional<unsigned> permissions(int index) const {
+    if (sqlite3_column_type(statement_.get(), index) == SQLITE_NULL)
+      return {};
+    const auto mode = number(index);
+    if (mode < 0 || mode > 0777)
+      throw std::runtime_error("Invalid saved transfer permissions");
+    return static_cast<unsigned>(mode);
+  }
+  void permissions(int index, std::optional<unsigned> mode) {
+    if (mode)
+      number(index, *mode);
+    else
+      check(sqlite3_bind_null(statement_.get(), index), database_);
+  }
 
 private:
   sqlite3 *database_;
@@ -109,13 +123,20 @@ FileTransferStore::FileTransferStore(sqlite3 *database, std::string scope,
                  "exists_flag INTEGER NOT NULL,upload INTEGER NOT NULL,closed "
                  "INTEGER NOT NULL,"
                  "bytes BLOB NOT NULL,UNIQUE(scope,id))");
+  bool permissions_column = false;
+  {
+    Query columns(database_, "PRAGMA table_info(file_transfers)");
+    while (columns.row())
+      permissions_column |= columns.string(1) == "permissions";
+  }
+  if (!permissions_column)
+    sql(database_, "ALTER TABLE file_transfers ADD COLUMN permissions INTEGER");
 }
 std::optional<FileTransferInfo> FileTransferStore::Find(const std::string &id) {
-  Query row(
-      database_,
-      "SELECT "
-      "path,revision,sha256,source_id,size,received,exists_flag,upload,closed "
-      "FROM file_transfers WHERE scope=? AND id=?");
+  Query row(database_, "SELECT "
+                       "path,revision,sha256,source_id,size,received,exists_"
+                       "flag,upload,closed,permissions "
+                       "FROM file_transfers WHERE scope=? AND id=?");
   row.text(1, scope_);
   row.text(2, id);
   if (!row.row())
@@ -132,7 +153,8 @@ std::optional<FileTransferInfo> FileTransferStore::Find(const std::string &id) {
                           static_cast<std::uint64_t>(row.number(5)),
                           row.number(6) != 0,
                           row.number(7) != 0,
-                          row.number(8) != 0};
+                          row.number(8) != 0,
+                          row.permissions(9)};
 }
 void FileTransferStore::Capacity(std::uint64_t charge) {
   Query used(
@@ -154,7 +176,8 @@ FileTransferInfo FileTransferStore::StageRead(const std::string &id,
   if (const auto old = Find(id)) {
     if (old->upload || old->path != path || old->revision != source.revision ||
         old->sha256 != sha || old->exists != source.exists ||
-        old->size != source.bytes.size() || old->source_id != source_id)
+        old->size != source.bytes.size() || old->source_id != source_id ||
+        old->permissions != source.permissions)
       throw std::runtime_error(
           "A transfer ID cannot name another file snapshot");
     return *old;
@@ -163,7 +186,7 @@ FileTransferInfo FileTransferStore::StageRead(const std::string &id,
     throw std::runtime_error("File snapshot exceeds the owner size policy");
   Capacity(source.bytes.size());
   Query insert(database_,
-               "INSERT INTO file_transfers VALUES(?,?,?,?,?,?,?,?,?,0,0,?)");
+               "INSERT INTO file_transfers VALUES(?,?,?,?,?,?,?,?,?,0,0,?,?)");
   insert.text(1, scope_);
   insert.text(2, id);
   insert.text(3, path);
@@ -174,13 +197,15 @@ FileTransferInfo FileTransferStore::StageRead(const std::string &id,
   insert.number(8, source.bytes.size());
   insert.number(9, source.exists);
   insert.bytes(10, source.bytes);
+  insert.permissions(11, source.permissions);
   insert.row();
   return *Find(id);
 }
 void FileTransferStore::ValidateUpload(const FileUploadRequest &request) {
   hash_shape(request.sha256);
   if (request.size > limits_.file_bytes ||
-      (!request.exists && request.size != 0) ||
+      (!request.exists && (request.size != 0 || request.permissions)) ||
+      (request.permissions && *request.permissions > 0777) ||
       (request.size == 0 && request.sha256 != file_content_sha256({})))
     throw std::runtime_error(
         "Invalid upload size, existence or empty-file hash");
@@ -193,7 +218,8 @@ FileTransferStore::CheckUpload(const std::string &path,
   if (old && (!old->upload || old->path != path ||
               old->revision != request.expected_revision ||
               old->sha256 != request.sha256 || old->size != request.size ||
-              old->exists != request.exists))
+              old->exists != request.exists ||
+              old->permissions != request.permissions))
     throw std::runtime_error(
         "A file upload ID cannot be reused with another intent");
   return old;
@@ -204,9 +230,8 @@ FileTransferStore::StageWrite(const std::string &path,
   if (const auto old = CheckUpload(path, request))
     return *old;
   Capacity(request.size);
-  Query insert(
-      database_,
-      "INSERT INTO file_transfers VALUES(?,?,?,?,?,'',?,?,?,1,0,zeroblob(?))");
+  Query insert(database_, "INSERT INTO file_transfers "
+                          "VALUES(?,?,?,?,?,'',?,?,?,1,0,zeroblob(?),?)");
   insert.text(1, scope_);
   insert.text(2, request.operation_id);
   insert.text(3, path);
@@ -216,6 +241,7 @@ FileTransferStore::StageWrite(const std::string &path,
   insert.number(7, 0);
   insert.number(8, request.exists);
   insert.number(9, request.size);
+  insert.permissions(10, request.permissions);
   insert.row();
   return *Find(request.operation_id);
 }
@@ -308,7 +334,8 @@ FileSaveRequest FileTransferStore::Ready(const std::string &id) {
   auto bytes = row.string(0);
   if (bytes.size() != info->size || file_content_sha256(bytes) != info->sha256)
     throw std::runtime_error("Upload checksum differs; no save was started");
-  return {id, info->revision, std::move(bytes), info->exists};
+  return {id, info->revision, std::move(bytes), info->exists,
+          info->permissions};
 }
 void FileTransferStore::ValidateSaved(const FileTransferInfo &info,
                                       const std::string &path,
@@ -316,7 +343,8 @@ void FileTransferStore::ValidateSaved(const FileTransferInfo &info,
   if (!info.upload || info.path != path || info.id != request.operation_id ||
       info.revision != request.expected_revision ||
       info.exists != request.exists || info.size != request.bytes.size() ||
-      info.sha256 != file_content_sha256(request.bytes))
+      info.sha256 != file_content_sha256(request.bytes) ||
+      info.permissions != request.permissions)
     throw std::runtime_error(
         "File save differs from its retained upload intent");
 }

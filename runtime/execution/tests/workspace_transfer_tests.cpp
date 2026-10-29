@@ -78,6 +78,55 @@ int main() {
                  owner.Read("large.bin").bytes == payload,
              "Large binary save changed bytes or failed across the native "
              "client route");
+      auto executable = save(owner.Read("large-script.sh"), "large-script.sh",
+                             "large-permissions-0001", payload);
+      executable["permissions"] = 0750;
+      const auto executable_reply =
+          request_workspace_file(exchange, "file_save", executable);
+      expect(executable_reply.at("effect") == "applied" &&
+                 executable_reply.at("file").at("permissions") == 0750 &&
+                 owner.Read("large-script.sh").permissions == 0750,
+             "A chunked save dropped explicit permissions");
+      const auto observed_mode = request_workspace_file(
+          exchange, "file_read", {{"path", "large-script.sh"}});
+      expect(observed_mode.at("file").at("permissions") == 0750,
+             "A chunked snapshot lost its observed permissions");
+      const auto false_mode = request_workspace_file(
+          [&](const std::string &op, const Json &body) {
+            auto result = exchange(op, body);
+            if (op == "file_download_part")
+              result["transfer"]["permissions"] = 0600;
+            return result;
+          },
+          "file_read", {{"path", "large-script.sh"}});
+      expect(false_mode.at("status") == "error" && !false_mode.contains("file"),
+             "The client accepted another snapshot's permission metadata");
+      owner.ReleaseDownload(false_mode.at("fileTransfer").at("transferId"));
+      std::filesystem::permissions(root / "large-script.sh",
+                                   std::filesystem::perms(0600));
+      const auto repeated_mode =
+          request_workspace_file(exchange, "file_save", executable);
+      expect(
+          repeated_mode.at("file").at("permissions") == 0750 &&
+              owner.Read("large-script.sh").permissions == 0600,
+          "A repeated upload changed current permissions or lost its receipt");
+      auto different_mode = executable;
+      different_mode["permissions"] = 0700;
+      rejects(
+          [&] {
+            request_workspace_file(exchange, "file_save", different_mode);
+          },
+          "A repeated upload accepted another permission intent");
+      auto abandoned_mode =
+          save(owner.Read("never-executable.sh"), "never-executable.sh",
+               "large-mode-abandon-0001", payload);
+      abandoned_mode["permissions"] = 0700;
+      expect(request_workspace_file(exchange, "file_abandon", abandoned_mode)
+                         .at("effect") == "not_applied" &&
+                 request_workspace_file(exchange, "file_save", abandoned_mode)
+                         .at("effect") == "not_applied" &&
+                 !owner.Read("never-executable.sh").exists,
+             "A delayed permission upload bypassed its cancellation receipt");
       TaskFile::write(root, "large.bin", "external change", {});
       const auto repeated =
           request_workspace_file(exchange, "file_save", request);

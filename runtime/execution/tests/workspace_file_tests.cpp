@@ -124,6 +124,55 @@ int main() {
           "binary bytes changed across the file protocol");
     }
     TaskFile::write(root, "source.cpp", "external version", {});
+    {
+      const auto initial = owner.Read("permissions.sh");
+      FileSaveRequest create{"permission-create-0001", initial.revision,
+                             "#!/bin/sh\necho hello\n", true, 0600};
+      const auto created = owner.Save("permissions.sh", create);
+      expect(created.effect == FileSaveEffect::Applied &&
+                 created.readback->permissions == 0600,
+             "Explicit creation permissions were not verified");
+      std::filesystem::permissions(root / "permissions.sh",
+                                   std::filesystem::perms(0700));
+      const auto outside = owner.Read("permissions.sh");
+      expect(outside.revision != created.readback->revision &&
+                 outside.bytes == created.readback->bytes,
+             "A permissions-only change did not change the file version");
+      expect(owner.Save("permissions.sh",
+                        {"permission-conflict-0001", created.readback->revision,
+                         "overwritten", true})
+                     .effect == FileSaveEffect::NotApplied,
+             "A stale write ignored outside permission changes");
+      FileSaveRequest change{"permission-change-0001", outside.revision,
+                             outside.bytes, true, 0640};
+      const auto changed = owner.Save("permissions.sh", change);
+      expect(changed.effect == FileSaveEffect::Applied &&
+                 owner.Checkpoint(change.operation_id).permissions == 0700,
+             "A permission change lost the previous mode checkpoint");
+      std::filesystem::permissions(root / "permissions.sh",
+                                   std::filesystem::perms(0600));
+      WorkspaceFiles restarted(root, state, "principal-one", {});
+      expect(restarted.Receipt(change.operation_id).readback->permissions ==
+                 0640,
+             "A historical receipt used the current file permissions");
+      auto different = change;
+      different.permissions = 0750;
+      rejects([&] { restarted.Save("permissions.sh", different); },
+              "A repeated save ID accepted different permissions");
+      const auto checkpoint = restarted.Checkpoint(change.operation_id);
+      const auto current = restarted.Read("permissions.sh");
+      expect(restarted.Save("permissions.sh",
+                            {"permission-restore-0001", current.revision,
+                             checkpoint.bytes, checkpoint.exists,
+                             checkpoint.permissions})
+                         .effect == FileSaveEffect::Applied &&
+                 restarted.Read("permissions.sh").permissions == 0700,
+             "Checkpoint restore did not retain the previous executable bit");
+      different.operation_id = "permission-special-0001";
+      different.permissions = 04755;
+      rejects([&] { restarted.Save("permissions.sh", different); },
+              "A write accepted privileged permission bits");
+    }
     expect(owner.Save("source.cpp", request).readback->bytes == bytes,
            "idempotent receipt is not the recorded commit version");
     expect(owner.Read("source.cpp").bytes == "external version",

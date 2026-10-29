@@ -9,6 +9,7 @@ struct FileVersion {
   std::string revision;
   std::string bytes;
   bool exists = true;
+  std::optional<unsigned> permissions{};
   bool operator==(const FileVersion &) const = default;
 };
 struct FileSaveRequest {
@@ -16,6 +17,7 @@ struct FileSaveRequest {
   std::string expected_revision;
   std::string bytes;
   bool exists = true;
+  std::optional<unsigned> permissions{};
 };
 enum class FileSaveEffect { Applied, NotApplied, Unknown };
 enum class FileSaveState { Idle, Saving, Unknown };

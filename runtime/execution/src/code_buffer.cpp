@@ -5,7 +5,9 @@
 
 namespace naim::execution {
 void CodeBuffer::Validate(const FileVersion &version) {
-  if (version.revision.empty() || (!version.exists && !version.bytes.empty()))
+  if (version.revision.empty() ||
+      (!version.exists && (!version.bytes.empty() || version.permissions)) ||
+      (version.permissions && *version.permissions > 0777))
     throw std::invalid_argument("File version is incomplete");
 }
 CodeBuffer::CodeBuffer(FileVersion version)
@@ -87,6 +89,8 @@ bool CodeBuffer::CompleteSave(const std::string &operation_id,
       // remains unknown; the current file state can still be verified.
       if (readback->exists == pending_->exists &&
           readback->bytes == pending_->bytes &&
+          (!pending_->permissions ||
+           readback->permissions == pending_->permissions) &&
           (readback->revision != baseline_.revision ||
            *readback == baseline_)) {
         baseline_ = std::move(*readback);
@@ -109,6 +113,8 @@ bool CodeBuffer::CompleteSave(const std::string &operation_id,
   if (effect == FileSaveEffect::Applied) {
     if (!readback || readback->exists != pending_->exists ||
         readback->bytes != pending_->bytes ||
+        (pending_->permissions &&
+         readback->permissions != pending_->permissions) ||
         (readback->revision == baseline_.revision && *readback != baseline_)) {
       save_state_ = FileSaveState::Unknown;
       last_effect_ = FileSaveEffect::Unknown;
@@ -159,7 +165,9 @@ CodeBuffer CodeBuffer::Resume(CodeBufferState state) {
   if (state.pending &&
       (state.pending->operation_id.empty() ||
        state.pending->expected_revision != result.baseline_.revision ||
-       (!state.pending->exists && !state.pending->bytes.empty())))
+       (!state.pending->exists &&
+        (!state.pending->bytes.empty() || state.pending->permissions)) ||
+       (state.pending->permissions && *state.pending->permissions > 0777)))
     throw std::invalid_argument("The saved file operation is incomplete");
   result.bytes_ = std::move(state.bytes);
   result.exists_ = state.exists;

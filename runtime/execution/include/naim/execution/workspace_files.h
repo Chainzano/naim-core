@@ -20,11 +20,13 @@ struct FileUploadRequest {
   std::string operation_id, expected_revision, sha256;
   std::uint64_t size = 0;
   bool exists = true;
+  std::optional<unsigned> permissions{};
 };
 struct FileTransferInfo {
   std::string id, path, revision, sha256, source_id;
   std::uint64_t size = 0, received = 0;
   bool exists = true, upload = false, closed = false;
+  std::optional<unsigned> permissions{};
 };
 struct FileTransferPart {
   FileTransferInfo transfer;

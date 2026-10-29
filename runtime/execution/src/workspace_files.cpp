@@ -61,6 +61,20 @@ public:
   sqlite3_int64 number(int index) const {
     return sqlite3_column_int64(value_.get(), index);
   }
+  std::optional<unsigned> permissions(int index) const {
+    if (sqlite3_column_type(value_.get(), index) == SQLITE_NULL)
+      return {};
+    const auto mode = number(index);
+    if (mode < 0 || mode > 0777)
+      throw std::runtime_error("Invalid file permissions in the save journal");
+    return static_cast<unsigned>(mode);
+  }
+  void permissions(int index, std::optional<unsigned> mode) {
+    if (mode)
+      number(index, *mode);
+    else
+      check(sqlite3_bind_null(value_.get(), index), database_);
+  }
 
 private:
   sqlite3 *database_;
@@ -102,15 +116,21 @@ std::string digest(std::initializer_list<std::string_view> fields) {
 }
 std::string intent_fingerprint(const std::string &path,
                                const std::string &revision, bool exists,
-                               std::uint64_t size, const std::string &sha) {
+                               std::uint64_t size, const std::string &sha,
+                               std::optional<unsigned> permissions = {}) {
+  if (permissions)
+    return digest({path, revision, exists ? "present" : "absent",
+                   std::to_string(size), sha, std::to_string(*permissions)});
   return digest({path, revision, exists ? "present" : "absent",
                  std::to_string(size), sha});
 }
 FileVersion version(const std::string &scope, const std::string &path,
-                    std::string bytes, bool exists) {
+                    std::string bytes, bool exists,
+                    std::optional<unsigned> permissions = {}) {
   return {digest({scope, path}) + "." +
-              digest({exists ? "present" : "absent", bytes}),
-          std::move(bytes), exists};
+              digest({exists ? "present" : "absent", bytes,
+                      permissions ? std::to_string(*permissions) : "unknown"}),
+          std::move(bytes), exists, permissions};
 }
 std::string resource(const std::filesystem::path &path) {
   if (path.empty() || path.is_absolute() ||
@@ -198,8 +218,8 @@ struct WorkspaceFiles::Impl {
       return std::nullopt;
     if (row.string(0) != info.path ||
         row.string(1) != intent_fingerprint(info.path, info.revision,
-                                            info.exists, info.size,
-                                            info.sha256))
+                                            info.exists, info.size, info.sha256,
+                                            info.permissions))
       throw std::runtime_error(
           "Upload differs from the recorded save operation");
     return receipt(info.id, row);
@@ -209,9 +229,9 @@ struct WorkspaceFiles::Impl {
       transfers->CloseUpload(info.id);
       return *saved;
     }
-    (void)transfers->CheckUpload(
-        info.path,
-        {info.id, info.revision, info.sha256, info.size, info.exists});
+    (void)transfers->CheckUpload(info.path,
+                                 {info.id, info.revision, info.sha256,
+                                  info.size, info.exists, info.permissions});
     Statement tombstone(
         database.get(),
         "INSERT INTO saves VALUES(?,?,?,?,'',X'',0,X'',?,?,?,1)");
@@ -219,7 +239,8 @@ struct WorkspaceFiles::Impl {
     tombstone.text(2, info.id);
     tombstone.text(3, info.path);
     tombstone.text(4, intent_fingerprint(info.path, info.revision, info.exists,
-                                         info.size, info.sha256));
+                                         info.size, info.sha256,
+                                         info.permissions));
     tombstone.number(5, info.exists);
     tombstone.number(6, static_cast<int>(FileSaveEffect::NotApplied));
     tombstone.text(7, "No save was started. This operation ID is now closed.");
@@ -234,15 +255,19 @@ struct WorkspaceFiles::Impl {
   FileVersion read(const std::string &path) {
     if (!TaskFile::exists(root, path, policy))
       return version(scope, path, {}, false);
-    return version(scope, path,
-                   TaskFile(root, path, policy).read_bytes(limits.file_bytes),
-                   true);
+    const TaskFile file(root, path, policy);
+    const auto permissions = file.mode();
+    auto bytes = file.read_bytes(limits.file_bytes);
+    if (file.mode() != permissions)
+      throw std::runtime_error("The file permissions changed during the read");
+    return version(scope, path, std::move(bytes), true, permissions);
   }
   Statement lookup(const std::string &id) {
     Statement row(database.get(),
-                  "SELECT path,fingerprint,before_revision,before_bytes,"
-                  "before_exists,new_bytes,new_exists,effect,error,finished "
-                  "FROM saves WHERE scope=? AND operation_id=?");
+                  "SELECT saves.path,fingerprint,before_revision,before_bytes,"
+                  "before_exists,new_bytes,new_exists,effect,error,finished,"
+                  "before_mode,new_mode FROM saves LEFT JOIN save_permissions "
+                  "USING(scope,operation_id) WHERE scope=? AND operation_id=?");
     row.text(1, scope);
     row.text(2, id);
     return row;
@@ -255,8 +280,8 @@ struct WorkspaceFiles::Impl {
     result.error = row.string(8);
     if (result.effect == FileSaveEffect::Applied) {
       // This is the recorded commit version. Read() obtains the current file.
-      result.readback =
-          version(scope, row.string(0), row.string(5), row.number(6) != 0);
+      result.readback = version(scope, row.string(0), row.string(5),
+                                row.number(6) != 0, row.permissions(11));
     } else {
       try {
         result.readback = read(row.string(0));
@@ -352,6 +377,11 @@ WorkspaceFiles::WorkspaceFiles(std::filesystem::path root,
         "new_bytes BLOB NOT NULL,new_exists INTEGER NOT NULL,"
         "effect INTEGER NOT NULL,error TEXT NOT NULL,finished INTEGER NOT NULL,"
         "PRIMARY KEY(scope,operation_id)) WITHOUT ROWID");
+    sql(impl_->database.get(),
+        "CREATE TABLE IF NOT EXISTS save_permissions("
+        "scope TEXT NOT NULL,operation_id TEXT NOT NULL,"
+        "before_mode INTEGER,new_mode INTEGER,"
+        "PRIMARY KEY(scope,operation_id)) WITHOUT ROWID");
     impl_->transfers = std::make_unique<detail::FileTransferStore>(
         impl_->database.get(), impl_->scope, limits);
   }
@@ -369,11 +399,12 @@ WorkspaceFiles::Impl::save(const std::filesystem::path &relative,
   const auto path = resource(relative);
   if (request.expected_revision.empty() ||
       request.bytes.size() > limits.file_bytes ||
-      (!request.exists && !request.bytes.empty()))
+      (!request.exists && (!request.bytes.empty() || request.permissions)) ||
+      (request.permissions && *request.permissions > 0777))
     throw std::runtime_error("Invalid file save request or file size limit");
   const auto fingerprint = intent_fingerprint(
       path, request.expected_revision, request.exists, request.bytes.size(),
-      detail::file_content_sha256(request.bytes));
+      detail::file_content_sha256(request.bytes), request.permissions);
   {
     auto previous = lookup(request.operation_id);
     if (previous.row()) {
@@ -385,6 +416,10 @@ WorkspaceFiles::Impl::save(const std::filesystem::path &relative,
   if (!transfers->AdmitSave(path, request))
     return pending_transfer(*transfers->Find(request.operation_id));
   const auto before = read(path);
+  const auto new_mode =
+      request.exists
+          ? request.permissions.value_or(before.permissions.value_or(0600))
+          : 0;
   FileSaveReceipt result{
       request.operation_id, FileSaveEffect::NotApplied, before, true, {},
       digest({scope, path})};
@@ -400,6 +435,14 @@ WorkspaceFiles::Impl::save(const std::filesystem::path &relative,
         charge > limits.checkpoint_bytes - total)
       throw std::runtime_error(
           "The file checkpoint store is full. No file was changed.");
+    Statement modes(database.get(),
+                    "INSERT OR REPLACE INTO save_permissions VALUES(?,?,?,?)");
+    modes.text(1, scope);
+    modes.text(2, request.operation_id);
+    modes.permissions(3, before.permissions);
+    modes.permissions(4, request.exists ? std::optional<unsigned>(new_mode)
+                                        : std::nullopt);
+    modes.row();
     Statement intent(database.get(),
                      "INSERT INTO saves VALUES(?,?,?,?,?,?,?,?,?,?,?,0)");
     intent.text(1, scope);
@@ -429,12 +472,13 @@ WorkspaceFiles::Impl::save(const std::filesystem::path &relative,
     } else {
       invoked = true;
       if (request.exists)
-        TaskFile::write(root, path, request.bytes, policy);
+        TaskFile::write(root, path, request.bytes, policy, new_mode);
       else if (before.exists)
         TaskFile::remove(root, path, policy);
       result.readback = read(path);
       if (result.readback->exists == request.exists &&
-          result.readback->bytes == request.bytes)
+          result.readback->bytes == request.bytes &&
+          (!request.exists || result.readback->permissions == new_mode))
         result.effect = FileSaveEffect::Applied;
       else {
         result.effect = FileSaveEffect::Unknown;
@@ -485,12 +529,13 @@ FileSaveReceipt WorkspaceFiles::Abandon(const std::filesystem::path &relative,
         "The pending save belongs to another workspace or file");
   if (request.expected_revision.empty() ||
       request.bytes.size() > impl_->limits.file_bytes ||
-      (!request.exists && !request.bytes.empty()))
+      (!request.exists && (!request.bytes.empty() || request.permissions)) ||
+      (request.permissions && *request.permissions > 0777))
     throw std::runtime_error("Invalid file save request or file size limit");
   Lock lock(impl_->lock_database.get());
   const auto fingerprint = intent_fingerprint(
       path, request.expected_revision, request.exists, request.bytes.size(),
-      detail::file_content_sha256(request.bytes));
+      detail::file_content_sha256(request.bytes), request.permissions);
   auto previous = impl_->lookup(request.operation_id);
   if (previous.row()) {
     if (previous.string(1) != fingerprint)
@@ -522,7 +567,8 @@ FileVersion WorkspaceFiles::Checkpoint(const std::string &id) {
   if (!row.row() || row.string(2).empty())
     throw std::runtime_error(
         "File checkpoint not found for this owner and workspace");
-  return {row.string(2), row.string(3), row.number(4) != 0};
+  return {row.string(2), row.string(3), row.number(4) != 0,
+          row.permissions(10)};
 }
 FileTransferInfo WorkspaceFiles::BeginDownload(const std::string &id,
                                                FileTransferSource source,
@@ -560,7 +606,8 @@ FileTransferInfo WorkspaceFiles::BeginDownload(const std::string &id,
         throw std::runtime_error(
             "File checkpoint was not found for this owner");
       path = row.string(0);
-      observed = {row.string(2), row.string(3), row.number(4) != 0};
+      observed = {row.string(2), row.string(3), row.number(4) != 0,
+                  row.permissions(10)};
     } else {
       FileSaveReceipt receipt;
       if (row.row()) {
@@ -619,7 +666,8 @@ WorkspaceFiles::BeginUpload(const std::filesystem::path &relative,
                                   0,
                                   request.exists,
                                   true,
-                                  false};
+                                  false,
+                                  request.permissions};
   impl_->transfers->ValidateUpload(request);
   if (impl_->saved_upload(proposed)) {
     auto finished = proposed;
@@ -686,7 +734,8 @@ WorkspaceFiles::AbortUpload(const std::filesystem::path &relative,
                                   0,
                                   request.exists,
                                   true,
-                                  false};
+                                  false,
+                                  request.permissions};
   impl_->transfers->ValidateUpload(request);
   return impl_->cancel_upload(proposed);
 }

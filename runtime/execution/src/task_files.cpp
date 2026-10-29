@@ -416,7 +416,10 @@ bool TaskFile::exists(const std::filesystem::path &root,
 }
 void TaskFile::write(const std::filesystem::path &root,
                      const std::filesystem::path &target,
-                     const std::string &content, const TaskFilePolicy &policy) {
+                     const std::string &content, const TaskFilePolicy &policy,
+                     std::optional<unsigned> permissions) {
+  if (permissions && *permissions > 0777)
+    throw std::invalid_argument("File permissions cannot include special bits");
 #if !defined(_WIN32)
   const auto parent = parent_directory(root, target, policy, true);
   protect_target(parent, policy);
@@ -448,7 +451,8 @@ void TaskFile::write(const std::filesystem::path &root,
       throw std::runtime_error("The file action was stopped");
     // Recheck the current leaf inode. Atomic replacement never follows it.
     protect_target(parent, policy);
-    if (::fchmod(file.value, mode) != 0 || ::fsync(file.value) != 0 ||
+    if (::fchmod(file.value, permissions.value_or(mode)) != 0 ||
+        ::fsync(file.value) != 0 ||
         ::renameat(parent.directory.value, temporary.c_str(),
                    parent.directory.value, parent.name.c_str()) != 0 ||
         ::fsync(parent.directory.value) != 0)

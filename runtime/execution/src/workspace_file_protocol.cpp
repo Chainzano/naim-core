@@ -60,6 +60,11 @@ std::string transfer_nonce() {
   }
   return value;
 }
+std::optional<unsigned> permissions(const Json &request) {
+  if (!request.contains("permissions") || request.at("permissions").is_null())
+    return {};
+  return static_cast<unsigned>(number(request, "permissions", 0777));
+}
 Json transfer_json(const FileTransferInfo &info,
                    const WorkspaceFileLimits &limits) {
   return Json{{"transferId", info.id},
@@ -72,6 +77,8 @@ Json transfer_json(const FileTransferInfo &info,
               {"exists", info.exists},
               {"upload", info.upload},
               {"closed", info.closed},
+              {"permissions",
+               info.permissions ? Json(*info.permissions) : Json(nullptr)},
               {"chunkBytes", limits.transfer_chunk_bytes}};
 }
 Json file_version(WorkspaceFiles &owner, const FileVersion &value,
@@ -79,7 +86,9 @@ Json file_version(WorkspaceFiles &owner, const FileVersion &value,
   if (value.bytes.size() <= control_file_bytes)
     return Json{{"revision", value.revision},
                 {"contentBase64", encode_binary_base64(value.bytes)},
-                {"exists", value.exists}};
+                {"exists", value.exists},
+                {"permissions",
+                 value.permissions ? Json(*value.permissions) : Json(nullptr)}};
   // The snapshot owner obtains the source itself. It never accepts a client
   // version as proof of an observed file or a historical save.
   return transfer_json(owner.BeginDownload(transfer_nonce(), source, resource),
@@ -90,7 +99,8 @@ FileUploadRequest upload_request(WorkspaceFiles &owner, const Json &request) {
           request.at("expectedRevision").get<std::string>(),
           request.at("sha256").get<std::string>(),
           number(request, "size", owner.Limits().file_bytes),
-          request.at("exists").get<bool>()};
+          request.at("exists").get<bool>(),
+          permissions(request)};
 }
 void receipt_json(WorkspaceFiles &owner, Json &result,
                   const FileSaveReceipt &receipt) {
@@ -138,7 +148,7 @@ Json workspace_file_operation(WorkspaceFiles &owner,
           request.at("operationId").get<std::string>(),
           request.at("expectedRevision").get<std::string>(),
           decode_binary_base64(request.at("contentBase64").get<std::string>()),
-          request.at("exists").get<bool>()};
+          request.at("exists").get<bool>(), permissions(request)};
       const auto path = request.at("path").get<std::string>();
       receipt = operation == "file_save" ? owner.Save(path, save)
                                          : owner.Abandon(path, save);
