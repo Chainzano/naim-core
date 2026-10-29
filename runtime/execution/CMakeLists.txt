@@ -38,7 +38,7 @@ target_include_directories(naim_execution_vterm PUBLIC "$<BUILD_INTERFACE:${naim
 
 add_library(naim_execution_runtime STATIC
   src/hands_binding.cpp
-  src/binary_codec.cpp src/code_buffer.cpp src/process_output_log.cpp src/linux_sandbox.cpp
+  src/binary_codec.cpp src/code_buffer.cpp src/buffer_diff.cpp src/process_output_log.cpp src/linux_sandbox.cpp
   src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp src/process_client.cpp
   src/terminal_screen.cpp src/terminal_input.cpp src/task_files.cpp src/task_copy.cpp
   src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp
@@ -121,6 +121,8 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     endif()
     add_test(NAME naim_linux_sandbox COMMAND naim_linux_sandbox_tests "${NAIM_EXECUTION_BWRAP}")
     set_tests_properties(naim_linux_sandbox PROPERTIES TIMEOUT 45)
+    add_test(NAME naim_buffer_diff_sandbox COMMAND $<TARGET_FILE:naim_buffer_diff_tests> --sandbox "${NAIM_EXECUTION_BWRAP}")
+    set_tests_properties(naim_buffer_diff_sandbox PROPERTIES TIMEOUT 20)
     if(NAIM_EXECUTION_BUILD_HANDS)
       find_package(Python3 REQUIRED COMPONENTS Interpreter)
       add_test(NAME naim_linux_hands_cli COMMAND ${Python3_EXECUTABLE}
@@ -163,7 +165,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     set_tests_properties(naim_${check} PROPERTIES TIMEOUT 15)
   endforeach()
   if(UNIX)
-    foreach(check IN ITEMS process_session process_storage_failure task_file workspace_file workspace_transfer process_sessions process_protocol)
+    foreach(check IN ITEMS process_session process_storage_failure task_file workspace_file workspace_transfer process_sessions process_protocol buffer_diff)
       add_executable(naim_${check}_tests tests/${check}_tests.cpp)
       target_link_libraries(naim_${check}_tests PRIVATE NaimExecution::Runtime)
       add_test(NAME naim_${check} COMMAND naim_${check}_tests)
