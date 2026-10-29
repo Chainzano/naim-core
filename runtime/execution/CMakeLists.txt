@@ -9,6 +9,8 @@ find_package(SQLite3 REQUIRED)
 find_package(nlohmann_json 3.11 CONFIG REQUIRED)
 option(NAIM_EXECUTION_BUILD_TESTS "Build native execution runtime checks" OFF)
 option(NAIM_EXECUTION_INSTALL_SDK "Install execution development headers and archives" ${PROJECT_IS_TOP_LEVEL})
+option(NAIM_EXECUTION_SANDBOX_TESTS "Run Linux kernel isolation checks (requires configured bubblewrap)" OFF)
+set(NAIM_EXECUTION_BWRAP "/usr/bin/bwrap" CACHE FILEPATH "System-protected bubblewrap launcher for isolation checks")
 
 FetchContent_Declare(naim_execution_vterm
   URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
@@ -23,7 +25,7 @@ set_target_properties(naim_execution_vterm PROPERTIES C_STANDARD 99 POSITION_IND
 target_include_directories(naim_execution_vterm PUBLIC "$<BUILD_INTERFACE:${naim_execution_vterm_SOURCE_DIR}/include>")
 
 add_library(naim_execution_runtime STATIC
-  src/binary_codec.cpp src/code_buffer.cpp src/process_output_log.cpp
+  src/binary_codec.cpp src/code_buffer.cpp src/process_output_log.cpp src/linux_sandbox.cpp
   src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp
   src/terminal_screen.cpp src/terminal_input.cpp src/task_files.cpp
   src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp
@@ -59,6 +61,12 @@ install(FILES ${naim_execution_vterm_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INS
 
 if(NAIM_EXECUTION_BUILD_TESTS)
   enable_testing()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NAIM_EXECUTION_SANDBOX_TESTS)
+    add_executable(naim_linux_sandbox_tests tests/linux_sandbox_tests.cpp)
+    target_link_libraries(naim_linux_sandbox_tests PRIVATE NaimExecution::Runtime)
+    add_test(NAME naim_linux_sandbox COMMAND naim_linux_sandbox_tests "${NAIM_EXECUTION_BWRAP}")
+    set_tests_properties(naim_linux_sandbox PROPERTIES TIMEOUT 45)
+  endif()
   if(NAIM_EXECUTION_INSTALL_SDK)
     add_custom_target(naim_execution_package_check
       COMMAND ${CMAKE_COMMAND}

@@ -1,0 +1,10 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# Install the distribution bubblewrap binary at this root-owned path. This
+# profile permits its user namespace setup. Mounts, processes and networking
+# remain subject to the execution scope. Do not disable AppArmor or its global
+# restriction on unprivileged user namespaces.
+profile naim-execution-bwrap /usr/libexec/naim-execution/bwrap flags=(unconfined) {
+  userns,
+}

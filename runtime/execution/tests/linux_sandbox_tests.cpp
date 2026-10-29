@@ -1,0 +1,331 @@
+#include "naim/execution/linux_sandbox.h"
+#include "naim/execution/task_files.h"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <sched.h>
+#include <stdexcept>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+using namespace std::chrono_literals;
+using namespace naim::execution;
+namespace {
+int checks = 0;
+void expect(bool value, const char *message) {
+  ++checks;
+  if (!value)
+    throw std::runtime_error(message);
+}
+template <class F> void rejects(F call, const char *message) {
+  bool rejected = false;
+  try {
+    call();
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+  expect(rejected, message);
+}
+bool connect_inet(const char *address, int port, bool datagram = false) {
+  const int fd = ::socket(AF_INET, datagram ? SOCK_DGRAM : SOCK_STREAM, 0);
+  if (fd < 0)
+    throw std::runtime_error("Probe cannot create an IP socket");
+  sockaddr_in endpoint{};
+  endpoint.sin_family = AF_INET;
+  endpoint.sin_port = htons(static_cast<unsigned short>(port));
+  ::inet_pton(AF_INET, address, &endpoint.sin_addr);
+  const bool connected =
+      datagram
+          ? ::sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr *>(&endpoint),
+                     sizeof(endpoint)) == 1
+          : ::connect(fd, reinterpret_cast<sockaddr *>(&endpoint),
+                      sizeof(endpoint)) == 0;
+  ::close(fd);
+  return connected;
+}
+int fixture(int argc, char **argv) {
+  const std::string name = argv[2];
+  if (name == "boundary") {
+    if (argc != 6)
+      return 90;
+    if (std::getenv("NAIM_SANDBOX_HOST_SECRET"))
+      return 91;
+    if (::access(argv[3], F_OK) == 0 ||
+        ::access("/workspace/host-link", F_OK) == 0)
+      return 92;
+    if (connect_inet("127.0.0.1", std::stoi(argv[4])) ||
+        connect_inet("198.51.100.1", 443) ||
+        connect_inet("198.51.100.1", 53, true))
+      return 93;
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+      return 94;
+    sockaddr_un endpoint{};
+    endpoint.sun_family = AF_UNIX;
+    const std::string abstract = std::string("\0", 1) + argv[5];
+    std::memcpy(endpoint.sun_path, abstract.data(), abstract.size());
+    const int connected =
+        ::connect(fd, reinterpret_cast<sockaddr *>(&endpoint),
+                  offsetof(sockaddr_un, sun_path) + abstract.size());
+    ::close(fd);
+    if (connected == 0)
+      return 95;
+    if (::unshare(CLONE_NEWUSER) == 0)
+      return 96;
+    std::ofstream("/workspace/result") << "exact effect\n";
+    if (!std::filesystem::exists("/workspace/result"))
+      return 97;
+    std::cout << "boundary passed\n";
+    return 0;
+  }
+  if (name == "observe") {
+    std::ofstream file("/workspace/readonly-effect");
+    if (file.good())
+      return 98;
+    std::ofstream scratch("/tmp/scratch");
+    scratch << "private scratch";
+    return scratch.good() ? 0 : 99;
+  }
+  if (name == "terminal") {
+    if (!::isatty(0) || !::isatty(1) || ::tcgetpgrp(0) != ::getpgrp())
+      return 100;
+    std::cout << "private terminal ready\n" << std::flush;
+    std::string line;
+    std::getline(std::cin, line);
+    std::cout << "input:" << line << '\n';
+    return 0;
+  }
+  if (name == "detached") {
+    const auto child = ::fork();
+    if (child < 0)
+      return 101;
+    if (child == 0) {
+      if (::setsid() < 0)
+        ::_exit(102);
+      std::this_thread::sleep_for(1200ms);
+      std::ofstream("/workspace/escaped") << "bad";
+      ::_exit(0);
+    }
+    std::cout << "detached ready\n" << std::flush;
+    for (;;)
+      ::pause();
+  }
+  return 103;
+}
+std::string output(ProcessSession &process) {
+  return process.Read(0, 65536).bytes;
+}
+void await_text(ProcessSession &process, std::string_view wanted) {
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (output(process).find(wanted) != std::string::npos)
+      return;
+    if (process.State().exited)
+      break;
+    process.Wait(10ms);
+  }
+  throw std::runtime_error("Sandbox probe did not become ready: " +
+                           output(process));
+}
+struct Scratch {
+  std::filesystem::path root;
+  Scratch() {
+    char pattern[] = "/tmp/naim-linux-sandbox-XXXXXX";
+    const auto created = ::mkdtemp(pattern);
+    if (!created)
+      throw std::runtime_error("Cannot create scratch scope");
+    root = created;
+    std::filesystem::create_directory(root / "work");
+    std::filesystem::permissions(root / "work",
+                                 std::filesystem::perms::owner_all);
+  }
+  ~Scratch() {
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+  }
+};
+struct Listener {
+  int fd = -1;
+  ~Listener() {
+    if (fd >= 0)
+      ::close(fd);
+  }
+};
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc >= 3 && std::string(argv[1]) == "--fixture")
+    return fixture(argc, argv);
+  try {
+    if (argc != 2)
+      throw std::runtime_error("Pass the installed sandbox launcher path");
+    Scratch scratch;
+    const auto work = scratch.root / "work";
+    std::filesystem::copy_file(std::filesystem::canonical(argv[0]),
+                               work / "probe");
+    std::ofstream(scratch.root / "private") << "not part of this task";
+    std::filesystem::create_symlink(scratch.root / "private",
+                                    work / "host-link");
+    LinuxSandboxScope scope;
+    scope.task_id = "test-task";
+    scope.workspace = work;
+    scope.launcher = argv[1];
+    scope.environment = {{"PATH", "/usr/bin:/bin"},
+                         {"HOME", "/home/task"},
+                         {"TERM", "xterm-256color"},
+                         {"ASAN_OPTIONS", "detect_stack_use_after_return=1"}};
+    for (const auto &path :
+         {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache"})
+      if (std::filesystem::exists(path))
+        scope.runtime.push_back({path, path});
+    std::filesystem::create_hard_link(scratch.root / "private",
+                                      work / "hard-link");
+    rejects([&] { LinuxSandbox rejected(scope); },
+            "An external hard link was admitted");
+    std::filesystem::remove(work / "hard-link");
+    expect(::mkfifo((work / "fifo").c_str(), 0600) == 0, "Create FIFO fixture");
+    rejects([&] { LinuxSandbox rejected(scope); },
+            "A pre-existing IPC file was admitted");
+    std::filesystem::remove(work / "fifo");
+    LinuxSandbox sandbox(scope);
+    ProcessStartRequest request;
+    request.task_id = scope.task_id;
+    request.executable = "/workspace/probe";
+    request.arguments = {"--fixture", "boundary"};
+    auto wrong = request;
+    wrong.task_id = "another-task";
+    rejects([&] { sandbox.Admit(wrong); }, "A process crossed a task grant");
+    wrong = request;
+    wrong.working_directory = "../../";
+    rejects([&] { sandbox.Admit(wrong); },
+            "A process escaped its working folder");
+    wrong = request;
+    wrong.executable = "/bin/../usr/bin/sh";
+    rejects([&] { sandbox.Admit(wrong); },
+            "An executable used an ambiguous path");
+    auto broad = scope;
+    broad.runtime.push_back({"/", "/host"});
+    rejects([&] { LinuxSandbox rejected(broad); },
+            "A host-root runtime exposed the task parent");
+    auto overlap = scope;
+    overlap.runtime.push_back({"/usr", "/workspace/tools"});
+    rejects([&] { LinuxSandbox rejected(overlap); },
+            "A runtime mount covered task data");
+    Listener inet;
+    inet.fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in host{};
+    host.sin_family = AF_INET;
+    host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    expect(inet.fd >= 0 &&
+               ::bind(inet.fd, reinterpret_cast<sockaddr *>(&host),
+                      sizeof(host)) == 0 &&
+               ::listen(inet.fd, 1) == 0,
+           "Create host loopback listener");
+    socklen_t length = sizeof(host);
+    expect(::getsockname(inet.fd, reinterpret_cast<sockaddr *>(&host),
+                         &length) == 0,
+           "Read loopback port");
+    Listener local;
+    local.fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un host_local{};
+    host_local.sun_family = AF_UNIX;
+    const std::string name = "naim-sandbox-test-" + std::to_string(::getpid());
+    const std::string address = std::string("\0", 1) + name;
+    std::memcpy(host_local.sun_path, address.data(), address.size());
+    expect(local.fd >= 0 &&
+               ::bind(local.fd, reinterpret_cast<sockaddr *>(&host_local),
+                      offsetof(sockaddr_un, sun_path) + address.size()) == 0 &&
+               ::listen(local.fd, 1) == 0,
+           "Create host abstract socket");
+    ::setenv("NAIM_SANDBOX_HOST_SECRET", "not inherited", 1);
+    request.arguments.insert(request.arguments.end(),
+                             {(scratch.root / "private").string(),
+                              std::to_string(ntohs(host.sin_port)), name});
+    auto launch = sandbox.Admit(request);
+    launch.output_path = scratch.root / "boundary-output";
+    {
+      ProcessSession process(launch);
+      expect(process.Wait(8s).exit_code == 0 &&
+                 output(process).find("boundary passed") != std::string::npos,
+             ("Sandbox boundary probe failed: " + output(process)).c_str());
+    }
+    expect(TaskFile(work, "result", {}).read_bytes(100).bytes ==
+               "exact effect\n",
+           "Authorized effect was lost");
+    auto readonly = scope;
+    readonly.access = ProcessResourceAccess::Observe;
+    LinuxSandbox observer(readonly);
+    request.arguments = {"--fixture", "observe"};
+    launch = observer.Admit(request);
+    launch.output_path = scratch.root / "observe-output";
+    {
+      ProcessSession process(launch);
+      expect(process.Wait(8s).exit_code == 0,
+             ("Read-only probe failed: " + output(process)).c_str());
+    }
+    expect(!std::filesystem::exists(work / "readonly-effect"),
+           "Observation changed the task copy");
+    request.mode = ProcessMode::Terminal;
+    request.arguments = {"--fixture", "terminal"};
+    launch = sandbox.Admit(request);
+    launch.output_path = scratch.root / "terminal-output";
+    {
+      ProcessSession process(launch);
+      await_text(process, "private terminal ready");
+      expect(process.Write("hello\n", 1s) == 6, "Terminal input was not sent");
+      expect(process.Wait(8s).exit_code == 0 &&
+                 output(process).find("input:hello") != std::string::npos,
+             "Sandbox terminal lost its input or controlling terminal");
+    }
+    request.mode = ProcessMode::Pipe;
+    request.arguments = {"--fixture", "detached"};
+    launch = sandbox.Admit(request);
+    launch.output_path = scratch.root / "detached-output";
+    {
+      ProcessSession process(launch);
+      await_text(process, "detached ready");
+      process.Terminate();
+      expect(process.Wait(8s).exited, "Stop did not finish the sandbox");
+    }
+    std::this_thread::sleep_for(1500ms);
+    expect(!std::filesystem::exists(work / "escaped"),
+           "A detached process escaped sandbox cancellation");
+    std::filesystem::create_hard_link(work / "result", work / "internal-link");
+    LinuxSandbox internal_links(scope);
+    ProcessSessions owner(scratch.root / "owner", "verified-owner",
+                          [&](const ProcessStartRequest &command) {
+                            return internal_links.Admit(command);
+                          });
+    request.operation_id = "shell-command";
+    request.executable = "/bin/sh";
+    request.arguments = {
+        "-c", "printf '%s\\n' \"$1\" >> /workspace/shell-output; exit 7", "sh",
+        "--share-net ; literal argument"};
+    const auto started = owner.Start("verified-owner", request);
+    expect(owner.Wait("verified-owner", started.session_id, 8s)
+                   .process.exit_code == 7,
+           "The admitted shell did not retain its actual exit status");
+    expect(owner.Start("verified-owner", request).session_id ==
+               started.session_id,
+           "A repeated isolated launch created a second process");
+    expect(TaskFile(work, "shell-output", {}).read_bytes(200).bytes ==
+               "--share-net ; literal argument\n",
+           "Arguments altered isolation or a repeated command ran twice");
+    rejects([&] { owner.Start("unverified-owner", request); },
+            "An isolated process accepted another principal");
+    std::cout << "Linux process isolation: " << checks << " checks PASS\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
