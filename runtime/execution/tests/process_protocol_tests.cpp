@@ -1,5 +1,6 @@
 #include "naim/execution/binary_codec.h"
 #include "naim/execution/detail/terminal_snapshot.h"
+#include "naim/execution/process_client.h"
 #include "naim/execution/process_protocol.h"
 #include <chrono>
 #include <fstream>
@@ -319,6 +320,55 @@ int main(int argc, char **argv) {
                          {"count", 1}});
         },
         "Another principal read a snapshot");
+    call("process_terminal_release", capture);
+    const auto hydrated =
+        request_terminal_snapshot(call, terminal, "client-screen-capture-0001");
+    expect(hydrated.at("snapshot").at("sessionId") == terminal &&
+               !hydrated.at("encodedFrame").get<std::string>().empty(),
+           "The native client did not assemble a terminal frame");
+    for (const auto fault : {"source", "offset", "short", "lost_ack"}) {
+      bool released = false;
+      const auto broken = [&](const std::string &operation,
+                              const Json &argument) {
+        auto response = call(operation, argument);
+        if (operation == "process_terminal_release")
+          released = true;
+        if (operation == "process_terminal_capture" &&
+            std::string(fault) == "lost_ack")
+          throw std::runtime_error("Lost capture acknowledgement");
+        if (operation == "process_terminal_part") {
+          if (std::string(fault) == "source")
+            response["snapshot"]["sessionId"] = session;
+          else if (std::string(fault) == "offset")
+            response["offset"] = argument.at("offset").get<std::size_t>() + 1;
+          else if (std::string(fault) == "short")
+            response["encodedPart"].get_ref<std::string &>().pop_back();
+        }
+        return response;
+      };
+      rejects(
+          [&] {
+            request_terminal_snapshot(broken, terminal,
+                                      "client-broken-capture-0001");
+          },
+          "The client displayed a mixed or incomplete terminal snapshot");
+      expect(released,
+             "A failed capture did not release its bounded owner slot");
+    }
+    const auto lost_cleanup = [&](const std::string &operation,
+                                  const Json &argument) {
+      if (operation == "process_terminal_release")
+        throw std::runtime_error("Owner disconnected before cleanup");
+      return call(operation, argument);
+    };
+    const auto retained_frame = request_terminal_snapshot(
+        lost_cleanup, terminal, "client-retained-capture-0001");
+    expect(retained_frame.contains("snapshotCleanupError") &&
+               !retained_frame.at("encodedFrame").get<std::string>().empty(),
+           "Lost cleanup discarded a verified terminal frame");
+    call("process_terminal_release",
+         {{"sessionId", terminal},
+          {"captureId", "client-retained-capture-0001"}});
     call("process_terminal_release", capture);
     call("process_terminal_release", capture);
     rejects(
