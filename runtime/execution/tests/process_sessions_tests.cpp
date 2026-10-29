@@ -326,6 +326,9 @@ int main(int argc, char **argv) {
       limits.output_bytes = 1024;
       ProcessSessions owner(root / "state", "alice", admit, limits);
       phase("completed archive and snapshot recovery");
+      expect(
+          owner.Stop("alice", completed).process.exit_code == 7,
+          "Stopping an already completed process failed after owner restart");
       expect(owner.State("alice", completed).disposition ==
                      ProcessDisposition::Finished &&
                  owner.Read("alice", completed, 0, 1024)

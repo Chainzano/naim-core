@@ -696,6 +696,13 @@ OwnedProcessState ProcessSessions::Stop(const std::string &principal,
                                         const std::string &session_id) {
   const auto record = impl_->get(principal, session_id);
   std::lock_guard guard(record->mutex);
+  if (!record->process) {
+    const auto known =
+        disposition(record->data.at("disposition").get<std::string>());
+    if (known == ProcessDisposition::Finished ||
+        known == ProcessDisposition::NotStarted)
+      return impl_->observe(*record);
+  }
   impl_->attached(*record)->Terminate();
   return impl_->observe(*record);
 }
