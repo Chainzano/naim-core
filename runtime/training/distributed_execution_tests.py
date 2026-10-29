@@ -113,6 +113,19 @@ def worker():
 
 
 class DistributedExecutionTests(unittest.TestCase):
+    def test_worker_error_reaches_launcher_without_collective_shutdown(self):
+        import torch.distributed as distributed
+        with patch.dict(os.environ, {"WORLD_SIZE": "2"}), \
+                patch.object(distributed, "is_initialized", return_value=False), \
+                patch.object(distributed, "init_process_group"), \
+                patch.object(distributed, "barrier") as barrier, \
+                patch.object(distributed, "destroy_process_group", side_effect=AssertionError("collective shutdown")) as destroy:
+            with self.assertRaisesRegex(ValueError, "worker failure"):
+                with process_group(SimpleNamespace(type="cpu")):
+                    raise ValueError("worker failure")
+            barrier.assert_not_called()
+            destroy.assert_not_called()
+
     def test_workers_can_enter_the_same_prepared_output(self):
         from executors.speech import execute
         with tempfile.TemporaryDirectory() as directory:

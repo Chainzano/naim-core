@@ -228,7 +228,8 @@ def execute(value, job):
         result(outputs)
     else:
         import torch
-        metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation", "checkpoint_comparison", "quantization"] if key in report}
+        metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation",
+                    "checkpoint_comparison", "quantization", "training_data_quality"] if key in report}
         metadata["device_memory_bytes"] = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
         if operation == "train":
             world = int(os.environ.get("WORLD_SIZE", "1"))

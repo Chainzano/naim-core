@@ -81,6 +81,35 @@ class UniversalDataTests(unittest.TestCase):
                     verify(descriptor)
                 self.assertEqual(len(opened), 1)
 
+    def test_one_changed_link_rechecks_only_that_file_and_still_rejects_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); source = root / "source"; source.mkdir()
+            weights = source / "weights"; weights.write_bytes(b"frozen weights")
+            config = source / "config"; config.write_bytes(b"original")
+            descriptor = artifact("model", source)
+            opened, original_open = [], Path.open
+
+            def traced(path, mode="r", *args, **kwargs):
+                if path.parent == source and mode == "rb": opened.append(path.name)
+                return original_open(path, mode, *args, **kwargs)
+
+            with patch.dict(os.environ, {"NAIM_TRAINING_VERIFICATION_ROOT": str(root / "receipts")}), \
+                    patch.object(Path, "open", traced):
+                verify(descriptor)
+                opened.clear()
+                before = config.stat()
+                os.link(config, root / "another-config-link")
+                self.assertNotEqual(before.st_ctime_ns, config.stat().st_ctime_ns)
+                verify(descriptor)
+                self.assertEqual(opened, ["config"])
+                opened.clear()
+                before = config.stat()
+                config.write_bytes(b"modified")
+                os.utime(config, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    verify(descriptor)
+                self.assertEqual(opened, ["config"])
+
     def params(self, **changes):
         return {"split_mode": "preserve", "field_mapping": {"text": "text"}, "deduplicate": True,
                 "seed": 42, "validation_fraction": .2, "test_fraction": .2, **changes}

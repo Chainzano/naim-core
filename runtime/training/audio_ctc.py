@@ -518,9 +518,10 @@ def train(job, progress=None, recovery=None):
     train_dataset = SpeechDataset(rows, vocabulary)
     data_collator = collator(extractor)
     caches = config.get("feature_cache_paths") or config.get("feature_cache_path")
+    training_data_quality = None
     if caches:
         from acoustic_identity import configuration_path, encoder_configuration, frontend_identity
-        from speech_cache import CachedSpeechDataset, cached_collator
+        from speech_cache import CachedSpeechDataset, cached_collator, filter_training_alignment
         cache_options = {"source_config_documents": config.get("source_config_documents", [])}
         train_dataset = CachedSpeechDataset(caches, rows, vocabulary, progress, **cache_options)
         expected_config = (encoder_configuration(configuration_path(base).read_text())
@@ -530,6 +531,10 @@ def train(job, progress=None, recovery=None):
                 or train_dataset.frontend_sha256 != frontend_identity(Path(base) / "preprocessor_config.json")
                 or train_dataset.layer != config.get("audio_feature_layer", "projected")):
             raise ValueError("cached features do not match the selected encoder and audio layer")
+        training_data_quality = filter_training_alignment(train_dataset, progress)
+        rows = train_dataset.rows
+        if progress.rank == 0:
+            atomic_json(root / "training-data-quality.json", training_data_quality)
         data_collator = cached_collator
         evaluations = {language: CachedSpeechDataset(caches,
                        [row for row in validation if row.get("language") == language], vocabulary, progress, **cache_options)
@@ -675,6 +680,8 @@ def train(job, progress=None, recovery=None):
         extractor.save_pretrained(artifact)
         provenance = artifact / "provenance"
         provenance.mkdir(exist_ok=True)
+        if training_data_quality is not None:
+            atomic_json(provenance / "training-data-quality.json", training_data_quality)
         data_root = Path(config.get("dataset_root", Path(job["dataset_source"]).parent))
         for name in ["sources.json", "quality.json"]:
             if (data_root / name).is_file():
@@ -717,6 +724,7 @@ def train(job, progress=None, recovery=None):
                         full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric,
                         model_selection={**selection, "checkpoint": checkpoint},
                         dataset_sources=config.get("dataset_sources", []),
+                        training_data_quality=training_data_quality,
                         reader_candidates=saved_candidates(root), training_checkpoint=training_checkpoint)
     if owns_group:
         torch.distributed.destroy_process_group()
