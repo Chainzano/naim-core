@@ -57,6 +57,10 @@ int main() {
     second.task_id = "second-task";
     second.grant_id = "second-grant";
     second.endpoint = scratch.root / "second-rpc";
+    first.binding_id = hands_binding_id("alice", first.task_id, first.grant_id,
+                                        first.source_id);
+    second.binding_id = hands_binding_id("alice", second.task_id,
+                                         second.grant_id, second.source_id);
     const auto dispatch = [&](const HandsWorkspaceBinding &binding) {
       return [binding](const std::string &operation, const Json &) -> Json {
         if (operation == "scope_state")

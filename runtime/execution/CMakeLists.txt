@@ -37,6 +37,7 @@ set_target_properties(naim_execution_vterm PROPERTIES C_STANDARD 99 POSITION_IND
 target_include_directories(naim_execution_vterm PUBLIC "$<BUILD_INTERFACE:${naim_execution_vterm_SOURCE_DIR}/include>")
 
 add_library(naim_execution_runtime STATIC
+  src/hands_binding.cpp
   src/binary_codec.cpp src/code_buffer.cpp src/process_output_log.cpp src/linux_sandbox.cpp
   src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp
   src/terminal_screen.cpp src/terminal_input.cpp src/task_files.cpp

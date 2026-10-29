@@ -27,6 +27,7 @@ public:
   // Service shutdown stops this lifetime's admission and processes. It does
   // not cancel the retained user grant or replay work after service restart.
   Json Shutdown();
+  std::string BindingId() const;
 
 private:
   struct Impl;

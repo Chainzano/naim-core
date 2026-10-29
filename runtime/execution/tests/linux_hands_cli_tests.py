@@ -1,5 +1,6 @@
 """Check the real foreground service and its CLI using private scratch data."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,13 +34,23 @@ def check(binary, launcher):
         config = {"version": 1, "principal": grant["principal"], "grantId": grant["grantId"], "sourceId": "cli-source-0001",
                   "taskId": grant["taskId"], "privateState": str(root / "state"),
                   "workspace": str(work), "endpoint": str(root / "rpc"),
-                  "headUid": os.geteuid(), "bindingId": "cli-scope-binding-0001", "authorizationFile": str(authority),
+                  "headUid": os.geteuid(), "authorizationFile": str(authority),
                   "launcher": launcher, "access": "change", "runtimeLimitMs": 0,
                   "environment": {"PATH": "/usr/bin:/bin", "HOME": "/home/task"},
                   "runtime": [{"source": p, "destination": p} for p in
                               ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache")
                               if Path(p).exists()]}
         configuration = root / "service.json"
+        identity = ["naim.hands.binding.v1", config["principal"], config["taskId"],
+                    config["grantId"], config["sourceId"]]
+        config["bindingId"] = hashlib.sha256(json.dumps(
+            identity, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        invalid = dict(config, bindingId="wrong-binding")
+        private_json(configuration, invalid)
+        rejected = subprocess.run([binary, "serve", str(configuration)],
+                                  capture_output=True, text=True, timeout=6)
+        assert rejected.returncode != 0 and not Path(config["endpoint"]).exists(), \
+            "A service with another grant binding opened an execution endpoint"
         private_json(configuration, config)
 
         def call(operation, value, deadline=3000, success=True):

@@ -136,7 +136,10 @@ HandsWorkspace::Find(const std::string &binding_id) const {
     throw std::runtime_error(
         "The workspace task belongs to another source or principal");
   const auto binding = parsed(record.at("binding"));
-  if (binding.binding_id != binding_id)
+  if (binding.binding_id != binding_id ||
+      binding.binding_id != hands_binding_id(principal_, binding.task_id,
+                                             binding.grant_id,
+                                             binding.source_id))
     throw std::runtime_error(
         "The workspace task has another binding or source identity");
   return binding;
@@ -148,11 +151,20 @@ std::optional<HandsWorkspaceBinding> HandsWorkspace::Current() const {
     return std::nullopt;
   const auto current =
       Json::parse(TaskFile(directory_, current_name, {}).read_bytes(1024));
-  return Find(current.at("bindingId").get<std::string>());
+  const auto binding = Find(current.at("bindingId").get<std::string>());
+  if (binding.source_id != source_id_)
+    throw std::runtime_error(
+        "The selected task names another source workspace");
+  return binding;
 }
 void HandsWorkspace::Publish(const HandsWorkspaceBinding &binding) {
   CheckSource();
   const auto checked = parsed(serialized(binding));
+  if (checked.binding_id != hands_binding_id(principal_, checked.task_id,
+                                             checked.grant_id,
+                                             checked.source_id))
+    throw std::runtime_error(
+        "The task binding identity does not match its retained grant");
   if (checked.source_id != source_id_)
     throw std::runtime_error("The task binding names another source workspace");
   LocalHandsClient client(checked.endpoint, checked.hands_uid,

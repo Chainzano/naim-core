@@ -98,6 +98,9 @@ int serve(const std::filesystem::path &configuration) {
   authority(false);
   const bool changing = config.scope.access == ProcessResourceAccess::Change;
   LinuxHandsTask task(std::move(config), authority);
+  if (source.at("bindingId") != task.BindingId())
+    throw std::invalid_argument(
+        "The service binding does not match its task grant and source");
   LocalHandsServer server(endpoint, uid,
                           source.at("bindingId").get<std::string>(),
                           [&](const auto &operation, const auto &request) {

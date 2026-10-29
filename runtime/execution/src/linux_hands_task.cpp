@@ -1,4 +1,5 @@
 #include "naim/execution/linux_hands_task.h"
+#include "naim/execution/hands_binding.h"
 #include "naim/execution/process_protocol.h"
 #include "naim/execution/workspace_file_protocol.h"
 
@@ -25,6 +26,8 @@ bool within(const std::filesystem::path &path,
   return true;
 }
 std::filesystem::path prepare(const LinuxHandsTaskConfig &config) {
+  (void)hands_binding_id(config.principal, config.scope.task_id,
+                         config.grant_id, config.source_id);
   if (config.principal.empty() || config.grant_id.empty() ||
       config.source_id.empty() ||
       config.principal.find('\0') != std::string::npos ||
@@ -155,6 +158,11 @@ LinuxHandsTask::LinuxHandsTask(LinuxHandsTaskConfig config, Authority authority)
     : impl_(std::make_unique<Impl>(std::move(config), std::move(authority))) {}
 LinuxHandsTask::~LinuxHandsTask() = default;
 Json LinuxHandsTask::Shutdown() { return impl_->Stop(false); }
+std::string LinuxHandsTask::BindingId() const {
+  const auto &config = impl_->config;
+  return hands_binding_id(config.principal, config.scope.task_id,
+                          config.grant_id, config.source_id);
+}
 Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
   auto &owner = *impl_;
   if (!request.is_object())
@@ -172,6 +180,7 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
       throw std::invalid_argument("Scope state has no request fields");
     owner.authority(false);
     return {{"status", "ok"},
+            {"bindingId", BindingId()},
             {"taskId", owner.config.scope.task_id},
             {"grantId", owner.config.grant_id},
             {"sourceId", owner.config.source_id},
