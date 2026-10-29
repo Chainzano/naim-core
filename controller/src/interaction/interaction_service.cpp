@@ -1534,7 +1534,10 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
   } catch (const nlohmann::json::exception& error) {
     return build_standalone_error(
         400, "malformed_request", error.what(), false, plane_name);
-  } catch (const std::exception& error) {
+  } catch (const ControllerTransportError &error) {
+    return build_standalone_error(503, "plane_transport_unavailable",
+                                  error.what(), true, plane_name);
+  } catch (const std::exception &error) {
     return build_standalone_error(
         404, "plane_not_found", error.what(), false, plane_name);
   }

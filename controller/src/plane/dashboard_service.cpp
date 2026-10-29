@@ -1,4 +1,5 @@
 #include "plane/dashboard_service.h"
+#include "naim/runtime/gpu_telemetry_policy.h"
 
 #include "browsing/plane_browsing_service.h"
 #include "app/controller_time_support.h"
@@ -265,8 +266,8 @@ LocalHealthProbeResult ProbeLocalJsonHealth(
   result.attempted = true;
   result.checked_at = runtime_support_service.UtcNowSqlTimestamp();
   try {
-    const auto response =
-        SendControllerHttpRequest(ParseControllerEndpointTarget(*upstream), "GET", path);
+    const auto response = SendControllerHttpRequest(
+        ParseControllerEndpointTarget(*upstream), "GET", path, {}, {}, 3000);
     result.status_code = response.status_code;
     result.reachable = response.status_code >= 200 && response.status_code < 300;
     if (!response.body.empty()) {
@@ -484,10 +485,43 @@ json BuildHostdSelfServicePayload(
     naim::ControllerStore& store,
     int stale_after_seconds) {
   const ControllerRuntimeSupportService runtime_support_service;
-  const std::string node_name = [&]() {
-    const std::string configured = EnvValue("NAIM_HOSTD_NODE_NAME");
-    return configured.empty() ? std::string("local-hostd") : configured;
-  }();
+  const std::string node_name = EnvValue("NAIM_HOSTD_NODE_NAME");
+  if (node_name.empty()) {
+    const auto hosts = store.LoadRegisteredHosts();
+    json targets = json::array();
+    std::string health = hosts.empty() ? "unknown" : "healthy";
+    std::optional<std::string> latest;
+    for (const auto &host : hosts) {
+      const auto heartbeat = LatestHostHeartbeatAt(
+          host, store.LoadHostObservations(host.node_name));
+      const auto age =
+          heartbeat ? runtime_support_service.HeartbeatAgeSeconds(*heartbeat)
+                    : std::optional<long long>{};
+      const auto observed_health =
+          runtime_support_service.HealthFromAge(age, stale_after_seconds);
+      const bool connected = host.registration_state == "registered" &&
+                             host.session_state == "connected" &&
+                             heartbeat.has_value();
+      if (!connected)
+        health = "critical";
+      else if (observed_health == "stale" && health != "critical")
+        health = "warning";
+      latest = PickLatestTimestamp(latest, heartbeat);
+      targets.push_back(BuildServiceTargetPayload(
+          "node", host.node_name, connected && observed_health != "stale",
+          heartbeat ? std::optional<std::string>("last heartbeat " + *heartbeat)
+                    : std::optional<std::string>("heartbeat missing")));
+    }
+    return json{{"id", "hostd"},
+                {"label", "Hostd"},
+                {"kind", "process"},
+                {"health", health},
+                {"state", health == "healthy" ? "connected" : "unknown"},
+                {"detail", hosts.empty() ? "no registered hosts"
+                                         : "registered remote hosts"},
+                {"targets", std::move(targets)},
+                {"updated_at", latest ? json(*latest) : json(nullptr)}};
+  }
 
   const auto host = store.LoadRegisteredHost(node_name);
   if (!host.has_value()) {
@@ -552,6 +586,27 @@ json BuildHostdSelfServicePayload(
 
 json BuildWebUiSelfServicePayload() {
   const ControllerRuntimeSupportService runtime_support_service;
+  const std::string upstream = EnvValue("NAIM_WEB_UI_UPSTREAM");
+  if (!upstream.empty()) {
+    bool healthy = false;
+    try {
+      const auto target = ParseControllerEndpointTarget(upstream);
+      const auto response =
+          SendControllerHttpRequest(target, "GET", "/health", {}, {}, 3000);
+      healthy = response.status_code == 200;
+    } catch (const std::exception &) {
+    }
+    return json{{"id", "web-ui"},
+                {"label", "Web UI"},
+                {"kind", "container"},
+                {"health", healthy ? "healthy" : "critical"},
+                {"state", healthy ? "running" : "unreachable"},
+                {"detail", healthy ? "health endpoint responded"
+                                   : "health endpoint probe failed"},
+                {"targets", json::array({BuildServiceTargetPayload(
+                                "upstream", upstream, healthy)})},
+                {"updated_at", runtime_support_service.UtcNowSqlTimestamp()}};
+  }
   const std::string web_ui_root = [&]() {
     const std::string configured = EnvValue("NAIM_WEB_UI_ROOT");
     return configured.empty() ? WebUiService::DefaultWebUiRoot() : configured;
@@ -1398,8 +1453,12 @@ DashboardService::NodesPayload DashboardService::BuildNodesPayload(
     }
     if (const auto gpu_telemetry = parse_gpu_telemetry(observation_it->second);
         gpu_telemetry.has_value()) {
-      item["telemetry_degraded"] = gpu_telemetry->degraded;
-      if (gpu_telemetry->degraded) {
+      const bool degraded =
+          gpu_telemetry->degraded &&
+          (!node.gpu_devices.empty() ||
+           naim::GpuTelemetryExpected(desired_state, node.name));
+      item["telemetry_degraded"] = degraded;
+      if (degraded) {
         ++payload.degraded_gpu_nodes;
       }
     }
@@ -1553,7 +1612,9 @@ void DashboardService::BuildNodeAlerts(
     }
 
     if (const auto gpu_telemetry = parse_gpu_telemetry(observation_it->second);
-        gpu_telemetry.has_value() && gpu_telemetry->degraded) {
+        gpu_telemetry.has_value() && gpu_telemetry->degraded &&
+        (!item.gpu_devices.empty() ||
+         naim::GpuTelemetryExpected(desired_state, item.name))) {
       alerts->Push(
           "warning",
           "gpu-telemetry-degraded",

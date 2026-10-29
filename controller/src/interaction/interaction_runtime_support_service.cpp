@@ -1,4 +1,6 @@
 #include "interaction/interaction_runtime_support_service.h"
+#include "naim/runtime/readiness_policy.h"
+#include "naim/state/worker_group_topology.h"
 
 #include <algorithm>
 #include <cctype>
@@ -304,12 +306,25 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
       ProbeControllerTargetOk(target, "/v1/models") ||
       observed_inference_ready ||
       infer_status->ready;
+  const bool has_external_replicas =
+      naim::DataParallelEnabled(desired_state.inference) ||
+      std::count_if(desired_state.instances.begin(),
+                    desired_state.instances.end(),
+                    [&](const naim::InstanceSpec &instance) {
+                      return instance.role == naim::InstanceRole::Infer &&
+                             instance.plane_name == desired_state.plane_name;
+                    }) > 1;
   const bool replica_topology_ready =
+      !naim::RuntimeRequiresWorkerTopology(
+          desired_state.inference.runtime_engine,
+          desired_state.inference.distributed_backend, has_external_replicas) ||
       replica_summary.expected_replica_groups == 0 ||
       (desired_state.inference.runtime_engine == "llama.cpp" &&
-       desired_state.inference.distributed_backend == "llama_rpc"
-           ? replica_summary.ready_worker_members >= replica_summary.expected_worker_members
-           : replica_summary.ready_replica_groups >= replica_summary.expected_replica_groups);
+               desired_state.inference.distributed_backend == "llama_rpc"
+           ? replica_summary.ready_worker_members >=
+                 replica_summary.expected_worker_members
+           : replica_summary.ready_replica_groups >=
+                 replica_summary.expected_replica_groups);
   runtime.launch_ready =
       runtime.gateway_ready &&
       runtime.inference_ready &&

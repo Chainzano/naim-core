@@ -1,6 +1,7 @@
 #include "http/controller_http_router.h"
-#include "notifications/email_http.h"
+#include "http/controller_http_transport.h"
 #include "mcp/mcp_http.h"
+#include "notifications/email_http.h"
 
 #include "app/controller_listener_policy.h"
 
@@ -331,6 +332,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       return deps_.build_json_response(
           200, payload,
           request_contract_support.BuildInteractionResponseHeaders(request_id));
+    } catch (const ControllerTransportError &error) {
+      return build_standalone_error(503, "plane_transport_unavailable",
+                                    error.what(), true);
     } catch (const std::exception &error) {
       return build_standalone_error(404, "plane_not_found", error.what(),
                                     false);
@@ -381,6 +385,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       return interaction_service_.ProxyJson(resolution, request_id, "GET",
                                             "/v1/models");
+    } catch (const ControllerTransportError &error) {
+      return build_standalone_error(503, "plane_transport_unavailable",
+                                    error.what(), true);
     } catch (const std::exception &error) {
       return build_standalone_error(404, "plane_not_found", error.what(),
                                     false);
@@ -725,6 +732,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       return deps_.build_json_response(
           200, response,
           request_contract_support.BuildInteractionResponseHeaders(request_id));
+    } catch (const ControllerTransportError &error) {
+      return build_standalone_error(503, "plane_transport_unavailable",
+                                    error.what(), true);
     } catch (const std::exception &error) {
       return build_standalone_error(404, "plane_not_found", error.what(),
                                     false);
@@ -833,6 +843,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       return deps_.build_json_response(
           200, response,
           request_contract_support.BuildInteractionResponseHeaders(request_id));
+    } catch (const ControllerTransportError &error) {
+      return build_standalone_error(503, "plane_transport_unavailable",
+                                    error.what(), true);
     } catch (const std::exception &error) {
       return build_standalone_error(404, "plane_not_found", error.what(),
                                     false);
@@ -983,6 +996,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                                               : "upstream_invalid_response",
                                  error.what(), true);
       }
+    } catch (const ControllerTransportError &error) {
+      return build_standalone_error(503, "plane_transport_unavailable",
+                                    error.what(), true);
     } catch (const std::exception &error) {
       return build_standalone_error(404, "plane_not_found", error.what(),
                                     false);

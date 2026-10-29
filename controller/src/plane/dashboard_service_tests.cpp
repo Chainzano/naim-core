@@ -13,10 +13,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/core/platform_compat.h"
-#include "naim/state/sqlite_store.h"
 #include "http/controller_http_transport.h"
 #include "infra/controller_runtime_support_service.h"
+#include "interaction/interaction_runtime_support_service.h"
+#include "naim/core/platform_compat.h"
+#include "naim/state/sqlite_store.h"
 #include "plane/dashboard_service.h"
 #include "read_model/state_aggregate_loader.h"
 #include "scheduler/scheduler_domain_service.h"
@@ -1243,9 +1244,81 @@ void TestReadModelSchedulingUsesObservedGpuInventory() {
   std::cout << "ok: read-model-scheduling-uses-observed-gpu-inventory" << '\n';
 }
 
+void TestVllmMpReadinessDoesNotRequirePlaceholderWorker() {
+  naim::DesiredState state;
+  state.plane_name = "sentinel";
+  state.inference.runtime_engine = "vllm";
+  state.inference.distributed_backend = "mp";
+  state.gateway.listen_port = 1;
+  naim::InstanceSpec infer;
+  infer.name = "infer-sentinel";
+  infer.plane_name = state.plane_name;
+  infer.node_name = "compute";
+  infer.role = naim::InstanceRole::Infer;
+  state.instances.push_back(infer);
+  naim::WorkerGroupMemberSpec worker;
+  worker.name = "worker-sentinel";
+  worker.node_name = "compute";
+  worker.enabled = true;
+  state.worker_group.members.push_back(worker);
+  naim::RuntimeProcessStatus status;
+  status.instance_name = infer.name;
+  status.plane_name = state.plane_name;
+  status.ready = true;
+  status.runtime_phase = "running";
+  naim::HostObservation observation;
+  const auto parse = [&](const naim::HostObservation &) {
+    return std::vector<naim::RuntimeProcessStatus>{status};
+  };
+  naim::controller::InteractionRuntimeSupportService support;
+  auto result =
+      support.BuildPlaneScopedRuntimeStatus(state, observation, parse);
+  Expect(result && result->launch_ready,
+         "vLLM mp readiness must follow the ready inference process");
+  state.inference.distributed_backend = "ray";
+  result = support.BuildPlaneScopedRuntimeStatus(state, observation, parse);
+  Expect(result && !result->launch_ready,
+         "distributed vLLM must still require actual workers");
+  state.inference.distributed_backend = "mp";
+  status.ready = false;
+  result = support.BuildPlaneScopedRuntimeStatus(state, observation, parse);
+  Expect(result && !result->launch_ready,
+         "an unavailable inference process must not become ready");
+}
+
+void TestRemoteSelfServicesUseConfiguredUpstreams() {
+  const auto db_path = MakeTempDbPath("remote-self-services");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "remote-compute";
+  host.registration_state = "registered";
+  host.session_state = "connected";
+  host.last_heartbeat_at =
+      naim::controller::ControllerRuntimeSupportService().UtcNowSqlTimestamp();
+  store.UpsertRegisteredHost(host);
+  HealthProbeTestServer web(json{{"status", "ok"}});
+  ScopedEnvVar web_upstream("NAIM_WEB_UI_UPSTREAM", web.url());
+  ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
+  const auto payload =
+      MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  Expect(FindServiceItem(payload, "hostd").at("health") == "healthy",
+         "registered remote Hostd is healthy");
+  Expect(FindServiceItem(payload, "web-ui").at("health") == "healthy",
+         "configured WebUI needs no local state file");
+  host.session_state = "disconnected";
+  store.UpsertRegisteredHost(host);
+  const auto disconnected =
+      MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  Expect(FindServiceItem(disconnected, "hostd").at("health") == "critical",
+         "disconnected remote Hostd remains critical");
+}
+
 }  // namespace
 
 int dashboard_service_tests() {
+  TestVllmMpReadinessDoesNotRequirePlaceholderWorker();
+  TestRemoteSelfServicesUseConfiguredUpstreams();
   TestHealthySelfServicesPayload();
   TestHostdStaleHeartbeatWarning();
   TestWebUiMissingStateCritical();

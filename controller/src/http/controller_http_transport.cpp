@@ -59,9 +59,8 @@ SocketHandle ConnectHttpTarget(
   const int lookup =
       getaddrinfo(target.host.c_str(), port_text.c_str(), &hints, &results);
   if (lookup != 0) {
-    throw std::runtime_error(
-        "failed to resolve controller target '" + target.raw +
-        "': " + gai_strerror(lookup));
+    throw ControllerTransportError("failed to resolve controller target '" +
+                                   target.raw + "': " + gai_strerror(lookup));
   }
 
   SocketHandle fd = naim::platform::kInvalidSocket;
@@ -103,8 +102,8 @@ SocketHandle ConnectHttpTarget(
   }
   freeaddrinfo(results);
   if (!naim::platform::IsSocketValid(fd)) {
-    throw std::runtime_error(
-        "failed to connect to controller target '" + target.raw + "'");
+    throw ControllerTransportError("failed to connect to controller target '" +
+                                   target.raw + "'");
   }
   return fd;
 }
@@ -358,12 +357,28 @@ std::optional<std::string> FindHttpHeaderValue(
 }
 
 HttpResponse SendControllerHttpRequest(
-    const naim::controller::ControllerEndpointTarget& target,
-    const std::string& method,
-    const std::string& path_and_query,
-    const std::string& body,
-    const std::vector<std::pair<std::string, std::string>>& headers) {
+    const naim::controller::ControllerEndpointTarget &target,
+    const std::string &method, const std::string &path_and_query,
+    const std::string &body,
+    const std::vector<std::pair<std::string, std::string>> &headers,
+    int timeout_ms) {
   const SocketHandle fd = ConnectHttpTarget(target);
+  if (timeout_ms > 0) {
+#if defined(_WIN32)
+    const DWORD timeout = static_cast<DWORD>(timeout_ms);
+#else
+    const timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+#endif
+    for (const int option : {SO_RCVTIMEO, SO_SNDTIMEO}) {
+      if (setsockopt(fd, SOL_SOCKET, option,
+                     reinterpret_cast<const char *>(&timeout),
+                     sizeof(timeout)) != 0) {
+        ControllerNetworkManager::CloseSocket(fd);
+        throw ControllerTransportError(
+            "failed to set controller request timeout");
+      }
+    }
+  }
 
   const std::string request_path = target.base_path + path_and_query;
   std::ostringstream request;
@@ -395,7 +410,7 @@ HttpResponse SendControllerHttpRequest(
     if (written <= 0) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
       ControllerNetworkManager::CloseSocket(fd);
-      throw std::runtime_error("failed to write HTTP request: " + error);
+      throw ControllerTransportError("failed to write HTTP request: " + error);
     }
     data += written;
     remaining -= static_cast<std::size_t>(written);
@@ -408,7 +423,7 @@ HttpResponse SendControllerHttpRequest(
     if (read_count < 0) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
       ControllerNetworkManager::CloseSocket(fd);
-      throw std::runtime_error("failed to read HTTP response: " + error);
+      throw ControllerTransportError("failed to read HTTP response: " + error);
     }
     if (read_count == 0) {
       break;
@@ -416,6 +431,9 @@ HttpResponse SendControllerHttpRequest(
     response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
   }
   ControllerNetworkManager::CloseSocket(fd);
+  if (response_text.find("\r\n\r\n") == std::string::npos) {
+    throw ControllerTransportError("controller response ended before headers");
+  }
   return ParseHttpResponse(response_text);
 }
 
@@ -455,7 +473,8 @@ OpenInteractionStreamRequest(
     upstream_request << "Content-Length: " << body.size() << "\r\n\r\n";
     upstream_request << body;
     if (!ControllerNetworkManager::SendAll(*fd, upstream_request.str())) {
-      throw std::runtime_error("failed to write upstream interaction request");
+      throw ControllerTransportError(
+          "failed to write upstream interaction request");
     }
 
     std::string response_text;
@@ -470,7 +489,7 @@ OpenInteractionStreamRequest(
       header_end = response_text.find("\r\n\r\n");
     }
     if (header_end == std::string::npos) {
-      throw std::runtime_error(
+      throw ControllerTransportError(
           "upstream interaction response ended before headers");
     }
 

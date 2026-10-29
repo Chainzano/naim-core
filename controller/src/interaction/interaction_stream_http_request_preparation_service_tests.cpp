@@ -211,9 +211,43 @@ void TestServiceAccountUsesExternalStableOwner() {
   std::cout << "ok: interaction-stream-http-prepare-service-owner" << '\n';
 }
 
+void TestTransportFailureIsRetryableAndMissingPlaneRemainsNotFound() {
+  const auto check = [](bool transport) {
+    const naim::controller::InteractionStreamRequestResolver resolver(
+        [transport](const std::string &, const std::string &)
+            -> naim::controller::PlaneInteractionResolution {
+          if (transport)
+            throw ControllerTransportError(
+                "failed to connect to controller target");
+          throw std::runtime_error("plane does not exist");
+        },
+        [](const naim::controller::PlaneInteractionResolution &,
+           naim::controller::InteractionRequestContext *) {
+          return std::optional<naim::controller::InteractionValidationError>{};
+        });
+    const auto result = resolver.Resolve(
+        "unused.db", "POST",
+        "/api/v1/planes/demo/interaction/chat/completions/stream",
+        R"({"messages":[{"role":"user","content":"check"}]})",
+        "transport-check");
+    Expect(result.error_response.has_value(),
+           "resolver failure must return a typed error");
+    Expect(result.error_response->status_code == (transport ? 503 : 404),
+           "transport failure must not look like a missing plane");
+    const auto error = result.error_response->payload.at("error");
+    Expect(error.at("code") == (transport ? "plane_transport_unavailable"
+                                          : "plane_not_found") &&
+               error.at("retryable").get<bool>() == transport,
+           "retry policy must match the actual failure");
+  };
+  check(true);
+  check(false);
+}
+
 } // namespace
 
 int interaction_stream_http_request_preparation_service_tests() {
+  TestTransportFailureIsRetryableAndMissingPlaneRemainsNotFound();
   TestPrepareBuildsSetupForReadyUnprotectedPlane();
   TestPrepareRejectsUnauthorizedProtectedPlane();
   TestPrepareUsesExternalOwnerForSecuredConnectionSession();
