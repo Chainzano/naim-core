@@ -1297,6 +1297,11 @@ void TestRemoteSelfServicesUseConfiguredUpstreams() {
   host.last_heartbeat_at =
       naim::controller::ControllerRuntimeSupportService().UtcNowSqlTimestamp();
   store.UpsertRegisteredHost(host);
+  auto revoked = host;
+  revoked.node_name = "removed-compute";
+  revoked.registration_state = "revoked";
+  revoked.session_state = "disconnected";
+  store.UpsertRegisteredHost(revoked);
   HealthProbeTestServer web(json{{"status", "ok"}});
   ScopedEnvVar web_upstream("NAIM_WEB_UI_UPSTREAM", web.url());
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
@@ -1304,6 +1309,8 @@ void TestRemoteSelfServicesUseConfiguredUpstreams() {
       MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   Expect(FindServiceItem(payload, "hostd").at("health") == "healthy",
          "registered remote Hostd is healthy");
+  Expect(FindServiceItem(payload, "hostd").at("targets").size() == 1,
+         "revoked Hostd is excluded from active service health");
   Expect(FindServiceItem(payload, "web-ui").at("health") == "healthy",
          "configured WebUI needs no local state file");
   host.session_state = "disconnected";
@@ -1312,6 +1319,15 @@ void TestRemoteSelfServicesUseConfiguredUpstreams() {
       MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   Expect(FindServiceItem(disconnected, "hostd").at("health") == "critical",
          "disconnected remote Hostd remains critical");
+  host.session_state = "connected";
+  host.last_heartbeat_at = "invalid";
+  host.last_session_at.clear();
+  host.updated_at.clear();
+  store.UpsertRegisteredHost(host);
+  const auto invalid =
+      MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  Expect(FindServiceItem(invalid, "hostd").at("health") == "critical",
+         "an invalid heartbeat cannot prove that remote Hostd is healthy");
 }
 
 }  // namespace

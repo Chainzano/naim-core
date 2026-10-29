@@ -487,7 +487,10 @@ json BuildHostdSelfServicePayload(
   const ControllerRuntimeSupportService runtime_support_service;
   const std::string node_name = EnvValue("NAIM_HOSTD_NODE_NAME");
   if (node_name.empty()) {
-    const auto hosts = store.LoadRegisteredHosts();
+    auto hosts = store.LoadRegisteredHosts();
+    std::erase_if(hosts, [](const auto &host) {
+      return host.registration_state != "registered";
+    });
     json targets = json::array();
     std::string health = hosts.empty() ? "unknown" : "healthy";
     std::optional<std::string> latest;
@@ -501,7 +504,7 @@ json BuildHostdSelfServicePayload(
           runtime_support_service.HealthFromAge(age, stale_after_seconds);
       const bool connected = host.registration_state == "registered" &&
                              host.session_state == "connected" &&
-                             heartbeat.has_value();
+                             age.has_value();
       if (!connected)
         health = "critical";
       else if (observed_health == "stale" && health != "critical")
