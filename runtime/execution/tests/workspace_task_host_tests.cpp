@@ -305,7 +305,7 @@ int main(int argc, char **argv) {
                bounded.State(operation).at("stopped") == true,
            "Confirmed task stop did not retain its closed execution state");
     expect(
-        owner.Call(binding, "file_read", {{"path", "original.txt"}})
+        owner.Call(binding, "file_read", {{"path", "original.txt"}}, 3s)
                     .at("status") == "ok" &&
             bounded.Preview(operation, binding, "original.txt").at("status") ==
                 "ok",
