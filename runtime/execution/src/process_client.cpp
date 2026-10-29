@@ -94,9 +94,17 @@ Json request_terminal_snapshot(const ProcessExchange &exchange,
             "The terminal owner returned an incomplete part");
       encoded += bytes;
     }
-    if (detail::decode_terminal_snapshot(encoded, {}).output_offset != offset)
+    const auto decoded = detail::decode_terminal_snapshot(encoded, {});
+    if (decoded.output_offset != offset)
       throw std::runtime_error(
           "The terminal frame cursor differs from its descriptor");
+    const auto selected_history =
+        number(descriptor.at("historyOffset"), history_size);
+    if ((selected_history &&
+         (decoded.frame.cursor_visible || decoded.frame.mouse_tracking)) ||
+        (decoded.frame.alternate_screen && (history_size || selected_history)))
+      throw std::runtime_error(
+          "The terminal history metadata differs from its frame");
     response["encodedFrame"] = std::move(encoded);
   } catch (...) {
     // The known capture ID can release a capture even after its creation
