@@ -1,4 +1,5 @@
 #include "naim/execution/baseline_store.h"
+#include "naim/execution/binary_codec.h"
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/workspace_task_host.h"
@@ -178,6 +179,33 @@ int main(int argc, char **argv) {
     expect(TaskFile(source, "original.txt", {}).read_bytes(64) ==
                "original\r\n",
            "Task execution changed the original source");
+    const auto preview = restored.Preview(operation, binding, "original.txt");
+    expect(
+        preview.at("status") == "ok" && preview.at("changed") &&
+            preview.at("original").at("state") == "matches_baseline" &&
+            decode_binary_base64(preview.at("patchBase64")).find("+changed") !=
+                std::string::npos,
+        "The task preview lost the baseline, binding or exact change");
+    const auto added = restored.Preview(operation, binding, "continued.txt");
+    expect(!added.at("beforeExists").get<bool>() && added.at("afterExists") &&
+               added.at("original").at("state") == "matches_baseline",
+           "A new task file did not have an absent starting version");
+    bool wrong_binding = false;
+    try {
+      restored.Preview(operation, "another-binding", "original.txt");
+    } catch (const std::exception &) {
+      wrong_binding = true;
+    }
+    expect(wrong_binding, "A preview accepted another task binding");
+    for (const auto *path : {"../original.txt", "/original.txt", "a/../b"}) {
+      bool invalid_path = false;
+      try {
+        restored.Preview(operation, binding, path);
+      } catch (const std::exception &) {
+        invalid_path = true;
+      }
+      expect(invalid_path, "A preview accepted a non-exact task path");
+    }
     const auto control = config.private_state /
                          workspace_file_content_sha256(config.principal) /
                          workspace_file_content_sha256(operation) / "control";
@@ -191,6 +219,23 @@ int main(int argc, char **argv) {
     TaskFile::write(source, "original.txt", "external edit\r\n", {});
     expect(baseline.Read(original_sha, 10, 64) == "original\r\n",
            "An outside source edit changed the task baseline");
+    expect(restored.Preview(operation, binding, "original.txt")
+                   .at("original")
+                   .at("state") == "changed",
+           "The preview did not report an outside source conflict");
+    const auto original_grant =
+        Json::parse(TaskFile(control, "grant.json", {}).read_bytes(65536));
+    auto revoked = original_grant;
+    revoked["read"] = false;
+    TaskFile::write(control, "grant.json", revoked.dump(), {});
+    bool read_revoked = false;
+    try {
+      restored.Preview(operation, binding, "original.txt");
+    } catch (const std::exception &) {
+      read_revoked = true;
+    }
+    expect(read_revoked, "The preview ignored a revoked read grant");
+    TaskFile::write(control, "grant.json", original_grant.dump(), {});
     std::stop_source stopped;
     stopped.request_stop();
     TaskFilePolicy policy;

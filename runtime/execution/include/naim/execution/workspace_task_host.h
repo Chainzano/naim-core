@@ -7,6 +7,7 @@ namespace naim::execution {
 struct WorkspaceTaskHostConfig {
   std::filesystem::path private_state, runtime_root, bindings_directory;
   std::filesystem::path service_executable, sandbox_launcher;
+  std::filesystem::path git_executable = "/usr/bin/git";
   std::string principal;
   std::vector<std::filesystem::path> public_runtime;
   TaskCopyLimits copy_limits;
@@ -30,6 +31,11 @@ public:
               TaskFilePolicy source_policy);
   Json State(const std::string &operation_id);
   Json Cancel(const std::string &operation_id);
+  // Observes captured bytes only. This does not authorize or apply changes to
+  // the original source. The binding and current read grant must still match.
+  Json Preview(const std::string &operation_id, const std::string &binding_id,
+               const std::filesystem::path &path,
+               TaskFilePolicy source_policy = {});
 
 private:
   struct Impl;

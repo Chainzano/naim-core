@@ -1,6 +1,7 @@
 #include "naim/execution/workspace_task_host.h"
 #include "naim/execution/baseline_store.h"
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/buffer_diff.h"
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include <limits>
@@ -80,6 +81,7 @@ struct WorkspaceTaskHost::Impl {
         config.principal.find('\0') != std::string::npos ||
         !config.active_tasks || !config.service_executable.is_absolute() ||
         !config.sandbox_launcher.is_absolute() ||
+        !config.git_executable.is_absolute() ||
         config.copy_limits.total_bytes >
             std::numeric_limits<std::uintmax_t>::max() - 64ULL * 1024 * 1024)
       throw std::invalid_argument(
@@ -511,6 +513,143 @@ Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
   (void)operation_id;
   return {{"status", "unavailable"},
           {"message", "Native task creation is unavailable on this owner"}};
+#endif
+}
+Json WorkspaceTaskHost::Preview(const std::string &operation_id,
+                                const std::string &binding_id,
+                                const std::filesystem::path &path,
+                                TaskFilePolicy source_policy) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  if (path.empty() || path.is_absolute() || path != path.lexically_normal() ||
+      path.native().find('\0') != std::string::npos || *path.begin() == ".." ||
+      path == ".")
+    throw std::invalid_argument("Select an exact relative task file path");
+  const auto folder = host.directory(operation_id);
+  const auto record = host.read(folder);
+  const auto control = folder / "control";
+  const auto require_read = [&] {
+    const auto current =
+        Json::parse(TaskFile(control, "grant.json", {}).read_bytes(65536));
+    if (record.at("status") != "ok" || record.at("bindingId") != binding_id ||
+        current.at("principal") != host.config.principal ||
+        current.at("taskId") != record.at("taskId") ||
+        current.at("grantId") != record.at("grantId") ||
+        current.at("sourceId") != record.at("sourceId") ||
+        !current.at("read").get<bool>())
+      throw std::runtime_error("This task has no current read grant");
+    if (source_policy.cancellation.stop_requested())
+      throw std::runtime_error("Task preview was cancelled");
+  };
+  require_read();
+  BufferDiffPolicy policy;
+  policy.cancellation = source_policy.cancellation;
+  const auto manifest = Json::parse(
+      TaskFile(control, "manifest.json", {}).read_bytes(32ULL * 1024 * 1024));
+  FileVersion before{"absent", "", false};
+  unsigned before_mode = 0;
+  for (const auto &entry : manifest) {
+    if (decode_binary_base64(entry.at("pathBase64").get<std::string>()) !=
+        path.native())
+      continue;
+    if (entry.at("kind") != "file")
+      return {{"status", "unavailable"},
+              {"code", "diff_file_kind"},
+              {"message", "This preview requires a regular file"}};
+    const auto size = entry.at("size").get<std::uintmax_t>();
+    if (size > policy.input_bytes)
+      return {{"status", "unavailable"},
+              {"code", "diff_input_limit"},
+              {"message", "This file exceeds the preview size limit"}};
+    before.revision = entry.at("sha256").get<std::string>();
+    before.bytes = BaselineStore(control / "baselines")
+                       .Read(before.revision, size, policy.input_bytes);
+    before.exists = true;
+    before_mode = entry.at("mode").get<unsigned>();
+    break;
+  }
+  FileVersion after{"absent", "", false};
+  unsigned after_mode = 0;
+  if (TaskFile::exists(folder / "work", path, {})) {
+    const TaskFile file(folder / "work", path, {});
+    after.bytes = file.read_bytes(policy.input_bytes);
+    after.revision = workspace_file_content_sha256(after.bytes);
+    after.exists = true;
+    after_mode = file.mode();
+  }
+  // The original is a separate observation, never a fallback for task bytes.
+  Json original{{"state", "unavailable"}};
+  try {
+    HandsWorkspace source(host.config.bindings_directory, host.config.principal,
+                          record.at("sourceRoot").get<std::string>());
+    if (source.SourceId() == record.at("sourceId")) {
+      const auto root = record.at("sourceRoot").get<std::string>();
+      bool matches = !before.exists;
+      if (TaskFile::exists(root, path, source_policy)) {
+        const TaskFile file(root, path, source_policy);
+        matches = before.exists && file.size() == before.bytes.size() &&
+                  file.mode() == before_mode &&
+                  file.content_sha256(policy.input_bytes) == before.revision;
+      } else {
+        matches = !before.exists;
+      }
+      original = {{"state", matches ? "matches_baseline" : "changed"}};
+    } else {
+      original["state"] = "source_replaced";
+    }
+  } catch (const std::exception &) {
+    // A missing or inaccessible original does not hide retained task changes.
+  }
+  const auto previews = control / "previews";
+  private_directory(previews);
+  std::string pattern = (previews / "capture-XXXXXX").string();
+  const auto created = ::mkdtemp(pattern.data());
+  if (!created)
+    throw std::runtime_error("Cannot allocate private preview storage");
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } cleanup{created};
+  const auto admit = [&](const ProcessLaunch &proposed) {
+    require_read();
+    LinuxSandboxScope scope;
+    scope.task_id = operation_id;
+    scope.launcher = host.config.sandbox_launcher;
+    scope.workspace = proposed.working_directory;
+    scope.access = ProcessResourceAccess::Observe;
+    scope.environment = proposed.environment;
+    scope.runtime_limit = proposed.runtime_limit;
+    for (const auto &mount : host.config.public_runtime)
+      scope.runtime.push_back({mount, mount});
+    ProcessStartRequest request;
+    request.task_id = operation_id;
+    request.operation_id = "task-buffer-preview-0001";
+    request.executable = proposed.executable;
+    request.arguments = proposed.arguments;
+    request.working_directory = ".";
+    return LinuxSandbox(std::move(scope)).Admit(request);
+  };
+  auto result = compare_buffer_versions(cleanup.path / "buffers",
+                                        host.config.git_executable, before,
+                                        after, admit, policy);
+  require_read();
+  result["taskBindingId"] = binding_id;
+  result["pathBase64"] = encode_binary_base64(path.native());
+  result["beforeMode"] = before_mode;
+  result["afterMode"] = after_mode;
+  result["modeChanged"] = before_mode != after_mode;
+  result["original"] = std::move(original);
+  return result;
+#else
+  (void)operation_id;
+  (void)binding_id;
+  (void)path;
+  (void)source_policy;
+  return {{"status", "unavailable"},
+          {"message", "Native task preview is unavailable on this owner"}};
 #endif
 }
 } // namespace naim::execution
