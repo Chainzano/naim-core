@@ -236,6 +236,20 @@ int main(int argc, char **argv) {
                    .at("original")
                    .at("state") == "changed",
            "The preview did not report an outside source conflict");
+    const auto current_preview =
+        restored.Preview(operation, binding, "original.txt", {}, true);
+    expect(current_preview.at("comparison") == "original" &&
+               decode_binary_base64(
+                   current_preview.at("patchBase64").get<std::string>())
+                       .find("-external edit") != std::string::npos &&
+               restored.ApplyFile(operation, binding,
+                                  current_preview.at("applyReview")
+                                      .at("reviewId")
+                                      .get<std::string>(),
+                                  false)
+                       .at("effect") == "applied",
+           "An explicit current-original review could not resolve a source "
+           "conflict");
     const auto original_grant =
         Json::parse(TaskFile(control, "grant.json", {}).read_bytes(65536));
     auto revoked = original_grant;

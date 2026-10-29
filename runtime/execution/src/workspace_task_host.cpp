@@ -532,7 +532,8 @@ Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
 Json WorkspaceTaskHost::Preview(const std::string &operation_id,
                                 const std::string &binding_id,
                                 const std::filesystem::path &path,
-                                TaskFilePolicy source_policy) {
+                                TaskFilePolicy source_policy,
+                                bool compare_original) {
 #if defined(__linux__)
   auto &host = *impl_;
   if (path.empty() || path.is_absolute() || path != path.lexically_normal() ||
@@ -605,8 +606,20 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
     } else {
       original["state"] = "source_replaced";
     }
-  } catch (const std::exception &) {
+  } catch (const std::exception &error) {
     // A missing or inaccessible original does not hide retained task changes.
+    original["message"] = error.what();
+  }
+  if (compare_original) {
+    if (!original_version)
+      return {{"status", "unavailable"},
+              {"code", "original_unavailable"},
+              {"message",
+               original.value(
+                   "message",
+                   std::string("The original is unavailable for comparison"))}};
+    before = *original_version;
+    before_mode = before.permissions.value_or(0);
   }
   const auto previews = control / "previews";
   private_directory(previews);
@@ -652,18 +665,20 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   if (result.at("status") == "ok" &&
       (result.at("changed").get<bool>() || before_mode != after_mode) &&
       changes && original_version &&
-      original.at("state") == "matches_baseline") {
+      (compare_original || original.at("state") == "matches_baseline")) {
     after.permissions =
         after.exists ? std::optional<unsigned>(after_mode) : std::nullopt;
     result["applyReview"] = changes->Prepare(path, *original_version, after);
   }
   result["original"] = std::move(original);
+  result["comparison"] = compare_original ? "original" : "task_start";
   return result;
 #else
   (void)operation_id;
   (void)binding_id;
   (void)path;
   (void)source_policy;
+  (void)compare_original;
   return {{"status", "unavailable"},
           {"message", "Native task preview is unavailable on this owner"}};
 #endif

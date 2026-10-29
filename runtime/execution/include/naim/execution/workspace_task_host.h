@@ -35,7 +35,8 @@ public:
   // the original source. The binding and current read grant must still match.
   Json Preview(const std::string &operation_id, const std::string &binding_id,
                const std::filesystem::path &path,
-               TaskFilePolicy source_policy = {});
+               TaskFilePolicy source_policy = {},
+               bool compare_original = false);
   // Head must check original-source write authority before ApplyFile(false).
   // Check mode closes/observes an already selected immutable intent.
   Json ApplyFile(const std::string &operation_id, const std::string &binding_id,
