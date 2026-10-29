@@ -22,4 +22,6 @@ ExternalProject_Add(naim_execution_bwrap_build
 install(PROGRAMS "${naim_bwrap_build}/bwrap"
   DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution COMPONENT NaimExecutionSandbox)
 install(FILES "${naim_execution_bubblewrap_SOURCE_DIR}/COPYING"
+  "${naim_execution_bubblewrap_SOURCE_DIR}/COPYING.LIB"
+  "${naim_execution_bubblewrap_SOURCE_DIR}/LICENSE"
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/bubblewrap COMPONENT NaimExecutionSandbox)

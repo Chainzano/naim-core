@@ -116,6 +116,13 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     endif()
     add_test(NAME naim_linux_sandbox COMMAND naim_linux_sandbox_tests "${NAIM_EXECUTION_BWRAP}")
     set_tests_properties(naim_linux_sandbox PROPERTIES TIMEOUT 45)
+    if(NAIM_EXECUTION_BUILD_HANDS)
+      find_package(Python3 REQUIRED COMPONENTS Interpreter)
+      add_test(NAME naim_linux_hands_cli COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/linux_hands_cli_tests.py
+        $<TARGET_FILE:naim-hands-linux> "${NAIM_EXECUTION_BWRAP}")
+      set_tests_properties(naim_linux_hands_cli PROPERTIES TIMEOUT 30)
+    endif()
   endif()
   if(NAIM_EXECUTION_INSTALL_SDK)
     set(naim_execution_package_targets naim_execution_runtime)

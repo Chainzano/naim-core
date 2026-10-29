@@ -95,16 +95,40 @@ int serve(const std::filesystem::path &configuration) {
           "The retained Head grant does not permit this task operation");
   };
   authority(false);
+  const bool changing = config.scope.access == ProcessResourceAccess::Change;
   LinuxHandsTask task(std::move(config), authority);
   LocalHandsServer server(endpoint, uid,
                           [&](const auto &operation, const auto &request) {
                             return task.Call(operation, request);
                           });
   boost::asio::io_context io;
+  boost::asio::steady_timer grant_watch(io);
+  bool shutting_down = false;
+  std::function<void()> check_grant;
+  check_grant = [&] {
+    grant_watch.expires_after(std::chrono::milliseconds(250));
+    grant_watch.async_wait([&](const boost::system::error_code &error) {
+      if (error || shutting_down)
+        return;
+      try {
+        authority(changing);
+      } catch (const std::exception &) {
+        task.Call("scope_stop", Json::object());
+        std::cerr << "The current Head grant is unavailable; task admission is "
+                     "closed\n";
+        return;
+      }
+      check_grant();
+    });
+  };
+  check_grant();
   boost::asio::signal_set signals(io, SIGINT, SIGTERM);
   signals.async_wait([&](const boost::system::error_code &error, int) {
-    if (!error)
+    if (!error) {
+      shutting_down = true;
+      grant_watch.cancel();
       task.Shutdown();
+    }
   });
   std::cout << "Local execution service ready\n" << std::flush;
   io.run();
@@ -125,9 +149,13 @@ int main(int argc, char **argv) {
         payload.append(bytes, static_cast<std::size_t>(std::cin.gcount()));
       }
       LocalHandsClient client(argv[2], ::geteuid());
+      std::size_t parsed = 0;
+      const auto timeout = std::stoll(argv[4], &parsed);
+      if (parsed != std::string(argv[4]).size())
+        throw std::invalid_argument("The Hands timeout must be an integer");
       std::cout << client
                        .Call(argv[3], Json::parse(payload),
-                             std::chrono::milliseconds(std::stoll(argv[4])))
+                             std::chrono::milliseconds(timeout))
                        .dump()
                 << '\n';
       return 0;
