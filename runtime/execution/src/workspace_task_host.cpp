@@ -582,7 +582,7 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   try {
     HandsWorkspace source(host.config.bindings_directory, host.config.principal,
                           record.at("sourceRoot").get<std::string>());
-    if (source.SourceId() == record.at("sourceId")) {
+    if (source.SourceId() == record.at("sourceId").get<std::string>()) {
       const auto root = record.at("sourceRoot").get<std::string>();
       bool matches = !before.exists;
       if (TaskFile::exists(root, path, source_policy)) {
