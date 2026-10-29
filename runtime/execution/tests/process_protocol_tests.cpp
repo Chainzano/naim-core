@@ -41,6 +41,14 @@ Json launch(const std::filesystem::path &executable, const std::string &id,
           {"columns", terminal ? 200 : 80}};
 }
 int fixture(const std::string &name) {
+  if (name == "--history") {
+    for (int row = 0; row < 42; ++row)
+      std::cout << "history-" << row << "\r\n";
+    std::cout << "history-ready" << std::flush;
+    std::string line;
+    std::getline(std::cin, line);
+    return 0;
+  }
   if (name == "--echo") {
     std::ofstream("effects", std::ios::app) << 'x';
     std::cout << "ready\n" << std::flush;
@@ -326,7 +334,8 @@ int main(int argc, char **argv) {
     expect(hydrated.at("snapshot").at("sessionId") == terminal &&
                !hydrated.at("encodedFrame").get<std::string>().empty(),
            "The native client did not assemble a terminal frame");
-    for (const auto fault : {"source", "offset", "short", "lost_ack"}) {
+    for (const auto fault :
+         {"source", "offset", "short", "lost_ack", "viewport"}) {
       bool released = false;
       const auto broken = [&](const std::string &operation,
                               const Json &argument) {
@@ -336,6 +345,9 @@ int main(int argc, char **argv) {
         if (operation == "process_terminal_capture" &&
             std::string(fault) == "lost_ack")
           throw std::runtime_error("Lost capture acknowledgement");
+        if (operation == "process_terminal_capture" &&
+            std::string(fault) == "viewport")
+          response["snapshot"]["historyOffset"] = 1;
         if (operation == "process_terminal_part") {
           if (std::string(fault) == "source")
             response["snapshot"]["sessionId"] = session;
@@ -386,6 +398,64 @@ int main(int argc, char **argv) {
                    .at("snapshotId") != descriptor.at("snapshotId"),
            "Release did not free snapshot capacity");
     step("large snapshot complete");
+    auto history_request =
+        launch(executable, "history-start-0001", "--history", true);
+    history_request["rows"] = 6;
+    history_request["columns"] = 40;
+    const auto history_session = call("process_start", history_request)
+                                     .at("session")
+                                     .at("sessionId")
+                                     .get<std::string>();
+    const auto history_until = std::chrono::steady_clock::now() + 3s;
+    while (owner.Read("alice", history_session, 0, 8192)
+               .bytes.find("history-ready") == std::string::npos) {
+      expect(std::chrono::steady_clock::now() < history_until,
+             "History fixture did not produce its output");
+      std::this_thread::sleep_for(5ms);
+    }
+    ProcessProtocol history_protocol(owner, {4096, 1024 * 1024, 1, 80ms});
+    const auto history_call = [&](const std::string &operation,
+                                  const Json &argument) {
+      return history_protocol.Call("alice", operation, argument);
+    };
+    const auto history_page = request_terminal_snapshot(
+        history_call, history_session, "history-page-capture-0001", 1024 * 1024,
+        2000);
+    const auto history_frame =
+        detail::decode_terminal_snapshot(history_page.at("encodedFrame"), {})
+            .frame;
+    std::u32string first_line;
+    for (int column = 0; column < history_frame.columns; ++column)
+      first_line += history_frame.cells[column].text;
+    expect(first_line.starts_with(U"history-0") &&
+               !history_frame.cursor_visible &&
+               history_page.at("snapshot").at("historySize").get<int>() >= 36,
+           "The remote history viewport did not contain retained output");
+    const Json stale_capture{{"sessionId", history_session},
+                             {"captureId", "history-idle-capture-0001"},
+                             {"historyOffset", 1}};
+    const auto stale =
+        history_call("process_terminal_capture", stale_capture).at("snapshot");
+    auto changed_capture = stale_capture;
+    changed_capture["historyOffset"] = 2;
+    rejects([&] { history_call("process_terminal_capture", changed_capture); },
+            "A retained capture changed its viewport");
+    std::this_thread::sleep_for(120ms);
+    rejects(
+        [&] {
+          history_call("process_terminal_part",
+                       {{"sessionId", history_session},
+                        {"snapshotId", stale.at("snapshotId")},
+                        {"offset", 0},
+                        {"count", 1}});
+        },
+        "Expired snapshot bytes remained readable");
+    expect(request_terminal_snapshot(history_call, history_session,
+                                     "history-idle-capture-0002")
+                   .at("snapshot")
+                   .at("historyOffset") == 0,
+           "A lost cleanup permanently consumed the snapshot quota");
+    call("process_stop", {{"sessionId", history_session}});
     auto keys_request = launch(executable, "keys-start-000001", "--keys", true);
     keys_request["rows"] = 8;
     keys_request["columns"] = 80;
@@ -475,7 +545,7 @@ int main(int argc, char **argv) {
     expect(wait.wait_for(2s) == std::future_status::ready &&
                wait.get().at("session").at("exited"),
            "A wait blocked stop or stop claimed rollback");
-    expect(call("process_list", Json::object()).at("sessions").size() == 4,
+    expect(call("process_list", Json::object()).at("sessions").size() == 5,
            "A view-independent session disappeared");
     std::cout << "Native process protocol: " << checks << " checks PASS\n";
   } catch (...) {

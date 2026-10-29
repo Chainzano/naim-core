@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace naim::execution {
+inline constexpr std::size_t kTerminalHistoryLines = 2000;
 
 struct TerminalColor {
   std::uint8_t red = 0, green = 0, blue = 0;

@@ -97,6 +97,8 @@ struct ProcessProtocol::Impl {
   struct Snapshot {
     std::string principal, session, capture_id, bytes;
     Json descriptor;
+    std::size_t requested_history = 0;
+    std::chrono::steady_clock::time_point last_access;
   };
   ProcessSessions &owner;
   ProcessProtocolLimits limits;
@@ -104,26 +106,36 @@ struct ProcessProtocol::Impl {
   std::map<std::string, Snapshot> snapshots;
   Impl(ProcessSessions &owner, ProcessProtocolLimits limits)
       : owner(owner), limits(limits) {}
+  void expire_snapshots() {
+    const auto now = std::chrono::steady_clock::now();
+    std::erase_if(snapshots, [&](const auto &entry) {
+      return now - entry.second.last_access >= limits.snapshot_idle;
+    });
+  }
   Json capture(const std::string &principal, const std::string &session,
-               const std::string &capture) {
+               const std::string &capture, std::size_t history_offset) {
     // Authentication precedes cache lookup. A cached frame grants no process
     // authority, and a resumed capture must retain its original source.
     owner.State(principal, session);
     std::lock_guard guard(mutex);
+    expire_snapshots();
     std::size_t used = 0;
-    for (const auto &[id, snapshot] : snapshots) {
+    for (auto &[id, snapshot] : snapshots) {
       (void)id;
       used += snapshot.bytes.size();
       if (snapshot.principal == principal && snapshot.capture_id == capture) {
-        if (snapshot.session != session)
-          throw std::runtime_error("A capture ID cannot name another session");
+        if (snapshot.session != session ||
+            snapshot.requested_history != history_offset)
+          throw std::runtime_error(
+              "A capture ID cannot name another session or viewport");
+        snapshot.last_access = std::chrono::steady_clock::now();
         return snapshot.descriptor;
       }
     }
     if (snapshots.size() >= limits.snapshots)
       throw std::runtime_error(
           "Release a terminal snapshot before another capture");
-    auto frame = owner.TerminalEncoded(principal, session);
+    auto frame = owner.TerminalEncoded(principal, session, history_offset);
     auto bytes = std::move(frame.cbor_base64);
     if (used > limits.snapshot_bytes ||
         bytes.size() > limits.snapshot_bytes - used)
@@ -137,9 +149,12 @@ struct ProcessProtocol::Impl {
                     {"outputOffset", frame.output_offset},
                     {"current", frame.current},
                     {"inputOpen", frame.input_open},
+                    {"historySize", frame.history_size},
+                    {"historyOffset", frame.history_offset},
                     {"format", "maglev-terminal-cbor-base64-v2"}};
     snapshots.emplace(id, Snapshot{principal, session, capture,
-                                   std::move(bytes), descriptor});
+                                   std::move(bytes), descriptor, history_offset,
+                                   std::chrono::steady_clock::now()});
     return descriptor;
   }
 };
@@ -148,7 +163,9 @@ ProcessProtocol::ProcessProtocol(ProcessSessions &owner,
     : impl_(std::make_unique<Impl>(owner, limits)) {
   if (!limits.part_bytes || limits.part_bytes > 256 * 1024 ||
       !limits.snapshots || !limits.snapshot_bytes ||
-      limits.snapshot_bytes > 64ULL * 1024 * 1024)
+      limits.snapshot_bytes > 64ULL * 1024 * 1024 ||
+      limits.snapshot_idle.count() <= 0 ||
+      limits.snapshot_idle > std::chrono::minutes(10))
     throw std::invalid_argument("Invalid process transport policy");
 }
 ProcessProtocol::~ProcessProtocol() = default;
@@ -175,7 +192,9 @@ Json ProcessProtocol::Call(const std::string &principal,
         {"outputBytes", limits.output_bytes},
         {"terminalCells", limits.terminal_cells},
         {"snapshotBytes", impl_->limits.snapshot_bytes},
-        {"snapshotRecords", impl_->limits.snapshots}}}};
+        {"snapshotRecords", impl_->limits.snapshots},
+        {"snapshotIdleMs", impl_->limits.snapshot_idle.count()},
+        {"historyLines", kTerminalHistoryLines}}}};
   if (operation == "process_list") {
     fields(request, {});
     result["sessions"] = Json::array();
@@ -287,9 +306,12 @@ Json ProcessProtocol::Call(const std::string &principal,
     owner.Resize(principal, session, number(request, "rows", 1000),
                  number(request, "columns", 1000));
   } else if (operation == "process_terminal_capture") {
-    fields(request, {"sessionId", "captureId"});
-    result["snapshot"] =
-        impl_->capture(principal, session, identifier(request, "captureId"));
+    fields(request, {"sessionId", "captureId", "historyOffset"});
+    result["snapshot"] = impl_->capture(
+        principal, session, identifier(request, "captureId"),
+        request.contains("historyOffset")
+            ? number(request, "historyOffset", kTerminalHistoryLines)
+            : 0);
   } else if (operation == "process_terminal_part") {
     fields(request, {"sessionId", "snapshotId", "offset", "count"});
     owner.State(principal, session);
@@ -297,6 +319,7 @@ Json ProcessProtocol::Call(const std::string &principal,
     const auto offset = number(request, "offset", impl_->limits.snapshot_bytes);
     const auto count = number(request, "count", impl_->limits.part_bytes);
     std::lock_guard guard(impl_->mutex);
+    impl_->expire_snapshots();
     const auto found = impl_->snapshots.find(id);
     if (found == impl_->snapshots.end() ||
         found->second.principal != principal ||
@@ -304,6 +327,7 @@ Json ProcessProtocol::Call(const std::string &principal,
       throw std::runtime_error(
           "Terminal snapshot or part is unavailable for this session");
     result["snapshot"] = found->second.descriptor;
+    found->second.last_access = std::chrono::steady_clock::now();
     result["offset"] = offset;
     result["encodedPart"] = found->second.bytes.substr(offset, count);
   } else if (operation == "process_terminal_release") {

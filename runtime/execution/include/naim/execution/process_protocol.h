@@ -7,6 +7,7 @@ struct ProcessProtocolLimits {
   std::size_t part_bytes = 256 * 1024;
   std::size_t snapshot_bytes = 32 * 1024 * 1024;
   std::size_t snapshots = 8;
+  std::chrono::milliseconds snapshot_idle{60000};
 };
 bool is_process_session_operation(std::string_view operation);
 

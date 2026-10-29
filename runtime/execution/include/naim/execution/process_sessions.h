@@ -56,6 +56,7 @@ struct EncodedTerminalSnapshot {
   std::uint64_t output_offset = 0;
   bool current = false;
   bool input_open = false;
+  std::size_t history_size = 0, history_offset = 0;
 };
 struct ProcessInputReceipt {
   std::string operation_id;
@@ -99,7 +100,8 @@ public:
   OwnedTerminalSnapshot Terminal(const std::string &principal,
                                  const std::string &session_id);
   EncodedTerminalSnapshot TerminalEncoded(const std::string &principal,
-                                          const std::string &session_id);
+                                          const std::string &session_id,
+                                          std::size_t history_offset = 0);
   ProcessInputReceipt Write(const std::string &principal,
                             const std::string &session_id,
                             const std::string &operation_id,

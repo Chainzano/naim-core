@@ -38,8 +38,10 @@ void identifier(const std::string &value) {
 Json request_terminal_snapshot(const ProcessExchange &exchange,
                                const std::string &session_id,
                                const std::string &capture_id,
-                               std::size_t maximum_bytes) {
-  if (!exchange || !maximum_bytes || maximum_bytes > 64ULL * 1024 * 1024)
+                               std::size_t maximum_bytes,
+                               std::size_t history_offset) {
+  if (!exchange || !maximum_bytes || maximum_bytes > 64ULL * 1024 * 1024 ||
+      history_offset > kTerminalHistoryLines)
     throw std::invalid_argument(
         "The terminal request needs an owner and bounded storage");
   identifier(session_id);
@@ -50,13 +52,21 @@ Json request_terminal_snapshot(const ProcessExchange &exchange,
   };
   Json response;
   try {
-    response = invoke(exchange, "process_terminal_capture", capture);
+    auto viewport = capture;
+    viewport["historyOffset"] = history_offset;
+    response = invoke(exchange, "process_terminal_capture", viewport);
     const auto descriptor = response.at("snapshot");
     const auto size = number(descriptor.at("encodedBytes"), maximum_bytes);
     const auto chunk = number(descriptor.at("partBytes"), 256 * 1024);
     const auto offset = number(descriptor.at("outputOffset"),
                                std::numeric_limits<std::uint64_t>::max());
     const auto id = descriptor.at("snapshotId").get<std::string>();
+    const auto history_size =
+        number(descriptor.at("historySize"), kTerminalHistoryLines);
+    if (number(descriptor.at("historyOffset"), history_size) !=
+        std::min<std::size_t>(history_offset, history_size))
+      throw std::runtime_error(
+          "The terminal snapshot belongs to another viewport");
     identifier(id);
     if (!chunk || !size || descriptor.at("sessionId") != session_id ||
         descriptor.at("captureId") != capture_id ||

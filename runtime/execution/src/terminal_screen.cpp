@@ -99,7 +99,7 @@ public:
             [](int count, const VTermScreenCell *cells, void *user) {
               auto &self = *static_cast<Impl *>(user);
               self.history_.emplace_back(cells, cells + count);
-              if (self.history_.size() > kHistoryLines)
+              if (self.history_.size() > kTerminalHistoryLines)
                 self.history_.pop_front();
               return 1;
             },
@@ -157,7 +157,6 @@ public:
     return result;
   }
 
-  static constexpr std::size_t kHistoryLines = 2000;
   VTerm *terminal_ = nullptr;
   VTermState *state_ = nullptr;
   VTermScreen *screen_ = nullptr;

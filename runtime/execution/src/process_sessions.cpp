@@ -587,15 +587,52 @@ OwnedTerminalSnapshot ProcessSessions::Terminal(const std::string &principal,
 }
 EncodedTerminalSnapshot
 ProcessSessions::TerminalEncoded(const std::string &principal,
-                                 const std::string &session_id) {
+                                 const std::string &session_id,
+                                 std::size_t history_offset) {
   const auto record = impl_->get(principal, session_id);
   std::lock_guard guard(record->mutex);
   const auto current = impl_->capture_terminal(*record);
   const auto process = parse_state(record->data.at("process"));
-  return {record->data.at("terminalFrameCbor").get<std::string>(),
-          record->snapshot->output_offset, current,
-          current && record->process && !process.exited &&
-              !process.input_closed};
+  EncodedTerminalSnapshot result{
+      record->data.at("terminalFrameCbor").get<std::string>(),
+      record->snapshot->output_offset, current,
+      current && record->process && !process.exited && !process.input_closed};
+  if (record->terminal) {
+    std::lock_guard terminal_guard(record->terminal->mutex);
+    auto &terminal = *record->terminal;
+    const bool cached = terminal.revision == record->snapshot_revision;
+    result.output_offset = terminal.offset;
+    result.history_size = terminal.screen.HistorySize();
+    if (cached && record->snapshot->frame.alternate_screen)
+      result.history_size = 0;
+    result.history_offset = std::min(history_offset, result.history_size);
+    if (cached && !result.history_offset)
+      return result;
+    auto frame = terminal.screen.Frame();
+    if (frame.alternate_screen)
+      result.history_size = result.history_offset = 0;
+    if (result.history_offset) {
+      const auto current_cells = std::move(frame.cells);
+      frame.cells.clear();
+      for (int row = 0; row < frame.rows; ++row) {
+        const auto index = result.history_size - result.history_offset + row;
+        if (index < result.history_size) {
+          auto line = terminal.screen.HistoryLine(index);
+          line.resize(frame.columns);
+          frame.cells.insert(frame.cells.end(), line.begin(), line.end());
+        } else {
+          const auto start = current_cells.begin() +
+                             (index - result.history_size) * frame.columns;
+          frame.cells.insert(frame.cells.end(), start, start + frame.columns);
+        }
+      }
+      frame.cursor_visible = false;
+      frame.mouse_tracking = false;
+    }
+    result.cbor_base64 =
+        detail::encode_terminal_snapshot(frame, terminal.offset);
+  }
+  return result;
 }
 ProcessInputReceipt ProcessSessions::Impl::write(
     const std::shared_ptr<Record> &record, const std::string &operation_id,
