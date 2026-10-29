@@ -6,6 +6,7 @@ include(FetchContent)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(SQLite3 REQUIRED)
+find_package(ZLIB REQUIRED)
 find_package(nlohmann_json 3.11 CONFIG REQUIRED)
 option(NAIM_EXECUTION_BUILD_TESTS "Build native execution runtime checks" OFF)
 option(NAIM_EXECUTION_INSTALL_SDK "Install execution development headers and archives" ${PROJECT_IS_TOP_LEVEL})
@@ -38,7 +39,7 @@ target_include_directories(naim_execution_vterm PUBLIC "$<BUILD_INTERFACE:${naim
 
 add_library(naim_execution_runtime STATIC
   src/hands_binding.cpp
-  src/binary_codec.cpp src/code_buffer.cpp src/buffer_diff.cpp src/process_output_log.cpp src/linux_sandbox.cpp
+  src/binary_codec.cpp src/code_buffer.cpp src/buffer_diff.cpp src/baseline_store.cpp src/process_output_log.cpp src/linux_sandbox.cpp
   src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp src/process_client.cpp
   src/terminal_screen.cpp src/terminal_input.cpp src/task_files.cpp src/task_copy.cpp
   src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp
@@ -58,7 +59,7 @@ target_compile_features(naim_execution_runtime PUBLIC cxx_std_23)
 target_include_directories(naim_execution_runtime PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(naim_execution_runtime PUBLIC nlohmann_json::nlohmann_json
-  PRIVATE Threads::Threads OpenSSL::Crypto SQLite3::SQLite3 naim_execution_vterm)
+  PRIVATE Threads::Threads OpenSSL::Crypto SQLite3::SQLite3 ZLIB::ZLIB naim_execution_vterm)
 
 if(NAIM_EXECUTION_BUILD_HANDS)
   if(NOT UNIX)
@@ -165,7 +166,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     set_tests_properties(naim_${check} PROPERTIES TIMEOUT 15)
   endforeach()
   if(UNIX)
-    foreach(check IN ITEMS process_session process_storage_failure task_file workspace_file workspace_transfer process_sessions process_protocol buffer_diff)
+    foreach(check IN ITEMS process_session process_storage_failure task_file workspace_file workspace_transfer process_sessions process_protocol buffer_diff baseline_store)
       add_executable(naim_${check}_tests tests/${check}_tests.cpp)
       target_link_libraries(naim_${check}_tests PRIVATE NaimExecution::Runtime)
       add_test(NAME naim_${check} COMMAND naim_${check}_tests)

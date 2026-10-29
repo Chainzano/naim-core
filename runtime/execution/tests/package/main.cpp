@@ -1,5 +1,6 @@
 #include <chrono>
 #include <iostream>
+#include <naim/execution/baseline_store.h>
 #include <naim/execution/process_session.h>
 #include <naim/execution/terminal_screen.h>
 #include <naim/execution/workspace_files.h>
@@ -27,6 +28,12 @@ int main() {
     if (saved.effect != FileSaveEffect::Applied ||
         files.Read("sample.txt").bytes != "exact bytes\r\n")
       throw std::runtime_error("Installed file owner failed");
+    const TaskFile captured(root / "project", "sample.txt", {});
+    const auto sha = captured.content_sha256(1024);
+    BaselineStore baselines(std::filesystem::canonical(root) / "baselines");
+    baselines.Capture(captured, sha, captured.size());
+    if (baselines.Read(sha, captured.size(), 1024) != "exact bytes\r\n")
+      throw std::runtime_error("Installed compressed baseline failed");
     TerminalScreen screen(2, 8);
     screen.Feed("ok");
     if (screen.Frame().cells[0].text != U"o")
@@ -60,6 +67,6 @@ int main() {
     throw;
   }
   std::filesystem::remove_all(root);
-  std::cout
-      << "Installed package: file effects, VT and provider boundary PASS\n";
+  std::cout << "Installed package: file effects, VT, compressed baselines and "
+               "provider boundary PASS\n";
 }

@@ -1,6 +1,9 @@
 #include "naim/execution/workspace_task_host.h"
+#include "naim/execution/baseline_store.h"
+#include "naim/execution/binary_codec.h"
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/workspace_file_protocol.h"
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -76,7 +79,9 @@ struct WorkspaceTaskHost::Impl {
     if (config.principal.empty() ||
         config.principal.find('\0') != std::string::npos ||
         !config.active_tasks || !config.service_executable.is_absolute() ||
-        !config.sandbox_launcher.is_absolute())
+        !config.sandbox_launcher.is_absolute() ||
+        config.copy_limits.total_bytes >
+            std::numeric_limits<std::uintmax_t>::max() - 64ULL * 1024 * 1024)
       throw std::invalid_argument(
           "Task creation requires trusted Head settings");
     private_directory(config.private_state);
@@ -128,6 +133,10 @@ struct WorkspaceTaskHost::Impl {
       result["bytes"] = record.at("bytes");
     if (record.contains("unavailableEntries"))
       result["unavailableEntries"] = record.at("unavailableEntries");
+    if (record.contains("baselineStoredBytes"))
+      result["baselineStoredBytes"] = record.at("baselineStoredBytes");
+    if (record.contains("cleanupPending"))
+      result["cleanupPending"] = record.at("cleanupPending");
     return result;
   }
   Json grant(const Json &record, bool active) const {
@@ -146,6 +155,7 @@ struct WorkspaceTaskHost::Impl {
               std::stop_token stop) {
     auto record = read(folder);
     const auto control = folder / "control";
+    bool owner_attempted = false;
     try {
       cancelled(folder, stop);
       source_policy.protected_paths.push_back(config.private_state);
@@ -158,6 +168,31 @@ struct WorkspaceTaskHost::Impl {
       auto copy = create_task_copy(record.at("sourceRoot").get<std::string>(),
                                    folder / "work", "/workspace", source_policy,
                                    config.copy_limits);
+      {
+        const RecordLock lock(folder / "record.lock");
+        cancelled(folder, combined.get_token());
+        record["phase"] = "baseline";
+        record["message"] = "Retaining the starting file versions";
+        save(folder, record);
+      }
+      BaselineStoragePolicy baseline_policy;
+      baseline_policy.file_bytes = config.copy_limits.file_bytes;
+      baseline_policy.compressed_bytes =
+          config.copy_limits.total_bytes + 64ULL * 1024 * 1024;
+      baseline_policy.reserve_bytes = config.copy_limits.reserve_bytes;
+      baseline_policy.cancellation = combined.get_token();
+      BaselineStore baseline(control / "baselines", baseline_policy);
+      for (const auto &entry : copy.entries) {
+        cancelled(folder, combined.get_token());
+        if (entry.at("kind") != "file")
+          continue;
+        const auto path = std::filesystem::path(
+            decode_binary_base64(entry.at("pathBase64").get<std::string>()));
+        baseline.Capture(TaskFile(folder / "work", path, {}),
+                         entry.at("sha256").get<std::string>(),
+                         entry.at("size").get<std::uintmax_t>());
+      }
+      record["baselineStoredBytes"] = baseline.StoredBytes();
       TaskFile::write(control, "manifest.json", copy.entries.dump(), {});
       cancelled(folder, combined.get_token());
       HandsWorkspace bindings(config.bindings_directory, config.principal,
@@ -215,6 +250,7 @@ struct WorkspaceTaskHost::Impl {
       launch.output_capacity = 65536;
       launch.runtime_limit = 3s;
       launch.environment = {{"PATH", "/usr/bin:/bin"}, {"LC_ALL", "C.UTF-8"}};
+      owner_attempted = true;
       ProcessSession bootstrap(launch);
       if (bootstrap.Wait(4s).exit_code != 0)
         throw std::runtime_error("The execution owner bootstrap failed");
@@ -262,6 +298,15 @@ struct WorkspaceTaskHost::Impl {
         save(folder, record);
       }
     } catch (const std::exception &error) {
+      bool cleanup_pending = owner_attempted;
+      if (!owner_attempted) {
+        // No owner or process can hold an unpublished preparation copy.
+        for (const auto &path : {folder / "work", control / "baselines"}) {
+          std::error_code cleanup;
+          std::filesystem::remove_all(path, cleanup);
+          cleanup_pending |= static_cast<bool>(cleanup);
+        }
+      }
       const RecordLock lock(folder / "record.lock");
       record["status"] = "error";
       record["phase"] =
@@ -269,6 +314,11 @@ struct WorkspaceTaskHost::Impl {
               ? "cancelled"
               : "failed";
       record["message"] = error.what();
+      record["cleanupPending"] = cleanup_pending;
+      if (!owner_attempted && !cleanup_pending) {
+        record["baselineStoredBytes"] = 0;
+        record["bytes"] = 0;
+      }
       TaskFile::write(control, "grant.json", grant(record, false).dump(), {});
       save(folder, record);
     }
@@ -298,6 +348,8 @@ Json WorkspaceTaskHost::Prepare(const std::filesystem::path &source,
           {"policy",
            {{"copyFileBytes", host.config.copy_limits.file_bytes},
             {"copyTotalBytes", host.config.copy_limits.total_bytes},
+            {"baselineStorageBytes",
+             host.config.copy_limits.total_bytes + 64ULL * 1024 * 1024},
             {"freeDiskReserveBytes", host.config.copy_limits.reserve_bytes},
             {"activeTasks", host.config.active_tasks},
             {"network", "broker_required"}}}};

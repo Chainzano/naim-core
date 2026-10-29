@@ -1,3 +1,4 @@
+#include "naim/execution/baseline_store.h"
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/workspace_task_host.h"
@@ -177,6 +178,19 @@ int main(int argc, char **argv) {
     expect(TaskFile(source, "original.txt", {}).read_bytes(64) ==
                "original\r\n",
            "Task execution changed the original source");
+    const auto control = config.private_state /
+                         workspace_file_content_sha256(config.principal) /
+                         workspace_file_content_sha256(operation) / "control";
+    BaselineStore baseline(control / "baselines");
+    const auto original_sha = workspace_file_content_sha256("original\r\n");
+    expect(baseline.Read(original_sha, 10, 64) == "original\r\n" &&
+               restored.State(operation)
+                       .at("baselineStoredBytes")
+                       .get<std::uintmax_t>() > 0,
+           "The private command changed or lost the retained starting version");
+    TaskFile::write(source, "original.txt", "external edit\r\n", {});
+    expect(baseline.Read(original_sha, 10, 64) == "original\r\n",
+           "An outside source edit changed the task baseline");
     std::stop_source stopped;
     stopped.request_stop();
     TaskFilePolicy policy;

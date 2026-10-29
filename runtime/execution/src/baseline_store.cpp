@@ -1,0 +1,250 @@
+#include "naim/execution/baseline_store.h"
+#include "naim/execution/detail/task_file_descriptor.h"
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <memory>
+#include <openssl/evp.h>
+#include <stdexcept>
+#include <zlib.h>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace naim::execution {
+namespace {
+void key(const std::string &sha) {
+  if (sha.size() != 64 ||
+      sha.find_first_not_of("0123456789abcdef") != std::string::npos)
+    throw std::invalid_argument("A baseline requires an exact SHA-256 key");
+}
+class Digest final {
+public:
+  Digest() : context_(EVP_MD_CTX_new(), EVP_MD_CTX_free) {
+    if (!context_ ||
+        EVP_DigestInit_ex(context_.get(), EVP_sha256(), nullptr) != 1)
+      throw std::runtime_error("Baseline checksum initialization failed");
+  }
+  void Add(const void *bytes, std::size_t count) {
+    if (EVP_DigestUpdate(context_.get(), bytes, count) != 1)
+      throw std::runtime_error("Baseline checksum update failed");
+  }
+  std::string Finish() {
+    std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};
+    unsigned count = 0;
+    if (EVP_DigestFinal_ex(context_.get(), bytes.data(), &count) != 1)
+      throw std::runtime_error("Baseline checksum completion failed");
+    std::string result;
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned index = 0; index < count; ++index) {
+      result += hex[bytes[index] >> 4];
+      result += hex[bytes[index] & 15];
+    }
+    return result;
+  }
+
+private:
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context_;
+};
+struct Zip final {
+  gzFile file = nullptr;
+  ~Zip() {
+    if (file)
+      gzclose(file);
+  }
+  void Close() {
+    const auto old = file;
+    file = nullptr;
+    if (gzclose(old) != Z_OK)
+      throw std::runtime_error("Baseline compression stream did not close");
+  }
+};
+void active(const BaselineStoragePolicy &policy) {
+  if (policy.cancellation.stop_requested())
+    throw std::runtime_error("Baseline preparation was cancelled");
+}
+} // namespace
+BaselineStore::BaselineStore(std::filesystem::path folder,
+                             BaselineStoragePolicy policy)
+    : folder_(std::move(folder)), policy_(std::move(policy)) {
+#if !defined(_WIN32)
+  if (!folder_.is_absolute() || folder_ != folder_.lexically_normal() ||
+      folder_.native().find('\0') != std::string::npos || !policy_.file_bytes ||
+      !policy_.compressed_bytes)
+    throw std::invalid_argument(
+        "Baseline storage needs a private folder and bounded policy");
+  if (::mkdir(folder_.c_str(), 0700) != 0 && errno != EEXIST)
+    throw std::runtime_error("The private baseline folder cannot be created");
+  struct stat metadata{};
+  if (::lstat(folder_.c_str(), &metadata) != 0 || !S_ISDIR(metadata.st_mode) ||
+      metadata.st_uid != ::geteuid() || (metadata.st_mode & 0077) != 0 ||
+      std::filesystem::canonical(folder_) != folder_)
+    throw std::invalid_argument(
+        "Baseline storage must stay in private owner control");
+#else
+  throw std::runtime_error(
+      "Native private baseline storage is unavailable on this platform");
+#endif
+}
+std::uintmax_t BaselineStore::stored_bytes() {
+  if (!stored_) {
+    std::uintmax_t count = 0;
+    TaskFile::visit(
+        folder_, ".", {},
+        [&](const auto &, bool directory, std::uintmax_t size, std::size_t) {
+          if (!directory) {
+            if (size > policy_.compressed_bytes -
+                           std::min(count, policy_.compressed_bytes))
+              throw std::runtime_error(
+                  "Baseline storage exceeds its byte policy");
+            count += size;
+          }
+          return false;
+        });
+    stored_ = count;
+  }
+  return *stored_;
+}
+std::uintmax_t BaselineStore::StoredBytes() {
+  std::lock_guard lock(mutex_);
+  return stored_bytes();
+}
+void BaselineStore::Capture(const TaskFile &file, const std::string &sha,
+                            std::uintmax_t size) {
+  std::lock_guard lock(mutex_);
+  key(sha);
+  active(policy_);
+  if (size > policy_.file_bytes || file.size() != size)
+    throw std::runtime_error(
+        "The baseline source exceeds its size policy or changed");
+  const auto name = sha + ".gz";
+  if (TaskFile::exists(folder_, name, {})) {
+    read(sha, size, size, false);
+    return;
+  }
+#if !defined(_WIN32)
+  const auto used = stored_bytes();
+  const auto path = folder_ / name;
+  detail::TaskFileDescriptor output(
+      ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+             0600));
+  if (output.value < 0)
+    throw std::runtime_error("The new baseline cannot be created");
+  try {
+    detail::TaskFileDescriptor source(
+        ::open(file.descriptor_path().c_str(), O_RDONLY | O_CLOEXEC));
+    detail::TaskFileDescriptor duplicate(
+        ::fcntl(output.value, F_DUPFD_CLOEXEC, 0));
+    if (source.value < 0 || duplicate.value < 0)
+      throw std::runtime_error("The pinned baseline source cannot be read");
+    Zip zip{::gzdopen(duplicate.value, "wb1")};
+    if (!zip.file)
+      throw std::runtime_error("Baseline compression cannot start");
+    duplicate.value = -1;
+    Digest digest;
+    std::array<char, 65536> buffer{};
+    std::uintmax_t count = 0;
+    for (;;) {
+      active(policy_);
+      const auto bytes = ::read(source.value, buffer.data(), buffer.size());
+      if (bytes < 0 && errno == EINTR)
+        continue;
+      if (bytes < 0)
+        throw std::runtime_error(
+            "The pinned baseline source could not be read");
+      if (!bytes)
+        break;
+      if (static_cast<std::uintmax_t>(bytes) > size - std::min(size, count))
+        throw std::runtime_error(
+            "The baseline source changed while it was captured");
+      const auto available = std::filesystem::space(folder_).available;
+      if (available < policy_.reserve_bytes ||
+          available - policy_.reserve_bytes < buffer.size() * 2)
+        throw std::runtime_error(
+            "Baseline storage cannot preserve the free disk reserve");
+      digest.Add(buffer.data(), bytes);
+      if (::gzwrite(zip.file, buffer.data(), static_cast<unsigned>(bytes)) !=
+          bytes)
+        throw std::runtime_error("The baseline could not be compressed");
+      count += bytes;
+    }
+    if (count != size || digest.Finish() != sha)
+      throw std::runtime_error(
+          "The baseline bytes differ from the captured source manifest");
+    zip.Close();
+    struct stat metadata{};
+    if (::fstat(output.value, &metadata) != 0 || metadata.st_size < 0 ||
+        static_cast<std::uintmax_t>(metadata.st_size) >
+            policy_.compressed_bytes - used)
+      throw std::runtime_error("Baseline storage exceeds its byte policy");
+    if (::fsync(output.value) != 0)
+      throw std::runtime_error("The baseline bytes could not be retained");
+    detail::TaskFileDescriptor directory(
+        ::open(folder_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (directory.value < 0 || ::fsync(directory.value) != 0)
+      throw std::runtime_error("The baseline folder could not be retained");
+    stored_ = used + static_cast<std::uintmax_t>(metadata.st_size);
+  } catch (...) {
+    ::unlink(path.c_str()); // Only the new unpublished baseline from this call.
+    throw;
+  }
+#else
+  (void)file;
+  throw std::runtime_error(
+      "Native baseline capture is unavailable on this platform");
+#endif
+}
+std::string BaselineStore::read(const std::string &sha, std::uintmax_t size,
+                                std::uintmax_t limit, bool retain) {
+  key(sha);
+  active(policy_);
+  if (size > policy_.file_bytes || size > limit)
+    throw std::runtime_error(
+        "The retained baseline exceeds the requested view policy");
+  TaskFile compressed(folder_, sha + ".gz", {});
+  if (compressed.size() > policy_.compressed_bytes)
+    throw std::runtime_error(
+        "The retained baseline exceeds its storage policy");
+  Zip zip{::gzopen(compressed.descriptor_path().c_str(), "rbe")};
+  if (!zip.file)
+    throw std::runtime_error("The retained baseline cannot be opened");
+  Digest digest;
+  std::array<char, 65536> buffer{};
+  std::uintmax_t count = 0;
+  std::string result;
+  if (retain)
+    result.reserve(size);
+  for (;;) {
+    active(policy_);
+    const auto bytes = ::gzread(zip.file, buffer.data(), buffer.size());
+    if (bytes < 0)
+      throw std::runtime_error(
+          "The retained baseline is incomplete or damaged");
+    if (!bytes)
+      break;
+    if (static_cast<std::uintmax_t>(bytes) > size - std::min(count, size))
+      throw std::runtime_error("The retained baseline exceeds its source size");
+    digest.Add(buffer.data(), bytes);
+    count += bytes;
+    if (retain)
+      result.append(buffer.data(), bytes);
+  }
+  int zip_error = Z_OK;
+  (void)::gzerror(zip.file, &zip_error);
+  if (zip_error != Z_OK && zip_error != Z_STREAM_END)
+    throw std::runtime_error(
+        "The retained baseline compression stream is incomplete");
+  if (count != size || digest.Finish() != sha)
+    throw std::runtime_error(
+        "The retained baseline does not match its source manifest");
+  zip.Close();
+  return result;
+}
+std::string BaselineStore::Read(const std::string &sha, std::uintmax_t size,
+                                std::uintmax_t limit) {
+  std::lock_guard lock(mutex_);
+  return read(sha, size, limit, true);
+}
+} // namespace naim::execution
