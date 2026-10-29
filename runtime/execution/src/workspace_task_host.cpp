@@ -162,7 +162,7 @@ struct WorkspaceTaskHost::Impl {
       cancelled(folder, combined.get_token());
       HandsWorkspace bindings(config.bindings_directory, config.principal,
                               record.at("sourceRoot").get<std::string>());
-      if (bindings.SourceId() != record.at("sourceId"))
+      if (bindings.SourceId() != record.at("sourceId").get<std::string>())
         throw std::runtime_error(
             "The source folder changed before task admission");
       const auto socket_folder =
