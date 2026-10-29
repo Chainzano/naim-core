@@ -1,9 +1,9 @@
 #include "naim/execution/process_sessions.h"
 
-#include "naim/execution/json.h"
 #include "naim/execution/binary_codec.h"
 #include "naim/execution/detail/task_file_descriptor.h"
 #include "naim/execution/detail/terminal_snapshot.h"
+#include "naim/execution/json.h"
 #include "naim/execution/task_files.h"
 
 #include <array>
@@ -375,6 +375,19 @@ ProcessSessions::~ProcessSessions() {
     }
     record->process.reset();
   }
+}
+
+std::vector<std::string>
+ProcessSessions::SessionIds(const std::string &principal) {
+  impl_->authenticate(principal);
+  std::lock_guard guard(impl_->mutex);
+  std::vector<std::string> result;
+  result.reserve(impl_->records.size());
+  for (const auto &[id, record] : impl_->records) {
+    (void)record;
+    result.push_back(id);
+  }
+  return result;
 }
 
 OwnedProcessState ProcessSessions::Start(const std::string &principal,

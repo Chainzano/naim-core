@@ -9,13 +9,30 @@ namespace naim::execution {
 // A control frame is at most 1 MiB on the native secure route. Keep room for
 // JSON, Base64 and the signed envelope. Larger files need the chunked route.
 constexpr auto control_file_bytes = workspace_control_file_bytes;
+namespace {
+constexpr auto operations = std::to_array<std::pair<std::string_view, bool>>(
+    {{"file_read", false},
+     {"file_checkpoint", false},
+     {"file_save", true},
+     {"file_receipt", false},
+     {"file_abandon", true},
+     {"file_download_part", false},
+     {"file_download_release", false},
+     {"file_upload_begin", true},
+     {"file_upload_part", true},
+     {"file_upload_commit", true},
+     {"file_upload_abort", true}});
+}
 bool is_workspace_file_operation(std::string_view operation) {
-  constexpr auto names = std::to_array<std::string_view>(
-      {"file_read", "file_checkpoint", "file_save", "file_receipt",
-       "file_abandon", "file_download_part", "file_download_release",
-       "file_upload_begin", "file_upload_part", "file_upload_commit",
-       "file_upload_abort"});
-  return std::find(names.begin(), names.end(), operation) != names.end();
+  return std::any_of(
+      operations.begin(), operations.end(),
+      [&](const auto &entry) { return entry.first == operation; });
+}
+bool workspace_file_operation_requires_write(std::string_view operation) {
+  for (const auto &[name, changing] : operations)
+    if (name == operation)
+      return changing;
+  throw std::invalid_argument("Unknown workspace file operation");
 }
 std::string workspace_file_content_sha256(std::string_view bytes) {
   return detail::file_content_sha256(bytes);

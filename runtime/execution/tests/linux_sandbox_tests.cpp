@@ -1,5 +1,11 @@
 #include "naim/execution/linux_sandbox.h"
 #include "naim/execution/task_files.h"
+#if defined(NAIM_TEST_HAS_HANDS)
+#include "naim/execution/binary_codec.h"
+#include "naim/execution/linux_hands_task.h"
+#include "naim/execution/local_hands.h"
+#include <atomic>
+#endif
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -321,6 +327,92 @@ int main(int argc, char **argv) {
            "Arguments altered isolation or a repeated command ran twice");
     rejects([&] { owner.Start("unverified-owner", request); },
             "An isolated process accepted another principal");
+#if defined(NAIM_TEST_HAS_HANDS)
+    LinuxHandsTaskConfig settings;
+    settings.scope = scope;
+    settings.private_state = scratch.root / "hands-state";
+    settings.principal = "verified-head-principal";
+    settings.grant_id = "retained-task-grant-0001";
+    std::atomic<bool> writes{true};
+    {
+      LinuxHandsTask task(settings, [&](bool changing) {
+        if (changing && !writes)
+          throw std::runtime_error("The current task write grant is revoked");
+      });
+      LocalHandsServer service(scratch.root / "hands-rpc", ::geteuid(),
+                               [&](const auto &operation, const auto &payload) {
+                                 return task.Call(operation, payload);
+                               });
+      LocalHandsClient client(scratch.root / "hands-rpc", ::geteuid());
+      expect(client.Call("scope_state", Json::object(), 2s).at("principal") ==
+                 settings.principal,
+             "The service lost its verified principal");
+      rejects(
+          [&] { client.Call("scope_state", {{"principal", "spoofed"}}, 2s); },
+          "A request replaced the service principal");
+      Json command{
+          {"operationId", "hands-shell-command-0001"},
+          {"taskId", scope.task_id},
+          {"executable", "/bin/sh"},
+          {"arguments",
+           Json::array(
+               {"-c", "printf service-effect > /workspace/service-file"})},
+          {"directory", "."},
+          {"terminal", false},
+          {"rows", 24},
+          {"columns", 80}};
+      const auto result = client.Call("process_start", command, 3s);
+      const auto session =
+          result.at("session").at("sessionId").get<std::string>();
+      expect(client.Call("process_wait",
+                         {{"sessionId", session}, {"timeoutMs", 5000}}, 6s)
+                     .at("session")
+                     .at("exitCode") == 0,
+             "Hands did not retain the actual sandbox process");
+      auto file =
+          client.Call("file_read", {{"path", "service-file"}}, 2s).at("file");
+      expect(
+          decode_binary_base64(file.at("contentBase64").get<std::string>()) ==
+              "service-effect",
+          "The process and file service have different workspaces");
+      Json save{{"path", "service-file"},
+                {"operationId", "hands-file-save-0001"},
+                {"expectedRevision", file.at("revision")},
+                {"contentBase64", encode_binary_base64("saved\r\n")},
+                {"exists", true}};
+      writes = false;
+      rejects([&] { client.Call("file_save", save, 2s); },
+              "A revoked grant changed a file");
+      command["operationId"] = "revoked-command-0001";
+      rejects([&] { client.Call("process_start", command, 2s); },
+              "A revoked grant launched a process");
+      expect(client.Call("file_read", {{"path", "service-file"}}, 2s)
+                     .at("file")
+                     .at("revision") == file.at("revision"),
+             "An authorization failure changed the task data");
+      writes = true;
+      expect(client.Call("file_save", save, 2s).at("effect") == "applied",
+             "The active retained grant did not permit an exact save");
+      client.Call("scope_stop", Json::object(), 3s);
+      expect(client.Call("scope_state", Json::object(), 2s).at("stopped") ==
+                 true,
+             "Task stop did not close admission");
+      rejects([&] { client.Call("process_start", command, 2s); },
+              "A stopped task launched another process");
+      save["operationId"] = "after-stop-save-0001";
+      rejects([&] { client.Call("file_save", save, 2s); },
+              "A stopped task changed a file");
+    }
+    {
+      LinuxHandsTask restored(settings, [](bool) {});
+      expect(restored.Call("scope_state", Json::object()).at("stopped") == true,
+             "Owner restart reopened a stopped task");
+      auto changed = settings;
+      changed.principal = "another-principal";
+      rejects([&] { LinuxHandsTask rejected(changed, [](bool) {}); },
+              "Retained state accepted another principal");
+    }
+#endif
     std::cout << "Linux process isolation: " << checks << " checks PASS\n";
     return 0;
   } catch (const std::exception &error) {

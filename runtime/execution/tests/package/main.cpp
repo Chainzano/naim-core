@@ -4,6 +4,10 @@
 #include <naim/execution/terminal_screen.h>
 #include <naim/execution/workspace_files.h>
 #include <stdexcept>
+#if defined(NAIM_PACKAGE_HAS_HANDS)
+#include <naim/execution/local_hands.h>
+#include <unistd.h>
+#endif
 int main() {
   using namespace naim::execution;
   const auto root =
@@ -12,6 +16,7 @@ int main() {
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
   std::filesystem::create_directories(root / "project");
+  std::filesystem::permissions(root, std::filesystem::perms::owner_all);
   try {
     WorkspaceFiles files(root / "project", root / "state", "package-principal",
                          {});
@@ -40,6 +45,16 @@ int main() {
     }
     if (!selected)
       throw std::runtime_error("Installed provider interface failed");
+#if defined(NAIM_PACKAGE_HAS_HANDS)
+    const auto endpoint = std::filesystem::canonical(root) / "rpc";
+    LocalHandsServer server(
+        endpoint, ::geteuid(),
+        [](const auto &, const Json &request) { return request; });
+    LocalHandsClient client(endpoint, ::geteuid());
+    if (client.Call("echo", {{"installed", true}}, std::chrono::seconds(2)) !=
+        Json{{"installed", true}})
+      throw std::runtime_error("Installed local execution transport failed");
+#endif
   } catch (...) {
     std::filesystem::remove_all(root);
     throw;

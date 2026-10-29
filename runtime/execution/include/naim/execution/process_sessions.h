@@ -112,6 +112,9 @@ public:
   OwnedProcessState Reconcile(const std::string &principal,
                               const std::string &session_id);
   std::vector<OwnedProcessState> List(const std::string &principal);
+  // No output inspection or journal writes. Bulk stop must still reach other
+  // sessions if one archive or observation has a storage error.
+  std::vector<std::string> SessionIds(const std::string &principal);
   const ProcessSessionLimits &Limits() const;
 
 private:

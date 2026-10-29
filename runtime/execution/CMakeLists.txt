@@ -11,6 +11,11 @@ option(NAIM_EXECUTION_BUILD_TESTS "Build native execution runtime checks" OFF)
 option(NAIM_EXECUTION_INSTALL_SDK "Install execution development headers and archives" ${PROJECT_IS_TOP_LEVEL})
 option(NAIM_EXECUTION_SANDBOX_TESTS "Run Linux kernel isolation checks (requires configured bubblewrap)" OFF)
 set(NAIM_EXECUTION_BWRAP "/usr/bin/bwrap" CACHE FILEPATH "System-protected bubblewrap launcher for isolation checks")
+set(naim_local_hands_default OFF)
+if(UNIX AND NOT ANDROID)
+  set(naim_local_hands_default ON)
+endif()
+option(NAIM_EXECUTION_BUILD_HANDS "Build authenticated local execution transport" ${naim_local_hands_default})
 
 FetchContent_Declare(naim_execution_vterm
   URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
@@ -36,6 +41,9 @@ if(UNIX)
     target_link_libraries(naim_execution_runtime PRIVATE util)
   endif()
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(naim_execution_runtime PRIVATE src/linux_hands_task.cpp)
+endif()
 add_library(NaimExecution::Runtime ALIAS naim_execution_runtime)
 set_target_properties(naim_execution_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME Runtime)
 target_compile_features(naim_execution_runtime PUBLIC cxx_std_23)
@@ -44,9 +52,25 @@ target_include_directories(naim_execution_runtime PUBLIC
 target_link_libraries(naim_execution_runtime PUBLIC nlohmann_json::nlohmann_json
   PRIVATE Threads::Threads OpenSSL::Crypto SQLite3::SQLite3 naim_execution_vterm)
 
+if(NAIM_EXECUTION_BUILD_HANDS)
+  if(NOT UNIX)
+    message(FATAL_ERROR "The local execution transport requires a Unix peer-identity adapter")
+  endif()
+  find_package(Boost 1.83 CONFIG REQUIRED)
+  add_library(naim_execution_hands STATIC src/local_hands.cpp)
+  add_library(NaimExecution::LocalHands ALIAS naim_execution_hands)
+  set_target_properties(naim_execution_hands PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME LocalHands)
+  target_link_libraries(naim_execution_hands PUBLIC NaimExecution::Runtime
+    PRIVATE Boost::headers Threads::Threads OpenSSL::Crypto)
+endif()
+
 if(NAIM_EXECUTION_INSTALL_SDK)
   install(TARGETS naim_execution_runtime naim_execution_vterm EXPORT NaimExecutionTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT NaimExecution)
+  if(NAIM_EXECUTION_BUILD_HANDS)
+    install(TARGETS naim_execution_hands EXPORT NaimExecutionTargets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT NaimExecution)
+  endif()
   install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT NaimExecution)
   set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/NaimExecution)
   configure_package_config_file(cmake/NaimExecutionConfig.cmake.in
@@ -61,13 +85,27 @@ install(FILES ${naim_execution_vterm_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INS
 
 if(NAIM_EXECUTION_BUILD_TESTS)
   enable_testing()
+  if(NAIM_EXECUTION_BUILD_HANDS)
+    add_executable(naim_local_hands_tests tests/local_hands_tests.cpp)
+    target_link_libraries(naim_local_hands_tests PRIVATE NaimExecution::LocalHands Boost::headers)
+    add_test(NAME naim_local_hands COMMAND naim_local_hands_tests)
+    set_tests_properties(naim_local_hands PROPERTIES TIMEOUT 20)
+  endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NAIM_EXECUTION_SANDBOX_TESTS)
     add_executable(naim_linux_sandbox_tests tests/linux_sandbox_tests.cpp)
     target_link_libraries(naim_linux_sandbox_tests PRIVATE NaimExecution::Runtime)
+    if(NAIM_EXECUTION_BUILD_HANDS)
+      target_link_libraries(naim_linux_sandbox_tests PRIVATE NaimExecution::LocalHands)
+      target_compile_definitions(naim_linux_sandbox_tests PRIVATE NAIM_TEST_HAS_HANDS=1)
+    endif()
     add_test(NAME naim_linux_sandbox COMMAND naim_linux_sandbox_tests "${NAIM_EXECUTION_BWRAP}")
     set_tests_properties(naim_linux_sandbox PROPERTIES TIMEOUT 45)
   endif()
   if(NAIM_EXECUTION_INSTALL_SDK)
+    set(naim_execution_package_targets naim_execution_runtime)
+    if(NAIM_EXECUTION_BUILD_HANDS)
+      list(APPEND naim_execution_package_targets naim_execution_hands)
+    endif()
     add_custom_target(naim_execution_package_check
       COMMAND ${CMAKE_COMMAND}
         "-Dparent_build=${CMAKE_BINARY_DIR}"
@@ -82,7 +120,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
         "-Dconfig=$<CONFIG>"
         "-Dctest=${CMAKE_CTEST_COMMAND}"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.cmake
-      DEPENDS naim_execution_runtime
+      DEPENDS ${naim_execution_package_targets}
       USES_TERMINAL VERBATIM)
   endif()
   foreach(check IN ITEMS process_output code_buffer terminal_screen terminal_snapshot)
