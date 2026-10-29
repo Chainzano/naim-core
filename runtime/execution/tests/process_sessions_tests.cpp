@@ -404,6 +404,8 @@ int main(int argc, char **argv) {
       expect(retained.disposition == ProcessDisposition::Interrupted &&
                  !retained.process.exit_code && !retained.error.empty(),
              "Crash was reported as successful or caused another launch");
+      rejects([&] { owner.RequireResolvedChangingEffects("alice"); },
+              "An unresolved process allowed a task file change");
       rejects([&] { owner.Read("alice", retained.session_id, 0, 128); },
               "A crashed ring was reopened from an unverified cursor");
       rejects(
@@ -466,6 +468,7 @@ int main(int argc, char **argv) {
       expect(owner.Reconcile("alice", id).disposition ==
                  ProcessDisposition::Finished,
              "Trusted terminal observation did not resolve a stopped owner");
+      owner.RequireResolvedChangingEffects("alice");
       const auto query =
           owner.Start("alice", request(executable, "resolved-query-0001",
                                        "--query", ProcessMode::Terminal));

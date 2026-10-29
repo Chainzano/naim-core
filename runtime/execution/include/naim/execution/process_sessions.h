@@ -132,6 +132,10 @@ public:
   // No output inspection or journal writes. Bulk stop must still reach other
   // sessions if one archive or observation has a storage error.
   std::vector<std::string> SessionIds(const std::string &principal);
+  // A shared task file owner uses this before an admitted data change.
+  // The caller serializes changing process admission with that change.
+  // Reads and cleanup do not need to cross this effect barrier.
+  void RequireResolvedChangingEffects(const std::string &principal);
   const ProcessSessionLimits &Limits() const;
 
 private:

@@ -122,6 +122,14 @@ ProcessDisposition disposition(const std::string &value) {
     return ProcessDisposition::NotStarted;
   throw std::runtime_error("Invalid process journal state");
 }
+void require_resolved_changing_effect(const Json &record) {
+  const auto state = disposition(record.at("disposition").get<std::string>());
+  if (record.at("resourceAccess") == "change" &&
+      (state == ProcessDisposition::Interrupted ||
+       state == ProcessDisposition::LaunchUncertain))
+    throw std::runtime_error("An unresolved process outcome requires Hands "
+                             "observation before another task write");
+}
 } // namespace
 
 struct ProcessSessions::Impl {
@@ -447,10 +455,8 @@ OwnedProcessState ProcessSessions::Start(const std::string &principal,
     if (status == ProcessDisposition::Interrupted ||
         status == ProcessDisposition::LaunchUncertain) {
       ++live; // A lost process cannot silently disappear from resource use.
-      if (launch.resource_access == ProcessResourceAccess::Change &&
-          record->data.at("resourceAccess") == "change")
-        throw std::runtime_error("An unresolved process outcome requires Hands "
-                                 "observation before another changing launch");
+      if (launch.resource_access == ProcessResourceAccess::Change)
+        require_resolved_changing_effect(record->data);
     }
     if (record->process) {
       const auto state = record->process->State();
@@ -584,6 +590,17 @@ OwnedTerminalSnapshot ProcessSessions::Terminal(const std::string &principal,
   auto result = *record->snapshot;
   result.current = current;
   return result;
+}
+void ProcessSessions::RequireResolvedChangingEffects(
+    const std::string &principal) {
+  auto &owner = *impl_;
+  owner.authenticate(principal);
+  std::lock_guard guard(owner.mutex);
+  for (const auto &[id, record] : owner.records) {
+    (void)id;
+    std::lock_guard record_guard(record->mutex);
+    require_resolved_changing_effect(record->data);
+  }
 }
 EncodedTerminalSnapshot
 ProcessSessions::TerminalEncoded(const std::string &principal,

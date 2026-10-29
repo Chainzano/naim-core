@@ -102,7 +102,7 @@ struct LinuxHandsTask::Impl {
   LinuxSandbox sandbox;
   std::filesystem::path state;
   std::atomic<bool> stopped{false};
-  std::mutex files_mutex, stop_mutex;
+  std::mutex files_mutex, stop_mutex, effect_admission_mutex;
   WorkspaceFiles files;
   ProcessSessions processes;
   ProcessProtocol protocol;
@@ -197,6 +197,9 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
                  : "observe"}};
   }
   if (is_process_session_operation(operation)) {
+    std::unique_lock admission(owner.effect_admission_mutex, std::defer_lock);
+    if (operation == "process_start")
+      admission.lock();
     const bool input = process_input(operation) || operation == "process_start";
     if (input && owner.stopped)
       throw std::runtime_error("The task execution scope is stopped");
@@ -206,11 +209,21 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
   }
   if (is_workspace_file_operation(operation)) {
     std::lock_guard file_guard(owner.files_mutex);
-    const bool changing = workspace_file_operation_requires_write(operation);
+    const bool data_write =
+        operation == "file_save" || operation == "file_upload_commit";
+    std::unique_lock admission(owner.effect_admission_mutex, std::defer_lock);
+    if (data_write)
+      admission.lock();
+    const bool cleanup =
+        operation == "file_abandon" || operation == "file_upload_abort";
+    const bool changing =
+        workspace_file_operation_requires_write(operation) && !cleanup;
     if (changing && (owner.stopped || owner.config.scope.access ==
                                           ProcessResourceAccess::Observe))
       throw std::runtime_error("The task has no active file write grant");
     owner.authority(changing);
+    if (data_write)
+      owner.processes.RequireResolvedChangingEffects(owner.config.principal);
     return workspace_file_operation(owner.files, operation, request);
   }
   throw std::invalid_argument("Unknown Hands task operation");

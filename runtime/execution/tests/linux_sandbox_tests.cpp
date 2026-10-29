@@ -445,6 +445,90 @@ int main(int argc, char **argv) {
       rejects([&] { LinuxHandsTask rejected(changed, [](bool) {}); },
               "Retained state accepted another principal");
     }
+    {
+      auto uncertain = settings;
+      uncertain.private_state = scratch.root / "uncertain-hands-state";
+      uncertain.grant_id = "uncertain-task-grant-0001";
+      uncertain.scope.task_id = "uncertain-private-task";
+      uncertain.scope.workspace = scratch.root / "uncertain-work";
+      std::filesystem::create_directory(uncertain.scope.workspace);
+      std::filesystem::permissions(uncertain.scope.workspace,
+                                   std::filesystem::perms::owner_all);
+      const Json command{
+          {"operationId", "uncertain-command-0001"},
+          {"taskId", uncertain.scope.task_id},
+          {"executable", "/bin/sh"},
+          {"arguments", {"-c", "printf prior > /workspace/file"}},
+          {"directory", "."},
+          {"terminal", false},
+          {"rows", 24},
+          {"columns", 80}};
+      {
+        LinuxHandsTask task(uncertain, [](bool) {});
+        const auto session =
+            task.Call("process_start", command).at("session").at("sessionId");
+        expect(task.Call("process_wait",
+                         {{"sessionId", session}, {"timeoutMs", 3000}})
+                       .at("session")
+                       .at("exitCode") == 0,
+               "The effect-barrier fixture command failed");
+      }
+      bool injected = false;
+      // Model a missing final journal update. The real command already ended.
+      for (const auto &entry : std::filesystem::recursive_directory_iterator(
+               uncertain.private_state / "processes")) {
+        if (entry.path().extension() != ".json")
+          continue;
+        auto record = Json::parse(
+            TaskFile(entry.path().parent_path(), entry.path().filename(), {})
+                .read_bytes(1024 * 1024));
+        if (!record.contains("request") ||
+            record.at("request").at("operationId") != "uncertain-command-0001")
+          continue;
+        record["disposition"] = "live";
+        record["process"]["exited"] = false;
+        record["process"].erase("exitCode");
+        TaskFile::write(entry.path().parent_path(), entry.path().filename(),
+                        record.dump(), {});
+        injected = true;
+      }
+      expect(injected,
+             "The uncertain command fixture did not retain its journal");
+      writes = true;
+      LinuxHandsTask task(uncertain, [&](bool changing) {
+        if (changing && !writes)
+          throw std::runtime_error("The current task write grant is revoked");
+      });
+      const auto file = task.Call("file_read", {{"path", "file"}}).at("file");
+      expect(file.at("contentBase64") == encode_binary_base64("prior"),
+             "Uncertain process state blocked authorized file readback");
+      const Json save{{"path", "file"},
+                      {"operationId", "uncertain-file-save-0001"},
+                      {"expectedRevision", file.at("revision")},
+                      {"contentBase64", encode_binary_base64("new")},
+                      {"exists", true}};
+      bool blocked = false;
+      try {
+        task.Call("file_save", save);
+      } catch (const std::exception &error) {
+        blocked =
+            std::string(error.what()).find("unresolved process outcome") !=
+            std::string::npos;
+      }
+      expect(
+          blocked &&
+              TaskFile(uncertain.scope.workspace, "file", {}).read_bytes(64) ==
+                  "prior",
+          "A file write crossed the unresolved process effect barrier");
+      task.Call("scope_stop", Json::object());
+      writes = false;
+      expect(task.Call("file_abandon", save).at("effect") == "not_applied",
+             "A stopped task could not close an unsubmitted file intent");
+      expect(task.Call("file_read", {{"path", "file"}})
+                     .at("file")
+                     .at("revision") == file.at("revision"),
+             "File intent cleanup changed task data after stop");
+    }
 #endif
     std::cout << "Linux process isolation: " << checks << " checks PASS\n";
     return 0;
