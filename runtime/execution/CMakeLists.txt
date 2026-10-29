@@ -8,6 +8,7 @@ find_package(OpenSSL REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(nlohmann_json 3.11 CONFIG REQUIRED)
 option(NAIM_EXECUTION_BUILD_TESTS "Build native execution runtime checks" OFF)
+option(NAIM_EXECUTION_INSTALL_SDK "Install execution development headers and archives" ${PROJECT_IS_TOP_LEVEL})
 
 FetchContent_Declare(naim_execution_vterm
   URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
@@ -41,37 +42,41 @@ target_include_directories(naim_execution_runtime PUBLIC
 target_link_libraries(naim_execution_runtime PUBLIC nlohmann_json::nlohmann_json
   PRIVATE Threads::Threads OpenSSL::Crypto SQLite3::SQLite3 naim_execution_vterm)
 
-install(TARGETS naim_execution_runtime naim_execution_vterm EXPORT NaimExecutionTargets
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT NaimExecution)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT NaimExecution)
+if(NAIM_EXECUTION_INSTALL_SDK)
+  install(TARGETS naim_execution_runtime naim_execution_vterm EXPORT NaimExecutionTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT NaimExecution)
+  install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT NaimExecution)
+  set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/NaimExecution)
+  configure_package_config_file(cmake/NaimExecutionConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfig.cmake INSTALL_DESTINATION ${package_dir})
+  write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfigVersion.cmake
+    VERSION ${PROJECT_VERSION} COMPATIBILITY ExactVersion)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfigVersion.cmake DESTINATION ${package_dir} COMPONENT NaimExecution)
+  install(EXPORT NaimExecutionTargets NAMESPACE NaimExecution:: DESTINATION ${package_dir} COMPONENT NaimExecution)
+endif()
 install(FILES ${naim_execution_vterm_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/libvterm COMPONENT NaimExecution)
-set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/NaimExecution)
-configure_package_config_file(cmake/NaimExecutionConfig.cmake.in
-  ${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfig.cmake INSTALL_DESTINATION ${package_dir})
-write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfigVersion.cmake
-  VERSION ${PROJECT_VERSION} COMPATIBILITY ExactVersion)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfig.cmake
-  ${CMAKE_CURRENT_BINARY_DIR}/NaimExecutionConfigVersion.cmake DESTINATION ${package_dir} COMPONENT NaimExecution)
-install(EXPORT NaimExecutionTargets NAMESPACE NaimExecution:: DESTINATION ${package_dir} COMPONENT NaimExecution)
 
 if(NAIM_EXECUTION_BUILD_TESTS)
   enable_testing()
-  add_custom_target(naim_execution_package_check
-    COMMAND ${CMAKE_COMMAND}
-      "-Dparent_build=${CMAKE_BINARY_DIR}"
-      "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/package-check"
-      "-Dconsumer_source=${CMAKE_CURRENT_SOURCE_DIR}/tests/package"
-      "-Dcompiler=${CMAKE_CXX_COMPILER}"
-      "-Dflags=${CMAKE_CXX_FLAGS}"
-      "-Dprefixes=${CMAKE_PREFIX_PATH}"
-      "-Dgenerator=${CMAKE_GENERATOR}"
-      "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
-      "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
-      "-Dconfig=$<CONFIG>"
-      "-Dctest=${CMAKE_CTEST_COMMAND}"
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.cmake
-    DEPENDS naim_execution_runtime
-    USES_TERMINAL VERBATIM)
+  if(NAIM_EXECUTION_INSTALL_SDK)
+    add_custom_target(naim_execution_package_check
+      COMMAND ${CMAKE_COMMAND}
+        "-Dparent_build=${CMAKE_BINARY_DIR}"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/package-check"
+        "-Dconsumer_source=${CMAKE_CURRENT_SOURCE_DIR}/tests/package"
+        "-Dcompiler=${CMAKE_CXX_COMPILER}"
+        "-Dflags=${CMAKE_CXX_FLAGS}"
+        "-Dprefixes=${CMAKE_PREFIX_PATH}"
+        "-Dgenerator=${CMAKE_GENERATOR}"
+        "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
+        "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
+        "-Dconfig=$<CONFIG>"
+        "-Dctest=${CMAKE_CTEST_COMMAND}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.cmake
+      DEPENDS naim_execution_runtime
+      USES_TERMINAL VERBATIM)
+  endif()
   foreach(check IN ITEMS process_output code_buffer terminal_screen terminal_snapshot)
     add_executable(naim_${check}_tests tests/${check}_tests.cpp)
     target_link_libraries(naim_${check}_tests PRIVATE NaimExecution::Runtime)
