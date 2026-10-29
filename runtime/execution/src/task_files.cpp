@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <stdexcept>
 #include <utility>
@@ -20,6 +21,23 @@
 namespace naim::execution {
 namespace {
 #if !defined(_WIN32)
+bool same_file_state(const struct stat &before, const struct stat &after) {
+#if defined(__APPLE__)
+  const bool same_time =
+      before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
+      before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec &&
+      before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec &&
+      before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec;
+#else
+  const bool same_time = before.st_mtim.tv_sec == after.st_mtim.tv_sec &&
+                         before.st_mtim.tv_nsec == after.st_mtim.tv_nsec &&
+                         before.st_ctim.tv_sec == after.st_ctim.tv_sec &&
+                         before.st_ctim.tv_nsec == after.st_ctim.tv_nsec;
+#endif
+  return same_time && before.st_dev == after.st_dev &&
+         before.st_ino == after.st_ino && before.st_size == after.st_size &&
+         before.st_mode == after.st_mode;
+}
 std::string private_nonce() {
   std::array<unsigned char, 16> bytes;
   if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
@@ -252,12 +270,72 @@ std::string TaskFile::read_bytes(std::uintmax_t max_bytes) const {
       "Native task file access is unavailable on this platform");
 #endif
 }
+unsigned TaskFile::mode() const {
+#if !defined(_WIN32)
+  struct stat metadata{};
+  if (::fstat(descriptor_, &metadata) != 0)
+    throw std::runtime_error("The pinned file metadata is unavailable");
+  return metadata.st_mode & 0777;
+#else
+  throw std::runtime_error(
+      "Native task file metadata is unavailable on this platform");
+#endif
+}
+std::string TaskFile::content_sha256(std::uintmax_t max_bytes) const {
+#if !defined(_WIN32)
+  struct stat before{};
+  if (::fstat(descriptor_, &before) != 0 || before.st_size < 0 ||
+      static_cast<std::uintmax_t>(before.st_size) > max_bytes)
+    throw std::runtime_error("The pinned file exceeds the read policy");
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(),
+                                                               EVP_MD_CTX_free);
+  if (!hash || EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1)
+    throw std::runtime_error("File checksum setup failed");
+  std::uintmax_t offset = 0;
+  char bytes[65536];
+  while (offset < static_cast<std::uintmax_t>(before.st_size)) {
+    if (cancellation_.stop_requested())
+      throw std::runtime_error("The file action was stopped");
+    const auto count = ::pread(
+        descriptor_, bytes,
+        std::min<std::uintmax_t>(sizeof(bytes), before.st_size - offset),
+        static_cast<off_t>(offset));
+    if (count < 0 && errno == EINTR)
+      continue;
+    if (count <= 0 || EVP_DigestUpdate(hash.get(), bytes, count) != 1)
+      throw std::runtime_error(
+          "The task file changed during checksum creation");
+    offset += count;
+  }
+  struct stat after{};
+  if (::fstat(descriptor_, &after) != 0 || !same_file_state(before, after))
+    throw std::runtime_error("The task file changed during checksum creation");
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned length = 0;
+  if (EVP_DigestFinal_ex(hash.get(), digest, &length) != 1 || length != 32)
+    throw std::runtime_error("File checksum creation failed");
+  constexpr char hex[] = "0123456789abcdef";
+  std::string result;
+  for (unsigned i = 0; i < length; ++i) {
+    result += hex[digest[i] >> 4];
+    result += hex[digest[i] & 15];
+  }
+  return result;
+#else
+  (void)max_bytes;
+  throw std::runtime_error(
+      "Native task file reads are unavailable on this platform");
+#endif
+}
 void TaskFile::copy_to_private(const std::filesystem::path &destination,
                                std::uintmax_t max_bytes) const {
 #if !defined(_WIN32)
   if (cancellation_.stop_requested())
     throw std::runtime_error("The file action was stopped");
-  const auto expected = size();
+  struct stat before{};
+  if (::fstat(descriptor_, &before) != 0 || before.st_size < 0)
+    throw std::runtime_error("The pinned task file metadata is unavailable");
+  const auto expected = static_cast<std::uintmax_t>(before.st_size);
   if (expected > max_bytes)
     throw std::runtime_error("The task file exceeds the checkpoint limit");
   std::ifstream source(descriptor_path(), std::ios::binary);
@@ -296,7 +374,8 @@ void TaskFile::copy_to_private(const std::filesystem::path &destination,
     struct stat metadata{};
     if (!source.eof() || copied != expected ||
         ::fstat(descriptor_, &metadata) != 0 ||
-        ::fchmod(target.value, metadata.st_mode & 0777) != 0 ||
+        !same_file_state(before, metadata) ||
+        ::fchmod(target.value, before.st_mode & 0777) != 0 ||
         ::fsync(target.value) != 0)
       throw std::runtime_error(
           "The task file changed during checkpoint creation");
@@ -461,9 +540,38 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
       "Native task file access is unavailable on this platform");
 #endif
 }
+namespace {
+void visit_entries_impl(const std::filesystem::path &root,
+                        const std::filesystem::path &target,
+                        const TaskFilePolicy &policy,
+                        const TaskFile::EntryVisitor &visitor, bool detailed);
+}
 void TaskFile::visit(const std::filesystem::path &root,
                      const std::filesystem::path &target,
                      const TaskFilePolicy &policy, const Visitor &visitor) {
+  if (!visitor)
+    throw std::invalid_argument("Task traversal needs a visitor");
+  visit_entries_impl(
+      root, target, policy,
+      [&](const TaskFileEntry &entry) {
+        return visitor(entry.path, entry.kind == TaskFileKind::Directory,
+                       entry.size, entry.depth);
+      },
+      false);
+}
+void TaskFile::visit_entries(const std::filesystem::path &root,
+                             const std::filesystem::path &target,
+                             const TaskFilePolicy &policy,
+                             const EntryVisitor &visitor) {
+  visit_entries_impl(root, target, policy, visitor, true);
+}
+namespace {
+void visit_entries_impl(const std::filesystem::path &root,
+                        const std::filesystem::path &target,
+                        const TaskFilePolicy &policy,
+                        const TaskFile::EntryVisitor &visitor, bool detailed) {
+  if (!visitor)
+    throw std::invalid_argument("Task traversal needs an entry visitor");
 #if !defined(_WIN32)
   validate_paths(root, target);
   const auto admitted = std::filesystem::weakly_canonical(root);
@@ -514,7 +622,7 @@ void TaskFile::visit(const std::filesystem::path &root,
       if (::fstatat(::dirfd(entries.get()), entry->d_name, &metadata,
                     AT_SYMLINK_NOFOLLOW) != 0)
         continue;
-      if (!S_ISDIR(metadata.st_mode) && !S_ISREG(metadata.st_mode))
+      if (!detailed && !S_ISDIR(metadata.st_mode) && !S_ISREG(metadata.st_mode))
         continue;
       try {
         protect_path(child, policy);
@@ -523,12 +631,40 @@ void TaskFile::visit(const std::filesystem::path &root,
         continue;
       }
       const bool is_directory = S_ISDIR(metadata.st_mode);
-      if (visitor(child, is_directory,
-                  metadata.st_size < 0
-                      ? 0
-                      : static_cast<std::uintmax_t>(metadata.st_size),
-                  depth) &&
-          is_directory) {
+      TaskFileEntry item{
+          child,
+          is_directory                ? TaskFileKind::Directory
+          : S_ISREG(metadata.st_mode) ? TaskFileKind::Regular
+          : S_ISLNK(metadata.st_mode) ? TaskFileKind::SymbolicLink
+                                      : TaskFileKind::Special,
+          metadata.st_size < 0 ? 0
+                               : static_cast<std::uintmax_t>(metadata.st_size),
+          static_cast<unsigned>(metadata.st_mode & 0777),
+          {},
+          depth};
+      if (item.kind == TaskFileKind::SymbolicLink) {
+        std::vector<char> bytes(4096);
+        for (;;) {
+          const auto count = ::readlinkat(::dirfd(entries.get()), entry->d_name,
+                                          bytes.data(), bytes.size());
+          if (count < 0)
+            throw std::runtime_error("A task link changed during traversal");
+          if (static_cast<std::size_t>(count) < bytes.size()) {
+            item.link_target = std::string(bytes.data(), count);
+            break;
+          }
+          if (bytes.size() >= 65536)
+            throw std::runtime_error("The task link exceeds the path policy");
+          bytes.resize(bytes.size() * 2);
+        }
+        struct stat after{};
+        if (::fstatat(::dirfd(entries.get()), entry->d_name, &after,
+                      AT_SYMLINK_NOFOLLOW) != 0 ||
+            after.st_dev != metadata.st_dev ||
+            after.st_ino != metadata.st_ino || !S_ISLNK(after.st_mode))
+          throw std::runtime_error("A task link changed during traversal");
+      }
+      if (visitor(item) && is_directory) {
         TaskFileDescriptor next(
             ::openat(::dirfd(entries.get()), entry->d_name,
                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -549,10 +685,12 @@ void TaskFile::visit(const std::filesystem::path &root,
   (void)target;
   (void)policy;
   (void)visitor;
+  (void)detailed;
   throw std::runtime_error(
       "Native task file access is unavailable on this platform");
 #endif
 }
+} // namespace
 void TaskFile::remove(const std::filesystem::path &root,
                       const std::filesystem::path &target,
                       const TaskFilePolicy &policy) {
@@ -563,8 +701,6 @@ void TaskFile::remove(const std::filesystem::path &root,
     throw std::runtime_error("The file action was stopped");
   if (::unlinkat(parent.directory.value, parent.name.c_str(), 0) != 0)
     throw std::runtime_error("The task file could not be removed");
-  if (::fsync(parent.directory.value) != 0)
-    throw std::runtime_error("The task file removal could not be committed");
   if (::fsync(parent.directory.value) != 0)
     throw std::runtime_error("The task file removal could not be committed");
 #else

@@ -6,6 +6,15 @@
 #include <vector>
 
 namespace naim::execution {
+enum class TaskFileKind { Regular, Directory, SymbolicLink, Special };
+struct TaskFileEntry {
+  std::filesystem::path path;
+  TaskFileKind kind = TaskFileKind::Special;
+  std::uintmax_t size = 0;
+  unsigned mode = 0;
+  std::filesystem::path link_target;
+  std::size_t depth = 0;
+};
 // Constructed by the execution owner. This policy is not a tool argument.
 struct TaskFilePolicy {
   std::vector<std::filesystem::path> protected_paths;
@@ -22,6 +31,8 @@ public:
   TaskFile &operator=(const TaskFile &) = delete;
   std::filesystem::path descriptor_path() const;
   std::uintmax_t size() const;
+  unsigned mode() const;
+  std::string content_sha256(std::uintmax_t max_bytes) const;
   std::string read_bytes(std::uintmax_t max_bytes) const;
   void copy_to_private(const std::filesystem::path &destination,
                        std::uintmax_t max_bytes) const;
@@ -40,6 +51,13 @@ public:
   static void visit(const std::filesystem::path &root,
                     const std::filesystem::path &target,
                     const TaskFilePolicy &policy, const Visitor &visitor);
+  // Reports links without following them. This permits an exact private task
+  // copy to preserve link topology and reject unsupported special files.
+  using EntryVisitor = std::function<bool(const TaskFileEntry &)>;
+  static void visit_entries(const std::filesystem::path &root,
+                            const std::filesystem::path &target,
+                            const TaskFilePolicy &policy,
+                            const EntryVisitor &visitor);
   static void write(const std::filesystem::path &root,
                     const std::filesystem::path &target,
                     const std::string &content, const TaskFilePolicy &policy);
