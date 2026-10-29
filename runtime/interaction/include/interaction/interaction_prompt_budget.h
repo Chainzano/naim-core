@@ -3,7 +3,7 @@
 #include <optional>
 #include <string>
 
-#include "http/controller_http_types.h"
+#include "http/controller_http_transport.h"
 #include "interaction/interaction_types.h"
 #include "naim/runtime/prompt_tokenizer.h"
 

@@ -1,6 +1,4 @@
 #include <algorithm>
-
-#include "naim/runtime/model_runtime_paths.h"
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -11,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/runtime/infer_runtime_config.h"
+#include "naim/runtime/model_runtime_paths.h"
 
 #include "naim/planning/planner.h"
 #include "naim/planning/compose_renderer.h"
