@@ -48,9 +48,9 @@ int main() {
 #if defined(NAIM_PACKAGE_HAS_HANDS)
     const auto endpoint = std::filesystem::canonical(root) / "rpc";
     LocalHandsServer server(
-        endpoint, ::geteuid(),
+        endpoint, ::geteuid(), "fixture-binding",
         [](const auto &, const Json &request) { return request; });
-    LocalHandsClient client(endpoint, ::geteuid());
+    LocalHandsClient client(endpoint, ::geteuid(), "fixture-binding");
     if (client.Call("echo", {{"installed", true}}, std::chrono::seconds(2)) !=
         Json{{"installed", true}})
       throw std::runtime_error("Installed local execution transport failed");

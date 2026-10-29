@@ -8,7 +8,7 @@ namespace naim::execution {
 struct LinuxHandsTaskConfig {
   LinuxSandboxScope scope;
   std::filesystem::path private_state;
-  std::string principal, grant_id;
+  std::string principal, grant_id, source_id;
   ProcessSessionLimits process_limits;
   WorkspaceFileLimits file_limits;
 };

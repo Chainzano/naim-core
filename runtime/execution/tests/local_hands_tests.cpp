@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     limits.blocking_workers = 1;
     limits.frame_timeout = 250ms;
     auto server = std::make_unique<LocalHandsServer>(
-        endpoint, uid,
+        endpoint, uid, "fixture-binding",
         [&](const std::string &operation, const Json &request) -> Json {
           ++calls;
           if (operation == "process_wait") {
@@ -106,30 +106,41 @@ int main(int argc, char **argv) {
           return request;
         },
         limits);
-    LocalHandsClient client(endpoint, uid);
+    LocalHandsClient client(endpoint, uid, "fixture-binding");
+    {
+      const auto count = calls.load();
+      LocalHandsClient wrong_scope(endpoint, uid, "another-task-binding");
+      rejects([&] { wrong_scope.Call("echo", Json::object(), 1s); },
+              "Another task binding reached the execution owner");
+      expect(calls == count, "Task binding verification ran after dispatch");
+    }
     const Json data{{"text", (std::string("nul\0", 4) + "UTF-8: Привет 😀")},
                     {"value", 42}};
     expect(client.Call("echo", data, 2s) == data,
            "Local IPC changed payload bytes");
     rejects([&] { client.Call("failed", Json::object(), 2s); },
             "A failed operation became success");
-    rejects([&] { LocalHandsClient wrong(endpoint, uid + 1); },
-            "Another server UID was accepted");
+    rejects(
+        [&] { LocalHandsClient wrong(endpoint, uid + 1, "fixture-binding"); },
+        "Another server UID was accepted");
     rejects(
         [&] {
           LocalHandsServer duplicate(
-              endpoint, uid, [](auto &, auto &) { return Json::object(); });
+              endpoint, uid, "fixture-binding",
+              [](auto &, auto &) { return Json::object(); });
         },
         "A live endpoint was replaced");
     const auto before = calls.load();
     rejected_frame(endpoint, "", 1024 * 1024 + 1);
     rejected_frame(endpoint, "{broken JSON");
     rejected_frame(endpoint, Json{{"requestId", "spoof"},
+                                  {"bindingId", "fixture-binding"},
                                   {"operation", "echo"},
                                   {"argument", Json::object()},
                                   {"principal", "other-owner"}}
                                  .dump());
-    std::string nested = "{\"requestId\":\"deep\",\"operation\":\"echo\","
+    std::string nested = "{\"requestId\":\"deep\",\"bindingId\":\"fixture-"
+                         "binding\",\"operation\":\"echo\","
                          "\"argument\":{\"data\":";
     nested += std::string(200, '[');
     nested += "0";
@@ -158,10 +169,11 @@ int main(int argc, char **argv) {
     expect(!std::filesystem::exists(endpoint),
            "Graceful server shutdown left its socket");
     {
-      LocalHandsServer denied(endpoint, uid + 1, [&](auto &, auto &) {
-        ++calls;
-        return Json::object();
-      });
+      LocalHandsServer denied(endpoint, uid + 1, "fixture-binding",
+                              [&](auto &, auto &) {
+                                ++calls;
+                                return Json::object();
+                              });
       const auto count = calls.load();
       rejects([&] { client.Call("echo", Json::object(), 1s); },
               "Another Head UID reached dispatch");
@@ -172,7 +184,7 @@ int main(int argc, char **argv) {
       bounded.connections = 1;
       bounded.frame_timeout = 100ms;
       LocalHandsServer quota(
-          endpoint, uid,
+          endpoint, uid, "fixture-binding",
           [&](auto &, const Json &value) {
             ++calls;
             return value;
@@ -183,6 +195,7 @@ int main(int argc, char **argv) {
       idle.connect(asio::local::stream_protocol::endpoint(endpoint.string()));
       const std::string message = Json{
           {"requestId", "quota"},
+          {"bindingId", "fixture-binding"},
           {"operation", "echo"},
           {"argument",
            Json::object()}}.dump();
@@ -215,7 +228,7 @@ int main(int argc, char **argv) {
       waiting = false;
       release = false;
       auto closing = std::make_unique<LocalHandsServer>(
-          endpoint, uid,
+          endpoint, uid, "fixture-binding",
           [&](const auto &, const Json &) {
             std::unique_lock lock(mutex);
             waiting = true;
@@ -264,7 +277,8 @@ int main(int argc, char **argv) {
     std::atomic<int> start_calls{0};
     {
       LocalHandsServer retained(
-          endpoint, uid, [&](const auto &operation, const auto &request) {
+          endpoint, uid, "fixture-binding",
+          [&](const auto &operation, const auto &request) {
             auto result =
                 protocol.Call("verified-principal", operation, request);
             if (operation == "process_start" && ++start_calls == 1)

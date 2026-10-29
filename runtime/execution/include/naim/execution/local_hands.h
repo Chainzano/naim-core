@@ -23,7 +23,8 @@ class LocalHandsServer final {
 public:
   using Dispatch = std::function<Json(const std::string &, const Json &)>;
   LocalHandsServer(std::filesystem::path endpoint, std::uint64_t head_uid,
-                   Dispatch dispatch, LocalHandsLimits limits = {});
+                   std::string binding_id, Dispatch dispatch,
+                   LocalHandsLimits limits = {});
   ~LocalHandsServer();
   LocalHandsServer(const LocalHandsServer &) = delete;
   LocalHandsServer &operator=(const LocalHandsServer &) = delete;
@@ -39,6 +40,7 @@ private:
 class LocalHandsClient final {
 public:
   LocalHandsClient(std::filesystem::path endpoint, std::uint64_t hands_uid,
+                   std::string binding_id,
                    std::size_t frame_bytes = 1024 * 1024);
   Json Call(const std::string &operation, const Json &request,
             std::chrono::milliseconds timeout) const;
@@ -46,6 +48,7 @@ public:
 private:
   std::filesystem::path endpoint_;
   std::uint64_t hands_uid_;
+  std::string binding_id_;
   std::size_t frame_bytes_;
 };
 } // namespace naim::execution

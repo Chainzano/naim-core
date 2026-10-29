@@ -30,10 +30,10 @@ def check(binary, launcher):
 
         authority = root / "grant.json"
         private_json(authority, grant)
-        config = {"version": 1, "principal": grant["principal"], "grantId": grant["grantId"],
+        config = {"version": 1, "principal": grant["principal"], "grantId": grant["grantId"], "sourceId": "cli-source-0001",
                   "taskId": grant["taskId"], "privateState": str(root / "state"),
                   "workspace": str(work), "endpoint": str(root / "rpc"),
-                  "headUid": os.geteuid(), "authorizationFile": str(authority),
+                  "headUid": os.geteuid(), "bindingId": "cli-scope-binding-0001", "authorizationFile": str(authority),
                   "launcher": launcher, "access": "change", "runtimeLimitMs": 0,
                   "environment": {"PATH": "/usr/bin:/bin", "HOME": "/home/task"},
                   "runtime": [{"source": p, "destination": p} for p in
@@ -43,7 +43,7 @@ def check(binary, launcher):
         private_json(configuration, config)
 
         def call(operation, value, deadline=3000, success=True):
-            result = subprocess.run([binary, "call", config["endpoint"], operation, str(deadline)],
+            result = subprocess.run([binary, "call", config["endpoint"], config["bindingId"], operation, str(deadline)],
                                     input=json.dumps(value), text=True, capture_output=True,
                                     timeout=deadline / 1000 + 5)
             if success:

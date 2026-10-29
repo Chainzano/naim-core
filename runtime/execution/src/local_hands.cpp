@@ -102,12 +102,20 @@ Json parse_frame(const std::string &bytes) {
     return true;
   });
 }
+std::string checked_binding(std::string binding) {
+  if (binding.empty() || binding.size() > 128 ||
+      binding.find('\0') != std::string::npos)
+    throw std::invalid_argument(
+        "The local execution channel requires a task binding");
+  return binding;
+}
 } // namespace
 
 struct LocalHandsServer::Impl {
   struct Connection;
   std::filesystem::path endpoint;
   std::uint64_t head_uid;
+  std::string binding_id;
   Dispatch dispatch;
   LocalHandsLimits limits;
   asio::io_context io;
@@ -175,7 +183,8 @@ struct LocalHandsServer::Impl {
       Json request;
       try {
         request = parse_frame(input);
-        if (!request.is_object() || request.size() != 3 ||
+        if (!request.is_object() || request.size() != 4 ||
+            request.at("bindingId") != server.binding_id ||
             !request.contains("argument"))
           throw std::invalid_argument("Invalid local execution envelope");
         id = request.at("requestId").get<std::string>();
@@ -193,7 +202,8 @@ struct LocalHandsServer::Impl {
       asio::post(pool, [self = shared_from_this(), id = std::move(id),
                         operation = std::move(operation),
                         request = std::move(request)] {
-        Json response{{"requestId", id}};
+        Json response{{"requestId", id},
+                      {"bindingId", self->server.binding_id}};
         try {
           response["result"] =
               self->server.dispatch(operation, request.at("argument"));
@@ -231,11 +241,12 @@ struct LocalHandsServer::Impl {
     }
   };
 
-  Impl(std::filesystem::path path, std::uint64_t uid, Dispatch callback,
-       LocalHandsLimits policy)
-      : endpoint(std::move(path)), head_uid(uid), dispatch(std::move(callback)),
-        limits(checked_limits(policy)), workers(limits.workers),
-        blocking_workers(limits.blocking_workers) {
+  Impl(std::filesystem::path path, std::uint64_t uid, std::string binding,
+       Dispatch callback, LocalHandsLimits policy)
+      : endpoint(std::move(path)), head_uid(uid),
+        binding_id(checked_binding(std::move(binding))),
+        dispatch(std::move(callback)), limits(checked_limits(policy)),
+        workers(limits.workers), blocking_workers(limits.blocking_workers) {
     if (!dispatch || head_uid > std::numeric_limits<uid_t>::max())
       throw std::invalid_argument("Invalid local execution server policy");
     frame_bound(limits.frame_bytes, std::numeric_limits<std::uint32_t>::max());
@@ -311,16 +322,20 @@ struct LocalHandsServer::Impl {
 };
 
 LocalHandsServer::LocalHandsServer(std::filesystem::path endpoint,
-                                   std::uint64_t head_uid, Dispatch dispatch,
+                                   std::uint64_t head_uid,
+                                   std::string binding_id, Dispatch dispatch,
                                    LocalHandsLimits limits)
     : impl_(std::make_unique<Impl>(std::move(endpoint), head_uid,
-                                   std::move(dispatch), limits)) {}
+                                   std::move(binding_id), std::move(dispatch),
+                                   limits)) {}
 LocalHandsServer::~LocalHandsServer() = default;
 
 LocalHandsClient::LocalHandsClient(std::filesystem::path endpoint,
                                    std::uint64_t hands_uid,
+                                   std::string binding_id,
                                    std::size_t frame_bytes)
     : endpoint_(std::move(endpoint)), hands_uid_(hands_uid),
+      binding_id_(checked_binding(std::move(binding_id))),
       frame_bytes_(frame_bytes) {
   if (hands_uid > std::numeric_limits<uid_t>::max())
     throw std::invalid_argument("Invalid execution owner UID");
@@ -338,6 +353,7 @@ Json LocalHandsClient::Call(const std::string &operation, const Json &request,
   const auto id = request_id();
   std::string payload = Json{
       {"requestId", id},
+      {"bindingId", binding_id_},
       {"operation", operation},
       {"argument", request}}.dump();
   frame_bound(payload.size(), frame_bytes_);
@@ -385,7 +401,8 @@ Json LocalHandsClient::Call(const std::string &operation, const Json &request,
     asio::async_read(socket, asio::buffer(payload), done);
   });
   auto response = parse_frame(payload);
-  if (!response.is_object() || response.size() != 2 ||
+  if (!response.is_object() || response.size() != 3 ||
+      response.at("bindingId") != binding_id_ ||
       response.at("requestId") != id ||
       (response.contains("result") == response.contains("error")))
     throw std::runtime_error(

@@ -363,6 +363,7 @@ int main(int argc, char **argv) {
     settings.private_state = scratch.root / "hands-state";
     settings.principal = "verified-head-principal";
     settings.grant_id = "retained-task-grant-0001";
+    settings.source_id = "native-isolation-source-0001";
     std::atomic<bool> writes{true};
     {
       LinuxHandsTask task(settings, [&](bool changing) {
@@ -370,10 +371,12 @@ int main(int argc, char **argv) {
           throw std::runtime_error("The current task write grant is revoked");
       });
       LocalHandsServer service(scratch.root / "hands-rpc", ::geteuid(),
+                               "fixture-binding",
                                [&](const auto &operation, const auto &payload) {
                                  return task.Call(operation, payload);
                                });
-      LocalHandsClient client(scratch.root / "hands-rpc", ::geteuid());
+      LocalHandsClient client(scratch.root / "hands-rpc", ::geteuid(),
+                              "fixture-binding");
       expect(client.Call("scope_state", Json::object(), 2s).at("principal") ==
                  settings.principal,
              "The service lost its verified principal");

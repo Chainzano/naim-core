@@ -26,6 +26,7 @@ bool within(const std::filesystem::path &path,
 }
 std::filesystem::path prepare(const LinuxHandsTaskConfig &config) {
   if (config.principal.empty() || config.grant_id.empty() ||
+      config.source_id.empty() ||
       config.principal.find('\0') != std::string::npos ||
       config.grant_id.find('\0') != std::string::npos ||
       config.private_state.native().find('\0') != std::string::npos ||
@@ -55,6 +56,7 @@ std::filesystem::path prepare(const LinuxHandsTaskConfig &config) {
       {"version", 1},
       {"principal", config.principal},
       {"grantId", config.grant_id},
+      {"sourceId", config.source_id},
       {"taskId", config.scope.task_id},
       {"workspace", config.scope.workspace.string()},
       {"launcher", config.scope.launcher.string()},
@@ -172,6 +174,7 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
     return {{"status", "ok"},
             {"taskId", owner.config.scope.task_id},
             {"grantId", owner.config.grant_id},
+            {"sourceId", owner.config.source_id},
             {"principal", owner.config.principal},
             {"stopped", owner.stopped.load()},
             {"network", "broker_required"},

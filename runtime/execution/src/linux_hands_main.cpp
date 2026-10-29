@@ -56,6 +56,7 @@ int serve(const std::filesystem::path &configuration) {
   LinuxHandsTaskConfig config;
   config.principal = source.at("principal").get<std::string>();
   config.grant_id = source.at("grantId").get<std::string>();
+  config.source_id = source.at("sourceId").get<std::string>();
   config.private_state = source.at("privateState").get<std::string>();
   config.scope.task_id = source.at("taskId").get<std::string>();
   config.scope.workspace = source.at("workspace").get<std::string>();
@@ -98,6 +99,7 @@ int serve(const std::filesystem::path &configuration) {
   const bool changing = config.scope.access == ProcessResourceAccess::Change;
   LinuxHandsTask task(std::move(config), authority);
   LocalHandsServer server(endpoint, uid,
+                          source.at("bindingId").get<std::string>(),
                           [&](const auto &operation, const auto &request) {
                             return task.Call(operation, request);
                           });
@@ -139,7 +141,7 @@ int main(int argc, char **argv) {
   try {
     if (argc == 3 && std::string(argv[1]) == "serve")
       return serve(argv[2]);
-    if (argc == 5 && std::string(argv[1]) == "call") {
+    if (argc == 6 && std::string(argv[1]) == "call") {
       std::string payload;
       char bytes[8192];
       while (std::cin.read(bytes, sizeof(bytes)) || std::cin.gcount()) {
@@ -148,21 +150,21 @@ int main(int argc, char **argv) {
               "The Hands request exceeds its byte limit");
         payload.append(bytes, static_cast<std::size_t>(std::cin.gcount()));
       }
-      LocalHandsClient client(argv[2], ::geteuid());
+      LocalHandsClient client(argv[2], ::geteuid(), argv[3]);
       std::size_t parsed = 0;
-      const auto timeout = std::stoll(argv[4], &parsed);
-      if (parsed != std::string(argv[4]).size())
+      const auto timeout = std::stoll(argv[5], &parsed);
+      if (parsed != std::string(argv[5]).size())
         throw std::invalid_argument("The Hands timeout must be an integer");
       std::cout << client
-                       .Call(argv[3], Json::parse(payload),
+                       .Call(argv[4], Json::parse(payload),
                              std::chrono::milliseconds(timeout))
                        .dump()
                 << '\n';
       return 0;
     }
-    throw std::invalid_argument(
-        "Usage: naim-hands-linux serve CONFIG | call ENDPOINT OPERATION "
-        "TIMEOUT_MS (JSON on stdin)");
+    throw std::invalid_argument("Usage: naim-hands-linux serve CONFIG | call "
+                                "ENDPOINT BINDING_ID OPERATION "
+                                "TIMEOUT_MS (JSON on stdin)");
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;
