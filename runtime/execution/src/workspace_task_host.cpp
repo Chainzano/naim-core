@@ -1,0 +1,464 @@
+#include "naim/execution/workspace_task_host.h"
+#include "naim/execution/hands_workspace.h"
+#include "naim/execution/workspace_file_protocol.h"
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#if defined(__linux__)
+#include "naim/execution/detail/task_file_descriptor.h"
+#include "naim/execution/linux_sandbox.h"
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
+namespace naim::execution {
+namespace {
+#if defined(__linux__)
+using namespace std::chrono_literals;
+void identifier(const std::string &id) {
+  if (id.size() < 16 || id.size() > 128 ||
+      id.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") !=
+          std::string::npos)
+    throw std::invalid_argument("Task creation needs an exact operation ID");
+}
+void private_directory(const std::filesystem::path &path) {
+  if (!path.is_absolute() || path != path.lexically_normal() ||
+      path.native().find('\0') != std::string::npos)
+    throw std::invalid_argument("Task storage needs real absolute folders");
+  if (std::filesystem::create_directories(path))
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  struct stat state{};
+  if (::lstat(path.c_str(), &state) != 0 || !S_ISDIR(state.st_mode) ||
+      state.st_uid != ::geteuid() || (state.st_mode & 0077) != 0 ||
+      std::filesystem::canonical(path) != path)
+    throw std::runtime_error("Task storage must use private owner folders");
+}
+class RecordLock final {
+public:
+  explicit RecordLock(const std::filesystem::path &path)
+      : file_(::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+                     0600)) {
+    struct stat metadata{};
+    if (file_.value < 0 || ::fstat(file_.value, &metadata) != 0 ||
+        !S_ISREG(metadata.st_mode) || metadata.st_uid != ::geteuid() ||
+        metadata.st_nlink != 1 || (metadata.st_mode & 0077) != 0 ||
+        ::flock(file_.value, LOCK_EX) != 0)
+      throw std::runtime_error(
+          "The task creation record is locked or unavailable");
+  }
+
+private:
+  detail::TaskFileDescriptor file_;
+};
+const char *access_name(ProcessResourceAccess access) {
+  if (access == ProcessResourceAccess::Observe)
+    return "observe";
+  if (access == ProcessResourceAccess::Change)
+    return "change";
+  throw std::invalid_argument("Invalid task resource access");
+}
+#endif
+} // namespace
+struct WorkspaceTaskHost::Impl {
+  WorkspaceTaskHostConfig config;
+#if defined(__linux__)
+  std::filesystem::path root;
+  std::mutex workers_mutex;
+  std::map<std::string, std::jthread> workers;
+  std::map<std::string, std::string> worker_errors;
+  explicit Impl(WorkspaceTaskHostConfig settings)
+      : config(std::move(settings)) {
+    if (config.principal.empty() ||
+        config.principal.find('\0') != std::string::npos ||
+        !config.active_tasks || !config.service_executable.is_absolute() ||
+        !config.sandbox_launcher.is_absolute())
+      throw std::invalid_argument(
+          "Task creation requires trusted Head settings");
+    private_directory(config.private_state);
+    private_directory(config.runtime_root);
+    if (config.runtime_root.native().size() + 36 >
+        sizeof(sockaddr_un::sun_path))
+      throw std::invalid_argument(
+          "Select a shorter private execution socket folder");
+    root =
+        config.private_state / workspace_file_content_sha256(config.principal);
+    private_directory(root);
+  }
+  ~Impl() {
+    for (auto &[id, worker] : workers) {
+      (void)id;
+      worker.request_stop();
+    }
+    for (auto &[id, worker] : workers) {
+      (void)id;
+      if (worker.joinable())
+        worker.join();
+    }
+  }
+  std::filesystem::path directory(const std::string &id) const {
+    identifier(id);
+    return root / workspace_file_content_sha256(id);
+  }
+  Json read(const std::filesystem::path &folder) const {
+    auto record =
+        Json::parse(TaskFile(folder, "record.json", {}).read_bytes(65536));
+    if (record.at("version") != 1 || record.at("principal") != config.principal)
+      throw std::runtime_error("This task record belongs to another owner");
+    return record;
+  }
+  void save(const std::filesystem::path &folder, const Json &record) {
+    TaskFile::write(folder, "record.json", record.dump(), {});
+  }
+  Json public_state(const Json &record) const {
+    Json result{{"status", record.at("status")},
+                {"phase", record.at("phase")},
+                {"operationId", record.at("operationId")},
+                {"sourceId", record.at("sourceId")},
+                {"sourceRoot", record.at("sourceRoot")},
+                {"scopeAccess", record.at("access")},
+                {"taskId", record.at("taskId")},
+                {"taskBindingId", record.at("bindingId")},
+                {"message", record.value("message", std::string{})}};
+    if (record.contains("bytes"))
+      result["bytes"] = record.at("bytes");
+    if (record.contains("unavailableEntries"))
+      result["unavailableEntries"] = record.at("unavailableEntries");
+    return result;
+  }
+  Json grant(const Json &record, bool active) const {
+    return {{"principal", config.principal},
+            {"taskId", record.at("taskId")},
+            {"grantId", record.at("grantId")},
+            {"sourceId", record.at("sourceId")},
+            {"read", active},
+            {"write", active && record.at("access") == "change"}};
+  }
+  void cancelled(const std::filesystem::path &folder, std::stop_token stop) {
+    if (stop.stop_requested() || TaskFile::exists(folder, "cancelled", {}))
+      throw std::runtime_error("Task creation was cancelled");
+  }
+  void create(const std::filesystem::path &folder, TaskFilePolicy source_policy,
+              std::stop_token stop) {
+    auto record = read(folder);
+    const auto control = folder / "control";
+    try {
+      cancelled(folder, stop);
+      source_policy.protected_paths.push_back(config.private_state);
+      source_policy.protected_paths.push_back(config.runtime_root);
+      std::stop_source combined;
+      std::stop_callback host_stop(stop, [&] { combined.request_stop(); });
+      std::stop_callback caller_stop(source_policy.cancellation,
+                                     [&] { combined.request_stop(); });
+      source_policy.cancellation = combined.get_token();
+      auto copy = create_task_copy(record.at("sourceRoot").get<std::string>(),
+                                   folder / "work", "/workspace", source_policy,
+                                   config.copy_limits);
+      TaskFile::write(control, "manifest.json", copy.entries.dump(), {});
+      cancelled(folder, combined.get_token());
+      HandsWorkspace bindings(config.bindings_directory, config.principal,
+                              record.at("sourceRoot").get<std::string>());
+      if (bindings.SourceId() != record.at("sourceId"))
+        throw std::runtime_error(
+            "The source folder changed before task admission");
+      const auto socket_folder =
+          config.runtime_root /
+          record.at("bindingId").get<std::string>().substr(0, 32);
+      private_directory(socket_folder);
+      const auto endpoint = socket_folder / "rpc";
+      Json runtime = Json::array();
+      for (const auto &path : config.public_runtime)
+        runtime.push_back(
+            {{"source", path.string()}, {"destination", path.string()}});
+      Json service{{"version", 1},
+                   {"principal", config.principal},
+                   {"grantId", record.at("grantId")},
+                   {"taskId", record.at("taskId")},
+                   {"sourceId", record.at("sourceId")},
+                   {"bindingId", record.at("bindingId")},
+                   {"privateState", (folder / "hands").string()},
+                   {"workspace", (folder / "work").string()},
+                   {"endpoint", endpoint.string()},
+                   {"headUid", ::geteuid()},
+                   {"authorizationFile", (control / "grant.json").string()},
+                   {"launcher", config.sandbox_launcher.string()},
+                   {"access", record.at("access")},
+                   {"runtimeLimitMs", 0},
+                   {"runtime", runtime},
+                   {"environment",
+                    {{"PATH", "/usr/bin:/bin"},
+                     {"HOME", "/home/task"},
+                     {"TMPDIR", "/tmp"},
+                     {"TERM", "xterm-256color"},
+                     {"LC_ALL", "C.UTF-8"}}}};
+      TaskFile::write(control, "config.json", service.dump(), {});
+      {
+        const RecordLock lock(folder / "record.lock");
+        cancelled(folder, combined.get_token());
+        record["phase"] = "starting";
+        record["endpoint"] = endpoint.string();
+        record["bytes"] = copy.bytes;
+        record["unavailableEntries"] = copy.unavailable_entries;
+        TaskFile::write(control, "grant.json", grant(record, true).dump(), {});
+        save(folder, record);
+      }
+      // This is a fixed trusted bootstrap, never a model-selected process.
+      ProcessLaunch launch;
+      launch.executable = config.service_executable;
+      launch.arguments = {"daemon", (control / "config.json").string()};
+      launch.working_directory = control;
+      launch.output_path = control / "bootstrap.output";
+      launch.output_capacity = 65536;
+      launch.runtime_limit = 3s;
+      launch.environment = {{"PATH", "/usr/bin:/bin"}, {"LC_ALL", "C.UTF-8"}};
+      ProcessSession bootstrap(launch);
+      if (bootstrap.Wait(4s).exit_code != 0)
+        throw std::runtime_error("The execution owner bootstrap failed");
+      const auto until = std::chrono::steady_clock::now() + 6s;
+      Json scope;
+      for (;;) {
+        cancelled(folder, combined.get_token());
+        if (TaskFile::exists(control, "config.json.startup.json", {})) {
+          const auto startup =
+              Json::parse(TaskFile(control, "config.json.startup.json", {})
+                              .read_bytes(65536));
+          if (startup.at("bindingId") != record.at("bindingId"))
+            throw std::runtime_error(
+                "The startup result belongs to another task");
+          if (startup.at("state") == "failed")
+            throw std::runtime_error(startup.at("message").get<std::string>());
+        }
+        try {
+          scope =
+              LocalHandsClient(endpoint, ::geteuid(), record.at("bindingId"))
+                  .Call("scope_state", Json::object(), 500ms);
+          break;
+        } catch (const std::exception &) {
+          if (std::chrono::steady_clock::now() >= until)
+            throw std::runtime_error(
+                "The execution owner did not become available");
+          std::this_thread::sleep_for(50ms);
+        }
+      }
+      if (scope.at("principal") != config.principal ||
+          scope.at("taskId") != record.at("taskId") ||
+          scope.at("grantId") != record.at("grantId") ||
+          scope.at("sourceId") != record.at("sourceId"))
+        throw std::runtime_error(
+            "The execution owner returned another source or grant");
+      {
+        const RecordLock lock(folder / "record.lock");
+        cancelled(folder, combined.get_token());
+        bindings.Publish({record.at("bindingId"), record.at("taskId"),
+                          record.at("grantId"), record.at("sourceId"), endpoint,
+                          static_cast<std::uint64_t>(::geteuid())});
+        record["status"] = "ok";
+        record["phase"] = "ready";
+        record["message"] = "The private coding task is ready";
+        save(folder, record);
+      }
+    } catch (const std::exception &error) {
+      const RecordLock lock(folder / "record.lock");
+      record["status"] = "error";
+      record["phase"] =
+          stop.stop_requested() || TaskFile::exists(folder, "cancelled", {})
+              ? "cancelled"
+              : "failed";
+      record["message"] = error.what();
+      TaskFile::write(control, "grant.json", grant(record, false).dump(), {});
+      save(folder, record);
+    }
+  }
+#else
+  explicit Impl(WorkspaceTaskHostConfig settings)
+      : config(std::move(settings)) {}
+#endif
+};
+WorkspaceTaskHost::WorkspaceTaskHost(WorkspaceTaskHostConfig config)
+    : impl_(std::make_unique<Impl>(std::move(config))) {}
+WorkspaceTaskHost::~WorkspaceTaskHost() = default;
+Json WorkspaceTaskHost::Prepare(const std::filesystem::path &source,
+                                ProcessResourceAccess access) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  HandsWorkspace bindings(host.config.bindings_directory, host.config.principal,
+                          source);
+  if (!std::filesystem::is_regular_file(host.config.service_executable) ||
+      !std::filesystem::is_regular_file(host.config.sandbox_launcher))
+    return {{"status", "unavailable"},
+            {"message", "Install the native execution owner on this device"}};
+  return {{"status", "ok"},
+          {"sourceId", bindings.SourceId()},
+          {"sourceRoot", std::filesystem::canonical(source).string()},
+          {"scopeAccess", access_name(access)},
+          {"policy",
+           {{"copyFileBytes", host.config.copy_limits.file_bytes},
+            {"copyTotalBytes", host.config.copy_limits.total_bytes},
+            {"freeDiskReserveBytes", host.config.copy_limits.reserve_bytes},
+            {"activeTasks", host.config.active_tasks},
+            {"network", "broker_required"}}}};
+#else
+  (void)source;
+  (void)access;
+  return {{"status", "unavailable"},
+          {"message", "Native task creation is unavailable on this owner"}};
+#endif
+}
+Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
+                               const std::string &expected_source_id,
+                               const std::string &operation_id,
+                               ProcessResourceAccess access,
+                               TaskFilePolicy source_policy) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  const auto prepared = Prepare(source, access);
+  if (prepared.at("status") != "ok")
+    return prepared;
+  if (prepared.at("sourceId") != expected_source_id)
+    throw std::runtime_error(
+        "The source folder changed after task preparation");
+  const auto folder = host.directory(operation_id);
+  const RecordLock admission(host.root / "admission.lock");
+  private_directory(folder);
+  const RecordLock lock(folder / "record.lock");
+  if (TaskFile::exists(folder, "record.json", {})) {
+    const auto old = host.read(folder);
+    if (old.at("sourceId") != expected_source_id ||
+        old.at("sourceRoot") != prepared.at("sourceRoot") ||
+        old.at("access") != access_name(access))
+      throw std::runtime_error(
+          "The task operation ID was reused with another source or grant");
+    return host.public_state(old);
+  }
+  std::size_t active = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(host.root))
+    if (entry.is_directory() &&
+        TaskFile::exists(entry.path(), "record.json", {})) {
+      const auto record = host.read(entry.path());
+      if (record.at("status") == "creating" || record.at("status") == "ok")
+        ++active;
+    }
+  if (active >= host.config.active_tasks)
+    return {
+        {"status", "error"},
+        {"code", "task_resource_limit"},
+        {"message", "Close an existing coding task before opening another"}};
+  private_directory(folder / "control");
+  const auto grant_id = workspace_file_content_sha256(
+      Json::array({host.config.principal, operation_id, expected_source_id})
+          .dump());
+  const auto binding = hands_binding_id(host.config.principal, operation_id,
+                                        grant_id, expected_source_id);
+  Json record{{"version", 1},
+              {"principal", host.config.principal},
+              {"operationId", operation_id},
+              {"taskId", operation_id},
+              {"grantId", grant_id},
+              {"bindingId", binding},
+              {"sourceId", expected_source_id},
+              {"sourceRoot", prepared.at("sourceRoot")},
+              {"access", access_name(access)},
+              {"status", "creating"},
+              {"phase", "copying"},
+              {"message", "Preparing a private working copy"}};
+  host.save(folder, record);
+  TaskFile::write(folder / "control", "grant.json",
+                  host.grant(record, false).dump(), {});
+  std::lock_guard workers(host.workers_mutex);
+  host.workers.emplace(operation_id,
+                       std::jthread([&host, folder, operation_id,
+                                     policy = std::move(source_policy)](
+                                        std::stop_token stop) mutable {
+                         try {
+                           host.create(folder, std::move(policy), stop);
+                         } catch (const std::exception &error) {
+                           // A failed private journal must not terminate the
+                           // Head process.
+                           std::lock_guard errors(host.workers_mutex);
+                           host.worker_errors[operation_id] = error.what();
+                         }
+                       }));
+  return host.public_state(record);
+#else
+  (void)source;
+  (void)expected_source_id;
+  (void)operation_id;
+  (void)access;
+  (void)source_policy;
+  return {{"status", "unavailable"},
+          {"message", "Native task creation is unavailable on this owner"}};
+#endif
+}
+Json WorkspaceTaskHost::State(const std::string &operation_id) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  identifier(operation_id);
+  {
+    std::lock_guard errors(host.workers_mutex);
+    if (const auto error = host.worker_errors.find(operation_id);
+        error != host.worker_errors.end())
+      return {{"status", "error"},
+              {"phase", "failed"},
+              {"code", "task_state_unavailable"},
+              {"operationId", operation_id},
+              {"message", error->second}};
+  }
+  const auto record = host.read(host.directory(operation_id));
+  auto result = host.public_state(record);
+  if (record.at("status") == "ok") {
+    const auto scope =
+        LocalHandsClient(record.at("endpoint"), ::geteuid(),
+                         record.at("bindingId"))
+            .Call("scope_state", Json::object(), std::chrono::seconds(3));
+    for (const auto &[key, value] : scope.items())
+      result[key] = value;
+    result["taskBindingId"] = record.at("bindingId");
+  }
+  return result;
+#else
+  (void)operation_id;
+  return {{"status", "unavailable"},
+          {"message", "Native task creation is unavailable on this owner"}};
+#endif
+}
+Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
+#if defined(__linux__)
+  auto &host = *impl_;
+  const auto folder = host.directory(operation_id);
+  Json result;
+  {
+    const RecordLock lock(folder / "record.lock");
+    auto record = host.read(folder);
+    if (record.at("status") == "ok") {
+      result = host.public_state(record);
+      result["creationFinished"] = true;
+      result["message"] =
+          "Task creation completed. Use its task stop controls.";
+      return result;
+    }
+    TaskFile::write(folder, "cancelled", "cancelled\n", {});
+    TaskFile::write(folder / "control", "grant.json",
+                    host.grant(record, false).dump(), {});
+    record["status"] = "error";
+    record["phase"] = "cancelled";
+    record["message"] =
+        "Task creation is cancelled. The original project was not changed.";
+    host.save(folder, record);
+    result = host.public_state(record);
+  }
+  std::lock_guard lock(host.workers_mutex);
+  if (const auto found = host.workers.find(operation_id);
+      found != host.workers.end())
+    found->second.request_stop();
+  return result;
+#else
+  (void)operation_id;
+  return {{"status", "unavailable"},
+          {"message", "Native task creation is unavailable on this owner"}};
+#endif
+}
+} // namespace naim::execution

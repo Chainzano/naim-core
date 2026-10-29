@@ -1,0 +1,200 @@
+#include "naim/execution/hands_workspace.h"
+#include "naim/execution/workspace_file_protocol.h"
+#include "naim/execution/workspace_task_host.h"
+#include <iostream>
+#include <thread>
+#include <unistd.h>
+
+using namespace naim::execution;
+using namespace std::chrono_literals;
+namespace {
+void expect(bool value, const char *message) {
+  if (!value)
+    throw std::runtime_error(message);
+}
+struct Scratch {
+  std::filesystem::path root;
+  Scratch() {
+    char pattern[] = "/tmp/naim-host-XXXXXX";
+    const auto created = ::mkdtemp(pattern);
+    if (!created)
+      throw std::runtime_error("Cannot create task host fixture");
+    root = std::filesystem::canonical(created);
+  }
+  ~Scratch() {
+    // Revoke only this fixture's grants. A ready daemon outlives its Head.
+    std::error_code error;
+    for (const auto &entry :
+         std::filesystem::recursive_directory_iterator(root, error)) {
+      if (entry.path().filename() != "grant.json")
+        continue;
+      try {
+        auto grant =
+            Json::parse(TaskFile(entry.path().parent_path(), "grant.json", {})
+                            .read_bytes(65536));
+        grant["read"] = grant["write"] = false;
+        TaskFile::write(entry.path().parent_path(), "grant.json", grant.dump(),
+                        {});
+      } catch (...) {
+      }
+    }
+    const auto until = std::chrono::steady_clock::now() + 6s;
+    for (;;) {
+      bool live = false;
+      for (const auto &entry :
+           std::filesystem::recursive_directory_iterator(root, error)) {
+        if (entry.path().filename() != "config.json.startup.json")
+          continue;
+        try {
+          const auto state = Json::parse(
+              TaskFile(entry.path().parent_path(), entry.path().filename(), {})
+                  .read_bytes(65536));
+          live |=
+              state.at("state") == "ready" || state.at("state") == "starting";
+        } catch (...) {
+          live = true;
+        }
+      }
+      if (!live || std::chrono::steady_clock::now() >= until)
+        break;
+      std::this_thread::sleep_for(30ms);
+    }
+    std::filesystem::remove_all(root, error);
+  }
+};
+Json ready(WorkspaceTaskHost &host, const std::string &operation) {
+  const auto until = std::chrono::steady_clock::now() + 10s;
+  for (;;) {
+    auto state = host.State(operation);
+    if (state.at("status") != "creating") {
+      expect(state.at("status") == "ok", state.dump().c_str());
+      return state;
+    }
+    expect(std::chrono::steady_clock::now() < until,
+           "Task creation did not finish");
+    std::this_thread::sleep_for(30ms);
+  }
+}
+} // namespace
+int main(int argc, char **argv) {
+  try {
+    expect(argc == 3, "Supply the fixed service and protected sandbox helper");
+    Scratch scratch;
+    const auto source = scratch.root / "source";
+    std::filesystem::create_directory(source);
+    TaskFile::write(source, "original.txt", "original\r\n", {});
+    WorkspaceTaskHostConfig config;
+    config.private_state = scratch.root / "state";
+    config.runtime_root = scratch.root / "rpc";
+    config.bindings_directory = scratch.root / "bindings";
+    config.principal = "host-check-owner";
+    config.service_executable = argv[1];
+    config.sandbox_launcher = argv[2];
+    for (const auto *path :
+         {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache"})
+      if (std::filesystem::exists(path))
+        config.public_runtime.emplace_back(path);
+    const std::string operation = "host-create-operation-0001";
+    std::string binding, session;
+    {
+      WorkspaceTaskHost host(config);
+      const auto prepared = host.Prepare(source, ProcessResourceAccess::Change);
+      expect(prepared.at("status") == "ok", "Task preparation failed");
+      auto started = host.Create(source, prepared.at("sourceId"), operation,
+                                 ProcessResourceAccess::Change, {});
+      expect(started.at("status") == "creating",
+             "Task creation was not asynchronous");
+      const auto state = ready(host, operation);
+      binding = state.at("taskBindingId");
+      expect(host.Create(source, prepared.at("sourceId"), operation,
+                         ProcessResourceAccess::Change, {})
+                     .at("taskBindingId") == binding,
+             "A repeated creation changed its task owner");
+      bool changed = false;
+      try {
+        host.Create(source, prepared.at("sourceId"), operation,
+                    ProcessResourceAccess::Observe, {});
+      } catch (const std::exception &) {
+        changed = true;
+      }
+      expect(changed, "A creation ID accepted another grant mode");
+      expect(host.Cancel(operation).at("creationFinished"),
+             "Cancelling creation revoked a ready task");
+      HandsWorkspace owner(config.bindings_directory, config.principal, source);
+      expect(owner.Current()->binding_id == binding,
+             "The ready task was not published");
+      session =
+          owner
+              .Call(binding, "process_start",
+                    {{"operationId", "host-shell-operation-0001"},
+                     {"taskId", operation},
+                     {"executable", "/bin/sh"},
+                     {"arguments",
+                      {"-c", "test -t 0 && printf changed > "
+                             "/workspace/original.txt; read line; printf '%s' "
+                             "\"$line\" > /workspace/continued.txt"}},
+                     {"directory", "."},
+                     {"terminal", true},
+                     {"rows", 24},
+                     {"columns", 80}},
+                    3s)
+              .at("session")
+              .at("sessionId");
+      expect(owner
+                 .Call(binding, "process_wait",
+                       {{"sessionId", session}, {"timeoutMs", 50}}, 3s)
+                 .at("waitTimedOut"),
+             "The live PTY did not wait for input");
+    }
+    // A new Head instance must attach to the existing owner, not launch again.
+    WorkspaceTaskHost restored(config);
+    expect(restored.State(operation).at("taskBindingId") == binding,
+           "Head restart lost its retained task");
+    HandsWorkspace owner(config.bindings_directory, config.principal, source);
+    expect(owner.Call(binding, "process_list", {}, 3s).at("sessions").size() ==
+               1,
+           "Head restart duplicated the session");
+    owner.Call(binding, "process_terminal_ordered_input",
+               {{"sessionId", session},
+                {"sequence", 1},
+                {"input", {{"type", "paste"}, {"codepoints", {111, 107, 10}}}},
+                {"timeoutMs", 1000}},
+               3s);
+    expect(owner.Call(binding, "process_wait",
+                      {{"sessionId", session}, {"timeoutMs", 2000}}, 3s)
+                   .at("session")
+                   .at("exitCode") == 0,
+           "The retained PTY did not finish");
+    expect(owner.Call(binding, "file_read", {{"path", "original.txt"}}, 3s)
+                   .at("file")
+                   .at("contentBase64") == "Y2hhbmdlZA==",
+           "Files and the terminal used different working copies");
+    expect(owner.Call(binding, "file_read", {{"path", "continued.txt"}}, 3s)
+                   .at("file")
+                   .at("contentBase64") == "b2s=",
+           "The retained PTY lost its input");
+    expect(TaskFile(source, "original.txt", {}).read_bytes(64) ==
+               "original\r\n",
+           "Task execution changed the original source");
+    std::stop_source stopped;
+    stopped.request_stop();
+    TaskFilePolicy policy;
+    policy.cancellation = stopped.get_token();
+    const auto prepared =
+        restored.Prepare(source, ProcessResourceAccess::Change);
+    const std::string cancelled = "host-cancel-operation-0001";
+    restored.Create(source, prepared.at("sourceId"), cancelled,
+                    ProcessResourceAccess::Change, policy);
+    restored.Cancel(cancelled);
+    expect(restored.State(cancelled).at("phase") == "cancelled",
+           "Cancelled creation remained pending");
+    expect(owner.Current()->binding_id == binding,
+           "Cancelled creation replaced the retained task");
+    std::cout << "Head task host: private copy, real PTY, retained owner, "
+                 "identity and cancellation PASS\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
