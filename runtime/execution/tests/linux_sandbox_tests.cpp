@@ -203,6 +203,36 @@ int main(int argc, char **argv) {
             "A pre-existing IPC file was admitted");
     std::filesystem::remove(work / "fifo");
     LinuxSandbox sandbox(scope);
+    expect(!sandbox.LauncherVersion().empty(),
+           "The launcher version was not verified");
+    std::filesystem::create_directory(scratch.root / "host-target");
+    std::filesystem::create_symlink("/oldroot" +
+                                        (scratch.root / "host-target").string(),
+                                    work / "setup-link");
+    {
+      // The advisory's setup traversal stays inside this test's scratch data.
+      // It deliberately uses the raw helper to test the dependency itself.
+      ProcessLaunch setup;
+      setup.executable = scope.launcher;
+      setup.arguments = {"--unshare-all",
+                         "--die-with-parent",
+                         "--new-session",
+                         "--bind",
+                         work.string(),
+                         "/workspace",
+                         "--dir",
+                         "/workspace/setup-link/escaped-setup",
+                         "--",
+                         "/missing-probe"};
+      setup.working_directory = scratch.root;
+      setup.output_path = scratch.root / "setup-output";
+      ProcessSession process(setup);
+      expect(process.Wait(5s).exited,
+             "The setup traversal probe did not finish");
+      expect(
+          !std::filesystem::exists(scratch.root / "host-target/escaped-setup"),
+          "Sandbox setup followed an untrusted link onto the host");
+    }
     ProcessStartRequest request;
     request.task_id = scope.task_id;
     request.executable = "/workspace/probe";

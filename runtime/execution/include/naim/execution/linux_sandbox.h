@@ -30,8 +30,10 @@ public:
   explicit LinuxSandbox(LinuxSandboxScope scope);
   ProcessLaunch Admit(const ProcessStartRequest &request) const;
   const std::filesystem::path &Workspace() const noexcept;
+  const std::string &LauncherVersion() const noexcept;
 
 private:
   LinuxSandboxScope scope_;
+  std::string launcher_stamp_, launcher_version_;
 };
 } // namespace naim::execution

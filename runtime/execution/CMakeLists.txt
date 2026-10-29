@@ -16,6 +16,13 @@ if(UNIX AND NOT ANDROID)
   set(naim_local_hands_default ON)
 endif()
 option(NAIM_EXECUTION_BUILD_HANDS "Build authenticated local execution transport" ${naim_local_hands_default})
+option(NAIM_EXECUTION_BUILD_SANDBOX_HELPER "Build the pinned Linux bubblewrap helper" OFF)
+if(NAIM_EXECUTION_BUILD_SANDBOX_HELPER)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The bubblewrap helper requires Linux")
+  endif()
+  include(cmake/Bubblewrap.cmake)
+endif()
 
 FetchContent_Declare(naim_execution_vterm
   URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
@@ -62,6 +69,15 @@ if(NAIM_EXECUTION_BUILD_HANDS)
   set_target_properties(naim_execution_hands PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME LocalHands)
   target_link_libraries(naim_execution_hands PUBLIC NaimExecution::Runtime
     PRIVATE Boost::headers Threads::Threads OpenSSL::Crypto)
+  install(FILES LICENSES/BSL-1.0.txt
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/boost COMPONENT NaimExecution)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(naim-hands-linux src/linux_hands_main.cpp)
+    target_link_libraries(naim-hands-linux PRIVATE NaimExecution::LocalHands Boost::headers)
+    if(NAIM_EXECUTION_BUILD_SANDBOX_HELPER)
+      add_dependencies(naim-hands-linux naim_execution_bwrap_build)
+    endif()
+  endif()
 endif()
 
 if(NAIM_EXECUTION_INSTALL_SDK)

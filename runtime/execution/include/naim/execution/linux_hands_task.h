@@ -24,6 +24,9 @@ public:
   LinuxHandsTask(const LinuxHandsTask &) = delete;
   LinuxHandsTask &operator=(const LinuxHandsTask &) = delete;
   Json Call(const std::string &operation, const Json &request);
+  // Service shutdown stops this lifetime's admission and processes. It does
+  // not cancel the retained user grant or replay work after service restart.
+  Json Shutdown();
 
 private:
   struct Impl;

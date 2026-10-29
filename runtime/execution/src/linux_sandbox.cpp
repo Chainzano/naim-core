@@ -1,6 +1,9 @@
 #include "naim/execution/linux_sandbox.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdlib>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -29,6 +32,76 @@ bool within(const std::filesystem::path &path,
                        [](const auto &part) { return part == ".."; }));
 }
 #if defined(__linux__)
+std::string launcher_stamp(const std::filesystem::path &path) {
+  struct stat metadata{};
+  if (::lstat(path.c_str(), &metadata) != 0 || !S_ISREG(metadata.st_mode) ||
+      metadata.st_uid != 0 ||
+      (metadata.st_mode & (0022 | S_ISUID | S_ISGID)) != 0)
+    throw std::runtime_error("The protected sandbox launcher changed");
+  return std::to_string(metadata.st_dev) + ":" +
+         std::to_string(metadata.st_ino) + ":" +
+         std::to_string(metadata.st_size) + ":" +
+         std::to_string(metadata.st_mtim.tv_sec) + ":" +
+         std::to_string(metadata.st_mtim.tv_nsec) + ":" +
+         std::to_string(metadata.st_ctim.tv_sec) + ":" +
+         std::to_string(metadata.st_ctim.tv_nsec);
+}
+std::string check_launcher_version(const std::filesystem::path &launcher) {
+  struct Scratch {
+    std::filesystem::path path;
+    Scratch() {
+      char name[] = "/tmp/naim-launcher-version-XXXXXX";
+      const auto created = ::mkdtemp(name);
+      if (!created)
+        throw std::runtime_error(
+            "Cannot create a private launcher check folder");
+      path = created;
+    }
+    ~Scratch() {
+      std::error_code ignored;
+      std::filesystem::remove_all(path, ignored);
+    }
+  } scratch;
+  ProcessLaunch query;
+  query.executable = launcher;
+  query.arguments = {"--version"};
+  query.working_directory = scratch.path;
+  query.output_path = scratch.path / "version";
+  query.output_capacity = 4096;
+  query.runtime_limit = std::chrono::seconds(2);
+  ProcessSession process(query);
+  const auto state = process.Wait(std::chrono::seconds(3));
+  if (state.exit_code != 0 || !state.output_closed || state.runtime_expired ||
+      !state.output_error.empty())
+    throw std::runtime_error("The sandbox launcher version check failed");
+  const auto result = process.Read(0, 4096);
+  std::string_view version = result.bytes;
+  if (result.expired || !version.starts_with("bubblewrap "))
+    throw std::runtime_error(
+        "The configured launcher is not a supported bubblewrap binary");
+  version.remove_prefix(11);
+  while (!version.empty() && (version.back() == '\n' || version.back() == '\r'))
+    version.remove_suffix(1);
+  auto remaining = version;
+  std::array<unsigned, 3> numbers{};
+  for (std::size_t index = 0; index < numbers.size(); ++index) {
+    const auto parsed = std::from_chars(
+        remaining.data(), remaining.data() + remaining.size(), numbers[index]);
+    if (parsed.ec != std::errc{} ||
+        (index < 2 && (parsed.ptr == remaining.data() + remaining.size() ||
+                       *parsed.ptr != '.')) ||
+        (index == 2 && parsed.ptr != remaining.data() + remaining.size()))
+      throw std::runtime_error("The sandbox launcher has an invalid version");
+    remaining.remove_prefix(
+        static_cast<std::size_t>(parsed.ptr - remaining.data()));
+    if (index < 2)
+      remaining.remove_prefix(1);
+  }
+  if (numbers < std::array<unsigned, 3>{0, 12, 0})
+    throw std::runtime_error("Bubblewrap 0.12.0 or later is required; older "
+                             "setup code is not admitted");
+  return std::string(version);
+}
 void disjoint(const std::filesystem::path &first,
               const std::filesystem::path &second) {
   if (within(first, second) || within(second, first))
@@ -116,10 +189,20 @@ LinuxSandbox::LinuxSandbox(LinuxSandboxScope scope) : scope_(std::move(scope)) {
     if (name.empty() || name.find('=') != std::string::npos)
       throw std::invalid_argument("Invalid sandbox environment name");
   }
+  launcher_stamp_ = launcher_stamp(scope_.launcher);
+  launcher_version_ = check_launcher_version(scope_.launcher);
+  if (launcher_stamp_ != launcher_stamp(scope_.launcher))
+    throw std::runtime_error(
+        "The sandbox launcher changed during admission setup");
 #endif
 }
 
 ProcessLaunch LinuxSandbox::Admit(const ProcessStartRequest &request) const {
+#if defined(__linux__)
+  if (launcher_stamp_ != launcher_stamp(scope_.launcher))
+    throw std::runtime_error(
+        "Reopen the execution owner after its sandbox launcher changes");
+#endif
   if (request.task_id != scope_.task_id)
     throw std::invalid_argument(
         "The process does not belong to this task grant");
@@ -176,5 +259,8 @@ ProcessLaunch LinuxSandbox::Admit(const ProcessStartRequest &request) const {
 
 const std::filesystem::path &LinuxSandbox::Workspace() const noexcept {
   return scope_.workspace;
+}
+const std::string &LinuxSandbox::LauncherVersion() const noexcept {
+  return launcher_version_;
 }
 } // namespace naim::execution

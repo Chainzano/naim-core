@@ -26,6 +26,9 @@ bool within(const std::filesystem::path &path,
 }
 std::filesystem::path prepare(const LinuxHandsTaskConfig &config) {
   if (config.principal.empty() || config.grant_id.empty() ||
+      config.principal.find('\0') != std::string::npos ||
+      config.grant_id.find('\0') != std::string::npos ||
+      config.private_state.native().find('\0') != std::string::npos ||
       !config.private_state.is_absolute() ||
       std::filesystem::is_symlink(
           std::filesystem::symlink_status(config.private_state)))
@@ -61,6 +64,8 @@ std::filesystem::path prepare(const LinuxHandsTaskConfig &config) {
                      ? "observe"
                      : "change"},
       {"runtimeMs", config.scope.runtime_limit.count()}};
+  if (binding.dump().size() > 256 * 1024)
+    throw std::invalid_argument("The task binding exceeds its byte limit");
   if (TaskFile::exists(state, "binding.json", {})) {
     if (Json::parse(
             TaskFile(state, "binding.json", {}).read_bytes(256 * 1024)) !=
@@ -111,14 +116,16 @@ struct LinuxHandsTask::Impl {
             },
             config.process_limits),
         protocol(processes) {}
-  Json Stop() {
+  Json Stop(bool persistent) {
     std::lock_guard stop_guard(stop_mutex);
     stopped = true;
     std::exception_ptr storage_error;
-    try {
-      TaskFile::write(state, "stopped", "stopped\n", {});
-    } catch (...) {
-      storage_error = std::current_exception();
+    if (persistent) {
+      try {
+        TaskFile::write(state, "stopped", "stopped\n", {});
+      } catch (...) {
+        storage_error = std::current_exception();
+      }
     }
     Json results = Json::array();
     bool failed = false;
@@ -145,6 +152,7 @@ struct LinuxHandsTask::Impl {
 LinuxHandsTask::LinuxHandsTask(LinuxHandsTaskConfig config, Authority authority)
     : impl_(std::make_unique<Impl>(std::move(config), std::move(authority))) {}
 LinuxHandsTask::~LinuxHandsTask() = default;
+Json LinuxHandsTask::Shutdown() { return impl_->Stop(false); }
 Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
   auto &owner = *impl_;
   if (!request.is_object())
@@ -152,8 +160,8 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
   if (operation == "scope_stop") {
     if (!request.empty())
       throw std::invalid_argument("Task stop has no request fields");
-    return owner
-        .Stop(); // The authenticated Head can always stop its bound task.
+    // The authenticated Head can always stop its bound task.
+    return owner.Stop(true);
   }
   if (operation == "process_stop")
     return owner.protocol.Call(owner.config.principal, operation, request);
@@ -167,7 +175,8 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
             {"principal", owner.config.principal},
             {"stopped", owner.stopped.load()},
             {"network", "broker_required"},
-            {"workspaceAccess",
+            {"launcherVersion", owner.sandbox.LauncherVersion()},
+            {"scopeAccess",
              owner.config.scope.access == ProcessResourceAccess::Change
                  ? "change"
                  : "observe"}};
