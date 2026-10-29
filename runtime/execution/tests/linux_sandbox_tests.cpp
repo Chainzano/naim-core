@@ -258,8 +258,7 @@ int main(int argc, char **argv) {
                  output(process).find("boundary passed") != std::string::npos,
              ("Sandbox boundary probe failed: " + output(process)).c_str());
     }
-    expect(TaskFile(work, "result", {}).read_bytes(100).bytes ==
-               "exact effect\n",
+    expect(TaskFile(work, "result", {}).read_bytes(100) == "exact effect\n",
            "Authorized effect was lost");
     auto readonly = scope;
     readonly.access = ProcessResourceAccess::Observe;
@@ -317,7 +316,7 @@ int main(int argc, char **argv) {
     expect(owner.Start("verified-owner", request).session_id ==
                started.session_id,
            "A repeated isolated launch created a second process");
-    expect(TaskFile(work, "shell-output", {}).read_bytes(200).bytes ==
+    expect(TaskFile(work, "shell-output", {}).read_bytes(200) ==
                "--share-net ; literal argument\n",
            "Arguments altered isolation or a repeated command ran twice");
     rejects([&] { owner.Start("unverified-owner", request); },
