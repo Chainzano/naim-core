@@ -67,6 +67,14 @@ const char *access_name(ProcessResourceAccess access) {
     return "change";
   throw std::invalid_argument("Invalid task resource access");
 }
+Json closed_creation(const std::string &id) {
+  return {
+      {"status", "error"},
+      {"phase", "cancelled"},
+      {"operationId", id},
+      {"message",
+       "Task creation is closed. A delayed request cannot create this task."}};
+}
 #endif
 } // namespace
 struct WorkspaceTaskHost::Impl {
@@ -393,6 +401,9 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
   const RecordLock admission(host.root / "admission.lock");
   private_directory(folder);
   const RecordLock lock(folder / "record.lock");
+  if (TaskFile::exists(folder, "cancelled", {}) &&
+      !TaskFile::exists(folder, "record.json", {}))
+    return closed_creation(operation_id);
   if (TaskFile::exists(folder, "record.json", {})) {
     const auto old = host.read(folder);
     if (old.at("sourceId") != expected_source_id ||
@@ -475,7 +486,12 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
               {"operationId", operation_id},
               {"message", error->second}};
   }
-  const auto record = host.read(host.directory(operation_id));
+  const auto folder = host.directory(operation_id);
+  if (std::filesystem::is_directory(folder) &&
+      TaskFile::exists(folder, "cancelled", {}) &&
+      !TaskFile::exists(folder, "record.json", {}))
+    return closed_creation(operation_id);
+  const auto record = host.read(folder);
   auto result = host.public_state(record);
   if (record.at("status") == "ok") {
     const auto scope =
@@ -497,9 +513,15 @@ Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
 #if defined(__linux__)
   auto &host = *impl_;
   const auto folder = host.directory(operation_id);
+  const RecordLock admission(host.root / "admission.lock");
+  private_directory(folder);
   Json result;
   {
     const RecordLock lock(folder / "record.lock");
+    if (!TaskFile::exists(folder, "record.json", {})) {
+      TaskFile::write(folder, "cancelled", "cancelled\n", {});
+      return closed_creation(operation_id);
+    }
     auto record = host.read(folder);
     if (record.at("status") == "ok") {
       result = host.public_state(record);

@@ -270,6 +270,13 @@ int main(int argc, char **argv) {
     const auto prepared =
         restored.Prepare(source, ProcessResourceAccess::Change);
     const std::string cancelled = "host-cancel-operation-0001";
+    const std::string unseen = "host-unseen-operation-0001";
+    expect(restored.Cancel(unseen).at("phase") == "cancelled" &&
+               restored.State(unseen).at("phase") == "cancelled" &&
+               restored.Create(source, prepared.at("sourceId"), unseen,
+                               ProcessResourceAccess::Change, {})
+                       .at("phase") == "cancelled",
+           "A delayed task creation bypassed an unseen cancellation");
     restored.Create(source, prepared.at("sourceId"), cancelled,
                     ProcessResourceAccess::Change, policy);
     restored.Cancel(cancelled);
