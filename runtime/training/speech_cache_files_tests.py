@@ -4,7 +4,31 @@ import json
 import tempfile
 import unittest
 
-from speech_cache import copy_vocabulary, load_feature_partitions
+from speech_cache import copy_vocabulary, filter_training_alignment, load_feature_partitions
+
+
+class TrainingAlignmentTests(unittest.TestCase):
+    def test_only_infeasible_training_records_are_excluded_with_their_identity(self):
+        from types import SimpleNamespace
+        rows = [{"sha256": name, "text": name, "dataset_source_name": "speech", "language": "en"}
+                for name in ["distinct", "repeated", "short"]]
+        dataset = SimpleNamespace(rows=rows,
+            entries={name: (None, {"frames": frames})
+                     for name, frames in [("distinct", 2), ("repeated", 3), ("short", 2)]},
+            vocabulary=SimpleNamespace(encode=lambda text: [1, 2] if text == "distinct" else [1, 1]))
+        report = filter_training_alignment(dataset)
+        self.assertEqual([row["sha256"] for row in dataset.rows], ["distinct", "repeated"])
+        self.assertEqual(len(rows), 3, "The source records remain available for evaluation and audit.")
+        self.assertEqual((report["input_rows"], report["retained_rows"], report["excluded_rows"]), (3, 2, 1))
+        self.assertEqual(report["excluded_records"], [{"id": "short", "source": "speech", "language": "en",
+            "frames": 2, "minimum_frames": 3, "reason": "ctc_alignment"}])
+
+    def test_no_usable_training_records_is_an_error(self):
+        from types import SimpleNamespace
+        dataset = SimpleNamespace(rows=[{"sha256": "short", "text": "repeated"}],
+            entries={"short": (None, {"frames": 2})}, vocabulary=SimpleNamespace(encode=lambda text: [1, 1]))
+        with self.assertRaisesRegex(ValueError, "no training recordings"):
+            filter_training_alignment(dataset)
 
 
 class FeaturePartitionTests(unittest.TestCase):
@@ -129,6 +153,10 @@ class CacheVerificationTests(unittest.TestCase):
                         SimpleNamespace(encode=lambda _: [1]), FrameworkProgress(value))
                 self.assertEqual(reads, [])
                 self.assertEqual(dataset[0]["cached_features"].shape, (3, 8))
+                os.link(cache / "vocabulary/preprocessor_config.json", root / "preprocessor-copy.json")
+                with patch.object(Path, "open", trace):
+                    native_job(value, data, {"path": str(root / "model")})
+                self.assertEqual(reads, [], "A vocabulary link change must not read unchanged feature shards.")
 
 
 if __name__ == "__main__":

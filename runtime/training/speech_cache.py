@@ -82,6 +82,33 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
         return {"cached_features": hidden, "labels": self.vocabulary.encode(row["text"]), "sample_id": sample_id(row)}
 
 
+def filter_training_alignment(dataset, progress=None):
+    """Retain training records that can align with their frozen feature frames."""
+    retained, excluded = [], []
+    for row in dataset.rows:
+        key = identity(row)
+        _, entry = dataset.entries[key]
+        labels = dataset.vocabulary.encode(row["text"])
+        required = len(labels) + sum(left == right for left, right in zip(labels, labels[1:]))
+        if required > entry["frames"]:
+            excluded.append({"id": key, "source": row.get("dataset_source_name", "unknown"),
+                             "language": row.get("language"), "frames": entry["frames"],
+                             "minimum_frames": required, "reason": "ctc_alignment"})
+        else:
+            retained.append(row)
+    report = {"alignment_checked": True, "input_rows": len(dataset.rows),
+              "retained_rows": len(retained), "excluded_rows": len(excluded),
+              "excluded_records": excluded}
+    if progress:
+        progress.emit("events", phase="training-data-checked", input_rows=report["input_rows"],
+                      retained_rows=len(retained), excluded_rows=len(excluded),
+                      message=f"Training input check: {len(retained)} usable recordings; {len(excluded)} excluded.")
+    if not retained:
+        raise ValueError("no training recordings can align with the selected CTC vocabulary and feature frames")
+    dataset.rows = retained
+    return report
+
+
 def cached_collator(rows):
     lengths = [len(row["cached_features"]) for row in rows]
     features = torch.zeros(len(rows), max(lengths), rows[0]["cached_features"].shape[-1], dtype=torch.bfloat16)

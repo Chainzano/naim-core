@@ -99,40 +99,47 @@ def _verify_files(root, files, version, progress, receipt, verified_version=None
                           checked_files=len(checked), total_files=len(files))
             last_update = time.monotonic()
     state = {"root": str(root), "version": version, "files": checked}
+    cached_entries = {}
     if receipt and receipt.is_file():
         try:
-            if json.loads(receipt.read_text()) == state:
+            previous = json.loads(receipt.read_text())
+            if previous == state:
                 if progress:
                     progress.emit("metrics", phase="verified-inputs", verification_reused=True,
-                                  checked_files=len(checked), total_files=len(files))
+                                  checked_files=len(checked), total_files=len(files),
+                                  reused_files=len(checked), hashed_files=0)
                 return
-        except (OSError, json.JSONDecodeError):
+            if previous["root"] == str(root) and previous["version"] == version:
+                cached_entries = {entry["path"]: entry for entry in previous["files"]}
+        except (OSError, ValueError, KeyError, TypeError):
             pass
     # A native cache manifest can name a subset of an already checked artifact.
     # Reuse hashes only when the expected hashes and every current file stamp
     # match that external receipt. Missing or changed evidence requires hashing.
+    source_entries = {}
     if receipt and verified_version and verified_version != version:
         source = verification_receipt(root, verified_version, progress)
         try:
             previous = json.loads(source.read_text())
-            entries = {entry["path"]: entry for entry in previous["files"]}
-            if (previous["root"] == str(root) and previous["version"] == verified_version
-                    and all(entries.get(entry["path"]) == entry for entry in checked)):
-                atomic_json(receipt, state)
-                if progress:
-                    progress.emit("metrics", phase="verified-inputs", verification_reused=True,
-                                  checked_files=len(checked), total_files=len(files))
-                return
+            if previous["root"] == str(root) and previous["version"] == verified_version:
+                source_entries = {entry["path"]: entry for entry in previous["files"]}
         except (OSError, ValueError, KeyError, TypeError):
             pass
+    reused = 0
     for entry in checked:
+        # Keep the expected checksum and every recorded stamp in the match.
+        # One changed link must not require reading every unchanged payload.
+        if cached_entries.get(entry["path"]) == entry or source_entries.get(entry["path"]) == entry:
+            reused += 1
+            continue
         stat = _verify_file(root, entry, progress)
         entry.update(mtime=stat.st_mtime_ns, ctime=stat.st_ctime_ns, inode=stat.st_ino)
     if receipt:
         atomic_json(receipt, state)
     if progress:
-        progress.emit("metrics", phase="verified-inputs", verification_reused=False,
-                      checked_files=len(checked), total_files=len(files))
+        progress.emit("metrics", phase="verified-inputs", verification_reused=reused == len(checked),
+                      checked_files=len(checked), total_files=len(files),
+                      reused_files=reused, hashed_files=len(checked) - reused)
 
 
 def artifact_fields(source):

@@ -28,10 +28,9 @@ def process_group(device, deadline=None):
             # existing training window, rather than a shorter collective limit.
             options["timeout"] = timedelta(seconds=remaining)
         distributed.init_process_group("nccl" if device.type == "cuda" else "gloo", **options)
-    try:
-        yield
-        if owns_group:
-            distributed.barrier()
-    finally:
-        if owns_group:
-            distributed.destroy_process_group()
+    # A worker error must reach torchrun so it can stop the other workers.
+    # Collective shutdown on that path can wait for a peer still in backward.
+    yield
+    if owns_group:
+        distributed.barrier()
+        distributed.destroy_process_group()
