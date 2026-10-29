@@ -764,6 +764,7 @@ add_executable(
   controller/src/infra/controller_network_manager.cpp
   controller/src/http/controller_http_server_support.cpp
   controller/src/http/controller_http_transport.cpp
+  controller/src/http/scoped_interaction_client_cancellation.cpp
   controller/src/infra/controller_remote_client.cpp
   controller/src/plane/desired_state_policy_service.cpp
   controller/src/browsing/interaction_browsing_service.cpp
@@ -1063,6 +1064,7 @@ if(NOT WIN32)
     naim-skillsd
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_network_manager.cpp
     runtime/skills/src/skills_server.cpp
     runtime/skills/src/skills_store.cpp
@@ -1085,6 +1087,7 @@ if(NOT WIN32)
     controller/src/app/controller_language_support.cpp
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_network_manager.cpp
     controller/src/interaction/interaction_completion_policy_support.cpp
     controller/src/interaction/interaction_context_compression_service.cpp
@@ -1122,6 +1125,7 @@ if(NOT WIN32)
     naim-knowledged
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_network_manager.cpp
     runtime/knowledge/src/knowledge_runtime_config_loader.cpp
     runtime/knowledge/src/knowledge_server.cpp

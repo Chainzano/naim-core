@@ -14,55 +14,9 @@
 #define CPPHTTPLIB_HEADER_MAX_COUNT (std::numeric_limits<std::size_t>::max())
 #include <httplib.h>
 
+#include "http/scoped_interaction_client_cancellation.h"
 #include "infra/controller_network_manager.h"
 #include "naim/core/platform_compat.h"
-
-namespace {
-thread_local naim::platform::SocketHandle interaction_client =
-    naim::platform::kInvalidSocket;
-void WaitForInteractionRead(naim::platform::SocketHandle fd) {
-  for (;;) {
-    CheckInteractionClient();
-    naim::platform::PollFd p{};
-    p.fd = fd;
-    p.events = POLLIN;
-    const auto ready = naim::platform::Poll(&p, 1, 100);
-    if (ready < 0 && naim::platform::LastSocketErrorWasInterrupted()) continue;
-    if (ready < 0) throw std::runtime_error("Interaction upstream poll failed");
-    if (ready > 0) return;
-  }
-}
-}  // namespace
-ScopedInteractionClientCancellation::ScopedInteractionClientCancellation(
-    naim::platform::SocketHandle fd)
-    : previous_(interaction_client) {
-  interaction_client = fd;
-}
-ScopedInteractionClientCancellation::~ScopedInteractionClientCancellation() {
-  interaction_client = previous_;
-}
-bool InteractionClientDisconnected() {
-  if (!naim::platform::IsSocketValid(interaction_client)) return false;
-  naim::platform::PollFd p{};
-  p.fd = interaction_client;
-  p.events = POLLIN;
-  const auto ready = naim::platform::Poll(&p, 1, 0);
-  if (ready < 0 && naim::platform::LastSocketErrorWasInterrupted())
-    return false;
-  if (ready < 0 || (ready > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL))))
-    return true;
-  if (ready > 0 && (p.revents & POLLIN)) {
-    char byte;
-    // The complete streaming HTTP request is already parsed. Additional
-    // bytes are unsupported pipelining and must not conceal a later FIN.
-    return naim::platform::ReceiveSocket(interaction_client, &byte, 1, MSG_PEEK) >= 0;
-  }
-  return false;
-}
-void CheckInteractionClient() {
-  if (InteractionClientDisconnected())
-    throw std::runtime_error("Interaction client disconnected");
-}
 
 namespace {
 
@@ -563,7 +517,7 @@ OpenInteractionStreamRequest(
     for (;;) {
       header_end = response_text.find("\r\n\r\n");
       while (header_end == std::string::npos) {
-        WaitForInteractionRead(*fd);
+        ScopedInteractionClientCancellation::WaitForRead(*fd);
         const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
         if (read_count <= 0)
           throw std::runtime_error("upstream interaction response ended before headers");
@@ -585,7 +539,7 @@ OpenInteractionStreamRequest(
     if (upstream.status_code != 200 ||
         upstream.content_type.find("text/event-stream") == std::string::npos) {
       while (true) {
-        WaitForInteractionRead(*fd);
+        ScopedInteractionClientCancellation::WaitForRead(*fd);
         const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
         if (read_count <= 0) {
           break;
@@ -605,7 +559,7 @@ OpenInteractionStreamRequest(
         [fd, close_transport]() -> std::string {
           try {
             std::array<char, 8192> buffer{};
-            WaitForInteractionRead(*fd);
+            ScopedInteractionClientCancellation::WaitForRead(*fd);
             const ssize_t read_count =
                 naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
             if (read_count <= 0) {

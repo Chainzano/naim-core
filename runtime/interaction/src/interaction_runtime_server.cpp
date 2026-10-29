@@ -1,5 +1,6 @@
 #include "interaction/interaction_runtime_server.h"
 
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_prompt_budget.h"
 #include "interaction/interaction_upstream_event_parser.h"
 #include "interaction/provided_context_policy.h"

@@ -1,5 +1,6 @@
 #include "interaction/interaction_http_service.h"
 
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/provided_context_policy.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_knowledge_context.h"
