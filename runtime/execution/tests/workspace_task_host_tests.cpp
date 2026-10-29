@@ -151,8 +151,9 @@ int main(int argc, char **argv) {
     expect(restored.State(operation).at("taskBindingId") == binding,
            "Head restart lost its retained task");
     HandsWorkspace owner(config.bindings_directory, config.principal, source);
-    expect(owner.Call(binding, "process_list", {}, 3s).at("sessions").size() ==
-               1,
+    expect(owner.Call(binding, "process_list", Json::object(), 3s)
+                   .at("sessions")
+                   .size() == 1,
            "Head restart duplicated the session");
     owner.Call(binding, "process_terminal_ordered_input",
                {{"sessionId", session},
