@@ -701,9 +701,18 @@ int hostd_bootstrap_model_support_factory_tests() {
     state.instances.front().role = naim::InstanceRole::Worker;
     auto support = factory.Create();
     support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
+    const auto seed = support.PreparedModelSeed(state, "node-a");
     Expect(
-      fs::exists(shared_root / "control" / "plane-a" / "active-model.json"),
+      seed.has_value(),
       "a worker node still prepares its bootstrap model");
+    const auto model = nlohmann::json::parse(*seed);
+    Expect(
+      model.at("model_id") == "model-a" &&
+        model.at("local_model_path") == source_model_path.string(),
+      "the worker seed must retain the selected model and source");
+    Expect(
+      !fs::exists(shared_root / "control" / "plane-a" / "active-model.json"),
+      "worker bootstrap must not write the legacy shared model metadata");
   }
 
   {
