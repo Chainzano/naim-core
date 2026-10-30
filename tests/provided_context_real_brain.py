@@ -58,7 +58,10 @@ def main():
               "isolatedRuntime": True, "status": "failed"}
     created = False
     try:
-        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+        launch = subprocess.run(command, capture_output=True, text=True)
+        if launch.returncode:
+            # Do not include the private proxy token from the command vector.
+            raise RuntimeError("Isolated runtime launch failed: " + launch.stderr[-1024:])
         created = True
         base = f"http://127.0.0.1:{args.port}"
         for _ in range(50):
