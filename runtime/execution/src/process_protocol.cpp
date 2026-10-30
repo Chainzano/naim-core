@@ -87,10 +87,11 @@ bool is_process_session_operation(std::string_view operation) {
   constexpr auto names = std::to_array<std::string_view>(
       {"process_start", "process_abandon_start", "process_list",
        "process_state", "process_wait", "process_read", "process_write",
-       "process_terminal_input", "process_terminal_ordered_input",
-       "process_input_cursor", "process_resize", "process_close_input",
-       "process_stop", "process_reconcile", "process_terminal_capture",
-       "process_terminal_part", "process_terminal_release"});
+       "process_abandon_input", "process_terminal_input",
+       "process_terminal_ordered_input", "process_input_cursor",
+       "process_resize", "process_close_input", "process_stop",
+       "process_reconcile", "process_terminal_capture", "process_terminal_part",
+       "process_terminal_release"});
   return std::find(names.begin(), names.end(), operation) != names.end();
 }
 struct ProcessProtocol::Impl {
@@ -264,6 +265,7 @@ Json ProcessProtocol::Call(const std::string &principal,
                         {"expired", output.expired},
                         {"contentBase64", encode_binary_base64(output.bytes)}};
   } else if (operation == "process_write" ||
+             operation == "process_abandon_input" ||
              operation == "process_terminal_input" ||
              operation == "process_terminal_ordered_input") {
     const auto timeout = std::chrono::milliseconds(
@@ -277,15 +279,15 @@ Json ProcessProtocol::Call(const std::string &principal,
                         ? "terminal-sequence-" + std::to_string(sequence)
                         : identifier(request, "operationId");
     ProcessInputReceipt receipt;
-    if (operation == "process_write") {
+    if (operation == "process_write" || operation == "process_abandon_input") {
       fields(request,
              {"sessionId", "operationId", "contentBase64", "timeoutMs"});
-      receipt = owner.Write(
-          principal, session, id,
-          decode_binary_base64(
-              request.at("contentBase64").get<std::string>(),
-              std::min(limits.page_bytes, impl_->limits.part_bytes)),
-          timeout);
+      const auto bytes = decode_binary_base64(
+          request.at("contentBase64").get<std::string>(),
+          std::min(limits.page_bytes, impl_->limits.part_bytes));
+      receipt = operation == "process_write"
+                    ? owner.Write(principal, session, id, bytes, timeout)
+                    : owner.AbandonWrite(principal, session, id, bytes);
     } else if (operation == "process_terminal_ordered_input") {
       fields(request, {"sessionId", "sequence", "input", "timeoutMs"});
       receipt = owner.WriteTerminalOrdered(
@@ -298,11 +300,16 @@ Json ProcessProtocol::Call(const std::string &principal,
                                     parse_terminal_input(request.at("input")),
                                     timeout);
     }
-    result["input"] = {{"sessionId", session},
-                       {"operationId", receipt.operation_id},
-                       {"bytesWritten", receipt.bytes_written},
-                       {"finished", receipt.finished},
-                       {"error", receipt.error}};
+    result["input"] = {
+        {"sessionId", session},
+        {"operationId", receipt.operation_id},
+        {"bytesWritten", receipt.bytes_written},
+        {"finished", receipt.finished},
+        {"error", receipt.error},
+        {"effect", !receipt.finished ? "unknown"
+                   : receipt.bytes_written == 0 && !receipt.error.empty()
+                       ? "not_applied"
+                       : "applied"}};
   } else if (operation == "process_resize") {
     fields(request, {"sessionId", "rows", "columns"});
     owner.Resize(principal, session, number(request, "rows", 1000),

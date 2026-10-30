@@ -796,6 +796,39 @@ ProcessInputReceipt ProcessSessions::Write(const std::string &principal,
       digest(Json::array({"bytes", encode_binary_base64(bytes)}).dump()),
       [&] { return std::string(bytes); }, timeout);
 }
+ProcessInputReceipt ProcessSessions::AbandonWrite(
+    const std::string &principal, const std::string &session_id,
+    const std::string &operation_id, std::string_view bytes) {
+  identifier(operation_id);
+  if (operation_id.starts_with("terminal-sequence-") ||
+      bytes.size() > impl_->limits.page_bytes)
+    throw std::invalid_argument("Invalid raw process input identity or size");
+  const auto record = impl_->get(principal, session_id);
+  const auto fingerprint =
+      digest(Json::array({"bytes", encode_binary_base64(bytes)}).dump());
+  std::lock_guard guard(record->mutex);
+  auto &inputs = record->data.at("inputs");
+  if (inputs.contains(operation_id)) {
+    const auto &saved = inputs.at(operation_id);
+    if (saved.at("fingerprint") != fingerprint)
+      throw std::runtime_error(
+          "Process input ID was reused with another intent");
+    impl_->persist(*record);
+    return {operation_id, saved.at("written").get<std::size_t>(),
+            saved.at("finished").get<bool>(),
+            saved.value("error", std::string{})};
+  }
+  if (inputs.size() >= impl_->limits.input_receipts)
+    throw std::runtime_error("Process input receipt storage is full");
+  const std::string reason = "Input identity closed before delivery";
+  inputs[operation_id] = {{"fingerprint", fingerprint},
+                          {"written", std::uint64_t{0}},
+                          {"finished", true},
+                          {"error", reason}};
+  record->dirty = true;
+  impl_->persist(*record);
+  return {operation_id, 0, true, reason};
+}
 ProcessInputReceipt ProcessSessions::WriteTerminal(
     const std::string &principal, const std::string &session_id,
     const std::string &operation_id, const TerminalInput &input,

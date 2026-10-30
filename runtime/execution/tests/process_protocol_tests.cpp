@@ -229,6 +229,16 @@ int main(int argc, char **argv) {
            "Input delivery receipt differs");
     expect(call("process_write", input).at("input") == written,
            "Lost input reply repeated input");
+    expect(call("process_abandon_input", input).at("input") == written &&
+               written.at("effect") == "applied",
+           "Raw input recovery changed the applied receipt");
+    auto unseen = input;
+    unseen["operationId"] = "unseen-input-0001";
+    const auto closed_input = call("process_abandon_input", unseen).at("input");
+    expect(closed_input.at("effect") == "not_applied" &&
+               closed_input.at("bytesWritten") == 0 &&
+               call("process_write", unseen).at("input") == closed_input,
+           "Closing unseen input allowed later delivery");
     forbidden = input;
     forbidden["contentBase64"] = encode_binary_base64("two\n");
     rejects([&] { call("process_write", forbidden); },

@@ -111,6 +111,12 @@ public:
                             const std::string &operation_id,
                             std::string_view bytes,
                             std::chrono::milliseconds timeout);
+  // Inspect an existing raw-input receipt, or close an unseen identity without
+  // delivery. A delayed identical Write cannot then deliver the input.
+  ProcessInputReceipt AbandonWrite(const std::string &principal,
+                                   const std::string &session_id,
+                                   const std::string &operation_id,
+                                   std::string_view bytes);
   ProcessInputReceipt WriteTerminal(const std::string &principal,
                                     const std::string &session_id,
                                     const std::string &operation_id,

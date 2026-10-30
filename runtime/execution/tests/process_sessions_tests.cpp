@@ -280,6 +280,31 @@ int main(int argc, char **argv) {
                                      "input-operation-0001", "one\n", 1s);
       expect(input.finished && input.bytes_written == 4,
              "Interactive input receipt lost the actual write count");
+      expect(owner.AbandonWrite("alice", state.session_id,
+                                "input-operation-0001", "one\n")
+                     .bytes_written == 4,
+             "Input observation lost an applied receipt");
+      rejects(
+          [&] {
+            owner.AbandonWrite("bob", state.session_id, "closed-input-0001",
+                               "bad\n");
+          },
+          "Another principal closed an input identity");
+      const auto closed_input = owner.AbandonWrite(
+          "alice", state.session_id, "closed-input-0001", "never-deliver\n");
+      expect(closed_input.finished && closed_input.bytes_written == 0 &&
+                 !closed_input.error.empty(),
+             "An unseen input was not closed without delivery");
+      expect(owner.Write("alice", state.session_id, "closed-input-0001",
+                         "never-deliver\n", 1s)
+                     .bytes_written == 0,
+             "A delayed closed input was delivered");
+      rejects(
+          [&] {
+            owner.AbandonWrite("alice", state.session_id, "closed-input-0001",
+                               "different\n");
+          },
+          "Input observation accepted a changed intent");
       expect(owner.Write("alice", state.session_id, "input-operation-0001",
                          "one\n", 1s)
                      .bytes_written == 4,
@@ -405,6 +430,11 @@ int main(int argc, char **argv) {
           owner.Write("alice", completed, "input-operation-0001", "one\n", 0ms)
                   .bytes_written == 4,
           "Restart lost an acknowledged input receipt");
+      const auto closed_input = owner.Write(
+          "alice", completed, "closed-input-0001", "never-deliver\n", 0ms);
+      expect(closed_input.finished && closed_input.bytes_written == 0 &&
+                 !closed_input.error.empty(),
+             "Restart reopened a closed input identity");
       std::ofstream(root / "state" / (terminal_id + ".output"),
                     std::ios::binary | std::ios::trunc)
           << "changed";
@@ -660,6 +690,11 @@ int main(int argc, char **argv) {
         std::this_thread::sleep_for(5ms);
       }
       const auto before = std::chrono::steady_clock::now();
+      const auto pending_input =
+          owner.AbandonWrite("alice", session.session_id, "blocked-write-0001",
+                             std::string(256 * 1024, 'x'));
+      expect(!pending_input.finished,
+             "An active input was incorrectly closed as unseen");
       owner.State("alice", session.session_id);
       owner.Stop("alice", session.session_id);
       expect(std::chrono::steady_clock::now() - before < 1s,
@@ -669,6 +704,12 @@ int main(int argc, char **argv) {
       const auto receipt = writing.get();
       expect(!receipt.finished && !receipt.error.empty(),
              "A partial input interrupted by stop was labelled delivered");
+      expect(!owner
+                  .AbandonWrite("alice", session.session_id,
+                                "blocked-write-0001",
+                                std::string(256 * 1024, 'x'))
+                  .finished,
+             "A partial input became a false non-delivery receipt");
       owner.Wait("alice", session.session_id, 5s);
     }
     std::filesystem::remove_all(root);
