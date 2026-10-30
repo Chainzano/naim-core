@@ -89,3 +89,6 @@ runtime/voice/Dockerfile
 runtime/vllm/Dockerfile
 runtime/voice-maker/Dockerfile
 runtime/maglev-service/Dockerfile
+
+# Python runtime and test bytecode
+__pycache__/
