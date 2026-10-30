@@ -811,7 +811,6 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
       pure["stream"] = streaming;
       pure["stream_options"] = {{"include_usage", true}};
       pure["thinking_budget_tokens"] = 731;
-      pure["interaction_profile"] = "result_review";
       naim::controller::ProvidedContextPolicy{}.Validate(pure);
       if (explicit_knobs)
         pure.update({{"temperature", 0.19},
@@ -842,7 +841,8 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
     }
   }
   for (const auto& field : {"session_id", "skill_ids", "knowledge_scope_id",
-                            "tools", "context", "principal"}) {
+                            "tools", "context", "principal",
+                            "interaction_profile"}) {
     auto invalid = ProvidedPayload();
     invalid[field] = secret;
     bool denied = false;
@@ -851,7 +851,7 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
     } catch (const std::invalid_argument&) {
       denied = true;
     }
-    Expect(denied, "provided context admitted a private context reference");
+    Expect(denied, "provided context admitted an invalid field or private reference");
   }
 }
 
