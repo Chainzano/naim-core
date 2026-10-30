@@ -7,11 +7,9 @@ source "${script_dir}/build-context.sh"
 
 skip_web_ui="no"
 skip_training="no"
+skip_vllm="no"
 inference_only="no"
 full_release="no"
-if [[ "${NAIM_ENABLE_VULKAN:-OFF}" =~ ^(1|ON|On|on|TRUE|True|true|YES|Yes|yes)$ ]]; then
-  inference_only="yes"
-fi
 while [[ "${1:-}" == --* ]]; do
   case "${1:-}" in
     --full-release)
@@ -28,6 +26,10 @@ while [[ "${1:-}" == --* ]]; do
       ;;
     --skip-training)
       skip_training="yes"
+      shift
+      ;;
+    --skip-vllm)
+      skip_vllm="yes"
       shift
       ;;
     *)
@@ -144,6 +146,15 @@ build_runtime_image() {
   fi
 }
 
+# CUDA fetches vLLM from the default pip index; every other backend requires a
+# backend-specific wheel (NAIM_VLLM_BACKEND_WHEEL) in the local wheelhouse.
+vllm_chain_available() {
+  if [[ "${runtime_backend}" == cuda ]]; then
+    return 0
+  fi
+  [[ -n "${NAIM_VLLM_BACKEND_WHEEL:-}" ]]
+}
+
 base_tag="${1:-naim/base-runtime:dev}"
 infer_tag="${2:-naim/infer-runtime:dev}"
 worker_tag="${3:-naim/worker-runtime:dev}"
@@ -181,12 +192,13 @@ image_work_root="${NAIM_RUNTIME_IMAGE_CONTEXT_ROOT:-${build_dir}/image-contexts}
 cmake_exe="$("${script_dir}/find-cmake.sh")"
 
 runtime_backend="$(cat "${build_dir}/naim-runtime-backend.txt")"
-if [[ "${runtime_backend}" == vulkan ]]; then
-  inference_only="yes"
-  if [[ "${NAIM_REQUIRE_TURBOQUANT:-0}" == 1 ]]; then
-    echo "error: the Vulkan inference image does not include TurboQuant" >&2
-    exit 1
-  fi
+# Every backend builds the full image set; Vulkan resolves PyTorch components
+# to CPU dependencies inside the Dockerfiles. TurboQuant is a CUDA-only
+# llama.cpp variant and is not part of the Vulkan image set.
+if [[ "${runtime_backend}" == vulkan && "${NAIM_REQUIRE_TURBOQUANT:-0}" == "1" ]]; then
+  echo "error: the Vulkan image set does not include TurboQuant (CUDA-only variant)" >&2
+  echo "info: run scripts/build-turboquant-runtime.sh first or unset NAIM_REQUIRE_TURBOQUANT" >&2
+  exit 1
 fi
 if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
   echo "error: a full release cannot publish an inference-only image set (backend=${runtime_backend})" >&2
@@ -305,25 +317,32 @@ prepare_voice_maker_wheelhouse_context() {
   rm -rf "${target_dir}"
   mkdir -p "${target_dir}"
 
-  if [[ -z "${source_dir}" ]]; then
-    return 0
-  fi
-  if [[ ! -d "${source_dir}" ]]; then
-    echo "warning: Voice Maker wheelhouse directory does not exist, falling back to pip index: ${source_dir}" >&2
-    return 0
-  fi
-  if ! find "${source_dir}" -maxdepth 1 -name '*.whl' -print -quit | grep -q .; then
-    echo "warning: Voice Maker wheelhouse has no wheels, falling back to pip index: ${source_dir}" >&2
-    return 0
+  if [[ -n "${source_dir}" ]]; then
+    if [[ ! -d "${source_dir}" ]]; then
+      echo "warning: Voice Maker wheelhouse directory does not exist, falling back to pip index: ${source_dir}" >&2
+    elif ! find "${source_dir}" -maxdepth 1 -name '*.whl' -print -quit | grep -q .; then
+      echo "warning: Voice Maker wheelhouse has no wheels, falling back to pip index: ${source_dir}" >&2
+    else
+      if cp -al "${source_dir}/." "${target_dir}/" 2>/dev/null; then
+        :
+      else
+        cp -a "${source_dir}/." "${target_dir}/"
+      fi
+      voice_maker_wheelhouse_context_ready="yes"
+      echo "Voice Maker wheelhouse context=${target_dir}"
+    fi
   fi
 
-  if cp -al "${source_dir}/." "${target_dir}/" 2>/dev/null; then
-    :
-  else
-    cp -a "${source_dir}/." "${target_dir}/"
+  # A backend vLLM wheel (NAIM_VLLM_BACKEND_WHEEL) lives in the vLLM wheelhouse;
+  # merge it in so the Voice Maker image can bundle vLLM the same way the vLLM
+  # dependency image does.
+  if [[ -n "${NAIM_VLLM_BACKEND_WHEEL:-}" && "${NAIM_VLLM_BACKEND_WHEEL}" != */* \
+        && -n "${NAIM_VLLM_PIP_FIND_LINKS:-}" \
+        && -f "${NAIM_VLLM_PIP_FIND_LINKS}/${NAIM_VLLM_BACKEND_WHEEL}" ]]; then
+    cp -a "${NAIM_VLLM_PIP_FIND_LINKS}/${NAIM_VLLM_BACKEND_WHEEL}" "${target_dir}/"
+    voice_maker_wheelhouse_context_ready="yes"
+    echo "Voice Maker wheelhouse merged vLLM wheel ${NAIM_VLLM_BACKEND_WHEEL} into ${target_dir}"
   fi
-  voice_maker_wheelhouse_context_ready="yes"
-  echo "Voice Maker wheelhouse context=${target_dir}"
 }
 
 training_wheelhouse_context_ready="no"
@@ -449,6 +468,7 @@ build_vllm_deps_image() {
   fi
   prepare_vllm_wheelhouse_context
   vllm_deps_build_args+=(--build-arg "GPU_BASE_IMAGE=${gpu_base_tag}")
+  vllm_deps_build_args+=(--build-arg "NAIM_RUNTIME_BACKEND=${runtime_backend}")
 
   if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
@@ -467,6 +487,9 @@ build_vllm_deps_image() {
   fi
   if [[ -n "${NAIM_VLLM_PIP_NO_INDEX:-}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_NO_INDEX=${NAIM_VLLM_PIP_NO_INDEX}")
+  fi
+  if [[ -n "${NAIM_VLLM_BACKEND_WHEEL:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_BACKEND_WHEEL=${NAIM_VLLM_BACKEND_WHEEL}")
   fi
 
   echo "building ${vllm_deps_tag}"
@@ -507,7 +530,7 @@ try_pull_existing_voice_maker_deps_image() {
 }
 
 build_voice_maker_deps_image() {
-  local -a voice_maker_deps_build_args=(--build-arg "VOICE_MAKER_DEPS_BASE_IMAGE=${vllm_deps_tag}")
+  local -a voice_maker_deps_build_args=(--build-arg "VOICE_MAKER_DEPS_BASE_IMAGE=${gpu_base_tag}")
 
   if [ ! -f "${image_context}/runtime/voice-maker-deps/Dockerfile" ]; then
     return 1
@@ -518,6 +541,10 @@ build_voice_maker_deps_image() {
   fi
 
   prepare_voice_maker_wheelhouse_context
+  voice_maker_deps_build_args+=(--build-arg "NAIM_RUNTIME_BACKEND=${runtime_backend}")
+  if [[ -n "${NAIM_VLLM_BACKEND_WHEEL:-}" ]]; then
+    voice_maker_deps_build_args+=(--build-arg "VLLM_BACKEND_WHEEL=${NAIM_VLLM_BACKEND_WHEEL}")
+  fi
   if [[ "${voice_maker_wheelhouse_context_ready}" == "yes" ]]; then
     voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_PIP_FIND_LINKS=/runtime/voice-maker-deps/wheelhouse")
     if [[ "${NAIM_VOICE_MAKER_PIP_NO_INDEX:-1}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
@@ -574,6 +601,7 @@ build_training_deps_image() {
   fi
   prepare_training_wheelhouse_context
   training_deps_build_args+=(--build-arg "GPU_BASE_IMAGE=${gpu_base_tag}")
+  training_deps_build_args+=(--build-arg "NAIM_RUNTIME_BACKEND=${runtime_backend}")
 
   if [[ -n "${NAIM_TRAINING_PIP_PACKAGES:-}" ]]; then
     training_deps_build_args+=(--build-arg "TRAINING_PIP_PACKAGES=${NAIM_TRAINING_PIP_PACKAGES}")
@@ -597,7 +625,7 @@ build_training_deps_image() {
 }
 
 artifact_build_args=(
-  --build-arg "NAIM_GPU_BACKEND=${runtime_backend}"
+  --build-arg "NAIM_RUNTIME_BACKEND=${runtime_backend}"
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}"
   --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}"
   --build-arg "NAIM_TURBOQUANT_ARTIFACT_OS=${runtime_target_os}"
@@ -694,6 +722,7 @@ echo "building ${controller_tag}"
 build_runtime_image \
   -f "${image_context}/runtime/controller/Dockerfile" \
   "${artifact_build_args[@]}" \
+  --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${controller_tag}" \
   "${image_context}"
 
@@ -701,6 +730,7 @@ echo "building ${hostd_tag}"
 build_runtime_image \
   -f "${image_context}/runtime/hostd/Dockerfile" \
   "${artifact_build_args[@]}" \
+  --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${hostd_tag}" \
   "${image_context}"
 
@@ -725,7 +755,14 @@ if [[ "${inference_only}" == yes ]]; then
   exit 0
 fi
 
-if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
+# vllm-python-deps needs a backend-specific vLLM wheel for non-CUDA backends
+# (VLLM_BACKEND_WHEEL). Local builds without such a wheel skip the vLLM chain
+# (deps and the vLLM runtime image); Voice Maker still builds and falls back
+# to the omnivoice engine. Release builds keep the chain mandatory and fail
+# loudly instead.
+if [[ "${skip_vllm}" == yes ]]; then
+    echo "Skipping ${vllm_tag} and ${vllm_deps_tag}: --skip-vllm"
+elif [[ "${full_release}" == yes ]] || vllm_chain_available; then
     build_vllm_deps_image
     vllm_base_tag="${vllm_deps_tag}"
     vllm_build_args=(
@@ -738,6 +775,9 @@ if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
       "${vllm_build_args[@]}" \
       -t "${vllm_tag}" \
       "${image_context}"
+elif [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
+    echo "Skipping ${vllm_tag} and ${vllm_deps_tag}: ${runtime_backend} needs a vLLM wheel in the wheelhouse"
+    echo "info: set NAIM_VLLM_BACKEND_WHEEL to the wheel file name (and NAIM_VLLM_WHEELHOUSE) to build it, or use --skip-vllm to silence this"
 else
     echo "Skipping ${vllm_tag}: Dockerfile not found"
 fi
@@ -807,6 +847,9 @@ else
     echo "Skipping ${voice_module_tag}: Dockerfile not found"
 fi
 
+# Voice Maker is independent of the vLLM chain: the dependency image builds on
+# the backend GPU base and bundles vLLM only when the backend provides it.
+# Without a vLLM wheel it falls back to the omnivoice TTS engine at startup.
 if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
     voice_maker_build_args=()
     if build_voice_maker_deps_image; then

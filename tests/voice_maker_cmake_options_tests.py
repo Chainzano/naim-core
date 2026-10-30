@@ -1,29 +1,61 @@
-"""Check real CMake defaults and preservation of explicit runtime settings."""
+"""Check the Voice Maker backend/device mapping that remains in CMake.
+
+After the refactor, CMake only keeps build-control data (backend detection,
+base images, required device). All package lists live in the Dockerfile.in
+templates and are covered by tests/docker_backend_packages_tests.py.
+"""
 from pathlib import Path
-import subprocess
-import tempfile
+import re
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def section(cmake, start, end):
+    match = re.search(start + r"(?P<section>.*)" + end, cmake, re.S)
+    if not match:
+        raise AssertionError(f"missing CMake section: {start}")
+    return match.group("section")
 
 
 def main():
-    options = Path(__file__).resolve().parents[1] / "cmake" / "voice-maker-options.cmake"
-    configured = {
-        "NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE": "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-runtime",
-        "NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE": "example.invalid/pinned@sha256:" + "a" * 64,
-        "NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES": "torch==2.10.0+cu128 torchaudio==2.10.0+cu128",
-        "NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS": "--index-url https://download.pytorch.org/whl/cu128",
-        "NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES": "torch==2.10.0 torchaudio==2.10.0",
-    }
-    with tempfile.TemporaryDirectory() as temporary:
-        script = Path(temporary) / "options.cmake"
-        script.write_text(f'include("{options.as_posix()}")\n' + "\n".join(
-            f'if(NOT "${{{key}}}" STREQUAL "{value}")\n  message(FATAL_ERROR "Explicit {key} was changed")\nendif()'
-            for key, value in configured.items()))
-        subprocess.run(["cmake", *(f"-D{key}={value}" for key, value in configured.items()), "-P", str(script)], check=True)
-        script.write_text(f'include("{options.as_posix()}")\n'
-                          'if(NOT NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS STREQUAL "--index-url https://download.pytorch.org/whl/cu130")\n'
-                          '  message(FATAL_ERROR "Default CUDA package index changed")\nendif()\n')
-        subprocess.run(["cmake", "-P", str(script)], check=True)
-    print("ok: Voice Maker defaults and explicit runtime options")
+    cmake = (REPO / "CMakeLists.txt").read_text(encoding="utf-8")
+
+    # Package selection must not leak back into CMake.
+    for removed in (
+        "BACK_END_DEPENDS_LIST",
+        "NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES",
+        "NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES",
+        "NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES",
+        "NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND",
+        "NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND",
+        "NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND",
+        "NAIM_VOICE_MAKER_DEPS_BASE_IMAGE",
+        "NAIM_VLLM_JIT_SYSTEM_PACKAGES",
+        "voice-maker-options.cmake",
+    ):
+        assert removed not in cmake, f"stale package control variable {removed!r} in CMakeLists.txt"
+
+    cuda = section(cmake, r"if\(NAIM_ENABLE_CUDA\)", r"elseif\(NAIM_ENABLE_VULKAN\)")
+    assert 'set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")' in cuda
+
+    vulkan = section(cmake, r"elseif\(NAIM_ENABLE_VULKAN\)", r"elseif\(NAIM_ENABLE_ROCM\)")
+    assert 'set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cpu")' in vulkan
+
+    rocm = section(cmake, r"elseif\(NAIM_ENABLE_ROCM\)", r"else\(\)")
+    assert 'set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "rocm")' in rocm
+
+    assert 'set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cpu")' in cmake
+
+    # Every backend configures the full Voice Maker image set; no Vulkan gate.
+    for dockerfile in ("voice-maker-deps/Dockerfile", "voice-maker/Dockerfile"):
+        expected = (
+            f'configure_file_in(${{PROJECT_NAME}} '
+            f'"${{CMAKE_CURRENT_SOURCE_DIR}}/runtime/{dockerfile}")'
+        )
+        assert expected in cmake, f"missing configure_file_in for {dockerfile}"
+    assert 'STREQUAL "vulkan"' not in cmake
+
+    print("ok: Voice Maker backend/device CMake mapping")
 
 
 if __name__ == "__main__":
