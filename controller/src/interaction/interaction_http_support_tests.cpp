@@ -1,6 +1,7 @@
 #include "interaction/interaction_knowledge_context.h"
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +17,12 @@
 #include "interaction/interaction_upstream_event_parser.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
+#if !defined(_WIN32)
+#include <httplib.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "naim/platform/posix_file_descriptor.h"
+#endif
 
 namespace {
 
@@ -24,6 +31,99 @@ void Expect(bool condition, const std::string& message) {
     throw std::runtime_error(message);
   }
 }
+
+#if !defined(_WIN32)
+void TestProvidedHttpFailureBeforeAcknowledgement() {
+  using namespace naim::controller;
+  using nlohmann::json;
+  const std::string private_marker = "SYNTHETIC_PRIVATE_RESPONSE_BODY";
+  std::atomic<unsigned> calls{0};
+  httplib::Server upstream;
+  upstream.Post(R"(/.*)", [&](const auto &, auto &response) {
+    ++calls;
+    response.status = 422;
+    response.set_content(json{{"error", {{"code", "prompt_token_budget_exceeded"},
+        {"message", private_marker}, {"retryable", false},
+        {"details", {{"prompt_tokens", 1200}, {"max_prompt_tokens", 1000},
+                     {"private_data", private_marker}}}}},
+        {"request_excerpt", private_marker}}.dump(), "application/json");
+  });
+  const auto port = upstream.bind_to_any_port("127.0.0.1");
+  Expect(port > 0, "provided HTTP fixture must bind loopback");
+  std::jthread worker([&] { upstream.listen_after_bind(); });
+  struct StopServer {
+    httplib::Server &server;
+    ~StopServer() { server.stop(); }
+  } stop{upstream};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!upstream.is_running()) {
+    Expect(std::chrono::steady_clock::now() < deadline,
+           "provided HTTP fixture must become ready");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const ControllerRuntimeSupportService runtime_support;
+  const DesiredStatePolicyService desired_policy;
+  const InteractionRuntimeSupportService interaction_support;
+  InteractionHttpService service(InteractionHttpSupport(runtime_support, desired_policy,
+                                                       interaction_support));
+  InteractionStreamSetup setup;
+  setup.plane_name = "provided-http-check";
+  setup.resolution.desired_state.plane_name = setup.plane_name;
+  setup.resolution.target = ControllerEndpointTarget{
+      "http://127.0.0.1:" + std::to_string(port), "127.0.0.1", port, ""};
+  setup.request_context.request_id = "provided-http-request";
+  setup.request_context.persist_conversation = false;
+  setup.request_context.payload = {
+      {"context_mode", "provided_only"}, {"store", false}, {"auto_skills", false},
+      {"web_lookup_disabled", true},
+      {"messages", json::array({{{"role", "user"}, {"content", "Synthetic task"}}})}};
+  setup.request_context.original_payload = setup.request_context.payload;
+  setup.resolved_policy.policy.max_continuations = 0;
+  int descriptors[2];
+  Expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) == 0,
+         "provided HTTP fixture must create downstream sockets");
+  naim::platform::PosixFileDescriptor reader(descriptors[0]), writer(descriptors[1]);
+  timeval timeout{3, 0};
+  Expect(::setsockopt(reader.Get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
+         "provided HTTP fixture must bound its observation");
+  int delivery = ::dup(writer.Get());
+  Expect(delivery >= 0, "provided HTTP fixture must transfer a socket");
+  try {
+    service.StreamPreparedInteractionSse(delivery, "/does-not-exist/provided.sqlite",
+                                         "provided-http-request", std::move(setup));
+    delivery = -1; // The HTTP owner closes its descriptor.
+  } catch (...) {
+    ::close(delivery);
+    throw;
+  }
+  ::shutdown(writer.Get(), SHUT_WR);
+  std::string response;
+  char buffer[4096];
+  for (;;) {
+    const auto count = ::read(reader.Get(), buffer, sizeof(buffer));
+    Expect(count >= 0, "provided HTTP error response must finish before its deadline");
+    if (!count) break;
+    response.append(buffer, count);
+  }
+  const auto split = response.find("\r\n\r\n");
+  Expect(split != std::string::npos && response.starts_with("HTTP/1.1 502"),
+         "pre-acknowledgement failure must remain an HTTP error");
+  auto headers = response.substr(0, split);
+  std::transform(headers.begin(), headers.end(), headers.begin(),
+                 [](unsigned char ch) { return std::tolower(ch); });
+  const auto payload = json::parse(response.substr(split + 4));
+  Expect(headers.find("x-naim-context-mode") == std::string::npos && calls == 1,
+         "failure cannot acknowledge provided mode or repeat inference");
+  Expect(payload.at("error").at("code") == "prompt_token_budget_exceeded" &&
+             payload.at("error").at("retryable") == false &&
+             payload.at("error").at("details").at("prompt_tokens") == 1200 &&
+             payload.at("error").at("details").at("max_prompt_tokens") == 1000,
+         "HTTP owner hid the actual pre-acknowledgement failure");
+  Expect(response.find(private_marker) == std::string::npos,
+         "HTTP owner exposed private upstream text");
+  std::cout << "ok: provided-http-pre-ack-error-without-context-confirmation\n";
+}
+#endif
 
 void TestKnowledgeContextBudget() {
   const nlohmann::json record = {{"title", "Source"},
@@ -535,6 +635,9 @@ void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
 }  // namespace
 
 int interaction_http_support_tests() {
+#if !defined(_WIN32)
+  TestProvidedHttpFailureBeforeAcknowledgement();
+#endif
   TestKnowledgeContextBudget();
   TestHostdStreamArrivesBeforeCompletion();
   TestHostdStreamArrivesBeforeCompletion(true);
