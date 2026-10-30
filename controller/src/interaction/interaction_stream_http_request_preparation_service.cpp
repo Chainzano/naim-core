@@ -99,6 +99,13 @@ InteractionStreamHttpRequestPreparationService::Prepare(
                                      error.what(), false, plane_name),
         std::nullopt,
     };
+  } catch (const ControllerTransportError &error) {
+    return InteractionStreamHttpRequestPreparationResult{
+        error_response_builder.Build(503, request_id,
+                                     "plane_transport_unavailable",
+                                     error.what(), true, plane_name),
+        std::nullopt,
+    };
   } catch (const std::exception &error) {
     return InteractionStreamHttpRequestPreparationResult{
         error_response_builder.Build(404, request_id, "plane_not_found",

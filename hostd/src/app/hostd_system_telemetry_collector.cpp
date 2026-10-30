@@ -1,4 +1,5 @@
 #include "app/hostd_system_telemetry_collector.h"
+#include "naim/runtime/gpu_telemetry_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -453,6 +454,12 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
   [[maybe_unused]] const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
 
   naim::GpuTelemetrySnapshot snapshot;
+  if (!naim::GpuTelemetryExpected(state, node_name)) {
+    snapshot.source = "not-applicable";
+    snapshot.contract_version = 1;
+    snapshot.collected_at = CurrentTimestampString();
+    return snapshot;
+  }
 
 #ifdef NAIM_RUNTIME_CUDA
 

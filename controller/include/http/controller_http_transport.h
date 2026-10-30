@@ -2,11 +2,17 @@
 
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "interaction/interaction_types.h"
+
+class ControllerTransportError final : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
 
 struct HttpResponse {
   int status_code = 200;
@@ -25,11 +31,11 @@ std::optional<std::string> FindHttpHeaderValue(
     const std::string& header_name);
 
 HttpResponse SendControllerHttpRequest(
-    const naim::controller::ControllerEndpointTarget& target,
-    const std::string& method,
-    const std::string& path_and_query,
-    const std::string& body = "",
-    const std::vector<std::pair<std::string, std::string>>& headers = {});
+    const naim::controller::ControllerEndpointTarget &target,
+    const std::string &method, const std::string &path_and_query,
+    const std::string &body = "",
+    const std::vector<std::pair<std::string, std::string>> &headers = {},
+    int timeout_ms = 0);
 
 naim::controller::InteractionStreamingUpstreamConnection
 OpenInteractionStreamRequest(

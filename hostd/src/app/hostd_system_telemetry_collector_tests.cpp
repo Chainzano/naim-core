@@ -1,4 +1,5 @@
 #include "app/hostd_system_telemetry_collector.h"
+#include "naim/runtime/gpu_telemetry_policy.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +17,24 @@ void Expect(bool condition, const std::string& message) {
 
 int hostd_system_telemetry_collector_tests() {
   using naim::hostd::HostdSystemTelemetryCollector;
+  naim::DesiredState state;
+  naim::NodeInventory storage;
+  storage.name = "storage";
+  state.nodes.push_back(storage);
+  Expect(!naim::GpuTelemetryExpected(state, "storage"),
+         "CPU-only storage does not need GPU telemetry");
+  Expect(naim::GpuTelemetryExpected(state, "unknown"),
+         "missing inventory must not hide a GPU fault");
+  state.nodes.front().gpu_devices = {"0"};
+  Expect(naim::GpuTelemetryExpected(state, "storage"),
+         "GPU inventory requires telemetry");
+  state.nodes.front().gpu_devices.clear();
+  naim::InstanceSpec worker;
+  worker.node_name = "storage";
+  worker.gpu_device = "0";
+  state.instances.push_back(worker);
+  Expect(naim::GpuTelemetryExpected(state, "storage"),
+         "GPU assignment requires telemetry even if inventory is empty");
 
   const auto unified_memory =
       HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
