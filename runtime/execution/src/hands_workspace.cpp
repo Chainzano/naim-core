@@ -196,10 +196,13 @@ void HandsWorkspace::Publish(const HandsWorkspaceBinding &binding) {
 }
 Json HandsWorkspace::Call(const std::string &binding_id,
                           const std::string &operation, const Json &request,
-                          std::chrono::milliseconds timeout) const {
+                          std::chrono::milliseconds timeout,
+                          std::stop_token stop) const {
+  if (stop.stop_requested())
+    throw std::runtime_error("The local execution observation was cancelled");
   const auto binding = Find(binding_id);
   LocalHandsClient client(binding.endpoint, binding.hands_uid,
                           binding.binding_id);
-  return client.Call(operation, request, timeout);
+  return client.Call(operation, request, timeout, stop);
 }
 } // namespace naim::execution

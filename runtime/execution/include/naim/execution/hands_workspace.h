@@ -1,6 +1,7 @@
 #pragma once
 #include "naim/execution/local_hands.h"
 #include <optional>
+#include <stop_token>
 
 namespace naim::execution {
 struct HandsWorkspaceBinding {
@@ -21,7 +22,8 @@ public:
   HandsWorkspaceBinding Find(const std::string &binding_id) const;
   void Publish(const HandsWorkspaceBinding &binding);
   Json Call(const std::string &binding_id, const std::string &operation,
-            const Json &request, std::chrono::milliseconds timeout) const;
+            const Json &request, std::chrono::milliseconds timeout,
+            std::stop_token stop = {}) const;
 
 private:
   std::filesystem::path directory_;

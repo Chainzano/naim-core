@@ -344,7 +344,10 @@ LocalHandsClient::LocalHandsClient(std::filesystem::path endpoint,
   endpoint_path(endpoint_, hands_uid_);
 }
 Json LocalHandsClient::Call(const std::string &operation, const Json &request,
-                            std::chrono::milliseconds timeout) const {
+                            std::chrono::milliseconds timeout,
+                            std::stop_token stop) const {
+  if (stop.stop_requested())
+    throw std::runtime_error("The local execution observation was cancelled");
   if (timeout.count() <= 0)
     throw std::invalid_argument(
         "A local execution call requires a positive deadline");
@@ -362,7 +365,17 @@ Json LocalHandsClient::Call(const std::string &operation, const Json &request,
   asio::io_context io;
   Socket socket(io);
   asio::steady_timer timer(io);
+  // Socket mutation stays on its I/O thread. A closed observation neither
+  // cancels the retained owner action nor retries it.
+  std::stop_callback cancellation(stop, [&] {
+    asio::post(io, [&] {
+      Error ignored;
+      socket.close(ignored);
+    });
+  });
   const auto run = [&](auto start) {
+    if (stop.stop_requested())
+      throw std::runtime_error("The local execution observation was cancelled");
     if (Clock::now() >= deadline)
       throw std::runtime_error(
           "The local execution deadline expired; effect is not retried");
@@ -380,6 +393,8 @@ Json LocalHandsClient::Call(const std::string &operation, const Json &request,
     });
     io.run();
     io.restart();
+    if (stop.stop_requested())
+      throw std::runtime_error("The local execution observation was cancelled");
     if (outcome)
       throw boost::system::system_error(
           outcome, "Local execution transport; effect is not retried");

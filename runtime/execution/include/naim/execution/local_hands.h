@@ -1,4 +1,5 @@
 #pragma once
+#include <stop_token>
 
 #include "naim/execution/hands_binding.h"
 #include "naim/execution/json.h"
@@ -44,7 +45,7 @@ public:
                    std::string binding_id,
                    std::size_t frame_bytes = 1024 * 1024);
   Json Call(const std::string &operation, const Json &request,
-            std::chrono::milliseconds timeout) const;
+            std::chrono::milliseconds timeout, std::stop_token stop = {}) const;
 
 private:
   std::filesystem::path endpoint_;

@@ -308,6 +308,65 @@ int main(int argc, char **argv) {
              "A lost acknowledgement replayed the process effect");
       expect(start_calls == 2, "The transport retried an effect on its own");
     }
+    {
+      std::mutex cancel_mutex;
+      std::condition_variable cancel_changed;
+      bool entered = false, release_wait = false;
+      std::atomic<int> submissions{0};
+      LocalHandsLimits cancel_limits;
+      cancel_limits.frame_timeout = 5s;
+      LocalHandsServer cancellable(
+          scratch.root / "cancel-rpc", uid, "cancel-binding",
+          [&](const std::string &operation, const Json &) -> Json {
+            std::unique_lock lock(cancel_mutex);
+            if (operation == "process_wait") {
+              ++submissions;
+              entered = true;
+              cancel_changed.notify_all();
+              cancel_changed.wait_for(lock, 3s, [&] { return release_wait; });
+            } else {
+              release_wait = true;
+              cancel_changed.notify_all();
+            }
+            return {{"submissions", submissions.load()}};
+          },
+          cancel_limits);
+      LocalHandsClient observer(scratch.root / "cancel-rpc", uid,
+                                "cancel-binding");
+      std::stop_source before_submission;
+      before_submission.request_stop();
+      rejects(
+          [&] {
+            observer.Call("process_wait", Json::object(), 5s,
+                          before_submission.get_token());
+          },
+          "A cancelled observation submitted a request");
+      expect(submissions == 0, "Pre-cancellation reached the owner");
+      std::stop_source stop_observation;
+      auto observing = std::async(std::launch::async, [&] {
+        try {
+          observer.Call("process_wait", Json::object(), 5s,
+                        stop_observation.get_token());
+        } catch (const std::exception &error) {
+          return std::string(error.what());
+        }
+        return std::string{};
+      });
+      {
+        std::unique_lock lock(cancel_mutex);
+        expect(cancel_changed.wait_for(lock, 1s, [&] { return entered; }),
+               "The cancellation fixture did not enter its owner");
+      }
+      stop_observation.request_stop();
+      expect(observing.wait_for(500ms) == std::future_status::ready,
+             "Cancellation waited for the five-second transport deadline");
+      expect(observing.get().find("cancelled") != std::string::npos,
+             "The observation did not report cancellation");
+      expect(
+          observer.Call("process_stop", Json::object(), 1s).at("submissions") ==
+              1,
+          "Cancellation repeated the owner action");
+    }
     std::cout << "Local execution IPC: " << checks << " checks PASS\n";
     return 0;
   } catch (const std::exception &error) {
