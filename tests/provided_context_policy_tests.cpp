@@ -99,6 +99,37 @@ int main() try {
   policy.Validate(payload);
   Expect(payload.dump() == exact, "Validation changed roles, image, call "
                                   "identity or literal argument bytes");
+  for (const auto &tools :
+       {json("invalid"), json::object(), json::array({nullptr}),
+        json::array({{{"type", "function"}, {"function", "invalid"}}}),
+        json::array({{{"type", "function"}, {"function", {{"name", 7}}}}}),
+        json::array({{{"type", "function"},
+                      {"function",
+                       {{"name", "observe"}, {"parameters", "invalid"}}}}})}) {
+    invalid = payload;
+    invalid["tools"] = tools;
+    Rejected(invalid);
+  }
+  for (const auto &choice :
+       {json(7), json("unsupported"), json::array(),
+        json{{"type", "function"}, {"function", {{"name", 7}}}}}) {
+    invalid = payload;
+    invalid["tool_choice"] = choice;
+    Rejected(invalid);
+  }
+  invalid = payload;
+  invalid["parallel_tool_calls"] = "true";
+  Rejected(invalid);
+  for (const auto &choice :
+       {json("auto"), json("none"), json("required"),
+        json{{"type", "function"}, {"function", {{"name", "observe"}}}}}) {
+    auto valid = payload;
+    valid["tool_choice"] = choice;
+    const auto before = valid.dump();
+    policy.Validate(valid);
+    Expect(valid.dump() == before,
+           "Tool validation changed the supplied contract");
+  }
   invalid = payload;
   invalid["messages"][3]["content"][1]["image_url"]["url"] =
       "https://example.com/private.png";

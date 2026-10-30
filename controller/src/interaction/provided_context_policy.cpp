@@ -110,6 +110,51 @@ void ValidateMessages(const json &messages) {
   Require(pending.empty(), "messages",
           "supply a result for each pending tool call before inference");
 }
+
+void ValidateTools(const json &payload) {
+  if (payload.contains("tools")) {
+    const auto &tools = payload.at("tools");
+    Require(tools.is_array(), "tools", "expected a tool array");
+    for (std::size_t i = 0; i < tools.size(); ++i) {
+      const auto &tool = tools.at(i);
+      const auto field = "tools[" + std::to_string(i) + "]";
+      Require(tool.is_object() && tool.value("type", json{}) == "function" &&
+                  tool.contains("function") && tool.at("function").is_object(),
+              field, "expected a function descriptor");
+      const auto &function = tool.at("function");
+      Require(function.contains("name") && function.at("name").is_string() &&
+                  !function.at("name").get_ref<const std::string &>().empty(),
+              field, "expected a function name");
+      if (function.contains("parameters"))
+        Require(function.at("parameters").is_object(), field,
+                "expected a parameter schema object");
+      if (function.contains("description"))
+        Require(function.at("description").is_string(), field,
+                "expected a description string");
+      if (function.contains("strict"))
+        Require(function.at("strict").is_boolean(), field,
+                "expected a boolean strict flag");
+    }
+  }
+  if (payload.contains("tool_choice")) {
+    const auto &choice = payload.at("tool_choice");
+    const bool named =
+        choice.is_object() && choice.value("type", json{}) == "function" &&
+        choice.contains("function") && choice.at("function").is_object() &&
+        choice.at("function").contains("name") &&
+        choice.at("function").at("name").is_string() &&
+        !choice.at("function")
+             .at("name")
+             .get_ref<const std::string &>()
+             .empty();
+    Require(choice == "auto" || choice == "none" || choice == "required" ||
+                named,
+            "tool_choice", "expected auto, none, required or a function name");
+  }
+  if (payload.contains("parallel_tool_calls"))
+    Require(payload.at("parallel_tool_calls").is_boolean(),
+            "parallel_tool_calls", "expected a boolean");
+}
 } // namespace
 
 bool ProvidedContextPolicy::IsProvidedOnly(const json &payload) const {
@@ -166,6 +211,7 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
   }
   Require(payload.contains("messages"), "messages", "missing transcript");
   ValidateMessages(payload.at("messages"));
+  ValidateTools(payload);
 }
 
 } // namespace naim::controller
