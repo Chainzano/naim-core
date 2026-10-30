@@ -16,6 +16,7 @@ constexpr auto operations = std::to_array<std::pair<std::string_view, bool>>(
      {"file_save", true},
      {"file_receipt", false},
      {"file_abandon", true},
+     {"file_download_begin", false},
      {"file_download_part", false},
      {"file_download_release", false},
      {"file_upload_begin", true},
@@ -154,6 +155,11 @@ Json workspace_file_operation(WorkspaceFiles &owner,
                                          : owner.Abandon(path, save);
     }
     receipt_json(owner, result, receipt);
+  } else if (operation == "file_download_begin") {
+    result["file"] = transfer_json(
+        owner.BeginDownload(transfer_nonce(), FileTransferSource::Current,
+                            request.at("path").get<std::string>()),
+        owner.Limits());
   } else if (operation == "file_download_part") {
     const auto part = owner.Download(
         request.at("transferId").get<std::string>(),

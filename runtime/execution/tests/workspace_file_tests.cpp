@@ -96,6 +96,21 @@ int main() {
                                                 {{"path", "source.cpp"}});
       expect(raw.at("file").at("revision") == applied.readback->revision,
              "file protocol changed the owner version");
+      const auto opened = workspace_file_operation(owner, "file_download_begin",
+                                                   {{"path", "source.cpp"}})
+                              .at("file");
+      expect(opened.at("revision") == raw.at("file").at("revision") &&
+                 !opened.contains("contentBase64"),
+             "Opening a file changed its version or returned full content");
+      const auto part =
+          workspace_file_operation(owner, "file_download_part",
+                                   {{"transferId", opened.at("transferId")},
+                                    {"offset", 0},
+                                    {"count", opened.at("size")}});
+      expect(part.at("contentBase64") == raw.at("file").at("contentBase64"),
+             "Opening a small file lost exact paged bytes");
+      workspace_file_operation(owner, "file_download_release",
+                               {{"transferId", opened.at("transferId")}});
       auto bad = Json{{"path", "bad.cpp"},
                       {"operationId", "operation-invalid-64"},
                       {"expectedRevision", owner.Read("bad.cpp").revision},
