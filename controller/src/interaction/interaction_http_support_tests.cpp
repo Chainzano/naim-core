@@ -33,16 +33,17 @@ void Expect(bool condition, const std::string& message) {
 }
 
 #if !defined(_WIN32)
-void TestProvidedHttpFailureBeforeAcknowledgement() {
+void TestProvidedHttpFailureBeforeAcknowledgement(int upstream_status = 422, int client_status = 422) {
   using namespace naim::controller;
   using nlohmann::json;
   const std::string private_marker = "SYNTHETIC_PRIVATE_RESPONSE_BODY";
   std::atomic<unsigned> calls{0};
+  const auto code = upstream_status == 401 ? "unauthorized" : "prompt_token_budget_exceeded";
   httplib::Server upstream;
   upstream.Post(R"(/.*)", [&](const auto &, auto &response) {
     ++calls;
-    response.status = 422;
-    response.set_content(json{{"error", {{"code", "prompt_token_budget_exceeded"},
+    response.status = upstream_status;
+    response.set_content(json{{"error", {{"code", code},
         {"message", private_marker}, {"retryable", false},
         {"details", {{"prompt_tokens", 1200}, {"max_prompt_tokens", 1000},
                      {"private_data", private_marker}}}}},
@@ -106,7 +107,7 @@ void TestProvidedHttpFailureBeforeAcknowledgement() {
     response.append(buffer, count);
   }
   const auto split = response.find("\r\n\r\n");
-  Expect(split != std::string::npos && response.starts_with("HTTP/1.1 422"),
+  Expect(split != std::string::npos && response.starts_with("HTTP/1.1 " + std::to_string(client_status)),
          "pre-acknowledgement failure must remain an HTTP error");
   auto headers = response.substr(0, split);
   std::transform(headers.begin(), headers.end(), headers.begin(),
@@ -114,11 +115,16 @@ void TestProvidedHttpFailureBeforeAcknowledgement() {
   const auto payload = json::parse(response.substr(split + 4));
   Expect(headers.find("x-naim-context-mode") == std::string::npos && calls == 1,
          "failure cannot acknowledge provided mode or repeat inference");
-  Expect(payload.at("error").at("code") == "prompt_token_budget_exceeded" &&
-             payload.at("error").at("retryable") == false &&
-             payload.at("error").at("details").at("prompt_tokens") == 1200 &&
-             payload.at("error").at("details").at("max_prompt_tokens") == 1000,
+  Expect(payload.at("error").at("code") == code &&
+             payload.at("error").at("retryable") == false,
          "HTTP owner hid the actual pre-acknowledgement failure");
+  if (client_status == 422)
+    Expect(payload.at("error").at("details").at("prompt_tokens") == 1200 &&
+               payload.at("error").at("details").at("max_prompt_tokens") == 1000,
+           "HTTP owner lost safe input-limit metadata");
+  else
+    Expect(!payload.at("error").contains("details"),
+           "Public 5xx handling must retain its detail redaction policy");
   Expect(response.find(private_marker) == std::string::npos,
          "HTTP owner exposed private upstream text");
   std::cout << "ok: provided-http-pre-ack-error-without-context-confirmation\n";
@@ -637,6 +643,7 @@ void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
 int interaction_http_support_tests() {
 #if !defined(_WIN32)
   TestProvidedHttpFailureBeforeAcknowledgement();
+  TestProvidedHttpFailureBeforeAcknowledgement(401, 502);
 #endif
   TestKnowledgeContextBudget();
   TestHostdStreamArrivesBeforeCompletion();
