@@ -202,6 +202,7 @@ install_prereqs_if_needed() {
     libssl-dev
     libcurl4-openssl-dev
     ninja-build
+    patchelf
     pkg-config
     python3
     python3-venv

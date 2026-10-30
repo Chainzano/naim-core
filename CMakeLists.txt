@@ -103,6 +103,7 @@ project(
   VERSION 0.1.${GIT_COMMIT_COUNT}
   LANGUAGES CXX
 )
+include(cmake/runtime-library-paths.cmake)
 
 find_package(Threads REQUIRED)
 
@@ -1053,8 +1054,8 @@ if(NOT WIN32)
     set_target_properties(
       naim-webgatewayd
       PROPERTIES
-        BUILD_RPATH "$ORIGIN"
-        INSTALL_RPATH "$ORIGIN"
+        BUILD_RPATH "$ORIGIN;$ORIGIN/runtime-libs"
+        INSTALL_RPATH "$ORIGIN;$ORIGIN/runtime-libs"
     )
     naim_stage_cef_runtime(naim-webgatewayd)
   endif()

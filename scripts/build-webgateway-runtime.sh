@@ -86,6 +86,8 @@ cp -R "${repo_root}/runtime/browsing" "${stage_root}/runtime/"
 copy_build_artifact \
   "${build_dir}/naim-webgatewayd" \
   "${stage_root}/${artifact_root}/naim-webgatewayd"
+bash "${script_dir}/stage-unicode-runtime.sh" \
+  "${stage_root}/${artifact_root}/runtime-libs" "${build_dir}/naim-webgatewayd"
 
 "${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${stage_root}/${artifact_root}"
 

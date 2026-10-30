@@ -174,6 +174,9 @@ if (NAIM_ENABLE_TESTS)
       set_tests_properties(interaction-required-auth-startup PROPERTIES TIMEOUT 10)
     endif()
     if(UNIX AND NOT APPLE)
+      add_test(NAME unicode-runtime-artifacts COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unicode_runtime_artifact_tests.py")
+      set_tests_properties(unicode-runtime-artifacts PROPERTIES TIMEOUT 120)
       add_test(NAME voice-model-gateway-auth COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/test_gateway_auth.py")
       set_tests_properties(voice-model-gateway-auth PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)

@@ -141,10 +141,6 @@ fi
 echo "Building C++ target naim-server-connector..."
 "${cmake_exe}" --build "${build_dir}" --target naim-server-connector
 
-# Build C++ target for connector-server
-echo "Building C++ target naim-server-connector..."
-"${cmake_exe}" --build "${build_dir}" --target naim-server-connector
-
 # Prepare isolated temporary context for Docker
 mkdir -p "${image_work_root}"
 image_context="$(mktemp -d "${image_work_root}/connector-image-context.XXXXXX")"
@@ -187,6 +183,8 @@ else
 fi
 
 # Check Dockerfile existence (supports CMake processed Dockerfile or source Dockerfile.in/Dockerfile)
+bash "${script_dir}/stage-unicode-runtime.sh" \
+  "${image_context}/${artifact_root}/runtime-libs" "${build_dir}/${binary_name}"
 dockerfile_path="${image_context}/runtime/connector-server/Dockerfile"
 if [[ ! -f "${dockerfile_path}" && -f "${image_context}/runtime/connector-server/Dockerfile.in" ]]; then
   dockerfile_path="${image_context}/runtime/connector-server/Dockerfile.in"

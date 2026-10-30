@@ -4,6 +4,7 @@ project(
   naim-voice-module-runtime
   LANGUAGES C CXX
 )
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/runtime-library-paths.cmake")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

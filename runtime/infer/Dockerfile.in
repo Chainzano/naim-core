@@ -14,6 +14,7 @@ RUN apt-get update \
     && mkdir -p /runtime/bin/turboquant
 
 COPY runtime/infer /runtime/infer
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-inferctl /runtime/bin/naim-inferctl
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/bin/llama-server /runtime/bin/llama-server
 COPY build-turboquant/${NAIM_TURBOQUANT_ARTIFACT_OS}/${NAIM_TURBOQUANT_ARTIFACT_ARCH}/bin/llama-server /runtime/bin/turboquant/llama-server

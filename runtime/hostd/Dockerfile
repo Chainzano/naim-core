@@ -37,6 +37,7 @@ COPY runtime/common/hugging_face_auth.py /runtime/common/hugging_face_auth.py
 
 COPY scripts/naim-runtime-network.py /usr/lib/naim/security/runtime-network.py
 
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-hostd /runtime/bin/naim-hostd
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-node /runtime/bin/naim-node
 
