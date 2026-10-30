@@ -1,11 +1,18 @@
 #include "naim/planning/planner.h"
 
+#include "naim/runtime/model_runtime_paths.h"
+
 #include <algorithm>
-#include <cstdlib>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/security/crypto_utils.h"
@@ -226,6 +233,14 @@ const WorkerGroupMemberSpec* FindWorkerGroupMember(
   return &*it;
 }
 
+void RemoveServingAuthority(std::map<std::string, std::string>& environment) {
+  for (const auto* name : {"NAIM_CONTROLLER_URL", "NAIM_HOSTD_CONTROLLER_URL",
+                           "NAIM_INTERACTION_DIRECT_PROXY_TOKEN", "NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE",
+                           "NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE"}) {
+    environment.erase(name);
+  }
+}
+
 ComposeService BuildComposeService(
     const InstanceSpec& instance,
     const std::vector<DiskSpec>& disks,
@@ -256,6 +271,24 @@ ComposeService BuildComposeService(
   service.environment = instance.environment;
   service.environment["NAIM_PLANE_NAME"] = state.plane_name;
   service.environment["NAIM_PLANE_PROTECTED"] = state.protected_plane ? "1" : "0";
+  if (instance.role == InstanceRole::Infer || instance.role == InstanceRole::Worker) {
+    service.inference_component = instance.role == InstanceRole::Infer
+        ? InferenceComponent::Model : InferenceComponent::Worker;
+    service.extra_hosts.clear();
+    RemoveServingAuthority(service.environment);
+    service.environment["HOME"] = "/naim/private";
+    service.environment["XDG_CACHE_HOME"] = "/naim/private/model-cache";
+    service.environment["VLLM_CACHE_ROOT"] = "/naim/private/model-cache/vllm";
+    service.environment["NAIM_MODEL_RUNTIME_CACHE"] = "/naim/private/model-cache";
+    service.environment["CUDA_CACHE_PATH"] = "/naim/private/model-cache/cuda";
+    for (const char* key : {"HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "TRANSFORMERS_OFFLINE",
+                            "VLLM_NO_USAGE_STATS", "DO_NOT_TRACK"}) {
+      service.environment[key] = "1";
+    }
+  } else if (instance.role == InstanceRole::Interaction) {
+    service.inference_component = InferenceComponent::Interaction;
+    service.environment["NAIM_INTERACTION_REQUIRE_TOKEN"] = "1";
+  }
   if (instance.role == InstanceRole::App) {
     const auto app_name_it = service.environment.find("NAIM_APP_NAME");
     if (app_name_it != service.environment.end() && !app_name_it->second.empty()) {
@@ -269,9 +302,13 @@ ComposeService BuildComposeService(
     service.environment["NAIM_WORKER_RPC_HOST"] = "0.0.0.0";
     service.environment["NAIM_WORKER_RPC_ENDPOINT"] =
         instance.name + ":" + std::to_string(rpc_port);
+    const bool local_infer = std::any_of(state.instances.begin(), state.instances.end(),
+        [&](const auto& value) {
+          return value.role == InstanceRole::Infer && value.node_name == instance.node_name;
+        });
     AppendUniquePublishedPort(
         &service.published_ports,
-        PublishedPort{"0.0.0.0", rpc_port, rpc_port});
+        PublishedPort{local_infer ? "127.0.0.1" : "0.0.0.0", rpc_port, rpc_port});
   }
   if (instance.role == InstanceRole::Browsing) {
     service.security_opts.push_back("no-new-privileges:true");
@@ -395,14 +432,34 @@ ComposeService BuildComposeService(
   if (!instance.shared_disk_name.empty()) {
     const auto& shared_disk =
         FindDiskByName(disks, instance.node_name, instance.shared_disk_name);
-    service.volumes.push_back(
-        ComposeVolume{shared_disk.host_path, shared_disk.container_path, false});
+    if (service.inference_component == InferenceComponent::Model ||
+        service.inference_component == InferenceComponent::Worker) {
+      // Model code must not read the plane snapshot or other service context.
+      if (!state.bootstrap_model.has_value() || state.bootstrap_model->materialization_mode != "reference") {
+        service.volumes.push_back({
+            (std::filesystem::path(shared_disk.host_path) / "models").string(),
+            (std::filesystem::path(shared_disk.container_path) / "models").string(), true});
+      }
+      service.volumes.push_back({
+          naim::ModelRuntimePaths{}.ControlRoot(state.plane_name), state.control_root, false});
+    } else if (instance.role != InstanceRole::VoiceMaker) {
+      service.volumes.push_back({shared_disk.host_path, shared_disk.container_path, false});
+    }
   }
   if (!instance.private_disk_name.empty()) {
     const auto& private_disk =
         FindDiskByName(disks, instance.node_name, instance.private_disk_name);
     service.volumes.push_back(
         ComposeVolume{private_disk.host_path, private_disk.container_path, false});
+  }
+  if (instance.role == InstanceRole::Infer || instance.role == InstanceRole::Worker ||
+      instance.role == InstanceRole::VoiceMaker) {
+    if (std::none_of(service.volumes.begin(), service.volumes.end(), [](const auto& volume) {
+          return volume.target == "/naim/private";
+        })) {
+      service.volumes.push_back({naim::ModelRuntimePaths{}.DataRoot(state.plane_name, instance.name),
+                                "/naim/private", false});
+    }
   }
   if (const auto direct_model_cache = BuildDirectModelCacheVolume(state, instance);
       direct_model_cache.has_value()) {
@@ -416,6 +473,64 @@ ComposeService BuildComposeService(
   }
 
   return service;
+}
+
+void AppendVoiceMakerServices(
+    NodeComposePlan& plan, ComposeService model, const DesiredState& state) {
+  const std::string public_name = model.name;
+  const std::string model_name = public_name + "-model";
+  if (std::any_of(state.instances.begin(), state.instances.end(), [&](const auto& value) {
+        return value.name == model_name;
+      })) {
+    throw std::runtime_error("Voice Maker model service name conflicts with an instance");
+  }
+  ComposeService gateway;
+  gateway.name = public_name;
+  gateway.image = model.image;
+  gateway.command = "python3 /runtime/voice-maker/gateway.py";
+  gateway.voice_maker_component = VoiceMakerComponent::Gateway;
+  gateway.depends_on = {model_name};
+  gateway.published_ports = model.published_ports;
+  gateway.network_aliases = model.network_aliases;
+  gateway.security_opts = {"apparmor=naim-container-runtime"};
+  gateway.labels = model.labels;
+  gateway.labels["io.naim.voice-maker-component"] = "gateway";
+  gateway.environment = {
+      {"HOST", "0.0.0.0"}, {"PORT", "18150"},
+      {"NAIM_PLANE_NAME", state.plane_name},
+      {"NAIM_VOICE_MAKER_ENGINE", model.environment.contains("NAIM_VOICE_MAKER_ENGINE")
+          ? model.environment.at("NAIM_VOICE_MAKER_ENGINE") : "qwen3-tts-vllm-omni"},
+      {"NAIM_VOICE_MAKER_INTERNAL_URL", "http://" + model_name + ":18152"},
+      {"QWEN3_TTS_BACKEND_URL", "http://" + model_name + ":18152"},
+      {"NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE",
+       "/etc/naim/voice-maker/" + state.plane_name + "/active/token"}};
+  gateway.volumes.push_back({
+      "/etc/naim/voice-maker/" + state.plane_name + "/active",
+      "/etc/naim/voice-maker/" + state.plane_name + "/active", true});
+  gateway.healthcheck = "CMD-SHELL curl -fsS http://127.0.0.1:18150/health >/dev/null";
+  model.name = model_name;
+  model.voice_maker_component = VoiceMakerComponent::Model;
+  model.command = "python3 /runtime/voice-maker/entrypoint.py";
+  model.labels["io.naim.parent-instance"] = public_name;
+  model.labels["io.naim.voice-maker-component"] = "model";
+  model.published_ports.clear();
+  model.network_aliases.clear();
+  model.extra_hosts.clear();
+  RemoveServingAuthority(model.environment);
+  model.environment["HOST"] = "0.0.0.0";
+  model.environment["PORT"] = "18152";
+  model.environment["NAIM_VOICE_MAKER_INTERNAL_PORT"] = "18153";
+  model.environment["HOME"] = "/naim/private";
+  model.environment["XDG_CACHE_HOME"] = "/naim/private/model-cache";
+  model.environment["VLLM_CACHE_ROOT"] = "/naim/private/model-cache/vllm";
+  model.environment["CUDA_CACHE_PATH"] = "/naim/private/model-cache/cuda";
+  for (const char* key : {"HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "TRANSFORMERS_OFFLINE",
+                          "VLLM_NO_USAGE_STATS", "DO_NOT_TRACK"}) {
+    model.environment[key] = "1";
+  }
+  model.healthcheck = "CMD-SHELL curl -fsS http://127.0.0.1:18152/health >/dev/null";
+  plan.services.push_back(std::move(model));
+  plan.services.push_back(std::move(gateway));
 }
 
 }  // namespace
@@ -443,9 +558,39 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
     }
 
     for (const auto& instance : node_instances) {
-      plan.services.push_back(BuildComposeService(instance, state.disks, node_instances, state));
+      auto service = BuildComposeService(instance, state.disks, node_instances, state);
+      if (instance.role == InstanceRole::VoiceMaker) {
+        AppendVoiceMakerServices(plan, std::move(service), state);
+      } else {
+        plan.services.push_back(std::move(service));
+      }
     }
 
+    for (const auto& instance : node_instances) {
+      if (instance.role != InstanceRole::Infer && instance.role != InstanceRole::Worker) continue;
+      if (instance.shared_disk_name.empty())
+        throw std::runtime_error("The private model edge needs its managed artifact disk");
+      const auto target = naim::ModelRuntimePaths{}.ControlRoot(state.plane_name);
+      auto seed = std::find_if(plan.model_control_seeds.begin(), plan.model_control_seeds.end(),
+          [&](const auto& value) { return value.target_root == target; });
+      if (seed == plan.model_control_seeds.end()) {
+        plan.model_control_seeds.push_back({target, {}, {}});
+        seed = std::prev(plan.model_control_seeds.end());
+      }
+      if (instance.role == InstanceRole::Infer) {
+        auto config = nlohmann::json::parse(RenderInferRuntimeConfigJsonForInstance(state, instance.name));
+        // The model does not need controller credentials or writable shared caches.
+        // All generation, model identity, GPU and protocol fields remain unchanged.
+        config["control"]["controller_url"] = "http://127.0.0.1:1";
+        if (state.bootstrap_model.has_value() && state.bootstrap_model->materialization_mode == "reference")
+          config["inference"]["models_root"] = "/naim/private/model-artifacts";
+        config["inference"]["model_cache_dir"] = "/naim/private/model-cache";
+        config["inference"]["gguf_cache_dir"] = "/naim/private/gguf-cache";
+        config["inference"]["infer_log_dir"] = "/naim/private/infer-logs";
+        config["inference"]["runtime_log_dir"] = "/naim/private/infer-logs";
+        seed->runtime_configs.emplace(instance.name, config.dump(2));
+      }
+    }
     plans.push_back(std::move(plan));
   }
 

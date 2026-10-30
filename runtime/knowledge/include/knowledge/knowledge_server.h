@@ -22,6 +22,7 @@ struct KnowledgeRuntimeConfig {
   int port = 18200;
   bool protected_plane = false;
   bool read_only = false;
+  std::filesystem::path service_token_file;
 };
 
 class KnowledgeServer final {
@@ -62,6 +63,7 @@ class KnowledgeServer final {
 
   KnowledgeRuntimeConfig config_;
   KnowledgeStore store_;
+  std::string service_token_;
   std::atomic<bool> stop_requested_{false};
   naim::core::ActiveConnectionLimiter connection_limiter_{64};
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;

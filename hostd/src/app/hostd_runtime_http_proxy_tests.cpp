@@ -111,6 +111,13 @@ void TestVoicePolicyAllowsTranscriptionRoutes() {
 }
 
 void TestVoiceMakerPolicyAllowsSynthesisRoutes() {
+  Expect(naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+      naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker, "POST", "/v1/audio/alignment"),
+      "voice maker proxy should retain the existing phoneme alignment route");
+  Expect(!naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+      naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker, "POST", "/v1/audio/alignment/other"),
+      "voice alignment must not become a generic subpath proxy");
+
   Expect(
       naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
           naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,

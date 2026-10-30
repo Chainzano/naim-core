@@ -82,6 +82,12 @@ class InteractionHttpService {
       const HttpRequest& request,
       AuthSupportService& auth_support) const;
 
+  // Internal execution step. Authentication and request preparation must
+  // finish before this method is called. It is not an HTTP route.
+  void StreamPreparedInteractionSse(naim::platform::SocketHandle client_fd,
+      const std::string& db_path, const std::string& request_id,
+      naim::controller::InteractionStreamSetup setup) const;
+
  private:
   InteractionHttpSupport support_;
 };

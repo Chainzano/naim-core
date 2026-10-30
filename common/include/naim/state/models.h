@@ -481,6 +481,10 @@ struct ComposeVolume {
   bool read_only = false;
 };
 
+// Internal planner output, never read from instance labels or environment.
+enum class VoiceMakerComponent { None, Gateway, Model };
+enum class InferenceComponent { None, Model, Worker, Interaction };
+
 struct ComposeService {
   std::string name;
   std::string image;
@@ -493,10 +497,14 @@ struct ComposeService {
   std::vector<std::string> extra_hosts;
   std::vector<std::string> network_aliases;
   std::vector<std::string> security_opts;
+  VoiceMakerComponent voice_maker_component = VoiceMakerComponent::None;
+  InferenceComponent inference_component = InferenceComponent::None;
   bool privileged = false;
   bool use_nvidia_runtime = false;
   std::optional<std::string> gpu_device;
   std::vector<std::string> gpu_devices;
+  // Host-admitted hardware groups, never deserialized from desired state.
+  std::vector<unsigned int> device_group_ids;
   std::optional<std::string> shm_size;
   std::optional<int> memory_limit_mb;
   std::optional<int> memory_swap_limit_mb;
@@ -508,11 +516,19 @@ struct ComposeService {
   std::string gpu_backend = "cuda";
 };
 
+struct ModelControlSeed {
+  std::string target_root;
+  // Exact output of the trusted bootstrap builder, set by hostd before execution.
+  std::string active_model_json;
+  std::map<std::string, std::string> runtime_configs;
+};
+
 struct NodeComposePlan {
   std::string plane_name;
   std::string node_name;
   std::vector<DiskSpec> disks;
   std::vector<ComposeService> services;
+  std::vector<ModelControlSeed> model_control_seeds;
 };
 
 std::string ToString(InstanceRole role);

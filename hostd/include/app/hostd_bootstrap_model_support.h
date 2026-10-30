@@ -45,6 +45,9 @@ class HostdBootstrapModelSupport final {
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const;
 
+  std::optional<std::string> PreparedModelSeed(
+      const DesiredState& state, const std::string& node_name) const;
+
   // Reuse the ticketed artifact transport for explicit training inputs.
   void AcquireStorageArtifact(const std::string& source_node,
       const std::string& source_path, const std::string& target_path,

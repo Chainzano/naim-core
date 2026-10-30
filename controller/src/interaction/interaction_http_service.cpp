@@ -317,12 +317,20 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     return;
   }
 
-  const std::string plane_name = setup_result.setup->plane_name;
-  PlaneInteractionResolution resolution = std::move(setup_result.setup->resolution);
+  StreamPreparedInteractionSse(client_fd, db_path, request_id, std::move(*setup_result.setup));
+}
+
+void InteractionHttpService::StreamPreparedInteractionSse(
+    naim::platform::SocketHandle client_fd, const std::string& db_path,
+    const std::string& request_id, naim::controller::InteractionStreamSetup setup) const {
+  const ScopedInteractionClientCancellation cancellation(client_fd);
+  const auto executor_factory = naim::controller::InteractionHttpExecutorFactory(support_);
+  const std::string plane_name = setup.plane_name;
+  PlaneInteractionResolution resolution = std::move(setup.resolution);
   InteractionRequestContext request_context =
-      std::move(setup_result.setup->request_context);
+      std::move(setup.request_context);
   ResolvedInteractionPolicy resolved_policy =
-      std::move(setup_result.setup->resolved_policy);
+      std::move(setup.resolved_policy);
 
   const std::string stream_session_id =
       request_context.conversation_session_id.empty()

@@ -1,5 +1,7 @@
 #include "app/hostd_desired_state_apply_plan_support.h"
 
+#include "app/hostd_model_device_admission.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -20,6 +22,11 @@ HostdDesiredStateApplyPlanSupport::HostdDesiredStateApplyPlanSupport(
       compose_runtime_support_(compose_runtime_support),
       disk_runtime_support_(disk_runtime_support),
       file_support_(file_support) {}
+
+void HostdDesiredStateApplyPlanSupport::PrepareModelState(
+    const NodeComposePlan& compose_plan, ComposeMode compose_mode) const {
+  compose_runtime_support_.PrepareModelState(compose_plan, compose_mode);
+}
 
 void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
     const naim::NodeExecutionPlan& plan,
@@ -146,6 +153,12 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
         PrintOperationApplied(operation, "planned");
         break;
       case naim::HostOperationKind::WriteInferRuntimeConfig:
+        if (compose_mode == ComposeMode::Exec) {
+          // The private helper writes the trusted config at ComposeUp. Never
+          // follow a legacy user-owned shared metadata path as host root.
+          PrintOperationApplied(operation, "staged-private-runtime");
+          break;
+        }
         maybe_publish_progress(
             "rendering-runtime",
             "Rendering runtime",
@@ -161,6 +174,10 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
         PrintOperationApplied(operation, "applied");
         break;
       case naim::HostOperationKind::RemoveInferRuntimeConfig:
+        if (compose_mode == ComposeMode::Exec) {
+          PrintOperationApplied(operation, "private-runtime-retained");
+          break;
+        }
         file_support_.RemoveFileIfExists(operation.target);
         PrintOperationApplied(operation, "applied");
         break;
@@ -170,7 +187,8 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
             "Rendering runtime",
             "Writing docker compose plan for the node.",
             88);
-        file_support_.WriteTextFile(operation.target, naim::RenderComposeYaml(compose_plan));
+        file_support_.WriteTextFile(operation.target, naim::RenderComposeYaml(compose_mode == ComposeMode::Exec
+            ? HostdModelDeviceAdmission{}.Admit(compose_plan) : compose_plan));
         PrintOperationApplied(operation, "applied");
         break;
       case naim::HostOperationKind::RemoveComposeFile:

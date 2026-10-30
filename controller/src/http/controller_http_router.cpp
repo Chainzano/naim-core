@@ -1163,6 +1163,35 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                    std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
           };
           if (has_scope("subject:access")) {
+            const std::string sync_root = plane_name.has_value()
+                ? "/api/v1/planes/" + *plane_name + "/knowledge-vault/client-sync/" : "";
+            const bool exporting = !sync_root.empty() && request.path == sync_root + "export";
+            const bool pushing = !sync_root.empty() && request.path == sync_root + "push";
+            if (request.method == "POST" && (exporting || pushing)) {
+              const auto subject = ResolveInteractionSubjectPrincipal(
+                  store, authenticated, *plane_name, InteractionSubjectId(request));
+              const auto desired = store.LoadDesiredState(*plane_name);
+              if (!subject.has_value() || !desired.has_value() || !request.query_params.empty() ||
+                  (exporting && !has_scope("knowledge:read")) ||
+                  (pushing && !has_scope("knowledge:write") && !has_scope("knowledge:delete"))) {
+                return deps_.build_json_response(403, json{{"status", "subject_sync_forbidden"}}, {});
+              }
+              naim::knowledge::ClientSyncAccessContext access{
+                  *plane_name, subject->owner_kind,
+                  desired->knowledge.has_value() ? desired->knowledge->selected_knowledge_ids
+                                                 : std::vector<std::string>{},
+                  has_scope("knowledge:read"), has_scope("knowledge:write"),
+                  has_scope("knowledge:delete")};
+              HttpRequest internal;
+              internal.method = "POST";
+              internal.body = request.body;
+              internal.headers["Content-Type"] = "application/json";
+              internal.query_params["service_id"] = desired->knowledge.has_value() &&
+                  !desired->knowledge->service_id.empty() ? desired->knowledge->service_id : "kv_default";
+              return KnowledgeVaultService{}.ProxyServiceRequest(
+                  db_path_, internal, exporting ? "/v1/client-sync/export" : "/v1/client-sync/push",
+                  10000, access);
+            }
             return deps_.build_json_response(
                 403,
                 json{{"status", "forbidden"},

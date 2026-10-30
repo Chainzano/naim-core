@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "naim/knowledge/knowledge_types.h"
+#include "naim/knowledge/client_sync_access.h"
 
 namespace rocksdb {
 class WriteBatch;
@@ -70,6 +71,11 @@ public:
   nlohmann::json ReconcileDailyReplicaSchedules(const nlohmann::json& payload);
   nlohmann::json ClientSyncExport(const nlohmann::json& payload) const;
   nlohmann::json ClientSyncPush(const nlohmann::json& payload);
+  nlohmann::json ClientSyncExport(const nlohmann::json& payload,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  nlohmann::json ClientSyncPush(const nlohmann::json& payload,
+      const naim::knowledge::ClientSyncAccessContext& access);
+
   nlohmann::json RecalculationUsageIndexs();
   nlohmann::json CleanUnusageData(const nlohmann::json& payload);
   nlohmann::json SetRecomendetStorageSize(const nlohmann::json& payload);
@@ -167,8 +173,32 @@ private:
     const std::string& plane_id,
     const std::string& capsule_id);
 
+  bool ClientSyncBlockOwned(const nlohmann::json& block,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  bool ClientSyncBlockVisible(const nlohmann::json& block,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  bool ClientSyncRelationVisible(const nlohmann::json& relation,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  nlohmann::json ClientSyncRelationRecord(const nlohmann::json& relation,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  nlohmann::json WriteRelationWithAccess(const nlohmann::json& payload,
+      const naim::knowledge::ClientSyncAccessContext* access);
+  void IndexClientSyncRelationWrite(rocksdb::WriteBatch& batch,
+      const nlohmann::json& relation, const nlohmann::json& client_record,
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  void IndexClientSyncBlockDeletion(rocksdb::WriteBatch& batch,
+      const nlohmann::json& block) const;
+  void IndexClientSyncRelationDeletion(rocksdb::WriteBatch& batch,
+      const nlohmann::json& relation) const;
+  std::string ClientSyncFingerprint(
+      const naim::knowledge::ClientSyncAccessContext& access) const;
+  nlohmann::json ClientSyncDecodeCursor(const std::string& cursor,
+      const std::string& scope, const std::string& kind) const;
+  std::string ClientSyncEncodeCursor(const nlohmann::json& position,
+      const std::string& scope, const std::string& kind) const;
+
   std::unique_ptr<RocksDbJsonRepository> repository_;
-  std::recursive_mutex mutation_mutex_;
+  mutable std::recursive_mutex mutation_mutex_;
   bool protected_plane_ = false;
   bool read_only_ = false;
 };

@@ -6,9 +6,15 @@
 #include <string_view>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
+#include "naim/runtime/infer_runtime_config.h"
+#include "naim/runtime/model_runtime_paths.h"
+
 #include "naim/planning/planner.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/state/demo_state.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -83,6 +89,26 @@ int compose_renderer_tests() {
                limited.find("/dev/dri:/dev/dri") == std::string::npos &&
                limited.find("privileged: true") == std::string::npos,
            "Vulkan exposed an unrelated device or privileged runtime");
+    selected.services[0].inference_component = naim::InferenceComponent::Model;
+    const auto isolated_vulkan = naim::RenderComposeYaml(selected);
+    Expect(isolated_vulkan.find("/dev/dri/renderD130:/dev/dri/renderD130") !=
+                   std::string::npos &&
+               isolated_vulkan.find("user: \"10004:10004\"") != std::string::npos &&
+               isolated_vulkan.find("cap_drop: [ALL]") != std::string::npos &&
+               isolated_vulkan.find("runtime: nvidia") == std::string::npos,
+           "the private model edge must preserve the selected Vulkan devices");
+    selected.services[0].device_group_ids = {4444};
+    const auto grouped_vulkan = naim::RenderComposeYaml(selected);
+    Expect(grouped_vulkan.find("group_add:\n      - \"4444\"") != std::string::npos,
+           "the renderer must retain host-admitted hardware groups");
+    for (const auto reserved : {0U, 10002U, 10003U, 10004U}) {
+      selected.services[0].device_group_ids = {reserved};
+      bool refused_group = false;
+      try { (void)naim::RenderComposeYaml(selected); }
+      catch (const std::invalid_argument&) { refused_group = true; }
+      Expect(refused_group, "hardware groups must not grant root or service-key authority");
+    }
+    selected.services[0].device_group_ids.clear();
     selected.services[0].gpu_devices = {"/dev/sda"};
     bool refused = false;
     try {
@@ -193,10 +219,24 @@ int compose_renderer_tests() {
   setenv("NAIM_CONTROLLER_INTERNAL_HOST", "10.101.21.13", 1);
   setenv("NAIM_HOSTD_CONTROLLER_URL", "http://10.101.21.13:18084", 1);
 #endif
-  const auto plans = naim::BuildNodeComposePlans(naim::BuildDemoState());
+  auto control_state = naim::BuildDemoState();
+  naim::InstanceSpec control_instance;
+  control_instance.name = "control-synthetic";
+  control_instance.node_name = control_state.nodes.front().name;
+  control_instance.role = naim::InstanceRole::Interaction;
+  control_state.instances.push_back(control_instance);
+  const auto control_hosts = [](const auto& values) -> const std::vector<std::string>& {
+    const auto& services = values.front().services;
+    const auto found = std::find_if(services.begin(), services.end(), [](const auto& service) {
+      return service.name == "control-synthetic";
+    });
+    Expect(found != services.end(), "the control service must remain in the plan");
+    return found->extra_hosts;
+  };
+  const auto plans = naim::BuildNodeComposePlans(control_state);
   Expect(!plans.empty(), "planner should render at least one compose plan");
   Expect(!plans.front().services.empty(), "planner should render at least one service");
-  const auto& extra_hosts = plans.front().services.front().extra_hosts;
+  const auto& extra_hosts = control_hosts(plans);
   Expect(
     std::find(extra_hosts.begin(), extra_hosts.end(), "controller.internal:10.101.21.13") !=
       extra_hosts.end(),
@@ -209,8 +249,8 @@ int compose_renderer_tests() {
   setenv("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1", 1);
   setenv("NAIM_HOSTD_CONTROLLER_URL", "http://10.102.0.1:18084", 1);
 #endif
-  const auto recovered_plans = naim::BuildNodeComposePlans(naim::BuildDemoState());
-  const auto& recovered_hosts = recovered_plans.front().services.front().extra_hosts;
+  const auto recovered_plans = naim::BuildNodeComposePlans(control_state);
+  const auto& recovered_hosts = control_hosts(recovered_plans);
   Expect(
     std::find(recovered_hosts.begin(), recovered_hosts.end(), "controller.internal:10.102.0.1") !=
       recovered_hosts.end(),
@@ -223,9 +263,8 @@ int compose_renderer_tests() {
   setenv("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1", 1);
   setenv("NAIM_HOSTD_CONTROLLER_URL", "http://127.0.0.1:18080", 1);
 #endif
-  const auto local_controller_plans = naim::BuildNodeComposePlans(naim::BuildDemoState());
-  const auto& local_controller_hosts =
-    local_controller_plans.front().services.front().extra_hosts;
+  const auto local_controller_plans = naim::BuildNodeComposePlans(control_state);
+  const auto& local_controller_hosts = control_hosts(local_controller_plans);
   Expect(
     std::find(local_controller_hosts.begin(), local_controller_hosts.end(),
               "controller.internal:host-gateway") != local_controller_hosts.end(),
@@ -386,6 +425,177 @@ int compose_renderer_tests() {
   unsetenv("NAIM_CONTROLLER_INTERNAL_HOST");
   unsetenv("NAIM_HOSTD_CONTROLLER_URL");
 #endif
+
+  // Existing ordinary services retain their controller mesh and authority.
+  naim::NodeComposePlan voice_plan;
+  voice_plan.plane_name = "plane-a";
+  voice_plan.node_name = "node-a";
+  naim::ComposeService ordinary;
+  ordinary.name = "ordinary";
+  ordinary.image = "example/runtime";
+  ordinary.privileged = true;
+  ordinary.environment["NAIM_VOICE_MAKER_COMPONENT"] = "model";
+  ordinary.labels["naim.voice.component"] = "model";
+  voice_plan.services.push_back(ordinary);
+  const auto ordinary_yaml = naim::RenderComposeYaml(voice_plan);
+  Expect(ordinary_yaml.find("name: naim-plane-a-mesh") != std::string::npos &&
+             ordinary_yaml.find("privileged: true") != std::string::npos &&
+             ordinary_yaml.find("voice-model:") == std::string::npos &&
+             ordinary_yaml.find("cap_drop") == std::string::npos,
+         "caller labels and environment must not classify a voice component or change ordinary routes");
+  naim::ComposeService gateway;
+  gateway.name = "voice-maker";
+  gateway.image = "example/voice";
+  gateway.voice_maker_component = naim::VoiceMakerComponent::Gateway;
+  naim::ComposeService model = gateway;
+  model.name = "voice-maker-model";
+  model.voice_maker_component = naim::VoiceMakerComponent::Model;
+  voice_plan.services.push_back(gateway);
+  voice_plan.services.push_back(model);
+  const auto voice_yaml = naim::RenderComposeYaml(voice_plan);
+  Expect(CountOccurrences(voice_yaml, "cap_drop: [ALL]") == 2 &&
+             CountOccurrences(voice_yaml, "dns: [127.0.0.1]") == 2 &&
+             voice_yaml.find("name: naim-plane-a-voice-model-private-mesh-v1") != std::string::npos,
+         "only trusted voice components use the model boundary and fixed resolver");
+  const auto model_yaml = voice_yaml.substr(voice_yaml.find("  voice-maker-model:"));
+  Expect(model_yaml.find("networks:\n      voice-model: {}\n") != std::string::npos &&
+             model_yaml.find("        aliases:") == std::string::npos,
+         "the model component must not join the serving mesh");
+  for (const auto* source : {"/", "/proc/1/root", "/sys/fs/cgroup", "/dev/shm/private",
+                             "/run/secrets", "/var/run/docker.sock", "relative/model"}) {
+    auto unsafe = voice_plan;
+    unsafe.services.back().volumes.push_back({source, "/data", false});
+    bool rejected = false;
+    try { (void)naim::RenderComposeYaml(unsafe); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Expect(rejected, "voice host mounts must reject protected descendants before host alias admission");
+  }
+  auto unsafe = voice_plan;
+  unsafe.services.back().privileged = true;
+  bool rejected = false;
+  try { (void)naim::RenderComposeYaml(unsafe); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  Expect(rejected, "typed voice components must reject privileged execution");
+
+  auto split_state = naim::BuildDemoState();
+  split_state.inference.distributed_backend = "local";
+  split_state.inference.enable_expert_parallel = true;
+  split_state.inference.enable_prefix_caching = true;
+  split_state.inference.prefix_match_unit = 16;
+  split_state.inference.compilation_config_json = R"({"mode":1})";
+  for (auto& instance : split_state.instances) {
+    if (instance.role == naim::InstanceRole::Infer) {
+      instance.memory_limit_mb = 32768;
+      instance.memory_swap_limit_mb = 34816;
+    }
+  }
+  naim::InstanceSpec voice_instance;
+  voice_instance.name = "voice-synthetic";
+  voice_instance.node_name = split_state.nodes.front().name;
+  voice_instance.role = naim::InstanceRole::VoiceMaker;
+  voice_instance.image = "example/voice:synthetic";
+  voice_instance.command = "untrusted-entrypoint";
+  voice_instance.gpu_device = "0";
+  voice_instance.environment["NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE"] = "/foreign/key";
+  voice_instance.published_ports.push_back({"127.0.0.1", 55123, 18150});
+  split_state.instances.push_back(voice_instance);
+  auto caller_state = nlohmann::json::parse(naim::SerializeDesiredStateJson(split_state));
+  for (auto& instance : caller_state["instances"]) {
+    instance["device_group_ids"] = {0, 10002, 4444};
+    instance["environment"]["NAIM_DEVICE_GROUP_IDS"] = "0,10002,4444";
+  }
+  const auto caller_plans = naim::BuildNodeComposePlans(
+      naim::DeserializeDesiredStateJson(caller_state.dump()));
+  for (const auto& caller_plan : caller_plans) {
+    for (const auto& service : caller_plan.services) {
+      Expect(service.device_group_ids.empty(),
+             "serialized instance fields and environment must not admit hardware groups");
+    }
+  }
+  const auto split_plans = naim::BuildNodeComposePlans(split_state);
+  const auto& split_plan = *std::find_if(split_plans.begin(), split_plans.end(), [&](const auto& value) {
+    return value.node_name == voice_instance.node_name;
+  });
+  const auto& public_voice = *std::find_if(split_plan.services.begin(), split_plan.services.end(), [](const auto& value) {
+    return value.name == "voice-synthetic";
+  });
+  const auto& private_voice = *std::find_if(split_plan.services.begin(), split_plan.services.end(), [](const auto& value) {
+    return value.name == "voice-synthetic-model";
+  });
+  Expect(public_voice.voice_maker_component == naim::VoiceMakerComponent::Gateway &&
+             private_voice.voice_maker_component == naim::VoiceMakerComponent::Model,
+         "the trusted role must produce both managed voice services");
+  Expect(!public_voice.gpu_device.has_value() && private_voice.gpu_device == voice_instance.gpu_device,
+         "GPU authority must remain only on the model service");
+  Expect(public_voice.volumes.size() == 1 && public_voice.volumes.front().read_only &&
+             public_voice.volumes.front().source == "/etc/naim/voice-maker/" + split_state.plane_name + "/active" &&
+             private_voice.volumes.size() == 1 &&
+             private_voice.volumes.front().source ==
+                 "/var/lib/naim-node/model-runtime-data/" + split_state.plane_name + "/voice-synthetic" &&
+             !private_voice.environment.contains("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE"),
+         "only the trusted gateway may receive the exact plane key mount");
+  Expect(public_voice.command == "python3 /runtime/voice-maker/gateway.py" &&
+             private_voice.command == "python3 /runtime/voice-maker/entrypoint.py" &&
+             public_voice.depends_on == std::vector<std::string>{private_voice.name} &&
+             private_voice.published_ports.empty() && public_voice.published_ports.size() == 1,
+         "one compose lifecycle must preserve the public identity without publishing model ports");
+  const auto repeated_split = naim::BuildNodeComposePlans(split_state);
+  const auto repeated_plan = std::find_if(repeated_split.begin(), repeated_split.end(), [&](const auto& value) {
+    return value.node_name == split_plan.node_name;
+  });
+  Expect(naim::RenderComposeYaml(split_plan) == naim::RenderComposeYaml(*repeated_plan),
+         "repeated planning must be stable");
+  split_state.instances.pop_back();
+  for (const auto& stopped : naim::BuildNodeComposePlans(split_state)) {
+    Expect(std::none_of(stopped.services.begin(), stopped.services.end(), [](const auto& value) {
+             return value.name == "voice-synthetic" || value.name == "voice-synthetic-model";
+           }), "removal must remove both services from the same compose project");
+  }
+  const auto& brain = *std::find_if(split_plan.services.begin(), split_plan.services.end(), [](const auto& value) {
+    return value.inference_component == naim::InferenceComponent::Model;
+  });
+  naim::NodeComposePlan only_brain;
+  only_brain.plane_name = split_state.plane_name;
+  only_brain.node_name = split_plan.node_name;
+  only_brain.services = {brain};
+  for (const auto& seed : split_plan.model_control_seeds) {
+    Expect(seed.target_root == naim::ModelRuntimePaths{}.ControlRoot(split_state.plane_name) &&
+               seed.active_model_json.empty(),
+           "only hostd bootstrap may attach a current selected-model receipt to the plan");
+    for (const auto& [name, body] : seed.runtime_configs) {
+      auto canonical = nlohmann::json::parse(naim::RenderInferRuntimeConfigJsonForInstance(split_state, name));
+      canonical["control"]["controller_url"] = "http://127.0.0.1:1";
+      canonical["inference"]["model_cache_dir"] = "/naim/private/model-cache";
+      canonical["inference"]["gguf_cache_dir"] = "/naim/private/gguf-cache";
+      canonical["inference"]["infer_log_dir"] = "/naim/private/infer-logs";
+      canonical["inference"]["runtime_log_dir"] = "/naim/private/infer-logs";
+      Expect(canonical == nlohmann::json::parse(body),
+             "all model, generation, GPU, protocol and thinking fields must match the admitted plan");
+    }
+  }
+  Expect(std::none_of(brain.volumes.begin(), brain.volumes.end(), [&](const auto& volume) {
+           return std::any_of(split_state.disks.begin(), split_state.disks.end(), [&](const auto& disk) {
+             return disk.kind == naim::DiskKind::PlaneShared && volume.source == disk.host_path;
+           });
+         }), "the model must not mount a whole shared disk or its controller snapshot");
+  Expect(brain.memory_limit_mb == 32768 && brain.memory_swap_limit_mb == 34816 &&
+             brain.gpu_backend == split_state.inference.gpu_backend,
+         "the private model edge must preserve current memory and GPU selection");
+  const auto brain_yaml = naim::RenderComposeYaml(only_brain);
+  const auto brain_service = brain_yaml.substr(0, brain_yaml.find("\nnetworks:\n"));
+  Expect(brain_service.find("      inference-model: {}") != std::string::npos &&
+             brain_service.find("      plane-mesh:") == std::string::npos &&
+             brain_service.find("user: \"10004:10004\"") != std::string::npos &&
+             brain_service.find("cap_drop: [ALL]") != std::string::npos,
+         "inference must have only its model network and no Linux capabilities");
+  auto public_rpc = only_brain;
+  public_rpc.services.front().published_ports = {{"0.0.0.0", 50052, 50052}};
+  rejected = false;
+  try { (void)naim::RenderComposeYaml(public_rpc); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  Expect(rejected, "an unauthenticated public RPC port must not bypass the model boundary");
+  Expect(brain.environment.at("HF_HUB_OFFLINE") == "1" && brain.extra_hosts.empty(),
+         "the actual inference role must run offline without a host-gateway alias");
 
   std::cout << "compose renderer tests passed\n";
   return 0;

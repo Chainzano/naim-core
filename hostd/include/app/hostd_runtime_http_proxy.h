@@ -33,7 +33,8 @@ class HostdRuntimeHttpProxy final {
       const std::string& path, const std::string& body,
       const std::map<std::string, std::string>& headers,
       HostdRuntimeProxyPolicy policy,
-      const std::function<void(std::string_view)>& on_chunk = {}) const;
+      const std::function<void(std::string_view)>& on_chunk = {},
+      const std::string& authenticated_plane = {}) const;
 
  private:
   static std::string TrimAscii(std::string value);

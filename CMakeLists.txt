@@ -524,6 +524,26 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/naim-runtime-backend.txt" "${NAIM_RUNTIM
 find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
+    "Pinned cpp-httplib release used by NAIM HTTP transports and voice runtime")
+set(NAIM_CPP_HTTPLIB_SOURCE_DIR "" CACHE PATH
+    "Optional prepared cpp-httplib source directory for mirrored CI builds")
+include(FetchContent)
+if(NAIM_CPP_HTTPLIB_SOURCE_DIR)
+  if(NOT EXISTS "${NAIM_CPP_HTTPLIB_SOURCE_DIR}/httplib.h")
+    message(FATAL_ERROR "Prepared cpp-httplib source has no httplib.h")
+  endif()
+  FetchContent_Declare(naim_http_decoder SOURCE_DIR "${NAIM_CPP_HTTPLIB_SOURCE_DIR}"
+    SOURCE_SUBDIR naim-header-only)
+else()
+  FetchContent_Declare(naim_http_decoder
+    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+    GIT_TAG ${NAIM_CPP_HTTPLIB_GIT_TAG} GIT_SHALLOW TRUE
+    SOURCE_SUBDIR naim-header-only)
+endif()
+FetchContent_MakeAvailable(naim_http_decoder)
+add_library(naim-http-decoder-headers INTERFACE)
+target_include_directories(naim-http-decoder-headers INTERFACE "${naim_http_decoder_SOURCE_DIR}")
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(CURL REQUIRED)
@@ -551,7 +571,9 @@ naim_configure_cef_support()
 add_library(
   naim-common
   common/src/planning/compose_renderer.cpp
+  common/src/platform/posix_file_descriptor.cpp
   common/src/security/crypto_utils.cpp
+  common/src/security/operator_service_token_reader.cpp
   common/src/storage/file_batch.cpp
   common/src/runtime/hugging_face_auth.cpp
   common/src/state/demo_state.cpp
@@ -559,7 +581,12 @@ add_library(
   common/src/importing/import_bundle.cpp
   common/src/knowledge/knowledge_interfaces.cpp
   common/src/knowledge/knowledge_types.cpp
+  common/src/knowledge/client_sync_access_codec.cpp
   common/src/runtime/infer_runtime_config.cpp
+  common/src/runtime/model_runtime_paths.cpp
+  common/src/runtime/prompt_token_budget.cpp
+  common/src/runtime/prompt_token_budget_error.cpp
+  common/src/runtime/prompt_tokenizer.cpp
   common/src/runtime/model_adapter.cpp
   common/src/planning/planner.cpp
   common/src/planning/reconcile.cpp
@@ -603,6 +630,7 @@ target_include_directories(naim-common PUBLIC common/include)
 target_link_libraries(
   naim-common
   PUBLIC
+    naim-http-decoder-headers
     nlohmann_json::nlohmann_json
     OpenSSL::Crypto
     unofficial-sodium::sodium
@@ -899,12 +927,14 @@ add_executable(
   hostd/src/app/hostd_controller_transport_support.cpp
   hostd/src/app/hostd_desired_state_apply_plan_support.cpp
   hostd/src/app/hostd_desired_state_apply_support.cpp
+  hostd/src/app/hostd_model_device_admission.cpp
   hostd/src/app/hostd_desired_state_display_support.cpp
   hostd/src/app/hostd_desired_state_path_support.cpp
   hostd/src/app/hostd_disk_runtime_support.cpp
   hostd/src/app/hostd_file_support.cpp
   hostd/src/app/hostd_install_layout_support.cpp
   hostd/src/app/hostd_local_runtime_state_support.cpp
+  hostd/src/app/hostd_model_status_admission.cpp
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_model_artifact_request_support.cpp
@@ -966,6 +996,7 @@ add_executable(
   hostd/src/app/hostd_controller_transport_support.cpp
   hostd/src/app/hostd_desired_state_path_support.cpp
   hostd/src/app/hostd_local_runtime_state_support.cpp
+  hostd/src/app/hostd_model_status_admission.cpp
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_observed_state_snapshot_builder.cpp
@@ -1069,10 +1100,12 @@ if(NOT WIN32)
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_text_post_processor.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
+    controller/src/interaction/interaction_upstream_event_parser.cpp
     controller/src/skills/plane_skill_contextual_resolver_service.cpp
     controller/src/skills/plane_skills_target_resolver.cpp
     controller/src/interaction/interaction_upstream_event_parser.cpp
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
     runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/main.cpp
   )
@@ -1100,6 +1133,8 @@ if(NOT WIN32)
     runtime/knowledge/src/knowledge_server_signal_handler.cpp
     runtime/knowledge/src/knowledge_store_keys.cpp
     runtime/knowledge/src/knowledge_store.cpp
+    runtime/knowledge/src/knowledge_client_sync_access.cpp
+    runtime/knowledge/src/client_sync_record_policy.cpp
     runtime/knowledge/src/knowledge_text_processor.cpp
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/main.cpp
@@ -1201,12 +1236,8 @@ if(NOT WIN32)
 
     set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING
         "Pinned whisper.cpp release used for the NAIM voice-module runtime")
-    set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
-        "Pinned cpp-httplib release used for the NAIM voice-module runtime")
     set(NAIM_WHISPER_CPP_SOURCE_DIR "" CACHE PATH
         "Optional prepared whisper.cpp source directory for mirrored CI builds")
-    set(NAIM_CPP_HTTPLIB_SOURCE_DIR "" CACHE PATH
-        "Optional prepared cpp-httplib source directory for mirrored CI builds")
     include(ExternalProject)
 
     set(_naim_voice_module_build_dir "${CMAKE_BINARY_DIR}/runtime/voice-module-build")

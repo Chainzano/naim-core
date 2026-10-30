@@ -259,6 +259,9 @@ AuthHttpService::HandleRequest(const std::string &db_path,
   if (request.path == "/api/v1/auth/me") {
     return HandleMe(db_path, request);
   }
+  if (request.path == "/api/v1/auth/service-account/status") {
+    return HandleServiceAccountStatus(db_path, request);
+  }
   if (request.path == "/api/v1/auth/logout") {
     return HandleLogout(request);
   }
@@ -731,6 +734,63 @@ HttpResponse AuthHttpService::HandleState(const std::string &db_path,
   } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleServiceAccountStatus(
+    const std::string &db_path, const HttpRequest &request) const {
+  const auto respond = [&](int status, const json &body) {
+    // This credential contract does not include ambient request metadata.
+    return HttpResponse{status, "application/json", body.dump(),
+                        {{"Cache-Control", "no-store"}}};
+  };
+  if (request.method != "GET") {
+    return respond(405, {{"status", "method_not_allowed"}});
+  }
+  if (!request.body.empty() || !request.query_params.empty()) {
+    return respond(400, {{"status", "invalid_request"}});
+  }
+  const auto authorization = request.headers.find("authorization");
+  if (authorization == request.headers.end()) {
+    return respond(401, {{"status", "unauthorized"}});
+  }
+  const auto separator = authorization->second.find(' ');
+  if (separator == std::string::npos) {
+    return respond(401, {{"status", "unauthorized"}});
+  }
+  auto scheme = authorization->second.substr(0, separator);
+  std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                 [](unsigned char value) {
+                   return static_cast<char>(std::tolower(value));
+                 });
+  const auto token = support_.trim(authorization->second.substr(separator + 1));
+  // This endpoint has no user-session, cookie or legacy-header fallback.
+  if (scheme != "bearer" || !token.starts_with("naim_sa_")) {
+    return respond(401, {{"status", "unauthorized"}});
+  }
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto account = store.LoadActiveServiceAccountByTokenHash(
+        naim::ComputeSha256Hex(token));
+    if (!account.has_value()) {
+      return respond(401, {{"status", "unauthorized"}});
+    }
+    const auto scopes = json::parse(account->scopes_json, nullptr, false);
+    if (!scopes.is_array() ||
+        !std::ranges::all_of(scopes, [](const json &scope) {
+          return scope.is_string();
+        })) {
+      return respond(500, {{"status", "service_account_unavailable"}});
+    }
+    return respond(200, {{"service_account",
+                          {{"id", account->id},
+                           {"plane_name", account->plane_name},
+                           {"scopes", scopes},
+                           {"expires_at",
+                            FormatAuthApiUtcTimestamp(account->expires_at)}}}});
+  } catch (const std::exception &) {
+    return respond(500, {{"status", "service_account_unavailable"}});
   }
 }
 

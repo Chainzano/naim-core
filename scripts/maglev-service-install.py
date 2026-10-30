@@ -635,6 +635,11 @@ def install(args: argparse.Namespace) -> None:
             journal["phase"] = "model"
             atomic_json(args.state_root / "transaction.json", journal)
             ensure_models(controller, args, library)
+            if loopback_url(args.controller_url):
+                security_args = ["/usr/bin/python3", "-I", str(ROOT / "scripts/install-runtime-security.py")]
+                if not args.without_voice:
+                    security_args.extend(["--voice-plane", PLANE])
+                command(security_args)
             journal["phase"] = "apply"
             atomic_json(args.state_root / "transaction.json", journal)
             runtime_controller = None

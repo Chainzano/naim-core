@@ -14,7 +14,7 @@ from pathlib import Path
 ENGINE = os.environ.get("NAIM_VOICE_MAKER_ENGINE", "qwen3-tts-vllm-omni").strip().lower()
 QWEN_ENGINES = {"qwen3-tts", "qwen3-tts-vllm-omni", "qwen3_tts_vllm_omni"}
 SERVER = "/runtime/voice-maker/server.py"
-GATEWAY = "/runtime/voice-maker/gateway.py"
+MODEL_EDGE = "/runtime/voice-maker/model_gateway.py"
 
 
 def _apply_runtime_limits(config, environ=None):
@@ -226,27 +226,32 @@ def _deploy_config():
     return output
 
 
-def _run_qwen():
-    model_path = os.environ.get("QWEN3_TTS_MODEL_PATH", "/models/qwen3-tts")
-    backend_host = os.environ.get("QWEN3_TTS_BACKEND_HOST", "127.0.0.1")
-    backend_port = int(os.environ.get("QWEN3_TTS_BACKEND_PORT", "18151"))
-    os.environ["QWEN3_TTS_BACKEND_URL"] = "http://" + backend_host + ":" + str(backend_port)
-    command = [
-        "vllm",
-        "serve",
-        model_path,
-        "--omni",
-        "--host",
-        backend_host,
-        "--port",
-        str(backend_port),
-        "--deploy-config",
-        str(_deploy_config()),
-        "--trust-remote-code",
-    ]
-    backend = subprocess.Popen(command)
-    public_port = int(os.environ.get("PORT", os.environ.get("NAIM_VOICE_MAKER_PORT", "18150")))
-    internal_port = int(os.environ.get("NAIM_VOICE_MAKER_INTERNAL_PORT", "18152"))
+def _run_services():
+    backend = None
+    if ENGINE in QWEN_ENGINES:
+        model_path = os.environ.get("QWEN3_TTS_MODEL_PATH", "/models/qwen3-tts")
+        backend_host = os.environ.get("QWEN3_TTS_BACKEND_HOST", "127.0.0.1")
+        if backend_host not in ("127.0.0.1", "localhost"):
+            raise ValueError("The Voice Maker backend must use loopback")
+        backend_port = int(os.environ.get("QWEN3_TTS_BACKEND_PORT", "18151"))
+        os.environ["QWEN3_TTS_BACKEND_URL"] = "http://" + backend_host + ":" + str(backend_port)
+        command = [
+            "vllm",
+            "serve",
+            model_path,
+            "--omni",
+            "--host",
+            backend_host,
+            "--port",
+            str(backend_port),
+            "--deploy-config",
+            str(_deploy_config()),
+        ]
+        backend_environment = os.environ.copy()
+        backend_environment.pop("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE", None)
+        backend = subprocess.Popen(command, env=backend_environment)
+    public_port = 18152
+    internal_port = 18153
     server = None
     gateway = None
 
@@ -255,33 +260,37 @@ def _run_qwen():
             gateway.terminate()
         if server is not None and server.poll() is None:
             server.terminate()
-        if backend.poll() is None:
+        if backend is not None and backend.poll() is None:
             backend.terminate()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        _wait_until_ready(
-            os.environ["QWEN3_TTS_BACKEND_URL"] + "/health",
-            backend,
-            int(os.environ.get("QWEN3_TTS_STARTUP_TIMEOUT", "900")),
-        )
+        if backend is not None:
+            _wait_until_ready(
+                os.environ["QWEN3_TTS_BACKEND_URL"] + "/health",
+                backend,
+                int(os.environ.get("QWEN3_TTS_STARTUP_TIMEOUT", "900")),
+            )
         server_environment = os.environ.copy()
         server_environment["PORT"] = str(internal_port)
+        server_environment["HOST"] = "127.0.0.1"
+        server_environment.pop("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE", None)
         server = subprocess.Popen([sys.executable, SERVER], env=server_environment)
         gateway_environment = os.environ.copy()
         gateway_environment["PORT"] = str(public_port)
         gateway_environment["NAIM_VOICE_MAKER_INTERNAL_URL"] = (
             "http://127.0.0.1:" + str(internal_port)
         )
-        gateway = subprocess.Popen([sys.executable, GATEWAY], env=gateway_environment)
+        gateway_environment["HOST"] = "0.0.0.0"
+        gateway = subprocess.Popen([sys.executable, MODEL_EDGE], env=gateway_environment)
         while True:
             if gateway.poll() is not None:
                 return gateway.returncode
             if server.poll() is not None:
                 gateway.terminate()
                 return server.returncode
-            if backend.poll() is not None:
+            if backend is not None and backend.poll() is not None:
                 gateway.terminate()
                 server.terminate()
                 return backend.returncode
@@ -298,9 +307,11 @@ def _run_qwen():
 
 
 def main():
-    if ENGINE not in QWEN_ENGINES:
-        os.execv(sys.executable, [sys.executable, SERVER])
-    return _run_qwen()
+    # Only the planner-derived model service runs this program. It has no key
+    # mount and must not import the public authentication process.
+    if "NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE" in os.environ:
+        raise ValueError("The model service must not receive a Voice Maker key path")
+    return _run_services()
 
 
 if __name__ == "__main__":

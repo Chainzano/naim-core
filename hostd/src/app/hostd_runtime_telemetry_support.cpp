@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "app/hostd_local_state_path_support.h"
+#include "app/hostd_model_status_admission.h"
 #include "app/hostd_local_state_repository.h"
 #include "app/hostd_system_telemetry_collector.h"
 #include "naim/state/state_json.h"
@@ -55,7 +56,8 @@ std::vector<naim::RuntimeProcessStatus> HostdRuntimeTelemetrySupport::LoadLocalI
                                       state_root,
                                       node_name);
   for (const auto& local_state : local_states) {
-    for (const auto& instance : local_state.instances) {
+    for (auto instance : local_state.instances) {
+      instance.plane_name = local_state.plane_name;
       if (instance.node_name != node_name) {
         continue;
       }
@@ -73,11 +75,13 @@ std::vector<naim::RuntimeProcessStatus> HostdRuntimeTelemetrySupport::LoadLocalI
         }
         continue;
       }
-      const auto status = naim::LoadRuntimeStatusJson(*selected_path);
+      const bool model = instance.role == InstanceRole::Infer || instance.role == InstanceRole::Worker;
+      const auto status = model ? HostdModelStatusAdmission{}.Load(*selected_path) :
+          naim::LoadRuntimeStatusJson(*selected_path);
       if (!status.has_value()) {
         continue;
       }
-      result.push_back(ToProcessStatus(*status, instance));
+      result.push_back(ToProcessStatus(HostdModelStatusAdmission{}.Admit(*status, local_state, instance), instance));
     }
   }
   return result;
@@ -102,14 +106,36 @@ std::vector<std::string> HostdRuntimeTelemetrySupport::ParseTaggedCsv(
   return items;
 }
 
-std::map<std::string, int> HostdRuntimeTelemetrySupport::CaptureServiceHostPids(
-    const std::vector<std::string>& service_names) const {
-  std::map<std::string, int> result;
+HostdServiceProcessSnapshot HostdRuntimeTelemetrySupport::CaptureServiceHostPids(
+    const std::vector<std::string>& service_names,
+    const std::string& state_root, const std::string& node_name,
+    const std::string& plane_name) const {
+  HostdServiceProcessSnapshot result;
+  result.plane_name = plane_name;
+  result.node_name = node_name;
+  const auto state = LocalStateRepository().LoadLocalAppliedState(
+      state_root, node_name, plane_name);
   for (const auto& service_name : service_names) {
-    const auto pid = ResolveServiceHostPid(service_name);
-    if (pid.has_value()) {
-      result.emplace(service_name, *pid);
+    std::optional<InstanceRole> role;
+    if (state.has_value() && state->plane_name == plane_name) {
+      const auto found = std::find_if(
+          state->instances.begin(), state->instances.end(), [&](const auto& value) {
+            return value.name == service_name && value.node_name == node_name;
+          });
+      if (found != state->instances.end()) role = found->role;
     }
+    result.roles.emplace(service_name, role);
+    // A retry with no prior role may verify scoped absence later, but must not
+    // guess which existing service owns a model child or capture a foreign PID.
+    if (!role.has_value()) continue;
+    std::optional<int> pid;
+    if (*role == InstanceRole::VoiceMaker) {
+      const auto model = ResolveManagedModelContainerId(service_name, plane_name, node_name);
+      if (model.has_value()) pid = ResolveContainerHostPid(*model);
+    } else {
+      pid = ResolveServiceHostPid(service_name, plane_name, node_name);
+    }
+    if (pid.has_value()) result.pids.emplace(service_name, *pid);
   }
   return result;
 }
@@ -119,7 +145,11 @@ bool HostdRuntimeTelemetrySupport::VerifyEvictionAssignment(
     const std::string& node_name,
     const std::string& state_root,
     const std::string& status_message,
-    const std::map<std::string, int>& victim_host_pids) const {
+    const HostdServiceProcessSnapshot& victim_host_pids) const {
+  if (victim_host_pids.plane_name != local_state.plane_name ||
+      victim_host_pids.node_name != node_name) {
+    return false;
+  }
   const auto victim_names = ParseTaggedCsv(status_message, "victims");
   const auto target_gpu = ParseTaggedValue(status_message, "target_gpu");
   const int required_memory_cap_mb =
@@ -135,7 +165,10 @@ bool HostdRuntimeTelemetrySupport::VerifyEvictionAssignment(
   while (std::chrono::steady_clock::now() < deadline) {
     bool victims_gone = true;
     for (const auto& victim_name : victim_names) {
-      if (!IsContainerAbsentForService(victim_name)) {
+      const auto role = victim_host_pids.roles.find(victim_name);
+      if (role == victim_host_pids.roles.end()) return false;
+      const bool check_model = !role->second.has_value() || *role->second == InstanceRole::VoiceMaker;
+      if (!IsContainerAbsentForService(victim_name, local_state.plane_name, node_name, check_model)) {
         victims_gone = false;
         break;
       }
@@ -157,7 +190,7 @@ bool HostdRuntimeTelemetrySupport::VerifyEvictionAssignment(
             victim_names.end()) {
           victims_released_gpu = false;
         }
-        for (const auto& [victim_name, victim_pid] : victim_host_pids) {
+        for (const auto& [victim_name, victim_pid] : victim_host_pids.pids) {
           (void)victim_name;
           if (process.pid == victim_pid) {
             victims_released_gpu = false;
@@ -186,7 +219,9 @@ void HostdRuntimeTelemetrySupport::ResolveInstanceHostPids(
     return;
   }
   for (auto& status : *statuses) {
-    const auto host_pid = ResolveServiceHostPidCached(status.instance_name);
+    const auto host_pid = ResolveServiceHostPidCached(
+        status.instance_name, status.plane_name, status.node_name,
+        status.instance_role == "voice-maker");
     if (host_pid.has_value()) {
       status.runtime_pid = *host_pid;
       status.engine_pid = *host_pid;
@@ -237,18 +272,10 @@ std::optional<std::string> HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPath
 naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
     naim::RuntimeStatus status,
     const naim::InstanceSpec& instance) const {
-  if (status.instance_name.empty()) {
-    status.instance_name = instance.name;
-  }
-  if (status.instance_role.empty()) {
-    status.instance_role = naim::ToString(instance.role);
-  }
-  if (status.node_name.empty()) {
-    status.node_name = instance.node_name;
-  }
-  if (status.plane_name.empty()) {
-    status.plane_name = instance.plane_name;
-  }
+  status.instance_name = instance.name;
+  status.instance_role = naim::ToString(instance.role);
+  status.node_name = instance.node_name;
+  status.plane_name = instance.plane_name;
   if (status.gpu_device.empty() && instance.gpu_device.has_value()) {
     status.gpu_device = *instance.gpu_device;
   }
@@ -271,10 +298,13 @@ naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
 std::optional<naim::RuntimeProcessStatus>
 HostdRuntimeTelemetrySupport::BuildContainerRuntimeStatusForInstance(
     const naim::InstanceSpec& instance) const {
-  if (instance.role != naim::InstanceRole::VoiceModule) {
+  if (instance.role != naim::InstanceRole::VoiceModule &&
+      instance.role != naim::InstanceRole::VoiceMaker) {
     return std::nullopt;
   }
-  const auto host_pid = ResolveServiceHostPidCached(instance.name);
+  const auto host_pid = ResolveServiceHostPidCached(
+      instance.name, instance.plane_name, instance.node_name,
+      instance.role == naim::InstanceRole::VoiceMaker);
   if (!host_pid.has_value()) {
     return std::nullopt;
   }
@@ -321,30 +351,70 @@ std::vector<std::string> HostdRuntimeTelemetrySupport::SplitCsvRow(
 }
 
 std::optional<std::string> HostdRuntimeTelemetrySupport::ResolveComposeContainerIdForService(
-    const std::string& service_name) const {
+    const std::string& service_name, const std::string& plane_name,
+    const std::string& node_name) const {
+  if (plane_name.empty() || node_name.empty()) return std::nullopt;
   const std::string output = command_support_.RunCommandCapture(
       command_support_.ResolvedDockerCommand() +
-      " ps --filter label=com.docker.compose.service=" + service_name +
+      " ps --filter " + command_support_.ShellQuote("label=com.docker.compose.project=naim-" + plane_name + "-" + node_name) +
+      " --filter " + command_support_.ShellQuote("label=com.docker.compose.service=" + service_name) +
       " --format '{{.ID}}' 2>/dev/null");
   std::istringstream input(output);
+  std::optional<std::string> selected;
   std::string container_id;
   while (std::getline(input, container_id)) {
     container_id = command_support_.Trim(container_id);
     if (!container_id.empty()) {
-      return container_id;
+      if (selected.has_value()) throw std::runtime_error("Ambiguous scoped Compose service identity");
+      selected = container_id;
     }
   }
-  return std::nullopt;
+  return selected;
+}
+
+std::optional<std::string> HostdRuntimeTelemetrySupport::ResolveManagedModelContainerId(
+    const std::string& service_name, const std::string& plane_name,
+    const std::string& node_name) const {
+  if (plane_name.empty() || node_name.empty()) return std::nullopt;
+  const auto output = command_support_.RunCommandCapture(
+      command_support_.ResolvedDockerCommand() + " ps --filter " +
+      command_support_.ShellQuote("label=com.docker.compose.project=naim-" + plane_name + "-" + node_name) +
+      " --filter " + command_support_.ShellQuote("label=com.docker.compose.service=" + service_name + "-model") +
+      " --filter " + command_support_.ShellQuote("label=io.naim.parent-instance=" + service_name) +
+      " --filter label=io.naim.voice-maker-component=model --format '{{.ID}}' 2>/dev/null");
+  std::istringstream input(output);
+  std::optional<std::string> selected;
+  std::string identifier;
+  while (std::getline(input, identifier)) {
+    identifier = command_support_.Trim(identifier);
+    if (!identifier.empty()) {
+      if (selected.has_value()) throw std::runtime_error("Ambiguous managed model identity");
+      selected = identifier;
+    }
+  }
+  return selected;
 }
 
 std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPid(
-    const std::string& service_name) const {
-  const auto container_id = ResolveComposeContainerIdForService(service_name);
-  if (!container_id.has_value()) {
-    return std::nullopt;
+    const std::string& service_name, const std::string& plane_name,
+    const std::string& node_name, bool managed_voice) const {
+  std::optional<std::string> container_id;
+  if (managed_voice) {
+    container_id = ResolveManagedModelContainerId(service_name, plane_name, node_name);
+    if (!container_id.has_value() ||
+        !ResolveComposeContainerIdForService(service_name, plane_name, node_name).has_value()) {
+      return std::nullopt;
+    }
+  } else {
+    container_id = ResolveComposeContainerIdForService(service_name, plane_name, node_name);
   }
+  return container_id.has_value() ? ResolveContainerHostPid(*container_id) : std::nullopt;
+}
+
+std::optional<int> HostdRuntimeTelemetrySupport::ResolveContainerHostPid(
+    const std::string& container_id) const {
   const std::string output = command_support_.RunCommandCapture(
-      command_support_.ResolvedDockerCommand() + " top " + *container_id +
+      command_support_.ResolvedDockerCommand() + " top " + command_support_.ShellQuote(container_id) +
       " -eo pid,comm,args 2>/dev/null");
   std::istringstream input(output);
   std::string line;
@@ -381,17 +451,20 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPid(
 }
 
 std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPidCached(
-    const std::string& service_name) const {
+    const std::string& service_name, const std::string& plane_name,
+    const std::string& node_name, bool managed_voice) const {
+  const auto cache_key = plane_name + '\0' + node_name + '\0' + service_name +
+      (managed_voice ? "/model" : "/service");
   const auto now = std::chrono::steady_clock::now();
   {
     std::lock_guard lock(host_pid_cache_mutex_);
-    const auto cached = host_pid_cache_.find(service_name);
+    const auto cached = host_pid_cache_.find(cache_key);
     if (cached != host_pid_cache_.end() && cached->second.expires_at > now) {
       return cached->second.pid;
     }
   }
 
-  const auto pid = ResolveServiceHostPid(service_name);
+  const auto pid = ResolveServiceHostPid(service_name, plane_name, node_name, managed_voice);
   constexpr auto kResolvedHostPidCacheTtl = std::chrono::seconds(30);
   constexpr auto kMissingHostPidCacheTtl = std::chrono::seconds(5);
   const auto refreshed_at = std::chrono::steady_clock::now();
@@ -399,7 +472,7 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPidCached(
   {
     std::lock_guard lock(host_pid_cache_mutex_);
     host_pid_cache_.insert_or_assign(
-        service_name, CachedHostPid{pid, refreshed_at + cache_ttl});
+        cache_key, CachedHostPid{pid, refreshed_at + cache_ttl});
     if (host_pid_cache_.size() > 256) {
       std::erase_if(host_pid_cache_, [refreshed_at](const auto& item) {
         return item.second.expires_at <= refreshed_at;
@@ -418,8 +491,10 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPidCached(
 }
 
 bool HostdRuntimeTelemetrySupport::IsContainerAbsentForService(
-    const std::string& service_name) const {
-  return !ResolveComposeContainerIdForService(service_name).has_value();
+    const std::string& service_name, const std::string& plane_name,
+    const std::string& node_name, bool check_model) const {
+  return !ResolveComposeContainerIdForService(service_name, plane_name, node_name).has_value() &&
+      (!check_model || !ResolveManagedModelContainerId(service_name, plane_name, node_name).has_value());
 }
 
 }  // namespace naim::hostd

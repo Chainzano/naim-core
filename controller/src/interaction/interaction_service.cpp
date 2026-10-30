@@ -1,6 +1,8 @@
 #include "interaction/interaction_service.h"
 #include "interaction/provided_context_policy.h"
 
+#include "interaction/provided_context_policy.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>

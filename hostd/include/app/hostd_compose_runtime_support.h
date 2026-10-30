@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_repo_root_support.h"
@@ -20,6 +21,9 @@ class HostdComposeRuntimeSupport final {
   void EnsureComposeMeshNetworkAvailable(
       const naim::NodeComposePlan& compose_plan,
       ComposeMode compose_mode) const;
+  void PrepareModelState(
+      const naim::NodeComposePlan& compose_plan,
+      ComposeMode compose_mode) const;
   void RemoveComposeMeshNetworkIfUnused(
       const std::string& plane_name,
       ComposeMode compose_mode) const;
@@ -32,6 +36,11 @@ class HostdComposeRuntimeSupport final {
       ComposeMode compose_mode) const;
 
  private:
+  static constexpr const char* kRuntimeNetworkProgram = "/usr/lib/naim/security/runtime-network.py";
+  void RequireTrustedRuntimeProgram(const std::filesystem::path& path) const;
+  std::string RuntimeNetworkCommand() const;
+  std::vector<std::string> ModelBoundaryCommands(
+      const NodeComposePlan& compose_plan, const std::string& operation) const;
   bool DockerImageExists(const std::string& image) const;
   bool LocalRuntimeBinaryExists(
       const std::filesystem::path& repo_root,
