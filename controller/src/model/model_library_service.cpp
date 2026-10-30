@@ -486,6 +486,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
   // selected model location and the verified storage archive without scanning
   // logs, checkpoints or dataset files as models.
   json saved_models = json::array();
+  std::map<std::string, std::string> measured_quantizations;
   if (const auto retained =
           store.LoadControllerSetting("model_library.retained_models"))
     for (const auto &result : json::parse(*retained))
@@ -495,6 +496,15 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
     if (!run.contains("graph") || run.value("hidden", false)) continue;
     for (const auto& stage : run.at("stages")) {
       auto result = stage.value("result", json::object());
+      if (result.value("kind", std::string{}) == "report" &&
+          result.value("format", std::string{}) == "naim-model-report-v1" &&
+          result.value("complete", false)) {
+        const auto& quantization = result.at("package").at("quantization");
+        const auto sha = result.at("model").value("sha256", std::string{});
+        if (!sha.empty() && quantization.is_string()) {
+          measured_quantizations[sha] = quantization.get<std::string>();
+        }
+      }
       if (deleted_artifacts.contains(result.value("sha256", std::string{}))) continue;
       if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
       result["library_name"] =
@@ -507,6 +517,12 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
     auto result = saved.at("result");
     if (deleted_artifacts.contains(result.value("sha256", std::string{})))
       continue;
+    if (result.value("quantization", std::string{}).empty()) {
+      const auto measured =
+          measured_quantizations.find(result.value("sha256", std::string{}));
+      if (measured != measured_quantizations.end())
+        result["quantization"] = measured->second;
+    }
     bool copy_available = true;
     if (result.value("artifact_contract_version", 0) == 2 &&
         result.contains("sha256")) {
@@ -527,6 +543,9 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
           return item.at("path") == model_path;
         });
     if (existing != items.end()) {
+      if (existing->value("quantization", std::string{}).empty() &&
+          !result.value("quantization", std::string{}).empty())
+        (*existing)["quantization"] = result.at("quantization");
       if (saved.at("source_run_id") != "")
         (*existing)["source_run_id"] = saved.at("source_run_id");
       (*existing)["sha256"] = result.value("sha256", std::string{});
