@@ -810,7 +810,7 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
       auto pure = ProvidedPayload();
       pure["stream"] = streaming;
       pure["stream_options"] = {{"include_usage", true}};
-      pure["thinking_budget_tokens"] = 731;
+      pure["chat_template_kwargs"] = {{"enable_thinking", true}};
       naim::controller::ProvidedContextPolicy{}.Validate(pure);
       if (explicit_knobs)
         pure.update({{"temperature", 0.19},
@@ -832,7 +832,7 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
       for (const auto* key :
            {"model", "max_tokens", "temperature", "top_p", "seed", "stop",
             "chat_template_kwargs", "response_format", "response_mode",
-            "thinking_budget_tokens", "stream", "stream_options"})
+            "stream", "stream_options"})
         Expect(provided.value(key, nlohmann::json{}) ==
                    baseline.value(key, nlohmann::json{}),
                "provided context changed a generation control");
