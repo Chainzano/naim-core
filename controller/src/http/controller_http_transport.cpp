@@ -1,4 +1,5 @@
 #include "http/controller_http_transport.h"
+#include "http/scoped_interaction_client_cancellation.h"
 
 #include <algorithm>
 #include <array>
@@ -317,6 +318,9 @@ HttpResponse ParseHttpResponse(const std::string& response_text) {
     if (colon != std::string::npos) {
       const std::string key = LowercaseCopy(TrimCopy(line.substr(0, colon)));
       const std::string value = TrimCopy(line.substr(colon + 1));
+      if (key == "x-naim-context-mode" && response.headers.contains(key))
+        throw ControllerTransportError(
+            "duplicate inference context acknowledgement");
       response.headers[key] = value;
       if (key == "content-type") {
         response.content_type = value;
@@ -481,6 +485,7 @@ OpenInteractionStreamRequest(
     std::array<char, 8192> buffer{};
     std::size_t header_end = std::string::npos;
     while (header_end == std::string::npos) {
+      ScopedInteractionClientCancellation::WaitForRead(*fd);
       const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
       if (read_count <= 0) {
         break;
@@ -502,7 +507,9 @@ OpenInteractionStreamRequest(
     if (upstream.status_code != 200 ||
         upstream.content_type.find("text/event-stream") == std::string::npos) {
       while (true) {
-        const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
+        ScopedInteractionClientCancellation::WaitForRead(*fd);
+        const ssize_t read_count =
+            naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
         if (read_count <= 0) {
           break;
         }
@@ -520,7 +527,9 @@ OpenInteractionStreamRequest(
         std::move(upstream.body),
         [fd]() -> std::string {
           std::array<char, 8192> buffer{};
-          const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
+          ScopedInteractionClientCancellation::WaitForRead(*fd);
+          const ssize_t read_count = naim::platform::ReceiveSocket(
+              *fd, buffer.data(), buffer.size(), 0);
           if (read_count <= 0) {
             return {};
           }

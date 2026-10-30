@@ -227,6 +227,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/bundle/bundle_cli_service_tests.cpp
     controller/src/infra/controller_action.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_print_service.cpp
     controller/src/infra/controller_runtime_support_service.cpp
     controller/src/infra/controller_event_service.cpp
@@ -369,6 +370,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/infra/controller_network_manager.cpp
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_remote_client.cpp
     controller/src/plane/desired_state_policy_service.cpp
     controller/src/browsing/interaction_browsing_service.cpp
@@ -413,6 +415,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/auth/webauthn_service.cpp
     controller/src/browsing/plane_browsing_service.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/interaction/interaction_conversation_service.cpp
     controller/src/interaction/interaction_conversation_service_tests.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp

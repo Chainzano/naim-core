@@ -1,4 +1,5 @@
 #include "interaction/interaction_http_service.h"
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_knowledge_context.h"
 #include "interaction/interaction_public_response.h"
@@ -297,6 +298,7 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     const std::string& db_path,
     const HttpRequest& request,
     AuthSupportService& auth_support) const {
+  const ScopedInteractionClientCancellation cancellation(client_fd);
   const std::string request_id =
       naim::controller::InteractionRequestIdentitySupport{}.GenerateRequestId();
   const auto executor_factory =

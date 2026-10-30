@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "http/controller_http_transport.h"
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_types.h"
 #include "naim/core/platform_compat.h"
 
@@ -131,8 +132,9 @@ class SsePathCaptureServer final {
     }
   }
   std::string request_line() const { return request_line_; }
+  std::string request_body() const { return request_body_; }
 
- private:
+private:
   void Serve() {
     sockaddr_in client_addr{};
     socklen_t client_size = sizeof(client_addr);
@@ -147,9 +149,25 @@ class SsePathCaptureServer final {
     }
 
     char buffer[4096];
-    const auto read_count = recv(client_fd, buffer, sizeof(buffer), 0);
-    const std::string request =
-        read_count > 0 ? std::string(buffer, static_cast<std::size_t>(read_count)) : "";
+    std::string request;
+    std::size_t expected = 0;
+    for (;;) {
+      const auto count = recv(client_fd, buffer, sizeof(buffer), 0);
+      if (count <= 0)
+        break;
+      request.append(buffer, static_cast<std::size_t>(count));
+      const auto end = request.find("\r\n\r\n");
+      if (end != std::string::npos && expected == 0) {
+        const auto length =
+            FindHttpHeaderValue(request.substr(0, end), "content-length");
+        expected = end + 4 + (length ? std::stoull(*length) : 0);
+      }
+      if (expected && request.size() >= expected)
+        break;
+    }
+    const auto end = request.find("\r\n\r\n");
+    if (end != std::string::npos)
+      request_body_ = request.substr(end + 4);
     const std::size_t line_end = request.find("\r\n");
     request_line_ = request.substr(0, line_end == std::string::npos ? request.size() : line_end);
 
@@ -180,7 +198,7 @@ class SsePathCaptureServer final {
   int port_ = 0;
   std::atomic<bool> stop_requested_{false};
   std::thread thread_;
-  std::string request_line_;
+  std::string request_line_, request_body_;
 };
 
 class SkillsRuntimeMockServer final {
@@ -739,9 +757,131 @@ void TestToolDisclosureLoadsOnlySelectedSchemas() {
          "large schemas should be omitted from the first model request");
 }
 
+void TestProvidedRuntimePreservesPayloadAndAcknowledges() {
+#ifndef _WIN32
+  using nlohmann::json;
+  TempDir temp;
+  auto state = BuildDesiredState();
+  state.interaction->response_protocol = "public-v1";
+  state.interaction->system_prompt = "UNREQUESTED_BACKEND_CONTEXT";
+  WriteSnapshot(temp.path(), state);
+  SsePathCaptureServer upstream;
+  auto runtime = BuildServer(temp.path());
+  runtime.config_.upstream_base =
+      "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+  const json messages = json::array(
+      {{{"role", "system"}, {"content", "Supplied instruction"}},
+       {{"role", "user"},
+        {"content",
+         json::array(
+             {{{"type", "text"}, {"text", "Use the image and observations."}},
+              {{"type", "image_url"},
+               {"image_url", {{"url", "data:image/png;base64,aW1hZ2U="}}}}})}},
+       {{"role", "assistant"},
+        {"content", nullptr},
+        {"tool_calls",
+         json::array({{{"id", "call-1"},
+                       {"type", "function"},
+                       {"function",
+                        {{"name", "observe"},
+                         {"arguments", "{ \"exact\": 1.00 }"}}}}})}},
+       {{"role", "tool"},
+        {"tool_call_id", "call-1"},
+        {"content", "Exact result"}}});
+  const json payload{{"context_mode", "provided_only"},
+                     {"store", false},
+                     {"auto_skills", false},
+                     {"web_lookup_disabled", true},
+                     {"stream", true},
+                     {"messages", messages}};
+  const auto request = RawChatRequest(payload.dump());
+  const auto execution = runtime.BuildRuntimeExecution(request);
+  Expect(execution.request_context.payload == payload &&
+             execution.skills_resolve_ms == 0,
+         "provided runtime must not add Skills, context references or review");
+  int sockets[2];
+  Expect(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+         "create native stream fixture");
+  runtime.ExecuteStream(sockets[0], request);
+  std::string response;
+  char bytes[4096];
+  for (;;) {
+    const auto count = recv(sockets[1], bytes, sizeof(bytes), 0);
+    if (count <= 0)
+      break;
+    response.append(bytes, static_cast<std::size_t>(count));
+  }
+  close(sockets[1]);
+  upstream.Wait();
+  const auto received = json::parse(upstream.request_body());
+  Expect(received.at("messages") == messages &&
+             received.dump().find("UNREQUESTED_") == std::string::npos,
+         "runtime inference body must keep exact roles, image bytes, argument "
+         "strings and result IDs");
+  Expect(response.find("x-naim-context-mode: provided_only") !=
+                 std::string::npos &&
+             response.find("[DONE]") != std::string::npos &&
+             upstream.request_line() == "POST /v1/chat/completions HTTP/1.1",
+         "runtime must acknowledge supplied context and stream the original "
+         "response");
+  auto invalid = payload;
+  invalid["session_id"] = "backend-history";
+  naim::controller::InteractionRuntimeExecutionRequest wrapped;
+  wrapped.desired_state = state;
+  wrapped.payload = invalid;
+  bool rejected = false;
+  try {
+    (void)runtime.BuildRuntimeExecution(RawChatRequest(
+        naim::controller::InteractionRuntimeRequestCodec{}.Serialize(wrapped)));
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  Expect(rejected,
+         "invalid wrapped context must not fall back to direct execution");
+  std::cout << "ok: provided-runtime-keeps-exact-context-and-stream-ack\n";
+#endif
+}
+
+void TestQuietStreamCancellation() {
+#ifndef _WIN32
+  int downstream[2], upstream[2];
+  Expect(socketpair(AF_UNIX, SOCK_STREAM, 0, downstream) == 0,
+         "create downstream fixture");
+  Expect(socketpair(AF_UNIX, SOCK_STREAM, 0, upstream) == 0,
+         "create quiet upstream fixture");
+  std::jthread closer([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    shutdown(downstream[1], SHUT_RDWR);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const char byte = 'x';
+    (void)send(upstream[1], &byte, 1, 0);
+  });
+  bool cancelled = false;
+  const auto start = std::chrono::steady_clock::now();
+  {
+    ScopedInteractionClientCancellation scope(downstream[0]);
+    try {
+      ScopedInteractionClientCancellation::WaitForRead(upstream[0]);
+    } catch (const std::runtime_error &) {
+      cancelled = true;
+    }
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  closer.join();
+  for (int fd : {downstream[0], downstream[1], upstream[0], upstream[1]})
+    close(fd);
+  Expect(cancelled && elapsed < std::chrono::seconds(1),
+         "a disconnected client must cancel a quiet stream without another "
+         "upstream byte");
+  std::cout << "ok: interaction-quiet-stream-cancellation\n";
+#endif
+}
+
 }  // namespace
 
 int interaction_runtime_server_tests() {
+  TestProvidedRuntimePreservesPayloadAndAcknowledges();
+  TestQuietStreamCancellation();
   TestRawRequestUsesLocalSnapshot();
   TestRuntimePreservesPlaneThinking();
   TestRawStructuredOutputsUsesMachineContract();

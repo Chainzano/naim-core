@@ -1,4 +1,5 @@
 #include "interaction/interaction_runtime_server.h"
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_upstream_event_parser.h"
 #include "interaction/provided_context_policy.h"
 
@@ -745,6 +746,7 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
 void InteractionRuntimeServer::ExecuteStream(
     naim::platform::SocketHandle client_fd,
     const HttpRequest& request) {
+  const ScopedInteractionClientCancellation cancellation(client_fd);
   if (!DirectProxyTokenMatches(request, config_.direct_proxy_token)) {
     naim::controller::ControllerNetworkManager::SendHttpResponse(
         client_fd,
