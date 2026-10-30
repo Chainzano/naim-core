@@ -37,6 +37,33 @@ int interaction_conversation_service_tests() {
   try {
     // A directory is not a valid database. Stateless requests must never open
     // it.
+    auto provided = Request(false);
+    provided.payload["messages"] = provided.client_messages;
+    provided.payload["context_mode"] = "provided_only";
+    provided.payload["auto_skills"] = false;
+    provided.payload["web_lookup_disabled"] = true;
+    const auto supplied = provided.payload;
+    Expect(!service.PrepareRequest(root.string(), resolution, principal,
+                                   &provided),
+           "provided context must not open the conversation database");
+    Expect(!provided.persist_conversation &&
+               provided.conversation_session_id.empty() &&
+               provided.payload == supplied &&
+               provided.delta_messages == provided.client_messages &&
+               provided.owner_kind == principal.owner_kind,
+           "provided context must retain exact payload without backend session "
+           "references");
+    InteractionSessionResult provided_result;
+    provided_result.content = "supplied answer";
+    Expect(!service.PersistResponse(root.string(), resolution, &provided,
+                                    provided_result),
+           "provided result must not open the conversation database");
+    provided.requested_session_id = "foreign-session";
+    const auto provided_conflict =
+        service.PrepareRequest(root.string(), resolution, principal, &provided);
+    Expect(provided_conflict &&
+               provided_conflict->code == "store_session_conflict",
+           "provided context must reject an out-of-band saved session");
     auto ephemeral = Request(false);
     Expect(!service.PrepareRequest(root.string(), resolution, principal,
                                    &ephemeral),

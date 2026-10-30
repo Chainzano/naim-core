@@ -1,4 +1,5 @@
 #include "interaction/interaction_completion_policy_support.h"
+#include "interaction/provided_context_policy.h"
 
 #include <algorithm>
 #include <cctype>
@@ -252,6 +253,17 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
       current.policy.max_continuations = 0;
       current.policy.max_total_completion_tokens = current.policy.max_tokens;
       current.policy.require_completion_marker = false;
+    }
+    if (ProvidedContextPolicy{}.IsProvidedOnly(payload)) {
+      // One Head model turn is one backend inference. Continuation belongs to
+      // the caller, which retains tool stop reasons and resource accounting.
+      current.policy.max_continuations = 0;
+      current.policy.require_completion_marker = false;
+      current.policy.target_completion_tokens.reset();
+      current.policy.semantic_goal.clear();
+      current.policy.response_mode = "normal";
+      current.long_form = false;
+      current.repository_analysis = false;
     }
     return current;
   };

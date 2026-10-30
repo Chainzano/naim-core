@@ -17,6 +17,14 @@ if (NAIM_ENABLE_TESTS)
     target_link_libraries(naim-transfer-benchmark PRIVATE naim-common CURL::libcurl Threads::Threads)
   endif()
   enable_testing()
+  add_executable(naim-provided-context-tests
+    tests/provided_context_policy_tests.cpp
+    controller/src/interaction/provided_context_policy.cpp)
+  target_include_directories(naim-provided-context-tests PRIVATE controller/include)
+  target_link_libraries(naim-provided-context-tests PRIVATE nlohmann_json::nlohmann_json)
+  naim_enable_strict_warnings(naim-provided-context-tests)
+  add_test(NAME provided-context-policy COMMAND naim-provided-context-tests)
+  set_tests_properties(provided-context-policy PROPERTIES TIMEOUT 30)
   add_executable(naim-mcp-keys-tests
     tests/mcp_keys_tests.cpp
     controller/src/mcp/mcp_keys.cpp
@@ -238,6 +246,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_contract_responder.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
@@ -385,6 +394,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_http_support.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
@@ -417,6 +427,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/app/controller_language_support.cpp
     controller/src/interaction/interaction_http_support.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_plane_resolver_tests.cpp
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer.cpp

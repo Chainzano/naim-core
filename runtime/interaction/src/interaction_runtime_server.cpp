@@ -1,4 +1,6 @@
 #include "interaction/interaction_runtime_server.h"
+#include "interaction/interaction_upstream_event_parser.h"
+#include "interaction/provided_context_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -657,6 +659,19 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
   }
   const auto local_started_at = std::chrono::steady_clock::now();
   auto execution = BuildRuntimeExecution(request);
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          execution.request_context.payload)) {
+    const auto body = naim::controller::BuildInteractionUpstreamBodyPayload(
+        execution.resolution, execution.request_context.payload, false,
+        execution.resolved_policy, execution.structured_output_json);
+    auto response =
+        SendControllerHttpRequest(UpstreamTarget(), "POST", "/chat/completions",
+                                  body, {{"Accept", "application/json"}});
+    response.headers["x-naim-context-mode"] = "provided_only";
+    return SanitizeJsonChatResponse(std::move(response),
+                                    execution.structured_output_json);
+  }
+
   const auto browsing_started_at = std::chrono::steady_clock::now();
   const int browsing_resolve_ms =
       ResolvePlaneOwnedBrowsing(execution.resolution, &execution.request_context);
@@ -730,6 +745,18 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
 void InteractionRuntimeServer::ExecuteStream(
     naim::platform::SocketHandle client_fd,
     const HttpRequest& request) {
+  if (!DirectProxyTokenMatches(request, config_.direct_proxy_token)) {
+    naim::controller::ControllerNetworkManager::SendHttpResponse(
+        client_fd,
+        BuildJsonResponse(
+            401,
+            {{"error", "unauthorized"},
+             {"message",
+              "interaction runtime requires controller direct proxy token"}}));
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(
+        client_fd);
+    return;
+  }
   if (ShouldProxyRawRequestThroughController(request)) {
     ProxyRawStreamThroughController(
         client_fd,
@@ -739,6 +766,51 @@ void InteractionRuntimeServer::ExecuteStream(
   }
   const auto local_started_at = std::chrono::steady_clock::now();
   auto execution = BuildRuntimeExecution(request);
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          execution.request_context.payload)) {
+    const auto body = naim::controller::BuildInteractionUpstreamBodyPayload(
+        execution.resolution, execution.request_context.payload, true,
+        execution.resolved_policy, execution.structured_output_json);
+    auto upstream = OpenInteractionStreamRequest(
+        UpstreamTarget(), "provided-context", body, "/chat/completions");
+    try {
+      if (!naim::controller::ControllerNetworkManager::SendSseHeaders(
+              client_fd, {{"x-naim-context-mode", "provided_only"}}))
+        throw std::runtime_error("The provided-context client disconnected");
+      std::string buffer = std::move(upstream.initial_body);
+      bool finished = false;
+      for (;;) {
+        std::string data;
+        if (upstream.chunked_transfer)
+          naim::controller::InteractionUpstreamEventParser{}
+              .DecodeAvailableChunkedHttpBody(buffer, &data, &finished);
+        else
+          data.swap(buffer);
+        if (!data.empty() &&
+            !naim::controller::ControllerNetworkManager::SendAll(client_fd,
+                                                                 data))
+          break;
+        if (finished)
+          break;
+        const auto chunk = upstream.read_next_chunk();
+        if (chunk.empty())
+          break;
+        buffer += chunk;
+      }
+    } catch (...) {
+      if (upstream.close)
+        upstream.close();
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(
+          client_fd);
+      return;
+    }
+    if (upstream.close)
+      upstream.close();
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(
+        client_fd);
+    return;
+  }
+
   execution.force_stream = true;
   const auto browsing_started_at = std::chrono::steady_clock::now();
   const int browsing_resolve_ms =
@@ -1020,24 +1092,26 @@ InteractionRuntimeServer::TryBuildWrappedRuntimeExecution(
   if (body.empty()) {
     return std::nullopt;
   }
-  try {
-    const auto request =
-        naim::controller::InteractionRuntimeRequestCodec{}.Deserialize(body);
-    RuntimeExecution execution;
-    execution.resolution.desired_state = request.desired_state;
-    execution.resolution.status_payload = request.status_payload;
-    execution.request_context.original_payload = request.payload;
-    execution.request_context.payload = request.payload;
-    execution.request_context.structured_output_json = request.structured_output_json;
-    execution.resolved_policy = request.resolved_policy;
-    execution.resolved_policy.policy.thinking_enabled =
-        naim::controller::InteractionThinkingEnabled(request.desired_state);
-    execution.force_stream = request.force_stream;
-    execution.structured_output_json = request.structured_output_json;
-    return std::optional<RuntimeExecution>(std::move(execution));
-  } catch (const std::exception&) {
+  const auto envelope = nlohmann::json::parse(body, nullptr, false);
+  if (!envelope.is_object() || !envelope.contains("desired_state") ||
+      !envelope.at("desired_state").is_object())
     return std::nullopt;
-  }
+  const auto request =
+      naim::controller::InteractionRuntimeRequestCodec{}.Deserialize(body);
+  naim::controller::ProvidedContextPolicy{}.Validate(request.payload);
+  RuntimeExecution execution;
+  execution.resolution.desired_state = request.desired_state;
+  execution.resolution.status_payload = request.status_payload;
+  execution.request_context.original_payload = request.payload;
+  execution.request_context.payload = request.payload;
+  execution.request_context.structured_output_json =
+      request.structured_output_json;
+  execution.resolved_policy = request.resolved_policy;
+  execution.resolved_policy.policy.thinking_enabled =
+      naim::controller::InteractionThinkingEnabled(request.desired_state);
+  execution.force_stream = request.force_stream;
+  execution.structured_output_json = request.structured_output_json;
+  return std::optional<RuntimeExecution>(std::move(execution));
 }
 
 InteractionRuntimeServer::RuntimeExecution
@@ -1059,6 +1133,7 @@ InteractionRuntimeServer::BuildDirectRuntimeExecution(const HttpRequest& request
   execution.resolution.desired_state =
       naim::DeserializeDesiredStateJson(state_payload.at("desired_state").dump());
   execution.resolution.status_payload = state_payload;
+  naim::controller::ProvidedContextPolicy{}.Validate(payload);
   execution.request_context.original_payload = payload;
   execution.request_context.payload = payload;
   execution.request_context.structured_output_json =
@@ -1072,9 +1147,9 @@ InteractionRuntimeServer::BuildDirectRuntimeExecution(const HttpRequest& request
   execution.structured_output_json =
       execution.request_context.structured_output_json;
   execution.local_raw_execution = true;
-  execution.skills_resolve_ms = ResolveExplicitSkillsForDirectExecution(
-      execution.resolution,
-      &execution.request_context);
+  if (!naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(payload))
+    execution.skills_resolve_ms = ResolveExplicitSkillsForDirectExecution(
+        execution.resolution, &execution.request_context);
   return execution;
 }
 
