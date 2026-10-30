@@ -111,7 +111,7 @@ void UpsertHost(
 }  // namespace
 
 namespace {
-void CheckRetainedTrainingModel() {
+void CheckRetainedAndReportedTrainingModels() {
   const auto root =
       fs::temp_directory_path() /
       ("naim-retained-model-" +
@@ -182,11 +182,53 @@ void CheckRetainedTrainingModel() {
          "a retained model must remain available without a deleted run link");
   Expect(store.LoadModelTrainingRuns().empty(),
          "retaining a model must not restore old Training history");
+
+  auto registered = retained;
+  registered.erase("quantization");
+  registered["library_run_id"] = "reported-run";
+  nlohmann::json report{
+      {"kind", "report"},
+      {"format", "naim-model-report-v1"},
+      {"complete", true},
+      {"model", {{"sha256", std::string(64, 'c')}}},
+      {"package", {{"quantization", "none"}, {"size_bytes", 1234}}}};
+  nlohmann::json run{
+      {"id", "reported-run"},
+      {"graph", nlohmann::json::object()},
+      {"stages", nlohmann::json::array({{{"result", registered}},
+                                         {{"result", report}}})}};
+  store.UpsertControllerSetting("model_library.retained_models", "[]");
+  const auto quantization = [&] {
+    store.UpsertModelTrainingRun({"reported-run", run.dump()});
+    const auto current = service.BuildPayload(db_path);
+    const auto& models = current.at("items");
+    const auto model = std::find_if(
+        models.begin(), models.end(), [&](const auto& item) {
+          return item.value("sha256", std::string{}) == sha;
+        });
+    Expect(model != models.end(), "the registered model must remain visible");
+    return model->at("quantization").get<std::string>();
+  };
+  Expect(quantization().empty(),
+         "a report for other weights must not supply model quantization");
+  run["stages"][1]["result"]["model"].erase("sha256");
+  Expect(quantization().empty(),
+         "a report without a weight identity must not supply quantization");
+  run["stages"][1]["result"]["model"]["sha256"] = sha;
+  Expect(quantization() == "none",
+         "the exact model report must supply measured quantization");
+  run["stages"][1]["result"]["package"]["quantization"] = nullptr;
+  Expect(quantization().empty(),
+         "unmeasured quantization must remain unknown");
+  run["stages"][1]["result"]["package"]["quantization"] = "none";
+  run["stages"][0]["result"]["quantization"] = "Q8_0";
+  Expect(quantization() == "Q8_0",
+         "a report must not replace explicit artifact quantization");
 }
 } // namespace
 
 int model_library_service_tests() {
-  CheckRetainedTrainingModel();
+  CheckRetainedAndReportedTrainingModels();
   const fs::path temp_root =
       fs::temp_directory_path() /
       ("naim-model-library-tests-" +
