@@ -106,7 +106,7 @@ void TestProvidedHttpFailureBeforeAcknowledgement() {
     response.append(buffer, count);
   }
   const auto split = response.find("\r\n\r\n");
-  Expect(split != std::string::npos && response.starts_with("HTTP/1.1 502"),
+  Expect(split != std::string::npos && response.starts_with("HTTP/1.1 422"),
          "pre-acknowledgement failure must remain an HTTP error");
   auto headers = response.substr(0, split);
   std::transform(headers.begin(), headers.end(), headers.begin(),

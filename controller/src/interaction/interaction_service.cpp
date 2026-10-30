@@ -1872,15 +1872,11 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
             session,
             std::nullopt,
             error.details()));
-    send_event(
-        "error",
-        stream_presenter.BuildErrorEvent(
-            request_id,
-            error.code(),
-            error.user_message(),
-            error.retryable(),
-            plane_name,
-            error.details()));
+    auto failure = stream_presenter.BuildErrorEvent(
+        request_id, error.code(), error.user_message(), error.retryable(),
+        plane_name, error.details());
+    failure["error"]["http_status"] = error.status_code();
+    send_event("error", failure);
     send_done();
     return session;
   } catch (const std::exception& error) {

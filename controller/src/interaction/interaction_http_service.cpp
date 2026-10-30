@@ -452,9 +452,13 @@ void InteractionHttpService::StreamPreparedInteractionSse(
         : json{{"error", {{"code", "provided_context_unconfirmed"},
                           {"message", "The inference stream did not confirm provided context"},
                           {"retryable", false}}}};
+    auto status = failure.at("error").value("http_status", 502);
+    // A runtime credential failure cannot request a new Controller login.
+    if (status < 400 || status >= 600 || status == 401 || status == 407)
+      status = 502;
     support_.SendHttpResponse(
         client_fd,
-        support_.BuildJsonResponse(502, failure, {}));
+        support_.BuildJsonResponse(status, failure, {}));
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }
