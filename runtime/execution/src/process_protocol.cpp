@@ -219,6 +219,12 @@ Json ProcessProtocol::Call(const std::string &principal,
     result["session"] = state(operation == "process_start"
                                   ? owner.Start(principal, start)
                                   : owner.AbandonStart(principal, start));
+    if (operation == "process_start" &&
+        result.at("session").at("disposition") == "not_started") {
+      result["status"] = "error";
+      result["code"] = "process_not_started";
+      result["message"] = result.at("session").at("error");
+    }
     return result;
   }
   const auto session = identifier(request, "sessionId");

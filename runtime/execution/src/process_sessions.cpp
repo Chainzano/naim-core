@@ -243,6 +243,29 @@ struct ProcessSessions::Impl {
             parse_state(record.data.at("process")),
             record.data.value("error", std::string{})};
   }
+  // Caller holds the registry lock and has checked capacity and identity.
+  // This is before ProcessSession construction, so no requested process ran.
+  OwnedProcessState close_launch(const std::string &id, const Json &requested,
+                                 const std::string &error) {
+    ProcessState state;
+    state.exited = state.input_closed = state.output_closed = true;
+    auto record = std::make_shared<Record>();
+    record->data = {{"version", 1},
+                    {"principal", principal},
+                    {"sessionId", id},
+                    {"request", requested},
+                    {"disposition", "not_started"},
+                    {"process", state_json(state)},
+                    {"inputs", Json::object()},
+                    {"orderedInput", {{"sequence", std::uint64_t{0}}}},
+                    {"outputCapacity", limits.output_bytes},
+                    {"terminalComplete", false},
+                    {"resourceAccess", "observe"},
+                    {"error", error}};
+    records.emplace(id, record);
+    persist(*record);
+    return observe(*record);
+  }
   std::shared_ptr<Record> get(const std::string &caller,
                               const std::string &id) {
     authenticate(caller);
@@ -442,25 +465,8 @@ ProcessSessions::AbandonStart(const std::string &principal,
   }
   if (owner.records.size() >= owner.limits.records)
     throw std::runtime_error("Process record storage is full");
-  ProcessState state;
-  state.exited = state.input_closed = state.output_closed = true;
-  auto record = std::make_shared<Impl::Record>();
-  record->data = {
-      {"version", 1},
-      {"principal", principal},
-      {"sessionId", id},
-      {"request", requested},
-      {"disposition", "not_started"},
-      {"process", state_json(state)},
-      {"inputs", Json::object()},
-      {"orderedInput", {{"sequence", std::uint64_t{0}}}},
-      {"outputCapacity", owner.limits.output_bytes},
-      {"terminalComplete", false},
-      {"resourceAccess", "observe"},
-      {"error", "Launch admission is closed. No process was started."}};
-  owner.records.emplace(id, record);
-  owner.persist(*record);
-  return owner.observe(*record);
+  return owner.close_launch(
+      id, requested, "Launch admission is closed. No process was started.");
 }
 
 OwnedProcessState ProcessSessions::Start(const std::string &principal,
@@ -488,31 +494,36 @@ OwnedProcessState ProcessSessions::Start(const std::string &principal,
   }
   if (owner.records.size() >= owner.limits.records)
     throw std::runtime_error("Process record storage is full");
-  auto launch = owner.admission(request);
-  if (launch.resource_access != ProcessResourceAccess::Observe &&
-      launch.resource_access != ProcessResourceAccess::Change)
-    throw std::runtime_error(
-        "Hands returned an invalid process resource grant");
-  std::size_t live = 0;
-  for (const auto &[key, record] : owner.records) {
-    (void)key;
-    std::lock_guard record_lock(record->mutex);
-    const auto status =
-        disposition(record->data.at("disposition").get<std::string>());
-    if (status == ProcessDisposition::Interrupted ||
-        status == ProcessDisposition::LaunchUncertain) {
-      ++live; // A lost process cannot silently disappear from resource use.
-      if (launch.resource_access == ProcessResourceAccess::Change)
-        require_resolved_changing_effect(record->data);
+  ProcessLaunch launch;
+  try {
+    launch = owner.admission(request);
+    if (launch.resource_access != ProcessResourceAccess::Observe &&
+        launch.resource_access != ProcessResourceAccess::Change)
+      throw std::runtime_error(
+          "Hands returned an invalid process resource grant");
+    std::size_t live = 0;
+    for (const auto &[key, record] : owner.records) {
+      (void)key;
+      std::lock_guard record_lock(record->mutex);
+      const auto status =
+          disposition(record->data.at("disposition").get<std::string>());
+      if (status == ProcessDisposition::Interrupted ||
+          status == ProcessDisposition::LaunchUncertain) {
+        ++live; // A lost process cannot silently disappear from resource use.
+        if (launch.resource_access == ProcessResourceAccess::Change)
+          require_resolved_changing_effect(record->data);
+      }
+      if (record->process) {
+        const auto state = record->process->State();
+        if (!state.exited || !state.output_closed)
+          ++live;
+      }
     }
-    if (record->process) {
-      const auto state = record->process->State();
-      if (!state.exited || !state.output_closed)
-        ++live;
-    }
+    if (live >= owner.limits.live_sessions)
+      throw std::runtime_error("Live process budget is exhausted");
+  } catch (const std::exception &error) {
+    return owner.close_launch(id, requested, error.what());
   }
-  if (live >= owner.limits.live_sessions)
-    throw std::runtime_error("Live process budget is exhausted");
   launch.output_path = owner.directory / (id + ".output");
   launch.output_capacity = owner.limits.output_bytes;
   launch.mode = request.mode;

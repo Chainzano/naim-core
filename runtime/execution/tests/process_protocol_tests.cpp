@@ -192,8 +192,13 @@ int main(int argc, char **argv) {
             "Another principal started a process");
     forbidden = request;
     forbidden["taskId"] = "ungranted-task";
-    rejects([&] { call("process_start", forbidden); },
-            "The process route bypassed admission");
+    forbidden["operationId"] = "denied-wire-task-0001";
+    const auto refused = call("process_start", forbidden);
+    expect(refused.at("status") == "error" &&
+               refused.at("code") == "process_not_started" &&
+               refused.at("session").at("disposition") == "not_started" &&
+               refused.at("session").at("error") == "Scratch admission denied",
+           "The process route bypassed admission or lost its known refusal");
     forbidden = request;
     forbidden["rows"] = -1;
     rejects([&] { call("process_start", forbidden); },
@@ -571,7 +576,12 @@ int main(int argc, char **argv) {
     expect(wait.wait_for(2s) == std::future_status::ready &&
                wait.get().at("session").at("exited"),
            "A wait blocked stop or stop claimed rollback");
-    expect(call("process_list", Json::object()).at("sessions").size() == 6,
+    const auto retained = call("process_list", Json::object()).at("sessions");
+    bool retained_refusal = false;
+    for (const auto &item : retained)
+      if (item.at("sessionId") == refused.at("session").at("sessionId"))
+        retained_refusal = item.at("disposition") == "not_started";
+    expect(retained.size() == 7 && retained_refusal,
            "A view-independent session disappeared");
     std::cout << "Native process protocol: " << checks << " checks PASS\n";
   } catch (...) {

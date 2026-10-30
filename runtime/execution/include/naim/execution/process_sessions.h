@@ -87,6 +87,8 @@ public:
   ProcessSessions(const ProcessSessions &) = delete;
   ProcessSessions &operator=(const ProcessSessions &) = delete;
 
+  // A refused admission returns a durable NotStarted receipt. Reusing that
+  // identity cannot start the process later, even after authority changes.
   OwnedProcessState Start(const std::string &principal,
                           const ProcessStartRequest &request);
   // Close an unseen launch identity. A delayed identical Start cannot launch.

@@ -246,6 +246,47 @@ int main(int argc, char **argv) {
       restored.Stop("alice", live.session_id);
       restored.Wait("alice", live.session_id, 5s);
     }
+    {
+      phase("retained refusal before process construction");
+      const auto directory = root / "refused-admission";
+      const auto intent =
+          request(executable, "refused-launch-0001", "--oneshot");
+      bool granted = false;
+      unsigned attempts = 0;
+      const auto permission = [&](const ProcessStartRequest &selected) {
+        ++attempts;
+        if (!granted)
+          throw std::runtime_error(
+              "The current task grant refuses this launch");
+        return admit(selected);
+      };
+      std::string receipt;
+      {
+        ProcessSessions owner(directory, "alice", permission);
+        const auto refused = owner.Start("alice", intent);
+        receipt = refused.session_id;
+        expect(refused.disposition == ProcessDisposition::NotStarted &&
+                   refused.process.exited && refused.process.input_closed &&
+                   refused.process.output_closed &&
+                   refused.error ==
+                       "The current task grant refuses this launch" &&
+                   attempts == 1,
+               "A pre-launch refusal became an uncertain process effect");
+        granted = true;
+        expect(owner.Start("alice", intent).session_id == receipt &&
+                   attempts == 1 && !std::filesystem::exists(root / "effects"),
+               "A later grant caused a refused identity to execute");
+      }
+      ProcessSessions restored(directory, "alice", permission);
+      expect(restored.Start("alice", intent).disposition ==
+                     ProcessDisposition::NotStarted &&
+                 attempts == 1 && !std::filesystem::exists(root / "effects"),
+             "Restart lost a refused launch receipt or ran its command");
+      auto changed = intent;
+      changed.arguments = {"--wait"};
+      rejects([&] { restored.Start("alice", changed); },
+              "A refused identity accepted different command bytes");
+    }
     std::string completed, terminal_id;
     {
       ProcessSessionLimits limits;
@@ -398,8 +439,11 @@ int main(int argc, char **argv) {
           "Oversized output page was silently accepted");
       auto denied = request(executable, "denied-task-0001", "--oneshot");
       denied.task_id = "other-task";
-      rejects([&] { owner.Start("alice", denied); },
-              "Admission did not own task authorization");
+      const auto refused = owner.Start("alice", denied);
+      expect(refused.disposition == ProcessDisposition::NotStarted &&
+                 refused.error == "Test authority denied" &&
+                 refused.process.exited,
+             "Denied admission lost its known no-process receipt");
     }
     {
       ProcessSessionLimits limits;
@@ -492,12 +536,10 @@ int main(int argc, char **argv) {
                         "repeat", 0ms);
           },
           "A stale process handle authorized input after owner restart");
-      rejects(
-          [&] {
-            owner.Start("alice", request(executable, "new-crash-launch-0001",
-                                         "--delayed-effect"));
-          },
-          "A new ID bypassed the unresolved process effect");
+      expect(owner.Start("alice", request(executable, "new-crash-launch-0001",
+                                          "--delayed-effect"))
+                     .disposition == ProcessDisposition::NotStarted,
+             "A new ID bypassed the unresolved process effect");
       rejects([&] { owner.Reconcile("alice", retained.session_id); },
               "An unavailable Hands service was treated as a successful "
               "inspection");
@@ -564,19 +606,21 @@ int main(int argc, char **argv) {
       ProcessSessionLimits limits;
       phase("execution and storage policy");
       limits.live_sessions = 1;
-      limits.records = 2;
+      limits.records = 3;
       ProcessSessions owner(root / "limited", "alice", admit, limits);
       const auto waiting = owner.Start(
           "alice", request(executable, "budget-launch-0001", "--wait"));
-      rejects(
-          [&] {
-            owner.Start("alice",
-                        request(executable, "budget-launch-0002", "--oneshot"));
-          },
-          "Live-process budget was ignored");
+      const auto refused =
+          request(executable, "budget-launch-0002", "--oneshot");
+      expect(owner.Start("alice", refused).disposition ==
+                 ProcessDisposition::NotStarted,
+             "Live-process budget was ignored");
       owner.Stop("alice", waiting.session_id);
       owner.Wait("alice", waiting.session_id, 5s);
-      const auto once = request(executable, "budget-launch-0002", "--oneshot");
+      expect(owner.Start("alice", refused).disposition ==
+                 ProcessDisposition::NotStarted,
+             "Freeing process capacity reopened a refused operation identity");
+      const auto once = request(executable, "budget-launch-0003", "--oneshot");
       const auto state = owner.Start("alice", once);
       owner.Wait("alice", state.session_id, 5s);
       expect(owner.Start("alice", once).session_id == state.session_id &&
@@ -585,7 +629,7 @@ int main(int argc, char **argv) {
       rejects(
           [&] {
             owner.Start("alice",
-                        request(executable, "budget-launch-0003", "--oneshot"));
+                        request(executable, "budget-launch-0004", "--oneshot"));
           },
           "Process journal budget was ignored");
     }
