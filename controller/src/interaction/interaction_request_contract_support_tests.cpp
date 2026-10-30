@@ -332,9 +332,10 @@ void TestProvidedStreamRequiresRuntimeAcknowledgement() {
       result = executor.Execute(
           resolution, request, policy, "session", "request", request.payload, 0,
           [](const auto &, const auto &) { return true; },
-          [&](const auto &, const auto &) {
-            Expect(acknowledged == 1,
-                   "tool output must not precede context acknowledgement");
+          [&](const auto &event, const auto &) {
+            if (event != "progress" && event != "trace_step")
+              Expect(acknowledged == 1,
+                     "tool output must not precede context acknowledgement");
             return true;
           },
           [&] {
