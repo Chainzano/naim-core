@@ -158,15 +158,16 @@ public:
     observation.status = status;
     return observation;
   }
-  std::map<std::string, int>
-  CaptureServiceHostPids(const std::vector<std::string> &) const override {
+  HostdServiceProcessSnapshot
+  CaptureServiceHostPids(const std::vector<std::string> &, const std::string &,
+                        const std::string &, const std::string &) const override {
     throw std::runtime_error(
         "Unexpected support operation: CaptureServiceHostPids");
   }
   bool
   VerifyEvictionAssignment(const naim::DesiredState &, const std::string &,
                            const std::string &, const std::string &,
-                           const std::map<std::string, int> &) const override {
+                           const HostdServiceProcessSnapshot &) const override {
     throw std::runtime_error(
         "Unexpected support operation: VerifyEvictionAssignment");
   }
