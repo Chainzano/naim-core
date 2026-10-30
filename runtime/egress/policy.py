@@ -1,7 +1,7 @@
 """Task-bound release permissions for the NAIM outbound boundary.
 
-Only a trusted task owner can sign a release. A task id, model-written reason,
-or possession of a WebGateway API credential is not a release permission.
+Only a separate enrolled client can sign a release. A task id, model-written
+reason or possession of a WebGateway credential is not a release permission.
 """
 
 from __future__ import annotations
@@ -29,6 +29,19 @@ def canonical(value: object) -> bytes:
 
 def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+def parse_document(data):
+    def unique_fields(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate_request_field")
+            value[key] = item
+        return value
+    def invalid_constant(_):
+        raise ValueError("invalid_json_constant")
+    return json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
 
 
 def public_address(value: str) -> bool:
@@ -161,7 +174,7 @@ class ReleasePolicy:
         if (proof.get("signatureAlgorithm") != "rsa-pss-sha256-envelope-v1" or
                 proof.get("signedByDeviceId") != issuer_id or
                 proof.get("schema") != "maglev.mesh.capability.v1" or
-                proof.get("capability") != "action_approval_response" or
+                proof.get("capability") not in {"action_approval_response", "workspace_operation_request"} or
                 proof.get("targetDeviceId") != issuer.target or issuer.target == issuer_id):
             raise Denied("invalid_device_proof")
         try:
@@ -176,12 +189,28 @@ class ReleasePolicy:
         if not isinstance(payload, dict) or payload.get("approved") is not True:
             raise Denied("explicit_device_approval_required")
         approval = payload.get("approval")
-        if not isinstance(approval, dict) or approval.get("type") != "tool_plan":
+        native = proof["capability"] == "workspace_operation_request"
+        if not isinstance(approval, dict) or approval.get("type") != ("native_tool" if native else "tool_plan"):
             raise Denied("invalid_release")
         release = approval.get("egressRelease")
         required = {"version", "principal", "plane", "task", "nonce", "operations"}
         if not isinstance(release, dict) or set(release) != required:
             raise Denied("invalid_release")
+        if native:
+            try:
+                if payload.get("operation") != "model_approval_decide" or not isinstance(payload.get("argument"), str):
+                    raise ValueError
+                decision = parse_document(payload["argument"])
+                if (not isinstance(decision, dict) or
+                        set(decision) != {"conversationId", "callRef", "decisionId", "decision", "expectedRevision", "dataRelease"} or
+                        decision.get("decision") != "approve" or
+                        any(not isinstance(decision.get(name), str) or not decision[name] or len(decision[name]) > 512
+                            for name in ("conversationId", "callRef", "decisionId", "expectedRevision")) or
+                        not re.fullmatch(r"0|[1-9][0-9]{0,19}", decision["expectedRevision"]) or
+                        canonical(decision["dataRelease"]) != canonical(release)):
+                    raise ValueError
+            except (ValueError, TypeError, KeyError) as failure:
+                raise Denied("invalid_native_approval") from failure
         if not isinstance(release["operations"], list) or not 1 <= len(release["operations"]) <= 16:
             raise Denied("invalid_release")
         if operation not in release["operations"]:

@@ -52,7 +52,50 @@ def permit(operation, **changes):
     return sign(proof)
 
 
+def native_permit(operation):
+    proof = permit(operation)["meshApproval"]
+    proof["capability"] = "workspace_operation_request"
+    proof["payload"]["operation"] = "model_approval_decide"
+    proof["payload"]["approval"]["type"] = "native_tool"
+    decision = {"conversationId": "native-conversation-id", "callRef": "model-1:" + "c" * 256,
+                "decisionId": "native-decision-id", "decision": "approve", "expectedRevision": "0",
+                "dataRelease": copy.deepcopy(proof["payload"]["approval"]["egressRelease"])}
+    proof["payload"]["argument"] = json.dumps(decision, ensure_ascii=False)
+    return sign(proof)
+
+
 class PolicyTests(unittest.TestCase):
+    def test_native_signed_decision_releases_only_the_displayed_operation(self):
+        operation = {"kind": "public.fetch", "url": "https://example.com/page"}
+        proof = native_permit(operation)
+        result = ReleasePolicy(ISSUERS).verify(proof, operation)
+        self.assertEqual(result["operation"], operation)
+        self.assertEqual(result["principal"], "test-owner")
+        changed = dict(operation, url="https://example.com/other")
+        with self.assertRaisesRegex(Denied, "operation_mismatch"):
+            ReleasePolicy(ISSUERS).verify(proof, changed)
+
+    def test_native_contradictory_or_ambiguous_signed_decisions_are_denied(self):
+        operation = {"kind": "public.fetch", "url": "https://example.com/page"}
+        original = native_permit(operation)["meshApproval"]
+        changes = []
+        for patch in ({"decision": "deny"}, {"expectedRevision": "01"},
+                      {"approved": True}, {"callRef": ""},
+                      {"dataRelease": dict(original["payload"]["approval"]["egressRelease"], version=True)}):
+            proof = copy.deepcopy(original)
+            decision = json.loads(proof["payload"]["argument"])
+            decision.update(patch)
+            proof["payload"]["argument"] = json.dumps(decision)
+            changes.append(proof)
+        wrong_operation = copy.deepcopy(original)
+        wrong_operation["payload"]["operation"] = "model_submit"
+        changes.append(wrong_operation)
+        duplicate = copy.deepcopy(original)
+        duplicate["payload"]["argument"] = duplicate["payload"]["argument"][:-1] + ',"decision":"approve"}'
+        changes.append(duplicate)
+        for proof in changes:
+            with self.subTest(argument=proof["payload"]["argument"]), self.assertRaisesRegex(Denied, "invalid_native_approval"):
+                ReleasePolicy(ISSUERS).verify(sign(proof), operation)
     def test_boolean_is_not_a_release_protocol_version(self):
         operation = {"kind": "public.fetch", "url": "https://example.com/page"}
         with self.assertRaisesRegex(Denied, "invalid_authority"):

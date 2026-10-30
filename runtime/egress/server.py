@@ -21,21 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 
-from policy import Denied, ReleasePolicy, canonical, digest, load_issuers, public_url
+from policy import Denied, ReleasePolicy, canonical, digest, load_issuers, parse_document, public_url
 from transport import PublicReader
-
-
-def parse_request(data):
-    def unique_fields(pairs):
-        value = {}
-        for key, item in pairs:
-            if key in value:
-                raise ValueError("duplicate_request_field")
-            value[key] = item
-        return value
-    def invalid_constant(_):
-        raise ValueError("invalid_json_constant")
-    return json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
 
 
 class ImageResults(HTMLParser):
@@ -429,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.rfile.read(size)
             if len(data) != size:
                 raise ValueError
-            payload = parse_request(data)
+            payload = parse_document(data)
         except (ValueError, UnicodeError):
             self.respond(400, {"error": "invalid_request"})
             return
