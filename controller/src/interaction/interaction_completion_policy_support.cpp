@@ -11,6 +11,28 @@
 
 namespace naim::controller {
 
+nlohmann::json InteractionCompletionPolicySupport::DescribePolicy(
+    const ResolvedInteractionPolicy& resolved) const {
+  const auto& policy = resolved.policy;
+  return {{"scope", "resolved_session"},
+          {"selection_mode", resolved.mode},
+          {"response_mode", policy.response_mode},
+          {"max_tokens", policy.max_tokens},
+          {"max_total_completion_tokens", policy.max_total_completion_tokens},
+          {"max_continuations", policy.max_continuations},
+          {"max_elapsed_time_ms", policy.max_elapsed_time_ms},
+          {"thinking_enabled", policy.thinking_enabled},
+          {"thinking_token_budget",
+           policy.thinking_token_budget
+               ? nlohmann::json(*policy.thinking_token_budget)
+               : nlohmann::json(nullptr)},
+          {"target_completion_tokens",
+           policy.target_completion_tokens
+               ? nlohmann::json(*policy.target_completion_tokens)
+               : nlohmann::json(nullptr)},
+          {"completion_marker_required", policy.require_completion_marker}};
+}
+
 namespace {
 
 constexpr int kMaxSegmentTokens = 16384;

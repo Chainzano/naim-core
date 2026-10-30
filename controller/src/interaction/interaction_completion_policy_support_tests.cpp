@@ -39,6 +39,20 @@ void TestNormalizesConfiguredPolicy() {
   Expect(policy.semantic_goal == "finish task", "policy semantic goal should be trimmed");
   Expect(policy.require_completion_marker,
          "semantic goal should require completion marker");
+  naim::controller::ResolvedInteractionPolicy resolved;
+  resolved.policy = policy;
+  const auto described = support.DescribePolicy(resolved);
+  Expect(described.at("scope") == "resolved_session" &&
+             described.at("max_tokens") == 16384 &&
+             described.at("max_total_completion_tokens") == 32768 &&
+             described.at("max_elapsed_time_ms") == 600000 &&
+             described.at("max_continuations") == 8 &&
+             described.at("completion_marker_required") == true &&
+             described.at("thinking_token_budget").is_null() &&
+             !described.contains("semantic_goal") &&
+             !described.contains("completion_marker"),
+         "policy metadata must use actual normalized limits without private "
+         "instruction text");
   std::cout << "ok: interaction-completion-policy-normalizes-config" << '\n';
 }
 

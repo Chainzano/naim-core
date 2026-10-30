@@ -147,6 +147,7 @@ struct InteractionSessionResult {
   double context_compression_ratio = 1.0;
   nlohmann::json webgateway_summary = nlohmann::json::object();
   nlohmann::json webgateway_policy = nlohmann::json::object();
+  nlohmann::json effective_completion_policy = nullptr;
 };
 
 struct InteractionRequestContext {

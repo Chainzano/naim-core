@@ -595,6 +595,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
       {"id", result.session_id},
       {"status", result.completion_status},
       {"stop_reason", result.stop_reason},
+      {"effective_completion_policy", result.effective_completion_policy},
       {"segment_count", static_cast<int>(result.segments.size())},
       {"continuation_count", result.continuation_count},
       {"finish_reason", result.final_finish_reason},
@@ -1033,6 +1034,7 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
              }
            : nlohmann::json(nullptr)},
       {"completion_status", session.completion_status},
+      {"effective_completion_policy", session.effective_completion_policy},
       {"stop_reason", session.stop_reason},
       {"continuation_count", session.continuation_count},
       {"segment_count", static_cast<int>(session.segments.size())},
@@ -1075,6 +1077,8 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const naim::runtime::ModelIdentity model_identity =
       model_identity_builder.BuildRuntimePreferred(resolution);
   InteractionSessionResult result;
+  result.effective_completion_policy =
+      completion_policy_support.DescribePolicy(resolved_policy);
   result.session_id = request_context.conversation_session_id.empty()
                           ? request_identity_support.GenerateSessionId()
                           : request_context.conversation_session_id;
@@ -1587,6 +1591,8 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
   const nlohmann::json& original_payload = request_context.payload;
   const InteractionCompletionPolicySupport completion_policy_support;
   InteractionSessionResult session;
+  session.effective_completion_policy =
+      completion_policy_support.DescribePolicy(resolved_policy);
   session.session_id = session_id;
   const auto session_started_at = std::chrono::steady_clock::now();
   const bool trace_enabled = IntermediateOutputEnabled(resolution);
