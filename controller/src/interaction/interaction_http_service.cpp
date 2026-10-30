@@ -350,6 +350,7 @@ void InteractionHttpService::StreamPreparedInteractionSse(
       naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
           request_context.payload);
   bool headers_sent = !provided_context;
+  json unconfirmed_error;
   std::vector<std::string> pending_frames;
   const auto send_frame = [&](const std::string &frame) {
     if (!headers_sent) {
@@ -411,6 +412,13 @@ void InteractionHttpService::StreamPreparedInteractionSse(
   const naim::controller::InteractionSseFrameBuilder sse_frame_builder;
   const auto send_event = MakeDefaultStreamEventSender(
       resolution, [&](const std::string &event, const json &payload) {
+        // The session presenter has already removed unsafe upstream fields.
+        // Keep its first failure even when the runtime cannot acknowledge the
+        // context mode. An error never supplies that acknowledgement.
+        if (provided_context && !headers_sent && event == "error" &&
+            unconfirmed_error.is_null() && payload.is_object() &&
+            payload.value("error", json{}).is_object())
+          unconfirmed_error = payload;
         return send_frame(sse_frame_builder.BuildEventFrame(event, payload));
       });
   const auto result = stream_session_executor.Execute(
@@ -439,16 +447,14 @@ void InteractionHttpService::StreamPreparedInteractionSse(
       send_event,
       [&]() { return send_frame(sse_frame_builder.BuildDoneFrame()); });
   if (provided_context && !headers_sent) {
+    const auto failure = unconfirmed_error.is_object()
+        ? std::move(unconfirmed_error)
+        : json{{"error", {{"code", "provided_context_unconfirmed"},
+                          {"message", "The inference stream did not confirm provided context"},
+                          {"retryable", false}}}};
     support_.SendHttpResponse(
         client_fd,
-        support_.BuildJsonResponse(
-            502,
-            {{"error",
-              {{"code", "provided_context_unconfirmed"},
-               {"message",
-                "The inference stream did not confirm provided context"},
-               {"retryable", false}}}},
-            {}));
+        support_.BuildJsonResponse(502, failure, {}));
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }
