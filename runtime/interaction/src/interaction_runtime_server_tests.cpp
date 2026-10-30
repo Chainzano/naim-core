@@ -763,6 +763,8 @@ void TestProvidedRuntimePreservesPayloadAndAcknowledges() {
   TempDir temp;
   auto state = BuildDesiredState();
   state.interaction->response_protocol = "public-v1";
+  state.interaction->response_skill_id = "unrequested-response-skill";
+  state.skills->factory_skill_ids = {"unrequested-response-skill"};
   state.interaction->system_prompt = "UNREQUESTED_BACKEND_CONTEXT";
   WriteSnapshot(temp.path(), state);
   SsePathCaptureServer upstream;

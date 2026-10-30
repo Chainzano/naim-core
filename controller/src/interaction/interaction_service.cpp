@@ -2972,6 +2972,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
                !resolution.runtime_status->active_cache_type_v.empty()
            ? nlohmann::json(resolution.runtime_status->active_cache_type_v)
            : nlohmann::json(nullptr)},
+      {"supported_context_modes", nlohmann::json::array({"provided_only"})},
       {"default_response_language",
        resolution.desired_state.interaction.has_value()
            ? nlohmann::json(
