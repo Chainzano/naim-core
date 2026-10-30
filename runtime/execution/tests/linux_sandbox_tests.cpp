@@ -423,7 +423,21 @@ int main(int argc, char **argv) {
                      .at("file")
                      .at("revision") == file.at("revision"),
              "An authorization failure changed the task data");
+      auto closed = command;
+      closed["operationId"] = "closed-hands-launch-0001";
+      expect(client.Call("process_abandon_start", closed, 2s)
+                     .at("session")
+                     .at("disposition") == "not_started",
+             "Revocation prevented closing an unseen launch");
+      auto foreign = closed;
+      foreign["taskId"] = "another-task";
+      rejects([&] { client.Call("process_abandon_start", foreign, 2s); },
+              "A launch closure selected another task");
       writes = true;
+      expect(client.Call("process_start", closed, 2s)
+                     .at("session")
+                     .at("disposition") == "not_started",
+             "A restored grant reopened a closed launch identity");
       expect(client.Call("file_save", save, 2s).at("effect") == "applied",
              "The active retained grant did not permit an exact save");
       client.Call("scope_stop", Json::object(), 3s);

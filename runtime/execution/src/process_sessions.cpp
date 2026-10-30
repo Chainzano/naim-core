@@ -416,6 +416,53 @@ ProcessSessions::SessionIds(const std::string &principal) {
   return result;
 }
 
+OwnedProcessState
+ProcessSessions::AbandonStart(const std::string &principal,
+                              const ProcessStartRequest &request) {
+  auto &owner = *impl_;
+  owner.authenticate(principal);
+  identifier(request.operation_id);
+  if (request.task_id.empty())
+    throw std::invalid_argument("A launch identity must belong to a task");
+  dimensions(request.rows, request.columns, owner.limits);
+  const auto requested = request_json(request);
+  if (requested.dump().size() > owner.limits.page_bytes)
+    throw std::runtime_error("Process launch exceeds the payload policy");
+  const auto id =
+      digest(Json::array({principal, owner.directory.generic_string(),
+                          request.operation_id})
+                 .dump());
+  std::lock_guard registry(owner.mutex);
+  if (const auto found = owner.records.find(id); found != owner.records.end()) {
+    std::lock_guard record_lock(found->second->mutex);
+    if (found->second->data.at("request") != requested)
+      throw std::runtime_error(
+          "Process operation ID was reused with another request");
+    return owner.observe(*found->second);
+  }
+  if (owner.records.size() >= owner.limits.records)
+    throw std::runtime_error("Process record storage is full");
+  ProcessState state;
+  state.exited = state.input_closed = state.output_closed = true;
+  auto record = std::make_shared<Impl::Record>();
+  record->data = {
+      {"version", 1},
+      {"principal", principal},
+      {"sessionId", id},
+      {"request", requested},
+      {"disposition", "not_started"},
+      {"process", state_json(state)},
+      {"inputs", Json::object()},
+      {"orderedInput", {{"sequence", std::uint64_t{0}}}},
+      {"outputCapacity", owner.limits.output_bytes},
+      {"terminalComplete", false},
+      {"resourceAccess", "observe"},
+      {"error", "Launch admission is closed. No process was started."}};
+  owner.records.emplace(id, record);
+  owner.persist(*record);
+  return owner.observe(*record);
+}
+
 OwnedProcessState ProcessSessions::Start(const std::string &principal,
                                          const ProcessStartRequest &request) {
   auto &owner = *impl_;

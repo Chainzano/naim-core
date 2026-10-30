@@ -85,12 +85,12 @@ Json state(const OwnedProcessState &owned) {
 } // namespace
 bool is_process_session_operation(std::string_view operation) {
   constexpr auto names = std::to_array<std::string_view>(
-      {"process_start", "process_list", "process_state", "process_wait",
-       "process_read", "process_write", "process_terminal_input",
-       "process_terminal_ordered_input", "process_input_cursor",
-       "process_resize", "process_close_input", "process_stop",
-       "process_reconcile", "process_terminal_capture", "process_terminal_part",
-       "process_terminal_release"});
+      {"process_start", "process_abandon_start", "process_list",
+       "process_state", "process_wait", "process_read", "process_write",
+       "process_terminal_input", "process_terminal_ordered_input",
+       "process_input_cursor", "process_resize", "process_close_input",
+       "process_stop", "process_reconcile", "process_terminal_capture",
+       "process_terminal_part", "process_terminal_release"});
   return std::find(names.begin(), names.end(), operation) != names.end();
 }
 struct ProcessProtocol::Impl {
@@ -202,7 +202,7 @@ Json ProcessProtocol::Call(const std::string &principal,
       result["sessions"].push_back(state(session));
     return result;
   }
-  if (operation == "process_start") {
+  if (operation == "process_start" || operation == "process_abandon_start") {
     fields(request, {"operationId", "taskId", "executable", "arguments",
                      "directory", "terminal", "rows", "columns"});
     ProcessStartRequest start;
@@ -215,7 +215,9 @@ Json ProcessProtocol::Call(const std::string &principal,
                                                     : ProcessMode::Pipe;
     start.rows = number(request, "rows", 1000);
     start.columns = number(request, "columns", 1000);
-    result["session"] = state(owner.Start(principal, start));
+    result["session"] = state(operation == "process_start"
+                                  ? owner.Start(principal, start)
+                                  : owner.AbandonStart(principal, start));
     return result;
   }
   const auto session = identifier(request, "sessionId");

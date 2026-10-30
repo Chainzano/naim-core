@@ -163,6 +163,22 @@ int main(int argc, char **argv) {
            "The structural process registry differs");
     expect(call("process_list", Json::object()).at("sessions").empty(),
            "A fresh owner has sessions");
+    {
+      const auto request = launch(executable, "closed-wire-0001", "--echo");
+      const auto before = admissions;
+      const auto closed = call("process_abandon_start", request).at("session");
+      expect(closed.at("disposition") == "not_started" &&
+                 call("process_start", request).at("session").at("sessionId") ==
+                     closed.at("sessionId") &&
+                 admissions == before,
+             "The wire reopened an unseen launch after closure");
+      rejects([&] { protocol.Call("bob", "process_abandon_start", request); },
+              "Another principal closed a wire launch");
+      auto changed = request;
+      changed["arguments"] = {"--wait"};
+      rejects([&] { call("process_abandon_start", changed); },
+              "A closed wire identity accepted changed arguments");
+    }
     auto request = launch(executable, "start-echo-000001", "--echo");
     auto forbidden = request;
     forbidden["environment"] = {{"LD_PRELOAD", "outside"}};
@@ -545,7 +561,7 @@ int main(int argc, char **argv) {
     expect(wait.wait_for(2s) == std::future_status::ready &&
                wait.get().at("session").at("exited"),
            "A wait blocked stop or stop claimed rollback");
-    expect(call("process_list", Json::object()).at("sessions").size() == 5,
+    expect(call("process_list", Json::object()).at("sessions").size() == 6,
            "A view-independent session disappeared");
     std::cout << "Native process protocol: " << checks << " checks PASS\n";
   } catch (...) {

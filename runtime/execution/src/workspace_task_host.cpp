@@ -652,8 +652,10 @@ Json WorkspaceTaskHost::Stop(const std::string &operation_id,
   if (confirmed)
     for (const auto &session : stopped.at("sessions"))
       if (!session.contains("session") ||
-          session.at("session").value("disposition", std::string{}) !=
-              "finished")
+          (session.at("session").value("disposition", std::string{}) !=
+               "finished" &&
+           session.at("session").value("disposition", std::string{}) !=
+               "not_started"))
         confirmed = false;
   if (confirmed) {
     record["phase"] = "stopped";

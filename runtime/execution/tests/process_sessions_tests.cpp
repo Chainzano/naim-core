@@ -198,6 +198,54 @@ int main(int argc, char **argv) {
     const auto admit = admission(root, executable);
     rejects([&] { ProcessSessions denied(root / "no-admission", "alice", {}); },
             "Missing trusted admission was accepted");
+    {
+      phase("close unseen launch before a delayed start");
+      const auto closed_request =
+          request(executable, "closed-launch-0001", "--oneshot");
+      const auto directory = root / "closed-launch";
+      int admissions = 0;
+      const auto counted_admit = [&](const ProcessStartRequest &intent) {
+        ++admissions;
+        return admit(intent);
+      };
+      std::string closed_id;
+      {
+        ProcessSessions owner(directory, "alice", counted_admit);
+        rejects([&] { owner.AbandonStart("bob", closed_request); },
+                "Another principal closed a launch");
+        const auto closed = owner.AbandonStart("alice", closed_request);
+        closed_id = closed.session_id;
+        expect(closed.disposition == ProcessDisposition::NotStarted &&
+                   closed.process.exited && admissions == 0,
+               "Closing an unseen launch started a process");
+        expect(owner.Start("alice", closed_request).session_id == closed_id &&
+                   admissions == 0 &&
+                   !std::filesystem::exists(root / "effects"),
+               "A delayed launch crossed a closed identity");
+        auto changed = closed_request;
+        changed.arguments = {"--wait"};
+        rejects([&] { owner.AbandonStart("alice", changed); },
+                "Closing a launch replaced its recorded intent");
+        rejects([&] { owner.Start("alice", changed); },
+                "A changed launch reused a closed identity");
+      }
+      ProcessSessions restored(directory, "alice", counted_admit);
+      expect(restored.Start("alice", closed_request).disposition ==
+                     ProcessDisposition::NotStarted &&
+                 admissions == 0,
+             "An owner restart reopened a closed launch identity");
+      const auto live_request =
+          request(executable, "already-live-0001", "--wait");
+      const auto live = restored.Start("alice", live_request);
+      expect(restored.AbandonStart("alice", live_request).session_id ==
+                     live.session_id &&
+                 admissions == 1 &&
+                 restored.State("alice", live.session_id).disposition ==
+                     ProcessDisposition::Live,
+             "Closing an admitted identity restarted or stopped its process");
+      restored.Stop("alice", live.session_id);
+      restored.Wait("alice", live.session_id, 5s);
+    }
     std::string completed, terminal_id;
     {
       ProcessSessionLimits limits;

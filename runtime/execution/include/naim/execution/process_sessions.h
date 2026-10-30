@@ -89,6 +89,10 @@ public:
 
   OwnedProcessState Start(const std::string &principal,
                           const ProcessStartRequest &request);
+  // Close an unseen launch identity. A delayed identical Start cannot launch.
+  // If already admitted, observe its retained state without another start.
+  OwnedProcessState AbandonStart(const std::string &principal,
+                                 const ProcessStartRequest &request);
   OwnedProcessState State(const std::string &principal,
                           const std::string &session_id);
   OwnedProcessState Wait(const std::string &principal,

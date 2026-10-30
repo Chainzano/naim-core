@@ -176,6 +176,12 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
   }
   if (operation == "process_stop")
     return owner.protocol.Call(owner.config.principal, operation, request);
+  if (operation == "process_abandon_start") {
+    if (request.at("taskId") != owner.config.scope.task_id)
+      throw std::invalid_argument(
+          "The launch identity belongs to another task");
+    return owner.protocol.Call(owner.config.principal, operation, request);
+  }
   if (operation == "scope_state") {
     if (!request.empty())
       throw std::invalid_argument("Scope state has no request fields");
