@@ -15,7 +15,10 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web
 
-from policy import Denied, PCM_ENCODINGS, Policy, parse_object
+if __package__:
+    from .policy import Denied, PCM_ENCODINGS, Policy, parse_object
+else:
+    from policy import Denied, PCM_ENCODINGS, Policy, parse_object
 
 
 def operator_file(path, secret=False):
