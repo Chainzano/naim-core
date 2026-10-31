@@ -1,6 +1,7 @@
 #include <chrono>
 #include <iostream>
 #include <naim/execution/baseline_store.h>
+#include <naim/execution/process_client.h>
 #include <naim/execution/process_session.h>
 #include <naim/execution/terminal_screen.h>
 #include <naim/execution/workspace_files.h>
@@ -52,6 +53,22 @@ int main() {
     }
     if (!selected)
       throw std::runtime_error("Installed provider interface failed");
+    const auto observed = wait_for_process(
+        [](const auto &operation, const Json &request) {
+          if (operation != "process_wait")
+            throw std::runtime_error("Unexpected installed observation");
+          return Json{{"status", "ok"},
+                      {"waitTimedOut", false},
+                      {"session",
+                       {{"sessionId", request.at("sessionId")},
+                        {"operationId", "installed-operation"},
+                        {"taskId", "installed-task"},
+                        {"ownerScope", "installed-scope"},
+                        {"disposition", "finished"}}}};
+        },
+        "installed-session-0001", std::chrono::milliseconds::zero());
+    if (observed.at("waitObservation").at("ownerCalls") != 1)
+      throw std::runtime_error("Installed process observation failed");
 #if defined(NAIM_PACKAGE_HAS_HANDS)
     const auto endpoint = std::filesystem::canonical(root) / "rpc";
     LocalHandsServer server(

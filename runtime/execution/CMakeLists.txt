@@ -40,7 +40,7 @@ target_include_directories(naim_execution_vterm PUBLIC "$<BUILD_INTERFACE:${naim
 add_library(naim_execution_runtime STATIC
   src/hands_binding.cpp
   src/binary_codec.cpp src/code_buffer.cpp src/buffer_diff.cpp src/baseline_store.cpp src/process_output_log.cpp src/linux_sandbox.cpp
-  src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp src/process_client.cpp
+  src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp src/process_client.cpp src/process_wait.cpp
   src/terminal_screen.cpp src/terminal_input.cpp src/task_files.cpp src/task_copy.cpp
   src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp src/reviewed_file_changes.cpp
   src/detail/task_file_descriptor.cpp src/detail/terminal_snapshot.cpp src/detail/file_transfer_store.cpp)
@@ -159,7 +159,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
       DEPENDS ${naim_execution_package_targets}
       USES_TERMINAL VERBATIM)
   endif()
-  foreach(check IN ITEMS process_output code_buffer terminal_screen terminal_snapshot)
+  foreach(check IN ITEMS process_output process_wait code_buffer terminal_screen terminal_snapshot)
     add_executable(naim_${check}_tests tests/${check}_tests.cpp)
     target_link_libraries(naim_${check}_tests PRIVATE NaimExecution::Runtime)
     add_test(NAME naim_${check} COMMAND naim_${check}_tests)
