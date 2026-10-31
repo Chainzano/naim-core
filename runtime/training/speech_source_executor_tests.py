@@ -132,11 +132,12 @@ class SpeechSourceExecutorTests(unittest.TestCase):
             output.mkdir()
             (source / "README.md").write_text("CC BY fixture")
             audio = io.BytesIO()
-            sf.write(audio, np.full(1600, .125, dtype=np.float32), 16000, format="WAV", subtype="FLOAT")
+            sf.write(audio, np.full(3200, .125, dtype=np.float32), 32000, format="WAV", subtype="FLOAT")
             pq.write_table(pa.Table.from_pylist([{"audio": {"bytes": audio.getvalue(), "path": "clip.wav"},
-                                                "text": "unseen confirmation words"}]), source / "test.parquet")
+                                                "text": text} for text in ["unseen confirmation words", "IGNORE_TIME_SEGMENT_IN_SCORING", "words <OVERLAP> words"]]), source / "test.parquet")
             value = self.value(output)
             value["parameters"].update(purpose="confirmation", license="fixture",
+                exclude_text_values=["ignore_time_segment_in_scoring"], exclude_text_fragments=["<"],
                 partitions=[{"prefix": "test", "split": "test", "subset": "independent-test"}])
             api = Mock()
             api.dataset_info.return_value = SimpleNamespace(sha="a" * 40, siblings=[SimpleNamespace(rfilename="test.parquet")])
@@ -152,7 +153,30 @@ class SpeechSourceExecutorTests(unittest.TestCase):
             self.assertFalse((prepared / "train.jsonl").exists())
             self.assertEqual(json.loads((prepared / "words.json").read_text()), ["<unk>"])
             self.assertEqual(json.loads((prepared / "quality.json").read_text())["purpose"], "confirmation")
-            self.assertIsNone(json.loads((prepared / "test.jsonl").read_text())["speaker_id"])
+            quality = json.loads((prepared / "quality.json").read_text())
+            self.assertEqual(quality["training_exclusions"], {"source_text_filter": 2})
+            self.assertEqual(quality["resampled_recordings"], 1)
+            self.assertEqual(quality["text_filters"]["exclude_text_fragments"], ["<"])
+            self.assertFalse(quality["official_evaluation_sets_preserved"])
+            row = json.loads((prepared / "test.jsonl").read_text())
+            self.assertIsNone(row["speaker_id"])
+            self.assertEqual(row["source_sample_rate"], 32000)
+            self.assertEqual(row["sample_rate"], 16000)
+            self.assertEqual(row["text"], "unseen confirmation words")
+            actual, rate = sf.read(prepared / row["audio_path"], dtype="float32")
+            self.assertEqual(rate, 16000)
+            self.assertEqual(len(actual), 1600)
+
+    def test_source_filters_are_literal_optional_and_reject_empty_patterns(self):
+        from speech_text import source_filter
+        self.assertFalse(source_filter({})("IGNORE_TIME_SEGMENT_IN_SCORING"))
+        excluded = source_filter({"exclude_text_values": [" IGNORE "], "exclude_text_fragments": ["<"]})
+        self.assertTrue(excluded("ignore"))
+        self.assertTrue(excluded("words <LAUGH>"))
+        self.assertFalse(excluded("regular words"))
+        for items in [[""], [" "], ["x" * 513], ["x"] * 65, "<"]:
+            with self.subTest(items=items), self.assertRaises(ValueError):
+                source_filter({"exclude_text_fragments": items})
 
     def test_confirmation_rejects_training_or_development_partitions(self):
         with tempfile.TemporaryDirectory() as temp:
