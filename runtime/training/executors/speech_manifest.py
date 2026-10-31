@@ -258,7 +258,7 @@ def build(image, catalogue):
         operation("confirmation", "Build independent speech check",
             "Create a final test from new recordings. Exclude all prior training and evaluation data. Use this output only after model selection.",
             [port("candidates", "dataset", "New test sources", "Prepared speech sources with test recordings.", multiple=True, formats=["naim-speech-dataset-v1"]),
-             port("exclude", "dataset", "Prior data", "Include every prior training, development, test and regression recording.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+             port("exclude", "dataset", "Prior data", "Connect every prior training, development, test and regression dataset, including previous independent checks.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
             [port("dataset", "dataset", "Independent final test", "Test records only. The report shows exclusions and missing speaker identities.", formats=["naim-speech-mixture-v1"])], {
                 "version": field("Dataset version", "Name for this independent final test.", minLength=1),
                 "languages": field("Languages", "Require enough new recordings for each listed language.", "array", minItems=1, maxItems=16, uniqueItems=True, items={"type": "string", "minLength": 2, "maxLength": 16}),
