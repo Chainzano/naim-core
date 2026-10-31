@@ -52,9 +52,9 @@ def permit(operation, **changes):
     return sign(proof)
 
 
-def native_permit(operation):
+def native_permit(operation, capability="workspace_operation_request"):
     proof = permit(operation)["meshApproval"]
-    proof["capability"] = "workspace_operation_request"
+    proof["capability"] = capability
     proof["payload"]["operation"] = "model_approval_decide"
     proof["payload"]["approval"]["type"] = "native_tool"
     decision = {"conversationId": "native-conversation-id", "callRef": "model-1:" + "c" * 256,
@@ -65,6 +65,23 @@ def native_permit(operation):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_conversation_release_without_workspace_and_without_admin(self):
+        operation = {"kind": "public.fetch", "url": "https://example.com/page"}
+        original = native_permit(operation, "conversation_operation_request")["meshApproval"]
+        issuer = replace(ISSUERS["test-client-device"], role="surface")
+        policy = ReleasePolicy({"test-client-device": issuer})
+        self.assertEqual(policy.verify(sign(original), operation)["operation"], operation)
+        explicit = copy.deepcopy(original)
+        explicit["payload"].update(workspaceId=".", taskBindingId="")
+        self.assertEqual(policy.verify(sign(explicit), operation)["principal"], "test-owner")
+        for patch in ({"workspaceId": "other"}, {"taskBindingId": "invented-task"},
+                      {"principalId": "other-user"}, {"sourceDeviceId": "other-device"},
+                      {"workspaceId": None}, {"taskBindingId": None}):
+            forged = copy.deepcopy(original)
+            forged["payload"].update(patch)
+            with self.subTest(patch=patch), self.assertRaisesRegex(Denied, "invalid_native_approval"):
+                policy.verify(sign(forged), operation)
+
     def test_native_signed_decision_releases_only_the_displayed_operation(self):
         operation = {"kind": "public.fetch", "url": "https://example.com/page"}
         proof = native_permit(operation)

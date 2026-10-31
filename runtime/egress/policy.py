@@ -174,7 +174,7 @@ class ReleasePolicy:
         if (proof.get("signatureAlgorithm") != "rsa-pss-sha256-envelope-v1" or
                 proof.get("signedByDeviceId") != issuer_id or
                 proof.get("schema") != "maglev.mesh.capability.v1" or
-                proof.get("capability") not in {"action_approval_response", "workspace_operation_request"} or
+                proof.get("capability") not in {"action_approval_response", "workspace_operation_request", "conversation_operation_request"} or
                 proof.get("targetDeviceId") != issuer.target or issuer.target == issuer_id):
             raise Denied("invalid_device_proof")
         try:
@@ -189,7 +189,8 @@ class ReleasePolicy:
         if not isinstance(payload, dict) or payload.get("approved") is not True:
             raise Denied("explicit_device_approval_required")
         approval = payload.get("approval")
-        native = proof["capability"] == "workspace_operation_request"
+        conversation = proof["capability"] == "conversation_operation_request"
+        native = conversation or proof["capability"] == "workspace_operation_request"
         if not isinstance(approval, dict) or approval.get("type") != ("native_tool" if native else "tool_plan"):
             raise Denied("invalid_release")
         release = approval.get("egressRelease")
@@ -198,6 +199,10 @@ class ReleasePolicy:
             raise Denied("invalid_release")
         if native:
             try:
+                if conversation and (payload.get("workspaceId", ".") != "." or
+                                     payload.get("taskBindingId", "") != "" or
+                                     set(payload) - {"operation", "argument", "workspaceId", "taskBindingId", "approved", "approval"}):
+                    raise ValueError
                 if payload.get("operation") != "model_approval_decide" or not isinstance(payload.get("argument"), str):
                     raise ValueError
                 decision = parse_document(payload["argument"])
