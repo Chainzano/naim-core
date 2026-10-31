@@ -217,8 +217,14 @@ void TestReleasedFailureKeepsExactCodeWithoutPrivateErrorText() {
   const auto request = [&] {
     int sockets[2];
     Expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "Cannot create the local HTTP pair");
-    struct ClosePeer { int fd; ~ClosePeer() { ::close(fd); } } peer{sockets[0]};
+    struct ClosePeer {
+      int fd;
+      ~ClosePeer() { ::close(fd); }
+    };
     std::jthread worker([&server, fd = sockets[1]] { server.HandleClient(fd); });
+    // Close the peer before joining on a failed assertion, so the HTTP reader
+    // receives EOF instead of waiting for its request deadline.
+    ClosePeer peer{sockets[0]};
     const auto body = nlohmann::json{{"query", "public signs"},
         {"egress_authorization", {{"research", "synthetic-context"}}}}.dump();
     const auto wire = "POST /v1/webgateway/search HTTP/1.1\r\nHost: fixture\r\nContent-Type: application/json\r\nContent-Length: " +
