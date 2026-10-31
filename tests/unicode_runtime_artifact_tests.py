@@ -1,5 +1,6 @@
 """Real ELF dependency, loader and relocation checks for Linux release bundles."""
 import os
+import hashlib
 from pathlib import Path
 import platform
 import shutil
@@ -10,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE = ROOT / "scripts/stage-unicode-runtime.sh"
+STAGE_EXECUTABLE = ROOT / "scripts/stage-native-executable.sh"
 PATHS = ROOT / "cmake/runtime-library-paths.cmake"
 
 
@@ -81,6 +83,34 @@ int main() {
         for line in icu:
             self.assertIn(str(relocated / "runtime-libs"), line)
             self.assertNotIn("not found", line)
+
+    def test_release_does_not_load_a_library_from_the_writable_build_path(self):
+        build = self.root / "writable-build"
+        bundle = self.root / "bundle"
+        build.mkdir()
+        (bundle / "runtime-libs").mkdir(parents=True)
+        library = self.root / "library.cpp"
+        main = self.root / "main.cpp"
+        main.write_text('extern "C" int value();\nint main() { return value(); }\n')
+        for destination, value in ((build, 17), (bundle / "runtime-libs", 0)):
+            library.write_text(f'extern "C" int value() {{ return {value}; }}\n')
+            self.run_tool("c++", "-fPIC", "-shared", library, "-Wl,-soname,libnaim_fixture.so",
+                          "-o", destination / "libnaim_fixture.so")
+        original = build / "fixture"
+        self.run_tool("c++", main, "-L" + str(build), "-lnaim_fixture",
+                      "-Wl,-rpath," + str(build), "-o", original)
+        self.assertEqual(self.run_tool(original, check=False).returncode, 17)
+        before = hashlib.sha256(original.read_bytes()).hexdigest()
+        staged = bundle / "fixture"
+        self.run_tool("bash", STAGE_EXECUTABLE, original, staged)
+        relocated = self.root / "relocated"
+        bundle.rename(relocated)
+        self.assertEqual(self.run_tool(relocated / "fixture").returncode, 0)
+        self.assertNotIn(str(build), self.run_tool("ldd", relocated / "fixture").stdout)
+        self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), before)
+        self.assertEqual(self.run_tool(original, check=False).returncode, 17)
+        self.assertNotEqual(self.run_tool("bash", STAGE_EXECUTABLE, original,
+                                         relocated / "fixture", check=False).returncode, 0)
 
     def test_missing_icu_fails_before_creating_bundle(self):
         binary = self.fixture()

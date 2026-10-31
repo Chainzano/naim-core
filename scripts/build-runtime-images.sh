@@ -233,7 +233,7 @@ if [[ "${inference_only}" != yes ]]; then
 fi
 unicode_binaries=()
 for binary in "${binaries[@]}"; do
-  bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
+  bash "${script_dir}/stage-native-executable.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
   unicode_binaries+=("${build_dir}/${binary}")
 done
 bash "${script_dir}/stage-unicode-runtime.sh" \

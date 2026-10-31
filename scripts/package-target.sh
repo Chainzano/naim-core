@@ -53,12 +53,15 @@ if [[ "${TARGET_OS}" == linux ]]; then
   for artifact in "${artifacts[@]}"; do
     if [[ "${artifact}" != *.a && "${artifact}" != *.lib ]]; then
       native_binaries+=("${BUILD_DIR}/${artifact}")
+      bash "${script_dir}/stage-native-executable.sh" \
+        "${BUILD_DIR}/${artifact}" "${stage_root}/${artifact}"
+    else
+      cp -p -- "${BUILD_DIR}/${artifact}" "${stage_root}/${artifact}"
     fi
   done
   bash "${script_dir}/stage-unicode-runtime.sh" \
     "${stage_root}/runtime-libs" "${native_binaries[@]}"
-  tar -czf "${package_file}" -C "${BUILD_DIR}" "${artifacts[@]}" \
-    -C "${stage_root}" runtime-libs
+  tar -czf "${package_file}" -C "${stage_root}" "${artifacts[@]}" runtime-libs
   echo "${package_file}"
   exit 0
 fi
