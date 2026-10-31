@@ -8,6 +8,7 @@
 #include <stdexcept>
 #if defined(NAIM_PACKAGE_HAS_HANDS)
 #include <naim/execution/local_hands.h>
+#include <naim/execution/workspace_owner.h>
 #include <unistd.h>
 #endif
 int main() {
@@ -78,6 +79,23 @@ int main() {
     if (client.Call("echo", {{"installed", true}}, std::chrono::seconds(2)) !=
         Json{{"installed", true}})
       throw std::runtime_error("Installed local execution transport failed");
+    const auto real_root = std::filesystem::canonical(root);
+    WorkspaceOwnerConfig owner_config;
+    owner_config.endpoint = real_root / "owner";
+    owner_config.head_uid = ::geteuid();
+    owner_config.tasks.private_state = real_root / "owner-state";
+    owner_config.tasks.runtime_root = real_root / "owner-rpc";
+    owner_config.tasks.bindings_directory = real_root / "owner-bindings";
+    owner_config.tasks.service_executable = "/missing/native-owner";
+    owner_config.tasks.sandbox_launcher = "/missing/sandbox";
+    owner_config.sources.push_back({"/client/project", real_root / "project"});
+    WorkspaceOwnerServer owner(owner_config);
+    WorkspaceOwnerClient owner_client(owner_config.endpoint, ::geteuid());
+    if (owner_client
+            .Call("installed-user", "/client/project", "scope_bind",
+                  Json::object(), "", false, std::chrono::seconds(2))
+            .at("status") != "unavailable")
+      throw std::runtime_error("Installed workspace owner route failed");
 #endif
   } catch (...) {
     std::filesystem::remove_all(root);

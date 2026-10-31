@@ -66,7 +66,8 @@ if(NAIM_EXECUTION_BUILD_HANDS)
     message(FATAL_ERROR "The local execution transport requires a Unix peer-identity adapter")
   endif()
   find_package(Boost 1.83 CONFIG REQUIRED)
-  add_library(naim_execution_hands STATIC src/local_hands.cpp src/hands_workspace.cpp src/workspace_task_host.cpp)
+  add_library(naim_execution_hands STATIC src/local_hands.cpp src/hands_workspace.cpp
+    src/workspace_task_host.cpp src/workspace_task_router.cpp src/workspace_owner.cpp)
   add_library(NaimExecution::LocalHands ALIAS naim_execution_hands)
   set_target_properties(naim_execution_hands PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME LocalHands)
   target_link_libraries(naim_execution_hands PUBLIC NaimExecution::Runtime
@@ -80,6 +81,14 @@ if(NAIM_EXECUTION_BUILD_HANDS)
       INSTALL_RPATH "$ORIGIN/runtime-libs"
       INSTALL_RPATH_USE_LINK_PATH FALSE)
     install(TARGETS naim-hands-linux
+      RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution
+      COMPONENT NaimExecutionOwner)
+    add_executable(naim-workspace-owner src/workspace_owner_main.cpp)
+    target_link_libraries(naim-workspace-owner PRIVATE NaimExecution::LocalHands Boost::headers)
+    set_target_properties(naim-workspace-owner PROPERTIES
+      INSTALL_RPATH "$ORIGIN/runtime-libs"
+      INSTALL_RPATH_USE_LINK_PATH FALSE)
+    install(TARGETS naim-workspace-owner
       RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution
       COMPONENT NaimExecutionOwner)
     install(FILES LICENSES/BSL-1.0.txt
@@ -124,6 +133,10 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     target_link_libraries(naim_hands_workspace_tests PRIVATE NaimExecution::LocalHands)
     add_test(NAME naim_hands_workspace COMMAND naim_hands_workspace_tests)
     set_tests_properties(naim_hands_workspace PROPERTIES TIMEOUT 15)
+    add_executable(naim_workspace_owner_tests tests/workspace_owner_tests.cpp)
+    target_link_libraries(naim_workspace_owner_tests PRIVATE NaimExecution::LocalHands)
+    add_test(NAME naim_workspace_owner COMMAND naim_workspace_owner_tests)
+    set_tests_properties(naim_workspace_owner PROPERTIES TIMEOUT 25)
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NAIM_EXECUTION_SANDBOX_TESTS)
     add_executable(naim_linux_sandbox_tests tests/linux_sandbox_tests.cpp)
@@ -147,6 +160,9 @@ if(NAIM_EXECUTION_BUILD_TESTS)
       add_test(NAME naim_workspace_task_host COMMAND naim_workspace_task_host_tests
         $<TARGET_FILE:naim-hands-linux> "${NAIM_EXECUTION_BWRAP}")
       set_tests_properties(naim_workspace_task_host PROPERTIES TIMEOUT 30)
+      add_test(NAME naim_workspace_owner_sandbox COMMAND naim_workspace_owner_tests
+        $<TARGET_FILE:naim-hands-linux> "${NAIM_EXECUTION_BWRAP}")
+      set_tests_properties(naim_workspace_owner_sandbox PROPERTIES TIMEOUT 35)
     endif()
   endif()
   if(NAIM_EXECUTION_INSTALL_SDK)
@@ -156,7 +172,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     endif()
     set(naim_execution_owner_relative "")
     if(TARGET naim-hands-linux)
-      list(APPEND naim_execution_package_targets naim-hands-linux)
+      list(APPEND naim_execution_package_targets naim-hands-linux naim-workspace-owner)
       set(naim_execution_owner_relative
         "${CMAKE_INSTALL_LIBEXECDIR}/naim-execution/$<TARGET_FILE_NAME:naim-hands-linux>")
     endif()
@@ -174,6 +190,7 @@ if(NAIM_EXECUTION_BUILD_TESTS)
         "-Dconfig=$<CONFIG>"
         "-Dctest=${CMAKE_CTEST_COMMAND}"
         "-Downer_relative=${naim_execution_owner_relative}"
+        "-Dworkspace_owner_relative=${CMAKE_INSTALL_LIBEXECDIR}/naim-execution/naim-workspace-owner"
         "-Dreadelf=${CMAKE_READELF}"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.cmake
       DEPENDS ${naim_execution_package_targets}
