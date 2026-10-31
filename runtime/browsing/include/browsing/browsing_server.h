@@ -64,6 +64,8 @@ struct FetchResult {
   std::optional<std::string> title;
   std::optional<std::string> screenshot_path;
   std::string visible_text;
+  // Complete normalized static view. visible_text is only the policy preview.
+  nlohmann::json source_document = nullptr;
   std::string response_hash;
   nlohmann::json citations = nlohmann::json::array();
   std::vector<std::string> injection_flags;

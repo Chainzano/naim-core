@@ -476,14 +476,14 @@ std::optional<std::string> SafeFragmentId(const std::string& url) {
 }
 
 std::optional<std::string> HtmlAtFragment(
-    const std::string& safe_html, const std::string& id, std::size_t max_bytes) {
+    const std::string& safe_html, const std::string& id) {
   auto marker = safe_html.find("id=\"" + id + "\"");
   if (marker == std::string::npos) marker = safe_html.find("id='" + id + "'");
   if (marker == std::string::npos) marker = safe_html.find("name=\"" + id + "\"");
   if (marker == std::string::npos) return std::nullopt;
   const auto tag_start = safe_html.rfind('<', marker);
   const auto start = tag_start == std::string::npos ? marker : tag_start;
-  return safe_html.substr(start, std::min(safe_html.size() - start, max_bytes * 4));
+  return safe_html.substr(start);
 }
 
 std::string TruncateText(const std::string& value, std::size_t limit);
@@ -2616,16 +2616,17 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
   result.title = ExtractTitle(body);
 
   std::string visible_text;
+  std::string source_scope = "document";
   if (LowercaseCopy(content_type).find("text/plain") != std::string::npos) {
     visible_text = NormalizeWhitespace(body);
   } else if (LowercaseCopy(content_type).find("text/html") != std::string::npos) {
     if (const auto fragment = SafeFragmentId(requested_url)) {
-      const auto focused = HtmlAtFragment(RemoveActiveHtmlBlocks(body), *fragment,
-                                         static_cast<std::size_t>(policy.max_fetch_bytes));
+      const auto focused = HtmlAtFragment(RemoveActiveHtmlBlocks(body), *fragment);
       if (!focused.has_value()) {
         throw ApiError(404, "fragment_not_found", "requested HTML section was not found");
       }
       visible_text = StripActiveHtml(*focused);
+      source_scope = "fragment-to-document-end";
       if (result.final_url.find('#') == std::string::npos) result.final_url += "#" + *fragment;
     } else {
       visible_text = StripActiveHtml(body);
@@ -2637,14 +2638,19 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
         "only text/html and text/plain fetches are supported");
   }
 
-  visible_text = TruncateText(visible_text, static_cast<std::size_t>(policy.max_fetch_bytes));
-  result.visible_text = visible_text;
+  result.source_document = {
+      {"version", 1}, {"format", "normalized-visible-text"}, {"encoding", "utf-8"},
+      {"scope", source_scope},
+      {"text", visible_text}, {"bytes", visible_text.size()},
+      {"sha256", naim::ComputeSha256Hex(visible_text)},
+      {"bodyBytes", body.size()}, {"bodySha256", naim::ComputeSha256Hex(body)}};
+  result.visible_text = TruncateText(visible_text, static_cast<std::size_t>(policy.max_fetch_bytes));
   result.response_hash = HashText(body);
   result.injection_flags = DetectInjectionFlags(visible_text);
-  if (!visible_text.empty()) {
+  if (!result.visible_text.empty()) {
     result.citations.push_back(
         nlohmann::json{{"start", 0},
-                       {"end", std::min<int>(120, static_cast<int>(visible_text.size()))},
+                       {"end", std::min<int>(120, static_cast<int>(result.visible_text.size()))},
                        {"url", result.final_url}});
   }
   return result;
@@ -3886,6 +3892,11 @@ nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload)
        fetched->screenshot_path.has_value() ? nlohmann::json(*fetched->screenshot_path)
                                             : nlohmann::json(nullptr)},
       {"visible_text", fetched->visible_text},
+      {"sourceDocument", fetched->source_document},
+      {"visibleTextBytes", fetched->visible_text.size()},
+      {"visibleTextLimitBytes", config_.policy.max_fetch_bytes},
+      {"visibleTextComplete", fetched->source_document.is_object() &&
+          fetched->visible_text.size() == fetched->source_document.at("bytes").get<std::size_t>()},
       {"response_hash", fetched->response_hash},
       {"citations", fetched->citations},
       {"injection_flags", fetched->injection_flags},

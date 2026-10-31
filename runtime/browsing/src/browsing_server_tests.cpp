@@ -168,6 +168,12 @@ void TestReleasedPublicReadsAndNoDirectFallback() {
   Expect(fetched.at("backend") == "naim_egress" && fetched.at("final_url") == response.at("url") &&
              fetched.at("visible_text").get<std::string>().find("hidden") == std::string::npos,
          "Released HTML must use the existing sanitized document view");
+  const auto& document = fetched.at("sourceDocument");
+  Expect(document.at("bodySha256") == response.at("sha256") &&
+             document.at("bodyBytes") == html.size() &&
+             document.at("sha256") == naim::ComputeSha256Hex(document.at("text").get<std::string>()) &&
+             fetched.at("visibleTextComplete") == true && document.at("scope") == "document",
+         "The full normalized source must retain verified body and text identity");
   response["sha256"] = "incorrect";
   Expect(refused([&] { (void)server.HandleFetchPayload({{"url", "https://example.org/signs"},
       {"egress_authorization", authority}}); }), "A changed public body must fail integrity checks");
@@ -879,6 +885,19 @@ void TestFetchSanitizationKeepsTruncatedUtf8Valid() {
       policy);
   const nlohmann::json payload = {{"visible_text", fetched.visible_text}};
   Expect(!payload.dump().empty(), "truncated UTF-8 fetch text should remain JSON serializable");
+  const auto& document = fetched.source_document;
+  Expect(document.at("bytes").get<std::size_t>() > fetched.visible_text.size() &&
+             document.at("text").get<std::string>().ends_with("macOS.") &&
+             document.at("bodySha256") == naim::ComputeSha256Hex(html),
+         "A preview limit must not discard the complete normalized source");
+  const std::string section = "<p id=\"tail\">" + std::string(400, 'x') + " final-marker</p>";
+  const auto focused = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://example.org/page#tail", "https://example.org/page", "text/html",
+      "<p>Before section</p>" + section, policy);
+  Expect(focused.source_document.at("scope") == "fragment-to-document-end" &&
+             focused.source_document.at("text").get<std::string>().ends_with("final-marker") &&
+             focused.source_document.at("text").get<std::string>().find("Before section") == std::string::npos,
+         "A fragment view must state its scope and retain text beyond the old extraction limit");
 }
 
 void TestSessionCleanupAndAuditLog() {
