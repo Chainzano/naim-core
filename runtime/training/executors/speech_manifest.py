@@ -200,7 +200,7 @@ def build(image, catalogue):
         "Read selected original training JSONL manifests on storage. Decode a bounded deterministic sample, retain human text and source evidence, and exclude every connected prior speech partition.",
         [port("source", "dataset", "Checked corpus files", "Unpacked original audio and JSONL training manifests."),
          port("source_card", "dataset", "Source card", "Pinned upstream README.md retained with the prepared data."),
-         port("checks", "dataset", "Prior speech data", "All prior train and held-out partitions used for overlap removal.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+         port("checks", "dataset", "Prior speech data", "Connect every prior training and held-out dataset, including previous independent checks, for overlap removal.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
         [port("dataset", "dataset", "Additional training speech", "Self-contained checked audio with original transcripts.", formats=["naim-speech-dataset-v1"])], {
             "manifest_files": field("Training manifests", "Relative JSONL paths for official train files only. The selected paths are retained in provenance.", "array", minItems=1, uniqueItems=True, items={"type": "string", "minLength": 1}),
             "audio_column": field("Audio field", "JSON field containing a path relative to each manifest.", default="audio_filepath"),
