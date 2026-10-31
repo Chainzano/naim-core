@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <vector>
 #include <zstd.h>
+#include <sys/socket.h>
 #include "naim/security/crypto_utils.h"
 
 #define private public
@@ -201,6 +202,52 @@ void TestReleasedPublicReadsAndNoDirectFallback() {
                row.dump().find("https://") == std::string::npos &&
                row.dump().find("synthetic-private-reference") == std::string::npos,
            "Public query bytes, URLs and private authorities must not enter the audit log");
+}
+
+void TestReleasedFailureKeepsExactCodeWithoutPrivateErrorText() {
+  TempDir temp;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp.path();
+  config.egress_url = "http://outbound-broker:18160";
+  naim::browsing::BrowsingServer server(config);
+  std::string error = "unknown_issuer";
+  server.outbound_transport_ = [&](const auto&) {
+    return naim::browsing::CommandResult{22, nlohmann::json{{"error", error}}.dump() + "\n403"};
+  };
+  const auto request = [&] {
+    int sockets[2];
+    Expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "Cannot create the local HTTP pair");
+    struct ClosePeer { int fd; ~ClosePeer() { ::close(fd); } } peer{sockets[0]};
+    std::jthread worker([&server, fd = sockets[1]] { server.HandleClient(fd); });
+    const auto body = nlohmann::json{{"query", "public signs"},
+        {"egress_authorization", {{"research", "synthetic-context"}}}}.dump();
+    const auto wire = "POST /v1/webgateway/search HTTP/1.1\r\nHost: fixture\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+    std::size_t sent = 0;
+    while (sent < wire.size()) {
+      const auto count = ::send(peer.fd, wire.data() + sent, wire.size() - sent, 0);
+      Expect(count > 0, "Cannot send the controlled HTTP request");
+      sent += static_cast<std::size_t>(count);
+    }
+    std::string response;
+    char buffer[4096];
+    while (const auto count = ::recv(peer.fd, buffer, sizeof(buffer), 0)) {
+      Expect(count > 0, "Cannot read the controlled HTTP response");
+      response.append(buffer, static_cast<std::size_t>(count));
+    }
+    Expect(response.starts_with("HTTP/1.1 403"), "The upstream HTTP failure status changed");
+    const auto start = response.find("\r\n\r\n");
+    Expect(start != std::string::npos, "The controlled HTTP response has no body");
+    return nlohmann::json::parse(response.substr(start + 4));
+  };
+  const auto denied = request();
+  Expect(denied.at("error").at("code") == "egress_unknown_issuer",
+         "A broker enrollment failure became a generic operation error");
+  error = "private/path secret must not become an error identifier";
+  const auto private_failure = request();
+  Expect(private_failure.at("error").at("code") == "egress_operation_failed" &&
+             private_failure.dump().find("private/path") == std::string::npos,
+         "Unexpected broker error prose entered a public failure response");
 }
 
 void TestPolicyParsing() {
@@ -1315,6 +1362,7 @@ void TestWebGatewayReviewRemovesUnverifiedStructuredSources() {
 }  // namespace
 
 int browsing_server_tests() {
+  TestReleasedFailureKeepsExactCodeWithoutPrivateErrorText();
   TestReleasedPublicReadsAndNoDirectFallback();
   TestLargeSearchHtmlDoesNotExhaustStack();
   TestFreeSearchRecoveryAndCache();

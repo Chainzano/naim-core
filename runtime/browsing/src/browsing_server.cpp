@@ -3433,10 +3433,18 @@ nlohmann::json BrowsingServer::ExecuteReleasedOperation(
   if (!body.is_object())
     throw ApiError(502, "egress_boundary_unavailable",
                    "The outbound boundary returned an invalid response");
-  if (response.exit_code != 0 || http_status != 200 || body.contains("error"))
+  if (response.exit_code != 0 || http_status != 200 || body.contains("error")) {
+    std::string code = "egress_operation_failed";
+    if (body.value("error", nlohmann::json{}).is_string()) {
+      const auto& identifier = body.at("error").get_ref<const std::string&>();
+      if (!identifier.empty() && identifier.size() <= 64 &&
+          identifier.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos)
+        code = "egress_" + identifier;
+    }
     throw ApiError(http_status >= 400 && http_status <= 599 ? http_status : 502,
-                   "egress_operation_failed",
+                   std::move(code),
                    "The outbound boundary did not authorize or complete this operation");
+  }
   return body;
 }
 
