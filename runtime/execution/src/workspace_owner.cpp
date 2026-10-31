@@ -87,9 +87,11 @@ struct WorkspaceOwnerServer::Impl {
     std::filesystem::path source;
     for (const auto &mapping : config.sources)
       if (within(head_source, mapping.head_root)) {
-        source = (mapping.owner_root /
-                  head_source.lexically_relative(mapping.head_root))
-                     .lexically_normal();
+        source = head_source == mapping.head_root
+                     ? mapping.owner_root
+                     : (mapping.owner_root /
+                        head_source.lexically_relative(mapping.head_root))
+                           .lexically_normal();
         break;
       }
     if (source.empty() || std::filesystem::weakly_canonical(source) != source)
