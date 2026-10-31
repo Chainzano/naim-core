@@ -215,15 +215,22 @@ def augment(value):
         raise ValueError("connect distinct training sources with matching positive sampling weights")
     splits = {split: [{**row, "dataset_source_name": row.get("dataset_source_name", "training")} for row in read_rows(base, split)]
               for split in dict.fromkeys(["train", "validation", "test", *base.get("splits", {})])}
-    for name, source in zip(names, additions):
+    addition_names = []
+    for requested_name, source in zip(names, additions):
+        if any(bound["sha256"] == source["sha256"] for bound in bindings.values()):
+            raise ValueError("this additional training version is already connected")
+        name = requested_name
         if name in bindings:
-            raise ValueError("additional training source name conflicts with an existing source")
+            name += "-" + source["sha256"][:12]
+        if name in bindings:
+            raise ValueError("additional training version name conflicts with an existing source")
         if any(read_rows(source, split) for split in dict.fromkeys(["validation", "test", *source.get("splits", {})]) if split != "train"):
             raise ValueError("additional speech data must contain training rows only")
         rows = read_rows(source, "train")
         if not rows:
             raise ValueError("additional speech source has no training rows")
-        bindings[name], weights[name] = source, supplied[name]
+        bindings[name], weights[name] = source, supplied[requested_name]
+        addition_names.append(name)
         splits["train"].extend({**row, "dataset_source_name": name} for row in rows)
     held = [row for split, rows in splits.items() if split != "train" for row in rows]
     if not held:
@@ -238,12 +245,13 @@ def augment(value):
         else:
             unique.append(row)
             seen.add(key)
-    if any(not any(row["dataset_source_name"] == name for row in unique) for name in names):
+    if any(not any(row["dataset_source_name"] == name for row in unique) for name in addition_names):
         raise ValueError("an additional source has no distinct protected training rows")
     splits["train"] = unique
     quality = {"valid": True, "splits": {split: len(rows) for split, rows in splits.items()},
                "base_dataset": base["sha256"], "training_exclusions": exclusions, "duplicate_training_pcm": duplicates,
                "held_out_partitions_preserved": True, "vocabulary_policy": "preserve",
+               "additional_source_names": {source["sha256"]: name for source, name in zip(additions, addition_names)},
                "training_sources": dict(Counter(row["dataset_source_name"] for row in unique))}
     return publish_mixture(value, base, bindings, weights, splits, quality, value["parameters"]["version"])
 

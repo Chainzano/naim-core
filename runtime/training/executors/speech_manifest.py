@@ -276,7 +276,7 @@ def build(image, catalogue):
              port("additions", "dataset", "Additional training sources", "Distinct named training-only speech sources.", multiple=True, formats=["naim-speech-dataset-v1"])],
             [port("dataset", "dataset", "Expanded protected speech mixture", "Existing checks and vocabulary with additional training rows.", formats=["naim-speech-mixture-v1"])], {
                 "version": field("Dataset version", "Name for this expanded dataset version.", minLength=1),
-                "sampling_weights": field("Additional source weights", "Positive sampling weights keyed by each additional source name. Existing source weights stay fixed.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
+                "sampling_weights": field("Additional source weights", "Positive weights keyed by each connected source name. Existing weights stay fixed. A new version of an existing source gets a checksum suffix in the reported mixture name; old training rows stay present.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
             ["version", "sampling_weights"], entrypoint=["python3", "-m", "executors.speech_inputs"]),
         operation("diagnose", "Inspect speech vocabulary errors",
             "Measure unknown reference words and their share of word errors on development data. A graph condition can use the declared thresholds to enable a subword trial.",
