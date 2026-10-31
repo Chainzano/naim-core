@@ -15,6 +15,44 @@ from speech_encoder_training import enable_upper_layers, optimizer_groups
 from speech_decoder import beam_path, search_enabled
 
 
+class LocalTeacherTests(unittest.TestCase):
+    def test_whisper_keeps_full_audio_language_and_timestamp_policy(self):
+        from unittest.mock import Mock
+        from speech_teacher import transcriber
+        processor = Mock()
+        processor.return_value = SimpleNamespace(input_features=torch.zeros(1, 80, 8), attention_mask=torch.ones(1, 8))
+        processor.batch_decode.return_value = ["recognized"]
+        model = Mock()
+        model.to.return_value = model
+        model.eval.return_value = model
+        model.config.max_source_positions = 3
+        with patch("transformers.AutoProcessor.from_pretrained", return_value=processor) as load_processor, \
+             patch("transformers.WhisperForConditionalGeneration.from_pretrained", return_value=model) as load_model:
+            recognize = transcriber({"path": "/local/model"}, {"teacher_backend": "whisper"}, torch.device("cpu"))
+            self.assertEqual(recognize([0.0] * 16, "ru"), {"text": "recognized"})
+            self.assertIs(processor.call_args.kwargs["truncation"], False)
+            self.assertEqual(model.generate.call_args.kwargs["language"], "ru")
+            self.assertIs(model.generate.call_args.kwargs["return_timestamps"], True)
+            self.assertIs(load_processor.call_args.kwargs["local_files_only"], True)
+            self.assertIs(load_model.call_args.kwargs["local_files_only"], True)
+            processor.return_value.input_features = torch.zeros(1, 80, 2)
+            recognize([0.0] * 4, "en")
+            self.assertIs(model.generate.call_args.kwargs["return_timestamps"], False)
+            transcriber({"path": "/local/model"}, {"teacher_backend": "whisper", "return_timestamps": True}, torch.device("cpu"))([0.0], "en")
+            self.assertIs(model.generate.call_args.kwargs["return_timestamps"], True)
+
+    def test_missing_v1_tokenizer_cannot_trigger_an_inference_download(self):
+        from unittest.mock import Mock
+        import sys
+        from speech_teacher import transcriber
+        upstream = SimpleNamespace(load_model=Mock())
+        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"gigaam": upstream}):
+            (Path(temp) / "v1_rnnt.ckpt").touch()
+            with self.assertRaisesRegex(ValueError, "local GigaAM tokenizer"):
+                transcriber({"path": temp}, {"teacher_backend": "gigaam", "teacher_model_name": "v1_rnnt"}, "cpu")
+            upstream.load_model.assert_not_called()
+
+
 class TeacherTransferTests(unittest.TestCase):
     def targets(self, root, rows, **metadata):
         root = Path(root)

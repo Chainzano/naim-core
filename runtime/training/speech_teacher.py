@@ -110,6 +110,8 @@ def transcriber(source, parameters, device):
         name = parameters["teacher_model_name"]
         if not re.fullmatch(r"v[123]_(ctc|rnnt)", name) or not (root / (name + ".ckpt")).is_file():
             raise ValueError("connect the checked local GigaAM checkpoint for the selected model name")
+        if name == "v1_rnnt" and not (root / (name + "_tokenizer.model")).is_file():
+            raise ValueError("connect the local GigaAM tokenizer required by this checkpoint")
         model = gigaam.load_model(name, device=device, download_root=str(root), use_flash=False)
         def transcribe(audio, language):
             import torch
