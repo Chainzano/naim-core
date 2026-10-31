@@ -129,10 +129,13 @@ def transcriber(source, parameters, device):
     processor = AutoProcessor.from_pretrained(root, local_files_only=True)
     model = WhisperForConditionalGeneration.from_pretrained(root, local_files_only=True, dtype=torch.bfloat16).to(device).eval()
     def transcribe(audio, language):
-        inputs = processor(audio, sampling_rate=16000, return_tensors="pt", return_attention_mask=True)
+        inputs = processor(audio, sampling_rate=16000, return_tensors="pt", return_attention_mask=True,
+                           truncation=False, padding="longest")
         with torch.inference_mode():
             ids = model.generate(input_features=inputs.input_features.to(device, torch.bfloat16),
-                                 attention_mask=inputs.attention_mask.to(device), language=language, task="transcribe", max_new_tokens=256)
+                                 attention_mask=inputs.attention_mask.to(device), language=language, task="transcribe",
+                                 max_new_tokens=256, return_timestamps=parameters.get("return_timestamps",
+                                     inputs.input_features.shape[-1] > model.config.max_source_positions * 2))
         return {"text": processor.batch_decode(ids, skip_special_tokens=True)[0]}
     return transcribe
 

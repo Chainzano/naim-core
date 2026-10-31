@@ -26,7 +26,6 @@ def choose_rows(rows, seed=42, count=100):
 
 def run_job(job, progress):
     import torch
-    from transformers import AutoProcessor, WhisperForConditionalGeneration
     from audio_ctc import load_manifest, read_audio
     config = job["training_config"]
     if config.get("split") != "train" or Path(job["dataset_source"]).name != "train.jsonl":
@@ -47,19 +46,15 @@ def run_job(job, progress):
                 raise ValueError("not enough audit recordings in source and length group: " + name)
     if {row.get("dataset_source_name") for row in selected} != names:
         raise ValueError("an audit source is missing")
-    processor = AutoProcessor.from_pretrained(job["base_model_path"], local_files_only=True)
-    model = WhisperForConditionalGeneration.from_pretrained(job["base_model_path"], dtype=torch.bfloat16,
-                local_files_only=True).to("cuda").eval()
+    from speech_teacher import transcriber
+    transcribe = transcriber({"path": job["base_model_path"]},
+        {"teacher_backend": "whisper", "return_timestamps": True}, torch.device("cuda"))
     records = []
     for index, row in enumerate(selected):
         if progress.should_stop():
             break
         audio = read_audio(row["audio_path"])
-        inputs = processor(audio, sampling_rate=16000, return_tensors="pt", return_attention_mask=True, truncation=False, padding="longest")
-        with torch.inference_mode():
-            generated = model.generate(input_features=inputs.input_features.to("cuda", torch.bfloat16),
-                attention_mask=inputs.attention_mask.to("cuda"), language="en", task="transcribe", max_new_tokens=256, return_timestamps=True)
-        hypothesis = normalize(processor.batch_decode(generated, skip_special_tokens=True)[0])
+        hypothesis = normalize(transcribe(audio, "en")["text"])
         records.append({"source": row.get("dataset_source_name"), "source_id": row["source_id"],
             "audio_path": row["audio_path"], "reference": row["text"], "teacher": hypothesis,
             "disagreement_wer": jiwer.wer(row["text"], hypothesis), "duration_seconds": row["duration_seconds"]})
