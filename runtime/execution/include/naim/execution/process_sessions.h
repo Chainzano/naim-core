@@ -14,6 +14,10 @@ struct ProcessStartRequest {
   std::filesystem::path working_directory = ".";
   ProcessMode mode = ProcessMode::Pipe;
   unsigned short rows = 24, columns = 80;
+  // Head attribution inside an existing authorized task. This cannot grant
+  // file, executable, environment or network access. Empty denotes task work
+  // without a subordinate conversation owner.
+  std::string owner_scope{};
 };
 
 struct ProcessSessionLimits {
@@ -45,6 +49,13 @@ struct OwnedProcessState {
   ProcessDisposition disposition = ProcessDisposition::LaunchUncertain;
   ProcessState process;
   std::string error;
+  std::string owner_scope{};
+};
+struct ProcessScopeStop {
+  bool revocation_retained = false;
+  std::string error;
+  std::vector<OwnedProcessState> sessions;
+  std::vector<std::string> unresolved_sessions;
 };
 struct OwnedTerminalSnapshot {
   TerminalFrame frame;
@@ -138,6 +149,11 @@ public:
   void CloseInput(const std::string &principal, const std::string &session_id);
   OwnedProcessState Stop(const std::string &principal,
                          const std::string &session_id);
+  // Retain closure before stopping this owner's processes. New launch IDs in
+  // the same scope remain denied after restart. An explicit later activation
+  // uses a fresh scope; it cannot reopen this scope by changing command text.
+  ProcessScopeStop StopScope(const std::string &principal,
+                             const std::string &owner_scope);
   OwnedProcessState Reconcile(const std::string &principal,
                               const std::string &session_id);
   std::vector<OwnedProcessState> List(const std::string &principal);

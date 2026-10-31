@@ -7,10 +7,14 @@
 #include "naim/execution/task_files.h"
 
 #include <array>
+#include <atomic>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <openssl/evp.h>
+#include <set>
 #include <stdexcept>
+#include <utility>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/file.h>
@@ -50,6 +54,7 @@ void dimensions(unsigned short rows, unsigned short columns,
 Json request_json(const ProcessStartRequest &request) {
   return Json{{"operationId", request.operation_id},
               {"taskId", request.task_id},
+              {"ownerScope", request.owner_scope},
               {"executable", request.executable.generic_string()},
               {"arguments", request.arguments},
               {"directory", request.working_directory.generic_string()},
@@ -61,6 +66,9 @@ ProcessStartRequest parse_request(const Json &json) {
   ProcessStartRequest result;
   result.operation_id = json.at("operationId").get<std::string>();
   result.task_id = json.at("taskId").get<std::string>();
+  result.owner_scope = json.at("ownerScope").get<std::string>();
+  if (!result.owner_scope.empty())
+    identifier(result.owner_scope);
   result.executable = json.at("executable").get<std::string>();
   result.arguments = json.at("arguments").get<std::vector<std::string>>();
   result.working_directory = json.at("directory").get<std::string>();
@@ -143,6 +151,8 @@ struct ProcessSessions::Impl {
     std::optional<OwnedTerminalSnapshot> snapshot;
     std::uint64_t snapshot_revision = 0;
     bool dirty = true;
+    std::atomic<bool> scope_closed{false};
+    std::string owner_scope;
   };
   ProcessInputReceipt write(const std::shared_ptr<Record> &record,
                             const std::string &operation_id,
@@ -162,6 +172,8 @@ struct ProcessSessions::Impl {
   ProcessSessionLimits limits;
   std::mutex mutex;
   std::map<std::string, std::shared_ptr<Record>> records;
+  std::set<std::string> closed_scopes;
+  std::set<std::string> retained_closed_scopes;
 #if !defined(_WIN32)
   detail::TaskFileDescriptor lock;
 #endif
@@ -241,7 +253,8 @@ struct ProcessSessions::Impl {
             record.data.at("request").at("taskId").get<std::string>(),
             disposition(record.data.at("disposition").get<std::string>()),
             parse_state(record.data.at("process")),
-            record.data.value("error", std::string{})};
+            record.data.value("error", std::string{}),
+            record.owner_scope};
   }
   // Caller holds the registry lock and has checked capacity and identity.
   // This is before ProcessSession construction, so no requested process ran.
@@ -250,7 +263,8 @@ struct ProcessSessions::Impl {
     ProcessState state;
     state.exited = state.input_closed = state.output_closed = true;
     auto record = std::make_shared<Record>();
-    record->data = {{"version", 1},
+    record->owner_scope = requested.at("ownerScope").get<std::string>();
+    record->data = {{"version", 2},
                     {"principal", principal},
                     {"sessionId", id},
                     {"request", requested},
@@ -326,6 +340,25 @@ ProcessSessions::ProcessSessions(std::filesystem::path private_state,
 #endif
   for (const auto &file :
        std::filesystem::directory_iterator(owner.directory)) {
+    if (file.path().extension() != ".scope-closed")
+      continue;
+    if (owner.closed_scopes.size() >= limits.records)
+      throw std::runtime_error(
+          "Saved process scope closures exceed storage policy");
+    const auto closed = Json::parse(
+        TaskFile(owner.directory, file.path().filename(), {}).read_bytes(4096));
+    const auto scope = closed.at("ownerScope").get<std::string>();
+    identifier(scope);
+    if (closed.size() != 3 ||
+        closed.at("schema") != "naim.process-scope-close.v1" ||
+        closed.at("principal") != owner.principal ||
+        file.path().filename() != "scope-" + digest(scope) + ".scope-closed" ||
+        !owner.closed_scopes.insert(scope).second)
+      throw std::runtime_error("Invalid retained process scope closure");
+    owner.retained_closed_scopes.insert(scope);
+  }
+  for (const auto &file :
+       std::filesystem::directory_iterator(owner.directory)) {
     if (file.path().extension() != ".json")
       continue;
     if (owner.records.size() >= limits.records)
@@ -341,13 +374,15 @@ ProcessSessions::ProcessSessions(std::filesystem::path private_state,
     const auto operation =
         data.at("request").at("operationId").get<std::string>();
     identifier(operation);
+    if (data.at("version") != 2)
+      throw std::runtime_error("Saved process journal requires version 2");
     const auto saved_request = parse_request(data.at("request"));
     dimensions(saved_request.rows, saved_request.columns, limits);
     const auto expected_id =
         digest(Json::array({owner.principal, owner.directory.generic_string(),
                             operation})
                    .dump());
-    if (data.at("version") != 1 || data.at("principal") != owner.principal ||
+    if (data.at("principal") != owner.principal ||
         file.path().filename() != id + ".json" || id != expected_id ||
         !data.at("inputs").is_object() ||
         data.at("inputs").size() > limits.input_receipts ||
@@ -390,6 +425,9 @@ ProcessSessions::ProcessSessions(std::filesystem::path private_state,
     if (data.contains("terminalFrameCbor"))
       record->snapshot = detail::decode_terminal_snapshot(
           data.at("terminalFrameCbor").get<std::string>(), limits);
+    record->scope_closed =
+        owner.closed_scopes.contains(saved_request.owner_scope);
+    record->owner_scope = saved_request.owner_scope;
     owner.records.emplace(id, std::move(record));
   }
   // Validate every record before modifying any. A crash never authorizes a
@@ -445,6 +483,8 @@ ProcessSessions::AbandonStart(const std::string &principal,
   auto &owner = *impl_;
   owner.authenticate(principal);
   identifier(request.operation_id);
+  if (!request.owner_scope.empty())
+    identifier(request.owner_scope);
   if (request.task_id.empty())
     throw std::invalid_argument("A launch identity must belong to a task");
   dimensions(request.rows, request.columns, owner.limits);
@@ -474,6 +514,8 @@ OwnedProcessState ProcessSessions::Start(const std::string &principal,
   auto &owner = *impl_;
   owner.authenticate(principal);
   identifier(request.operation_id);
+  if (!request.owner_scope.empty())
+    identifier(request.owner_scope);
   if (request.task_id.empty())
     throw std::invalid_argument("A process must belong to an authorized task");
   dimensions(request.rows, request.columns, owner.limits);
@@ -494,6 +536,16 @@ OwnedProcessState ProcessSessions::Start(const std::string &principal,
   }
   if (owner.records.size() >= owner.limits.records)
     throw std::runtime_error("Process record storage is full");
+  const bool closed =
+      owner.closed_scopes.contains(request.owner_scope) ||
+      std::any_of(owner.records.begin(), owner.records.end(),
+                  [&](const auto &entry) {
+                    return entry.second->owner_scope == request.owner_scope &&
+                           entry.second->scope_closed.load();
+                  });
+  if (closed)
+    return owner.close_launch(id, requested,
+                              "The process owner scope is closed");
   ProcessLaunch launch;
   try {
     launch = owner.admission(request);
@@ -530,7 +582,8 @@ OwnedProcessState ProcessSessions::Start(const std::string &principal,
   launch.rows = request.rows;
   launch.columns = request.columns;
   auto record = std::make_shared<Impl::Record>();
-  record->data = Json{{"version", 1},
+  record->owner_scope = request.owner_scope;
+  record->data = Json{{"version", 2},
                       {"principal", principal},
                       {"sessionId", id},
                       {"request", requested},
@@ -671,7 +724,8 @@ ProcessSessions::TerminalEncoded(const std::string &principal,
   EncodedTerminalSnapshot result{
       record->data.at("terminalFrameCbor").get<std::string>(),
       record->snapshot->output_offset, current,
-      current && record->process && !process.exited && !process.input_closed};
+      current && record->process && !process.exited && !process.input_closed &&
+          !record->scope_closed};
   if (record->terminal) {
     std::lock_guard terminal_guard(record->terminal->mutex);
     auto &terminal = *record->terminal;
@@ -762,6 +816,9 @@ ProcessInputReceipt ProcessSessions::Impl::write(
   ProcessInputReceipt receipt{operation_id, 0, false, {}};
   std::string bytes;
   try {
+    if (record->scope_closed)
+      throw std::runtime_error(
+          "The process owner scope is closed for new input");
     bytes = prepare();
     if (bytes.size() > limits.page_bytes)
       throw std::invalid_argument(
@@ -929,6 +986,80 @@ OwnedProcessState ProcessSessions::Stop(const std::string &principal,
   }
   impl_->attached(*record)->Terminate();
   return impl_->observe(*record);
+}
+ProcessScopeStop ProcessSessions::StopScope(const std::string &principal,
+                                            const std::string &owner_scope) {
+  auto &owner = *impl_;
+  owner.authenticate(principal);
+  identifier(owner_scope);
+  ProcessScopeStop result;
+  std::vector<std::pair<std::string, std::shared_ptr<Impl::Record>>> selected;
+  {
+    std::lock_guard registry(owner.mutex);
+    for (const auto &[id, record] : owner.records)
+      if (record->owner_scope == owner_scope) {
+        record->scope_closed = true;
+        selected.emplace_back(id, record);
+      }
+    if (owner.retained_closed_scopes.contains(owner_scope)) {
+      result.revocation_retained = true;
+    } else if (owner.closed_scopes.contains(owner_scope) ||
+               owner.closed_scopes.size() < owner.limits.records) {
+      // Retain before signalling. Start holds the same registry lock, so a
+      // delayed launch is either included above or refused under this marker.
+      owner.closed_scopes.insert(owner_scope);
+      try {
+        const Json closed{{"schema", "naim.process-scope-close.v1"},
+                          {"principal", principal},
+                          {"ownerScope", owner_scope}};
+        const auto bytes = closed.dump();
+        if (bytes.size() > 4096)
+          throw std::length_error(
+              "Process scope closure exceeds its storage policy");
+        TaskFile::write(owner.directory,
+                        "scope-" + digest(owner_scope) + ".scope-closed", bytes,
+                        {});
+        owner.retained_closed_scopes.insert(owner_scope);
+        result.revocation_retained = true;
+      } catch (...) {
+        // Keep current-memory refusal and stop every known process even if
+        // the journal is unavailable. Report that restart protection is
+        // pending.
+        result.error = "Process scope closure could not be retained";
+      }
+    } else {
+      result.error = "Process scope closure storage is full";
+    }
+  }
+  std::set<std::string> unresolved;
+  // Signal every attached process before any output archive or journal read.
+  // Slow or failed diagnostics must not postpone a sibling's termination.
+  for (const auto &[id, record] : selected) {
+    try {
+      std::lock_guard guard(record->mutex);
+      if (record->process)
+        record->process->Terminate();
+      else {
+        const auto known =
+            disposition(record->data.at("disposition").get<std::string>());
+        if (known != ProcessDisposition::Finished &&
+            known != ProcessDisposition::NotStarted)
+          unresolved.insert(id);
+      }
+    } catch (...) {
+      unresolved.insert(id);
+    }
+  }
+  for (const auto &[id, record] : selected) {
+    try {
+      std::lock_guard guard(record->mutex);
+      result.sessions.push_back(owner.observe(*record));
+    } catch (...) {
+      unresolved.insert(id);
+    }
+  }
+  result.unresolved_sessions.assign(unresolved.begin(), unresolved.end());
+  return result;
 }
 OwnedProcessState ProcessSessions::Reconcile(const std::string &principal,
                                              const std::string &session_id) {

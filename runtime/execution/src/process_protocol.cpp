@@ -68,6 +68,7 @@ Json state(const OwnedProcessState &owned) {
   Json result{{"sessionId", owned.session_id},
               {"operationId", owned.operation_id},
               {"taskId", owned.task_id},
+              {"ownerScope", owned.owner_scope},
               {"disposition", disposition(owned.disposition)},
               {"exited", process.exited},
               {"outputClosed", process.output_closed},
@@ -90,8 +91,8 @@ bool is_process_session_operation(std::string_view operation) {
        "process_abandon_input", "process_terminal_input",
        "process_terminal_ordered_input", "process_input_cursor",
        "process_resize", "process_close_input", "process_stop",
-       "process_reconcile", "process_terminal_capture", "process_terminal_part",
-       "process_terminal_release"});
+       "process_stop_scope", "process_reconcile", "process_terminal_capture",
+       "process_terminal_part", "process_terminal_release"});
   return std::find(names.begin(), names.end(), operation) != names.end();
 }
 struct ProcessProtocol::Impl {
@@ -190,6 +191,7 @@ Json ProcessProtocol::Call(const std::string &principal,
         {"inputTimeoutMs", limits.input_timeout.count()},
         {"liveSessions", limits.live_sessions},
         {"sessionRecords", limits.records},
+        {"scopeClosureRecords", limits.records},
         {"outputBytes", limits.output_bytes},
         {"terminalCells", limits.terminal_cells},
         {"snapshotBytes", impl_->limits.snapshot_bytes},
@@ -205,10 +207,11 @@ Json ProcessProtocol::Call(const std::string &principal,
   }
   if (operation == "process_start" || operation == "process_abandon_start") {
     fields(request, {"operationId", "taskId", "executable", "arguments",
-                     "directory", "terminal", "rows", "columns"});
+                     "directory", "terminal", "rows", "columns", "ownerScope"});
     ProcessStartRequest start;
     start.operation_id = identifier(request, "operationId");
     start.task_id = request.at("taskId").get<std::string>();
+    start.owner_scope = request.value("ownerScope", std::string{});
     start.executable = request.at("executable").get<std::string>();
     start.arguments = request.at("arguments").get<std::vector<std::string>>();
     start.working_directory = request.at("directory").get<std::string>();
@@ -224,6 +227,26 @@ Json ProcessProtocol::Call(const std::string &principal,
       result["status"] = "error";
       result["code"] = "process_not_started";
       result["message"] = result.at("session").at("error");
+    }
+    return result;
+  }
+  if (operation == "process_stop_scope") {
+    fields(request, {"ownerScope"});
+    const auto scope = identifier(request, "ownerScope");
+    const auto stopped = owner.StopScope(principal, scope);
+    result["ownerScope"] = scope;
+    result["revocationRetained"] = stopped.revocation_retained;
+    result["sessions"] = Json::array();
+    for (const auto &session : stopped.sessions)
+      result["sessions"].push_back(state(session));
+    result["unresolvedSessionIds"] = stopped.unresolved_sessions;
+    if (!stopped.revocation_retained || !stopped.unresolved_sessions.empty()) {
+      result["status"] = "pending";
+      result["code"] = "process_scope_stop_pending";
+      result["message"] =
+          stopped.error.empty()
+              ? "Some retained processes need trusted inspection"
+              : stopped.error;
     }
     return result;
   }

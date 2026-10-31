@@ -1,6 +1,8 @@
+#include "naim/execution/process_protocol.h"
 #include "naim/execution/process_sessions.h"
 #include "naim/execution/task_files.h"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <future>
@@ -166,6 +168,163 @@ int fixture(const std::string &name) {
   }
   return 99;
 }
+void scope_stop_checks(const std::filesystem::path &root,
+                       const std::filesystem::path &executable) {
+  const std::string scope_a = "activation-scope-a-01",
+                    scope_b = "activation-scope-b-01";
+  auto first = request(executable, "scope-launch-a-0001", "--no-read");
+  auto second = request(executable, "scope-launch-b-0001", "--echo");
+  first.owner_scope = scope_a;
+  second.owner_scope = scope_b;
+  unsigned admitted = 0;
+  const auto admit = admission(root, executable);
+  const auto counted = [&](const ProcessStartRequest &value) {
+    ++admitted;
+    return admit(value);
+  };
+  {
+    ProcessSessions owner(root / "scope-owners", "alice", counted);
+    ProcessProtocol protocol(owner);
+    const auto a = owner.Start("alice", first),
+               b = owner.Start("alice", second);
+    wait_output(owner, a.session_id, "not-reading");
+    wait_output(owner, b.session_id, "ready");
+    expect(a.owner_scope == scope_a && b.owner_scope == scope_b,
+           "Process state lost its Head owner attribution");
+    rejects([&] { owner.StopScope("bob", scope_a); },
+            "A different principal stopped an owner scope");
+    rejects([&] { owner.StopScope("alice", ""); },
+            "Empty owner scope became a task-wide stop");
+    const auto stopped =
+        protocol.Call("alice", "process_stop_scope", {{"ownerScope", scope_a}});
+    expect(stopped.at("status") == "ok" &&
+               stopped.at("revocationRetained") == true &&
+               stopped.at("sessions").size() == 1 &&
+               stopped.at("sessions").at(0).at("ownerScope") == scope_a &&
+               owner.State("alice", b.session_id).disposition ==
+                   ProcessDisposition::Live,
+           "Stopping one conversation stopped another conversation's process");
+    const auto refused_input =
+        owner.Write("alice", a.session_id, "scope-closed-input-0001",
+                    "must not arrive\n", 100ms);
+    expect(refused_input.finished && refused_input.bytes_written == 0 &&
+               !refused_input.error.empty(),
+           "A stopped scope accepted new process input or lost its "
+           "non-delivery receipt");
+    expect(owner.Wait("alice", a.session_id, 5s).process.exited,
+           "Scope stop did not terminate its attached process");
+    auto late = first;
+    late.operation_id = "scope-late-launch-a-0001";
+    const auto before = admitted;
+    expect(owner.Start("alice", late).disposition ==
+                   ProcessDisposition::NotStarted &&
+               admitted == before,
+           "A fresh launch identity escaped the closed owner scope");
+    const std::string input = "one\ntwo\n";
+    const auto written =
+        owner.Write("alice", b.session_id, "scope-input-b-0001", input, 500ms);
+    expect(written.finished && written.bytes_written == input.size() &&
+               owner.Wait("alice", b.session_id, 5s).process.exit_code == 7,
+           "A sibling process could not continue after another scope stopped");
+    const auto again = owner.StopScope("alice", scope_a);
+    expect(again.revocation_retained && again.unresolved_sessions.empty(),
+           "Repeated scope stop failed on a completed process");
+    const auto unused = owner.StopScope("alice", "unused-owner-scope-01");
+    expect(unused.revocation_retained && unused.sessions.empty(),
+           "An unseen scope could not close before a delayed start");
+  }
+  {
+    ProcessSessions owner(root / "scope-owners", "alice", counted);
+    auto late = first;
+    late.operation_id = "scope-restart-launch-a-0001";
+    const auto before = admitted;
+    expect(owner.Start("alice", late).disposition ==
+                   ProcessDisposition::NotStarted &&
+               admitted == before,
+           "Restart discarded owner-scope launch revocation");
+    late.owner_scope = "unused-owner-scope-01";
+    late.operation_id = "scope-unused-launch-0001";
+    expect(owner.Start("alice", late).disposition ==
+                   ProcessDisposition::NotStarted &&
+               admitted == before,
+           "An unseen launch bypassed a retained scope closure after restart");
+    late.owner_scope = "activation-scope-a-02";
+    late.operation_id = "scope-new-activation-0001";
+    const auto fresh = owner.Start("alice", late);
+    expect(fresh.disposition == ProcessDisposition::Live &&
+               admitted == before + 1,
+           "A distinct authorized activation inherited an old cancellation");
+    owner.StopScope("alice", late.owner_scope);
+    owner.Wait("alice", fresh.session_id, 5s);
+  }
+  {
+    ProcessSessions owner(root / "scope-diagnostics", "alice", counted);
+    auto a_request = first, b_request = first;
+    a_request.owner_scope = b_request.owner_scope = "diagnostic-owner-scope";
+    a_request.operation_id = "diagnostic-launch-a-0001";
+    b_request.operation_id = "diagnostic-launch-b-0001";
+    const auto a = owner.Start("alice", a_request),
+               b = owner.Start("alice", b_request);
+    wait_output(owner, a.session_id, "not-reading");
+    wait_output(owner, b.session_id, "not-reading");
+    const auto journal = root / "scope-diagnostics" / (a.session_id + ".json");
+    const auto backup = root / "scope-diagnostics" / (a.session_id + ".saved");
+    std::filesystem::rename(journal, backup);
+    std::filesystem::create_directory(journal);
+    const auto stopped = owner.StopScope("alice", a_request.owner_scope);
+    expect(stopped.revocation_retained &&
+               std::find(stopped.unresolved_sessions.begin(),
+                         stopped.unresolved_sessions.end(),
+                         a.session_id) != stopped.unresolved_sessions.end() &&
+               owner.Wait("alice", b.session_id, 5s).process.exited,
+           "One failed journal prevented a sibling stop or became false "
+           "completion");
+    std::filesystem::remove(journal);
+    std::filesystem::rename(backup, journal);
+    owner.Wait("alice", a.session_id, 5s);
+    expect(owner.StopScope("alice", a_request.owner_scope)
+               .unresolved_sessions.empty(),
+           "Restored diagnostics could not confirm an already stopped scope");
+  }
+  {
+    const auto directory = root / "scope-marker-failure";
+    const auto moved = root / "scope-marker-displaced";
+    ProcessSessions owner(directory, "alice", counted);
+    std::filesystem::rename(directory, moved);
+    const std::string scope = "scope-marker-retry-01";
+    expect(!owner.StopScope("alice", scope).revocation_retained &&
+               !owner.StopScope("alice", scope).revocation_retained,
+           "A repeated failed closure became a false durable acknowledgement");
+    std::filesystem::rename(moved, directory);
+    expect(owner.StopScope("alice", scope).revocation_retained,
+           "A failed scope closure could not retry after storage recovery");
+    auto delayed = first;
+    delayed.owner_scope = scope;
+    delayed.operation_id = "scope-marker-delayed-01";
+    const auto before = admitted;
+    expect(owner.Start("alice", delayed).disposition ==
+                   ProcessDisposition::NotStarted &&
+               admitted == before,
+           "A delayed start escaped a recovered scope closure");
+  }
+  {
+    ProcessSessionLimits limits;
+    limits.records = 1;
+    ProcessSessions owner(root / "scope-limit", "alice", counted, limits);
+    expect(owner.StopScope("alice", "scope-capacity-one").revocation_retained,
+           "The first scope closure did not fit its declared capacity");
+    const auto full = owner.StopScope("alice", "scope-capacity-two");
+    expect(!full.revocation_retained && !full.error.empty(),
+           "Exhausted closure storage falsely confirmed durable revocation");
+    ProcessProtocol protocol(owner);
+    const auto pending = protocol.Call("alice", "process_stop_scope",
+                                       {{"ownerScope", "scope-capacity-two"}});
+    expect(pending.at("status") == "pending" &&
+               pending.at("revocationRetained") == false,
+           "The wire reported a completed revocation after closure capacity "
+           "failed");
+  }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -194,6 +353,8 @@ int main(int argc, char **argv) {
               << " ms: " << name << std::endl;
   };
   try {
+    phase("separate conversation process scopes and retained cancellation");
+    scope_stop_checks(root, executable);
     phase("owner admission and interactive input");
     const auto admit = admission(root, executable);
     rejects([&] { ProcessSessions denied(root / "no-admission", "alice", {}); },

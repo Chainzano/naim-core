@@ -174,7 +174,7 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
     // The authenticated Head can always stop its bound task.
     return owner.Stop(true);
   }
-  if (operation == "process_stop")
+  if (operation == "process_stop" || operation == "process_stop_scope")
     return owner.protocol.Call(owner.config.principal, operation, request);
   if (operation == "process_abandon_start") {
     if (request.at("taskId") != owner.config.scope.task_id)
@@ -193,6 +193,7 @@ Json LinuxHandsTask::Call(const std::string &operation, const Json &request) {
             {"sourceId", owner.config.source_id},
             {"principal", owner.config.principal},
             {"stopped", owner.stopped.load()},
+            {"processOwnerScopes", true},
             {"network", "broker_required"},
             {"platform", "linux"},
             {"defaultShell", "/bin/sh"},
