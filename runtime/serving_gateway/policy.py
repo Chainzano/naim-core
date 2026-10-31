@@ -129,7 +129,19 @@ def parse_object(data):
         def reject_constant(_value):
             raise Denied("JSON constants must be finite")
         result = json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
-    except (ValueError, UnicodeError) as error:
+        pending = [result]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, str):
+                item.encode("utf-8")
+            elif isinstance(item, dict):
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
+            elif isinstance(item, float) and not math.isfinite(item):
+                raise Denied("JSON numbers must be finite")
+    except (ValueError, UnicodeError, RecursionError) as error:
         raise Denied("A JSON object is required") from error
     if not isinstance(result, dict):
         raise Denied("A JSON object is required")
@@ -299,6 +311,8 @@ class Policy:
                         self.prefix + "/voice-maker/audio/voices", self.prefix + "/voice-listener/status",
                         self.prefix + "/voice-listener/health") and not query:
                 return Route("internal_read", path)
+            if path == self.prefix + "/webgateway/status" and not query:
+                return Route("public_status", path, subject_required=True)
             history = self.prefix + "/interaction/sessions"
             if not query and (path == history or
                     (path.startswith(history + "/") and
@@ -310,6 +324,39 @@ class Policy:
                          "/api/v1/host-observations": {"plane": self.plane}}
             if path in telemetry and dict(query) == telemetry[path]:
                 return Route("internal_read", raw_path, credential="observe")
+        web = self.prefix + "/webgateway/"
+        if (method == "POST" and not query and content_type == "application/json" and
+                path in tuple(web + name for name in ("research", "search", "fetch", "revoke"))):
+            data = parse_object(body)
+            require(isinstance(data.get("egress_authorization"), dict) and data["egress_authorization"],
+                    "An explicit outbound authority is required")
+            operation = path[len(web):]
+            fields = {"research": {"seed", "searchKind", "egress_authorization"},
+                      "search": {"query", "kind", "limit", "egress_authorization"},
+                      "fetch": {"url", "rendered", "egress_authorization"},
+                      "revoke": {"egress_authorization"}}[operation]
+            require(set(data) <= fields, "Unsupported public operation field")
+            if operation in ("research", "search"):
+                text = data.get("seed" if operation == "research" else "query")
+                require(isinstance(text, str) and text and len(text.encode("utf-8")) <= 1024,
+                        "An exact public search text is required")
+                kind = data.get("searchKind" if operation == "research" else "kind", "web")
+                require(kind in ("web", "images"), "Invalid public search kind")
+                if operation == "research":
+                    require(set(data) == fields, "Research requires an explicit search kind")
+                if "limit" in data:
+                    require(type(data["limit"]) is int and 1 <= data["limit"] <= 20,
+                            "Invalid public result limit")
+            elif operation == "fetch":
+                require(isinstance(data.get("url"), str) and data["url"] and
+                        len(data["url"].encode("utf-8")) <= 8192, "An exact public URL is required")
+                if "rendered" in data:
+                    require(type(data["rendered"]) is bool, "Invalid rendering flag")
+            # This forwards unchanged bytes only to the pinned Controller.
+            # WebGateway and the broker still verify signature, current issuer,
+            # exact seed/URL, expiry, DNS and the actual network destination.
+            return Route("public_revoke" if operation == "revoke" else "public_read",
+                         path, subject_required=True)
         sync = self.prefix + "/knowledge-vault/client-sync/"
         if (method == "POST" and not query and content_type == "application/json" and
                 path in (sync + "export", sync + "push")):

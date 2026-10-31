@@ -145,6 +145,64 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("x-naim-knowledge-service-token", lowered)
             self.assertNotIn("x-naim-knowledge-client-sync-access", lowered)
 
+    async def test_public_read_and_revocation_use_fixed_controller_and_separate_authority(self):
+        authority = {"meshApproval": {"signature": PRIVATE, "payload": {"native": "fixture"}}}
+        cases = (("research", {"seed": "  Slovenské <signs> 🙂  ", "searchKind": "images", "egress_authorization": authority}),
+                 ("search", {"query": "  Slovenské <signs> 🙂  ", "kind": "images", "limit": 12,
+                             "egress_authorization": {"research": PRIVATE}}),
+                 ("fetch", {"url": "https://example.org/signs?text=exact&edition=2026",
+                            "egress_authorization": {"reference": PRIVATE}}),
+                 ("revoke", {"egress_authorization": {"releases": [authority, {"reference": PRIVATE}]}}))
+        headers = {"Authorization": "Bearer " + HEAD, "x-naim-subject-id": "owner", "Cookie": PRIVATE,
+                   "x-naim-session-token": PRIVATE}
+        for operation, data in cases:
+            path = PREFIX + "/webgateway/" + operation
+            async with self.client.post(self.gateway.make_url(path), json=data, headers=headers) as response:
+                self.assertEqual(response.status, 200)
+                self.assertNotIn("x-naim-context-mode", response.headers)
+                await response.read()
+            actual_path, actual_headers, actual_body = self.captures[-1]
+            self.assertEqual(actual_path, path)
+            self.assertEqual(json.loads(actual_body), data)
+            self.assertEqual(actual_headers["Authorization"], "Bearer " + CONTROL)
+            self.assertEqual(actual_headers["x-naim-session-token"], CONTROL)
+            self.assertEqual(actual_headers["x-naim-subject-id"], "owner")
+            self.assertNotIn("Cookie", actual_headers)
+        async with self.client.get(self.gateway.make_url(PREFIX + "/webgateway/status"), headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            await response.read()
+        self.assertEqual(len(self.captures), 5)
+
+    async def test_public_route_cannot_be_a_proxy_or_implicit_router(self):
+        body = {"query": "public signs", "egress_authorization": {"research": PRIVATE}}
+        headers = {"Authorization": "Bearer " + HEAD, "x-naim-subject-id": "owner"}
+        cases = [("search", {"query": "public signs"}),
+                 ("search", {**body, "headers": {"Cookie": PRIVATE}}),
+                 ("search", {**body, "limit": True}), ("search", {**body, "limit": 21}),
+                 ("search", {**body, "private_context": PRIVATE}),
+                 ("research", {"seed": "public signs", "egress_authorization": {"meshApproval": {}}}),
+                 ("fetch", {"url": "https://example.org", "egress_authorization": {}, "body": PRIVATE}),
+                 ("fetch", {"url": "https://example.org", "egress_authorization": {"reference": PRIVATE}, "rendered": "true"}),
+                 ("revoke", {"egress_authorization": {"reference": PRIVATE}, "target": PRIVATE}),
+                 ("resolve", body), ("sessions", body), ("search?plane=foreign", body)]
+        for suffix, data in cases:
+            async with self.client.post(self.gateway.make_url(PREFIX + "/webgateway/" + suffix),
+                                        json=data, headers=headers) as response:
+                self.assertEqual(response.status, 403)
+                await response.read()
+        for method, path, data, subject in (
+                ("GET", PREFIX + "/webgateway/search", None, True),
+                ("POST", "/api/v1/planes/foreign/webgateway/search", body, True),
+                ("POST", PREFIX + "/webgateway/search", body, False),
+                ("GET", PREFIX + "/webgateway/status", None, False),
+                ("CONNECT", PREFIX + "/webgateway/fetch", None, True)):
+            actual_headers = headers if subject else {"Authorization": "Bearer " + HEAD}
+            async with self.client.request(method, self.gateway.make_url(path), json=data,
+                                           headers=actual_headers) as response:
+                self.assertGreaterEqual(response.status, 400)
+                await response.read()
+        self.assertEqual(self.captures, [])
+
     async def test_subject_knowledge_sync_rejects_selectors_and_missing_subject(self):
         root = PREFIX + "/knowledge-vault/client-sync/"
         for suffix, data, subject in (("export", {"scope_ids": ["foreign"]}, "alice"),
@@ -258,7 +316,8 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
                         lambda messages: messages.append({"role": "tool", "tool_call_id": "0", "content": PRIVATE}),
                         lambda messages: messages[3]["tool_calls"].append(messages[3]["tool_calls"][0]),
                         lambda messages: messages[3]["tool_calls"][0]["function"].update(arguments={}),
-                        lambda messages: messages[0].update(source_url="https://unrelated.invalid/" + PRIVATE)):
+                        lambda messages: messages[0].update(source_url="https://unrelated.invalid/" + PRIVATE),
+                        lambda messages: messages[0].update(content=PRIVATE + "\ud800")):
             changed = copy.deepcopy(payload)
             changes(changed["messages"])
             invalid.append(changed)
@@ -332,7 +391,8 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.captures[1][1]["Authorization"], "Bearer " + CONTROL)
 
     async def test_duplicate_json_and_nonfinite_values_are_rejected(self):
-        for raw in (b'{"store":false,"store":true}', b'{"temperature":NaN}'):
+        overflow = json.dumps(self.payload()).replace('"temperature": 0.17', '"temperature": 1e99999').encode()
+        for raw in (b'{"store":false,"store":true}', b'{"temperature":NaN}', overflow):
             async with self.client.post(self.gateway.make_url(PREFIX + "/interaction/chat/completions"),
                                         data=raw, headers={"Authorization": "Bearer " + HEAD,
                                                            "Content-Type": "application/json"}) as response:
