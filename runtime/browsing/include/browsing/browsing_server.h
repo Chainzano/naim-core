@@ -76,6 +76,8 @@ struct BrowsingRuntimeConfig {
   std::string node_name = "unknown";
   std::string control_root;
   std::string controller_url = "http://controller.internal:18080";
+  // Empty only for isolated legacy parser fixtures. Run requires the managed URL.
+  std::string egress_url;
   std::filesystem::path status_path = "/naim/private/webgateway-runtime-status.json";
   std::filesystem::path state_root = "/naim/private/sessions";
   std::filesystem::path ready_path = "/tmp/naim-ready";
@@ -173,6 +175,9 @@ class BrowsingServer final {
   nlohmann::json BuildStatusPayload() const;
   nlohmann::json HandleSearchPayload(const nlohmann::json& payload);
   nlohmann::json HandleFetchPayload(const nlohmann::json& payload);
+  nlohmann::json ExecuteReleasedOperation(const nlohmann::json& payload,
+                                        const nlohmann::json& operation) const;
+  nlohmann::json SearchThroughBoundary(const nlohmann::json& payload);
   nlohmann::json HandleWebGatewayResolvePayload(const nlohmann::json& payload);
   nlohmann::json HandleWebGatewayReviewPayload(const nlohmann::json& payload);
   nlohmann::json CreateSession(const nlohmann::json& payload);
@@ -217,6 +222,8 @@ class BrowsingServer final {
     std::size_t bytes;
   };
   std::function<CommandResult(const CommandRequest &)> search_transport_ =
+      RunCommandCapture;
+  std::function<CommandResult(const CommandRequest &)> outbound_transport_ =
       RunCommandCapture;
   mutable std::mutex search_mutex_;
   std::map<std::string, SearchProviderState> search_providers_;

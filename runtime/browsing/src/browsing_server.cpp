@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <sodium.h>
 #include <zstd.h>
@@ -2036,7 +2037,7 @@ FetchResult BuildRenderedFetchResult(
 }  // namespace
 
 BrowsingServer::BrowsingServer(BrowsingRuntimeConfig config) : config_(std::move(config)) {
-  if (CefRuntimeEnabled()) {
+  if (config_.egress_url.empty() && CefRuntimeEnabled()) {
     cef_backend_ = std::make_unique<CefBrowserBackend>(config_.state_root);
   }
 }
@@ -2650,6 +2651,9 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
 }
 
 int BrowsingServer::Run() {
+  if (config_.egress_url != "http://outbound-broker:18160") {
+    throw std::runtime_error("WebGateway requires the managed outbound boundary");
+  }
   std::filesystem::create_directories(config_.status_path.parent_path());
   std::filesystem::create_directories(config_.state_root);
 
@@ -2828,6 +2832,24 @@ HttpResponse BrowsingServer::HandlePost(const HttpRequest& request) {
   const auto parts = SplitPath(request.path);
   const bool web_api =
       parts.size() >= 3 && parts[0] == "v1" && parts[1] == "webgateway";
+  if (web_api && parts.size() == 3 && parts[2] == "research") {
+    const auto payload = ParseJsonBody(request);
+    if (!payload.is_object() || payload.size() != 3 ||
+        !payload.contains("seed") || !payload.contains("searchKind") ||
+        !payload.contains("egress_authorization"))
+      throw ApiError(400, "invalid_research_seed", "Research requires an exact public seed");
+    return BuildJsonResponse(200, ExecuteReleasedOperation(payload,
+        {{"kind", "public.research"}, {"seed", payload.at("seed")},
+         {"searchKind", payload.at("searchKind")}}));
+  }
+  if (web_api && parts.size() == 3 && parts[2] == "revoke") {
+    const auto payload = ParseJsonBody(request);
+    if (!payload.is_object() || payload.size() != 1 ||
+        !payload.contains("egress_authorization"))
+      throw ApiError(400, "invalid_revocation", "Revocation requires an exact authority");
+    return BuildJsonResponse(200, ExecuteReleasedOperation(payload,
+        {{"kind", "public.revoke"}}));
+  }
   if (web_api && parts.size() == 3 && parts[2] == "search") {
     return BuildJsonResponse(200, HandleSearchPayload(ParseJsonBody(request)));
   }
@@ -3010,12 +3032,14 @@ nlohmann::json BrowsingServer::BuildStatusPayload() const {
       {"cef_build_summary", CefBuildSummary()},
       {"search_enabled", true},
       {"fetch_enabled", true},
+      {"outbound_boundary_required", !config_.egress_url.empty()},
+      {"data_release_required", !config_.egress_url.empty()},
       {"rendered_browser_enabled", config_.policy.rendered_browser_enabled},
       {"rendered_browser_ready", rendered_browser_ready},
       {"rendered_fetch_enabled", rendered_browser_ready},
       {"login_enabled", config_.policy.login_enabled},
       {"session_backend", rendered_browser_ready ? "cef" : "broker_fallback"},
-      {"browser_session_enabled", config_.policy.browser_session_enabled},
+      {"browser_session_enabled", config_.egress_url.empty() && config_.policy.browser_session_enabled},
       {"active_session_count", sessions_.size()},
       {"max_browser_sessions", config_.policy.max_browser_sessions},
       {"browser_session_idle_timeout_seconds",
@@ -3358,7 +3382,113 @@ nlohmann::json BrowsingServer::HandleWebGatewayReviewPayload(const nlohmann::jso
   };
 }
 
+nlohmann::json BrowsingServer::ExecuteReleasedOperation(
+    const nlohmann::json& payload, const nlohmann::json& operation) const {
+  if (!payload.is_object() || !payload.contains("egress_authorization") ||
+      !payload.at("egress_authorization").is_object())
+    throw ApiError(403, "egress_release_required",
+                   "This public operation requires an exact data release permission");
+  if (config_.egress_url != "http://outbound-broker:18160")
+    throw ApiError(503, "egress_boundary_unavailable",
+                   "The managed outbound boundary is unavailable");
+  const auto root = config_.state_root /
+      ("outbound-" + ShellSafeToken(naim::RandomTokenBase64(18)));
+  // One create operation sets the permissions before a proof is written.
+  if (::mkdir(root.c_str(), 0700) != 0)
+    throw ApiError(503, "egress_boundary_unavailable",
+                   "The outbound request directory is unavailable");
+  struct RemoveRequest {
+    std::filesystem::path root;
+    ~RemoveRequest() {
+      std::error_code error;
+      std::filesystem::remove_all(root, error);
+    }
+  } cleanup{root};
+  const auto request_path = root / "request.json";
+  {
+    std::ofstream request(request_path, std::ios::binary);
+    request << nlohmann::json{{"authorization", payload.at("egress_authorization")},
+                             {"operation", operation}}.dump();
+    request.close();
+    if (!request)
+      throw ApiError(503, "egress_boundary_unavailable",
+                     "The outbound request could not be retained");
+  }
+  const auto response = outbound_transport_(CommandRequest{
+      .args = {"/usr/bin/curl", "--disable", "--silent", "--show-error", "--fail-with-body",
+               "--noproxy", "*", "--proxy", "", "--proto", "=http", "--max-redirs", "0",
+               "--connect-timeout", "2", "--max-time", "25", "--max-filesize", "8388608",
+               "--write-out", "\n%{http_code}",
+               "--header", "Content-Type: application/json", "--data-binary", "@" + request_path.string(),
+               config_.egress_url + "/v1/execute"},
+      .environment = {}, .working_directory = std::nullopt, .clear_environment = true,
+      .merge_stderr_into_stdout = false});
+  const auto split = response.output.rfind('\n');
+  const auto status = split == std::string::npos ? std::string{} : response.output.substr(split + 1);
+  if (status.size() != 3 || status.find_first_not_of("0123456789") != std::string::npos)
+    throw ApiError(502, "egress_boundary_unavailable",
+                   "The outbound boundary returned no HTTP status");
+  const int http_status = (status[0] - '0') * 100 + (status[1] - '0') * 10 + status[2] - '0';
+  const auto body = nlohmann::json::parse(response.output.substr(0, split), nullptr, false);
+  if (!body.is_object())
+    throw ApiError(502, "egress_boundary_unavailable",
+                   "The outbound boundary returned an invalid response");
+  if (response.exit_code != 0 || http_status != 200 || body.contains("error"))
+    throw ApiError(http_status >= 400 && http_status <= 599 ? http_status : 502,
+                   "egress_operation_failed",
+                   "The outbound boundary did not authorize or complete this operation");
+  return body;
+}
+
+nlohmann::json BrowsingServer::SearchThroughBoundary(const nlohmann::json& payload) {
+  if (!payload.is_object() || !payload.contains("query") ||
+      !payload.at("query").is_string() || payload.at("query").get_ref<const std::string&>().empty())
+    throw ApiError(400, "invalid_query", "A public query is required");
+  // Do not rewrite approved bytes or classify user intent with text patterns.
+  const auto query = payload.at("query").get<std::string>();
+  const auto kind = payload.value("kind", std::string{"web"});
+  const auto limit_value = payload.value("limit", nlohmann::json(config_.policy.max_search_results));
+  if (kind != "web" && kind != "images")
+    throw ApiError(400, "invalid_search_kind", "Search kind must be web or images");
+  if ((!limit_value.is_number_integer() && !limit_value.is_number_unsigned()) ||
+      limit_value < 1 || limit_value > 20)
+    throw ApiError(400, "invalid_search_limit", "Search limit must be an integer from 1 to 20");
+  const int requested_limit = limit_value.get<int>();
+  const int limit = std::min(config_.policy.max_search_results, requested_limit);
+  const auto response = ExecuteReleasedOperation(payload,
+      {{"kind", "public.search"}, {"query", query},
+       {"searchKind", kind}, {"limit", requested_limit}});
+  const auto requested_domains = ExpandDiscoveryDomains(RequestedDomainsFromPayload(payload));
+  nlohmann::json results = nlohmann::json::array();
+  nlohmann::json references = nlohmann::json::object();
+  for (const auto& row : response.at("results")) {
+    std::string host, reason;
+    const auto url = row.at("url").get<std::string>();
+    if (!IsSafeBrowsingUrl(url, config_.policy, &reason, &host)) continue;
+    const auto source = row.value("source_url", std::string{});
+    auto domain_host = host;
+    if (kind == "images" && !IsSafeBrowsingUrl(source, config_.policy, &reason, &domain_host)) continue;
+    if (!DomainAllowed(domain_host, config_.policy, requested_domains)) continue;
+    results.push_back({{"url", url}, {"source_url", source}, {"domain", host},
+                       {"title", row.value("title", std::string{})},
+                       {"snippet", row.value("snippet", std::string{})},
+                       {"published_at", nullptr}, {"backend", "naim_egress"},
+                       {"rendered", false}, {"score", 1.0}});
+    if (row.contains("readAuthorization")) references[url] = row.at("readAuthorization");
+    if (!source.empty() && row.contains("sourceReadAuthorization"))
+      references[source] = row.at("sourceReadAuthorization");
+    if (results.size() >= static_cast<std::size_t>(limit)) break;
+  }
+  AppendAuditLog({{"ts", UtcNow()}, {"kind", "search"},
+                  {"result_count", results.size()}, {"backend", "naim_egress"}});
+  return {{"kind", kind}, {"query", query}, {"backend", "naim_egress"},
+          {"status", results.empty() ? "no_results" : "ready"},
+          {"reason", results.empty() ? "no_matching_results" : "relevant_results_found"},
+          {"results", results}, {"egress_read_authorizations", references}};
+}
+
 nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload) {
+  if (!config_.egress_url.empty()) return SearchThroughBoundary(payload);
   const std::string query = TrimCopy(payload.value("query", std::string{}));
   if (query.empty()) {
     throw ApiError(400, "invalid_query", "query is required");
@@ -3699,19 +3829,43 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
 }
 
 nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload) {
-  const std::string url = TrimCopy(payload.value("url", std::string{}));
+  const auto raw_url = payload.value("url", std::string{});
+  const std::string url = config_.egress_url.empty() ? TrimCopy(raw_url) : raw_url;
   if (url.empty()) {
     throw ApiError(400, "invalid_url", "url is required");
   }
   std::string error_code;
   std::string error_message;
-  const auto fetched = FetchUrl(url, &error_code, &error_message,
-                                payload.value("rendered", false));
+  std::optional<FetchResult> fetched;
+  if (!config_.egress_url.empty()) {
+    if (payload.value("rendered", false))
+      throw ApiError(503, "rendered_boundary_unavailable",
+                     "Rendered pages do not yet have an isolated network owner");
+    std::string reason;
+    if (!IsSafeBrowsingUrl(url, config_.policy, &reason))
+      throw ApiError(403, "unsafe_url", "The URL is outside the public browsing policy");
+    const auto response = ExecuteReleasedOperation(payload,
+        {{"kind", "public.fetch"}, {"url", url}});
+    const auto bytes = naim::DecodeBytesBase64(response.at("bodyBase64").get<std::string>());
+    const std::string body(bytes.begin(), bytes.end());
+    if (naim::ComputeSha256Hex(body) != response.at("sha256").get<std::string>())
+      throw ApiError(502, "outbound_integrity_error", "Public response integrity verification failed");
+    const auto final_url = response.at("url").get<std::string>();
+    if (!IsSafeBrowsingUrl(final_url, config_.policy, &reason))
+      throw ApiError(403, "unsafe_redirect", "The final URL is outside the public browsing policy");
+    fetched = SanitizeFetchedDocument(url, final_url,
+        response.at("contentType").get<std::string>(), body, config_.policy);
+    fetched->backend = "naim_egress";
+    fetched->fetched_at = UtcNow();
+  } else {
+    fetched = FetchUrl(url, &error_code, &error_message, payload.value("rendered", false));
+  }
   if (!fetched.has_value()) {
     throw ApiError(502, error_code.empty() ? "fetch_failed" : error_code, error_message);
   }
   AppendAuditLog(
-      nlohmann::json{{"ts", UtcNow()}, {"kind", "fetch"}, {"url", url}, {"final_url", fetched->final_url}});
+      nlohmann::json{{"ts", UtcNow()}, {"kind", "fetch"},
+                     {"source_hash", naim::ComputeSha256Hex(fetched->final_url)}});
   nlohmann::json payload_json = {
       {"url", fetched->url},
       {"final_url", fetched->final_url},
@@ -3732,6 +3886,9 @@ nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload)
 }
 
 nlohmann::json BrowsingServer::CreateSession(const nlohmann::json& payload) {
+  if (!config_.egress_url.empty())
+    throw ApiError(503, "browser_boundary_unavailable",
+                   "Browser sessions do not yet have an isolated network owner");
   if (!config_.policy.browser_session_enabled) {
     throw ApiError(409, "browser_session_disabled", "browser sessions are disabled for this plane");
   }
@@ -3868,6 +4025,9 @@ nlohmann::json BrowsingServer::ReadSession(const std::string &session_id) {
 nlohmann::json BrowsingServer::ApplySessionAction(
     const std::string& session_id,
     const nlohmann::json& payload) {
+  if (!config_.egress_url.empty())
+    throw ApiError(503, "browser_boundary_unavailable",
+                   "Browser sessions do not yet have an isolated network owner");
   if (!config_.policy.browser_session_enabled) {
     throw ApiError(409, "browser_session_disabled", "browser sessions are disabled for this plane");
   }
@@ -4302,6 +4462,11 @@ std::optional<FetchResult> BrowsingServer::FetchUrl(
     std::string* error_code,
     std::string* error_message,
     bool force_rendered) const {
+  if (!config_.egress_url.empty()) {
+    if (error_code != nullptr) *error_code = "direct_egress_disabled";
+    if (error_message != nullptr) *error_message = "Direct public transport is disabled";
+    return std::nullopt;
+  }
   std::string host;
   std::string reason;
   if (!IsSafeBrowsingUrl(url, config_.policy, &reason, &host)) {
