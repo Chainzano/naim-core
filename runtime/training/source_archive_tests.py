@@ -86,6 +86,40 @@ class SourceArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "regular files"): unpack(value, self.output)
                 self.assertFalse((self.output / "unpacked").exists())
 
+    def test_explicit_tar_alias_skip_keeps_only_real_files_and_counts_headers(self):
+        value = self.package("tar", [])
+        source = Path(value["inputs"]["dataset"]["path"])
+        with tarfile.open(source, "w:gz") as writer:
+            info = tarfile.TarInfo("dataset/manifest.jsonl"); info.size = 2
+            writer.addfile(info, io.BytesIO(b"{}"))
+            for name, kind, target in [("dataset/alias", tarfile.SYMTYPE, "manifest.jsonl"),
+                                       ("dataset/hard", tarfile.LNKTYPE, "dataset/manifest.jsonl")]:
+                info = tarfile.TarInfo(name); info.type = kind; info.linkname = target
+                writer.addfile(info)
+        value["inputs"]["dataset"] = artifact("dataset", source)
+        value["parameters"].update(skip_tar_links=True, max_entries=2)
+        with self.assertRaisesRegex(ValueError, "too many entries"):
+            unpack(value, self.output)
+        self.assertFalse((self.output / "unpacked").exists())
+        value["parameters"]["max_entries"] = 3
+        output = unpack(value, self.output)
+        self.assertEqual([row["path"] for row in output["files"]], ["manifest.jsonl"])
+        self.assertEqual(output["provenance"]["skipped_tar_links"], 2)
+        self.assertFalse((Path(output["path"]) / "alias").exists())
+
+    def test_skipped_tar_links_still_reject_unsafe_targets(self):
+        for name in ["../outside", "/outside", "C:/outside", "bad\\target"]:
+            value = self.package("tar", [])
+            source = Path(value["inputs"]["dataset"]["path"])
+            with tarfile.open(source, "w:gz") as writer:
+                info = tarfile.TarInfo("unselected/link"); info.type = tarfile.SYMTYPE; info.linkname = name
+                writer.addfile(info)
+            value["inputs"]["dataset"] = artifact("dataset", source)
+            value["parameters"]["skip_tar_links"] = True
+            with self.assertRaises(ValueError):
+                unpack(value, self.output)
+            self.assertFalse((self.output / "unpacked").exists())
+
     def test_size_space_missing_directory_changed_input_and_stop_cannot_publish(self):
         value = self.package("zip", [("dataset/data.jsonl", b"large" * 100)])
         with self.assertRaisesRegex(ValueError, "size limit"):
