@@ -95,7 +95,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "38", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "39", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -143,7 +143,7 @@ def build(image, catalogue):
     formats = ["naim-speech-dataset-v1", "naim-speech-mixture-v1"]
     manifest["plans"] = [generated, saved_dataset(generated, formats), lora, saved_dataset(lora, formats)]
     corpus = operation("prepare_source", "Prepare a speech source",
-        "Download a pinned Parquet speech source on storage. Keep official partitions, checked recording identities, licenses and waveform checks. Publish files without a second transfer archive.", [],
+        "Download a pinned Parquet speech source on storage. Keep partitions, recording identities and licenses, resample speech to mono 16 kHz and retain the original rate. Optional literal transcript filters define a reported subset. Publish files without a second transfer archive.", [],
         [port("dataset", "dataset", "Prepared speech", "Complete source audio and records with checked Training, development and held-out partitions.", formats=["naim-speech-dataset-v1"])], {
             "repository": field("Repository", "Hugging Face dataset repository.", minLength=1),
             "revision": field("Data revision", "Pinned source commit, including a Parquet conversion commit when needed.", pattern="^[a-f0-9]{40}$"),
@@ -160,6 +160,8 @@ def build(image, catalogue):
             "vocabulary_size": field("Maximum Training words", "Build words only from retained Training transcripts. Development and test transcripts do not add words.", "integer", minimum=1, maximum=1000000, default=229457),
             "license": field("Source license", "License from the source card. NAIM retains that card with the prepared files.", default="See source dataset card"),
             "license_url": field("License reference", "Optional publisher page for the source license.", default=""),
+            "exclude_text_values": field("Excluded transcript values", "Drop a source recording when its full transcript matches a declared value. Matching ignores case and surrounding spaces. Human transcripts of retained recordings stay unchanged.", "array", maxItems=64, uniqueItems=True, items={"type": "string", "minLength": 1, "maxLength": 512}, default=[]),
+            "exclude_text_fragments": field("Excluded transcript fragments", "Drop a recording when its transcript contains a declared literal fragment, such as an annotation marker. Matching ignores case. No regular expressions or transcript rewrites run.", "array", maxItems=64, uniqueItems=True, items={"type": "string", "minLength": 1, "maxLength": 512}, default=[]),
         }, ["repository", "revision", "name", "version", "language", "partitions", "columns"], category="source", entrypoint=["python3", "-m", "executors.speech_source"])
     corpus["resources"].update(min_disk_mb=32768, min_host_memory_mb=4096)
     manifest["operations"].append(corpus)
@@ -198,7 +200,7 @@ def build(image, catalogue):
         "Read selected original training JSONL manifests on storage. Decode a bounded deterministic sample, retain human text and source evidence, and exclude every connected prior speech partition.",
         [port("source", "dataset", "Checked corpus files", "Unpacked original audio and JSONL training manifests."),
          port("source_card", "dataset", "Source card", "Pinned upstream README.md retained with the prepared data."),
-         port("checks", "dataset", "Prior speech data", "All prior train and held-out partitions used for overlap removal.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+         port("checks", "dataset", "Prior speech data", "Connect every prior training and held-out dataset, including previous independent checks, for overlap removal.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
         [port("dataset", "dataset", "Additional training speech", "Self-contained checked audio with original transcripts.", formats=["naim-speech-dataset-v1"])], {
             "manifest_files": field("Training manifests", "Relative JSONL paths for official train files only. The selected paths are retained in provenance.", "array", minItems=1, uniqueItems=True, items={"type": "string", "minLength": 1}),
             "audio_column": field("Audio field", "JSON field containing a path relative to each manifest.", default="audio_filepath"),
@@ -274,7 +276,7 @@ def build(image, catalogue):
              port("additions", "dataset", "Additional training sources", "Distinct named training-only speech sources.", multiple=True, formats=["naim-speech-dataset-v1"])],
             [port("dataset", "dataset", "Expanded protected speech mixture", "Existing checks and vocabulary with additional training rows.", formats=["naim-speech-mixture-v1"])], {
                 "version": field("Dataset version", "Name for this expanded dataset version.", minLength=1),
-                "sampling_weights": field("Additional source weights", "Positive sampling weights keyed by each additional source name. Existing source weights stay fixed.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
+                "sampling_weights": field("Additional source weights", "Positive weights keyed by each connected source name. Existing weights stay fixed. A new version of an existing source gets a checksum suffix in the reported mixture name; old training rows stay present.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
             ["version", "sampling_weights"], entrypoint=["python3", "-m", "executors.speech_inputs"]),
         operation("diagnose", "Inspect speech vocabulary errors",
             "Measure unknown reference words and their share of word errors on development data. A graph condition can use the declared thresholds to enable a subword trial.",

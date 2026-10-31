@@ -111,7 +111,17 @@ class DiagnosticTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit channel policy"):
             mono_audio(np.concatenate([mono, -mono], axis=1), 16000, "clip")
         with self.assertRaisesRegex(ValueError, "unsupported audio format"):
-            mono_audio(mono, 8000, "clip")
+            mono_audio(mono, 0, "clip")
+
+    def test_source_resampling_uses_the_original_rate_without_mixing(self):
+        import numpy as np
+        from scipy.signal import resample_poly
+        mono = np.sin(np.arange(3200, dtype=np.float32) / 17)[:, None]
+        np.testing.assert_array_equal(mono_audio(np.repeat(mono, 2, axis=1), 32000, "clip"),
+                                      resample_poly(mono, 1, 2, axis=0).astype(np.float32))
+        self.assertEqual(len(mono_audio(mono, 8000, "clip")), 6400)
+        with self.assertRaisesRegex(ValueError, "explicit channel policy"):
+            mono_audio(np.concatenate([mono, -mono], axis=1), 32000, "clip")
 
     def test_repeated_source_ids_preserve_every_recording_across_shards(self):
         import hashlib

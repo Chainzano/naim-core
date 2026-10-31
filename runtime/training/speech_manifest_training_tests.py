@@ -38,7 +38,7 @@ class ManifestTrainingTests(unittest.TestCase):
         (checks / "test.jsonl").write_text(json.dumps({"source": "prior", "source_id": "one", "text": "защищённая фраза", "pcm_sha256": "a" * 64}) + "\n")
         (card / "README.md").write_text("Original corpus description and license")
         return {"job_id": "manifest", "assignment_id": 1, "node_name": "store01", "output_root": str(output),
-            "inputs": {"source": artifact("dataset", source), "checks": artifact("dataset", checks, splits={"test": 1}),
+            "inputs": {"source": artifact("dataset", source), "checks": [artifact("dataset", checks, splits={"test": 1})],
                        "source_card": artifact("dataset", card)},
             "parameters": {"manifest_files": ["train/crowd/manifest.jsonl"], "audio_column": "audio_filepath", "text_column": "text",
                 "speaker_column": "", "audio_suffix": "", "source_name": "new-crowd", "language": "ru", "version": "checked",
@@ -68,6 +68,21 @@ class ManifestTrainingTests(unittest.TestCase):
             value["parameters"]["manifest_files"] = ["../outside.jsonl"]
             with patch("executors.speech_inputs.stopped", return_value=False), self.assertRaises(ValueError):
                 prepare(value)
+
+    def test_an_earlier_independent_check_also_protects_training_preparation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            value = self.example(Path(temp))
+            earlier = Path(temp) / "earlier"; earlier.mkdir()
+            (earlier / "test.jsonl").write_text(json.dumps({"source": "prior-independent", "source_id": "one", "text": "новая запись"}) + "\n")
+            value["inputs"]["checks"].append(artifact("dataset", earlier, splits={"test": 1}))
+            with patch("executors.speech_manifest_training.stopped", return_value=False), \
+                    patch("executors.speech_manifest_training.emit"), patch("executors.speech_inputs.stopped", return_value=False):
+                output = prepare(value)
+            self.assertEqual(output["splits"]["train"], 1)
+            self.assertEqual(output["inspection"]["exclusions"]["text"], 2)
+            ids = [item["sha256"] for item in value["inputs"]["checks"]]
+            self.assertEqual(output["inspection"]["protected_checks"], ids)
+            self.assertEqual(json.loads((Path(output["path"]) / "sources.json").read_text())["protected_checks"], ids)
 
 
 if __name__ == "__main__":
