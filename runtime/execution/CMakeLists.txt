@@ -137,6 +137,13 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     target_link_libraries(naim_workspace_owner_tests PRIVATE NaimExecution::LocalHands)
     add_test(NAME naim_workspace_owner COMMAND naim_workspace_owner_tests)
     set_tests_properties(naim_workspace_owner PROPERTIES TIMEOUT 25)
+    if(TARGET naim-workspace-owner)
+      find_package(Python3 REQUIRED COMPONENTS Interpreter)
+      add_test(NAME naim_workspace_owner_cli COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/workspace_owner_cli_tests.py
+        $<TARGET_FILE:naim-workspace-owner>)
+      set_tests_properties(naim_workspace_owner_cli PROPERTIES TIMEOUT 20)
+    endif()
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NAIM_EXECUTION_SANDBOX_TESTS)
     add_executable(naim_linux_sandbox_tests tests/linux_sandbox_tests.cpp)
