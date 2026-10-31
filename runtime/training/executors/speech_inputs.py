@@ -80,6 +80,8 @@ def confirmation(value):
     from speech_text import normalize
 
     candidates, previous = [checked_input(value, key) for key in ["candidates", "exclude"]]
+    if not previous or len({source["sha256"] for source in previous}) != len(previous):
+        raise ValueError("Connect each prior speech dataset once.")
     params = value["parameters"]
     minimum, maximum = params["min_recordings_per_language"], params["max_recordings_per_language"]
     per_speaker, seed = params["max_recordings_per_speaker"], params["sample_seed"]
@@ -91,8 +93,9 @@ def confirmation(value):
     bindings = {"candidate-" + source["sha256"]: source for source in candidates}
     if not candidates or len(bindings) != len(candidates) or any(source["format"] != "naim-speech-dataset-v1" for source in candidates):
         raise ValueError("Connect each prepared speech dataset once.")
-    prior = [row for split in dict.fromkeys(["train", "validation", "test", *previous.get("splits", {})])
-             for row in read_rows(previous, split)]
+    prior = [row for source in previous
+             for split in dict.fromkeys(["train", "validation", "test", *source.get("splits", {})])
+             for row in read_rows(source, split)]
     if not prior:
         raise ValueError("Connect prior training and evaluation records to Prior data.")
     prior_coverage = {"recordings": len(prior), "speaker_recordings": sum(bool(row.get("speaker_id")) for row in prior),
@@ -153,14 +156,14 @@ def confirmation(value):
                 "known_speakers": len({row["speaker_id"] for row in selected if row["language"] == language and row.get("speaker_id")})}
                 for language in languages}
     quality = {"valid": True, "purpose": "confirmation", "splits": {key: len(rows) for key, rows in splits.items()},
-               "training_rows": 0, "selection_rows": 0, "excluded_dataset_id": previous["sha256"],
+               "training_rows": 0, "selection_rows": 0, "excluded_dataset_ids": [source["sha256"] for source in previous],
                "exclusions": dict(exclusions), "language_coverage": coverage,
                "prior_identity_coverage": prior_coverage, "known_speaker_id_overlap_excluded": True,
                "speaker_separation_verified": prior_coverage["speaker_recordings"] == prior_coverage["recordings"]
                    and all(info["known_speaker_recordings"] == info["recordings"] for info in coverage.values()),
                "pcm_overlap_verified": prior_coverage["pcm_recordings"] == prior_coverage["recordings"],
                "pcm_identity_formats": ["float32", "int16"], "sampling": params}
-    output = publish_mixture(value, previous, bindings, {name: 1 for name in bindings}, splits, quality, params["version"])
+    output = publish_mixture(value, previous[0], bindings, {name: 1 for name in bindings}, splits, quality, params["version"])
     return {**output, "inspection": quality}
 
 

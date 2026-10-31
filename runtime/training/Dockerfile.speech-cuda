@@ -1,18 +1,35 @@
 # syntax=docker/dockerfile:1.7
 ARG SPEECH_CUDA_BASE_IMAGE
-FROM ${SPEECH_CUDA_BASE_IMAGE}
+FROM ${SPEECH_CUDA_BASE_IMAGE} AS kenlm-build
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make curl ca-certificates libboost-all-dev zlib1g-dev libbz2-dev liblzma-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN mkdir /tmp/kenlm && curl -fsSL https://github.com/kpu/kenlm/archive/4cb443e60b7bf2c0ddf3c745378f76cb59e254e5.tar.gz \
+    | tar -xz --strip-components=1 -C /tmp/kenlm \
+    && cmake -S /tmp/kenlm -B /tmp/kenlm/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBoost_USE_STATIC_LIBS=ON \
+    && cmake --build /tmp/kenlm/build --target lmplz --parallel 2
+RUN apt-get update && apt-get install -y --no-install-recommends python3-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pip wheel --no-deps /tmp/kenlm -w /tmp/wheels
+FROM ${SPEECH_CUDA_BASE_IMAGE} AS speech-dependencies
 
 USER root
-ARG SOURCE_REVISION
-LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
-COPY runtime/training /runtime/training
+COPY --from=kenlm-build /tmp/kenlm/build/bin/lmplz /usr/local/bin/lmplz
+COPY --from=kenlm-build /tmp/wheels /tmp/kenlm-wheels
 WORKDIR /runtime/training
+COPY runtime/training/requirements-speech.txt /runtime/training/requirements-speech.txt
 RUN python3 -m venv --system-site-packages /opt/naim/speech-training-env
 ENV VIRTUAL_ENV=/opt/naim/speech-training-env
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
-RUN python3 -c 'import importlib.metadata as m,json;print(json.dumps({k:m.version(k) for k in ["torch","torchaudio"]}))' > /tmp/naim-speech-base.json \
+RUN python3 -c 'import importlib.metadata as m,importlib.util,json;print(json.dumps({k:m.version(k) for k in ["torch","torchaudio"] if importlib.util.find_spec(k) is not None}))' > /tmp/naim-speech-base.json \
+    && python3 -m pip install --no-deps --no-index /tmp/kenlm-wheels/kenlm-*.whl \
     && USE_KENLM=0 python3 -m pip install --no-cache-dir -r requirements-speech.txt \
-    && NVIDIA_VISIBLE_DEVICES=void CUDA_VISIBLE_DEVICES= python3 speech_import_checks.py --base-packages /tmp/naim-speech-base.json \
+    && rm -rf /tmp/kenlm-wheels
+FROM speech-dependencies
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
+COPY runtime/training /runtime/training
+RUN NVIDIA_VISIBLE_DEVICES=void CUDA_VISIBLE_DEVICES= python3 speech_import_checks.py --base-packages /tmp/naim-speech-base.json \
     && rm /tmp/naim-speech-base.json
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python3", "/runtime/training/runner.py", "--help"]

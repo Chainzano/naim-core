@@ -244,12 +244,16 @@ class CTCReader(nn.Module):
             self.blank = nn.Linear(width, 1)
             self.log_scale = nn.Parameter(torch.tensor(3.0))
         self.loss = nn.CTCLoss(blank=0, zero_infinity=False)
-        self.train_encoder = config.get("method") == "ctc_lora"
+        self.train_encoder = config.get("method") in {"ctc_lora", "ctc_partial_encoder"}
 
     def train(self, mode=True):
         super().train(mode)
         if not self.train_encoder:
             self.encoder.eval()
+        elif self.augmentation_config.get("method") == "ctc_partial_encoder":
+            self.encoder.eval()
+            for layer in self.encoder.layers[-self.augmentation_config.get("trainable_encoder_layers", 2):]:
+                layer.train(mode)
         return self
 
     def forward(self, input_features=None, input_features_mask=None, labels=None,
@@ -258,7 +262,7 @@ class CTCReader(nn.Module):
             features, mask = audio_features(self.encoder, input_features, input_features_mask, self.pre_projection)
         else:
             if self.train_encoder:
-                raise ValueError("audio LoRA cannot use frozen cached features")
+                raise ValueError("encoder training cannot use frozen cached features")
             features, mask = cached_features, cached_mask
         if self.training and self.augmentation_config.get("feature_time_mask_probability", 0):
             from speech_diagnostics import mask_features
@@ -478,6 +482,9 @@ def train(job, progress=None, recovery=None):
     progress.emit("events", phase="loading-model")
     encoder = load_encoder(base, dtype)
     encoder.requires_grad_(False)
+    if job["method"] == "ctc_partial_encoder":
+        from speech_encoder_training import enable_upper_layers
+        enable_upper_layers(encoder, config)
     if job["method"] == "ctc_lora":
         from peft import LoraConfig, get_peft_model
         targets = [name for name, module in encoder.named_modules()
@@ -516,6 +523,7 @@ def train(job, progress=None, recovery=None):
                    for language in sorted({row.get("language", "unknown") for row in validation})}
     arguments = build_training_arguments(config, root, device, bool(validation))
     train_dataset = SpeechDataset(rows, vocabulary)
+    source_training_rows = rows
     data_collator = collator(extractor)
     caches = config.get("feature_cache_paths") or config.get("feature_cache_path")
     training_data_quality = None
@@ -550,6 +558,13 @@ def train(job, progress=None, recovery=None):
         retention = ReferenceRetention(config.get("reference_retention_path"), model, vocabulary, config, device, cached=bool(caches))
         train_dataset = RetentionDataset(train_dataset, rows, retention.languages)
         data_collator = retention_collator(data_collator)
+    from speech_teacher import TeacherDataset, sequence_loss, teacher_collator, teacher_weight
+    transferred = None
+    transfer_weight = teacher_weight(config)
+    if transfer_weight:
+        train_dataset = transferred = TeacherDataset(train_dataset, rows, vocabulary,
+            config.get("teacher_targets_path"), config["dataset_version"], training_rows=source_training_rows)
+        data_collator = teacher_collator(data_collator)
     from speech_sampling import EpochWeightedSampler, eligible, mixture_weights
     selection_path = root / "model-selection.json"
     selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
@@ -557,6 +572,15 @@ def train(job, progress=None, recovery=None):
     selection["policy"] = "post_calibration" if deferred_selection else "strict"
 
     class SpeechTrainer(Trainer):
+        def create_optimizer(self):
+            if self.optimizer is None and job["method"] == "ctc_partial_encoder":
+                from speech_encoder_training import optimizer_groups
+                groups = optimizer_groups(self.model, set(self.get_decay_parameter_names(self.model)),
+                    self.args.learning_rate, config.get("encoder_learning_rate", 1e-7), self.args.weight_decay)
+                optimizer, options = self.get_optimizer_cls_and_kwargs(self.args, self.model)
+                self.optimizer = optimizer(groups, **options)
+            return super().create_optimizer()
+
         def _save_checkpoint(self, model, trial):
             from training_checkpoint import save_before_rotation
             def complete():
@@ -576,10 +600,17 @@ def train(job, progress=None, recovery=None):
 
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
             selected = inputs.pop("reference_retention", None)
+            teacher_labels = inputs.pop("teacher_labels", None)
             inputs["augmentation_step"] = self.state.global_step
             loss, outputs = super().compute_loss(model, inputs, return_outputs=True, **kwargs)
             if retention and model.training and selected is not None and selected.any():
                 loss = loss + retention.loss(inputs, outputs, selected)
+            if transfer_weight and model.training and teacher_labels is not None:
+                extra, counts = sequence_loss(outputs, teacher_labels, return_counts=True)
+                loss = loss + transfer_weight * extra
+                for key, count in counts.items():
+                    name = "rank_0_" + key + "_presentations"
+                    transferred.summary[name] = transferred.summary.get(name, 0) + count
             return (loss, outputs) if return_outputs else loss
 
         def _get_train_sampler(self, train_dataset=None):
@@ -702,6 +733,7 @@ def train(job, progress=None, recovery=None):
             "dataset_version": config.get("dataset_version"),
             "source_sampling_weights": config.get("source_sampling_weights"),
             "reference_retention": retention.summary if retention else None,
+            "teacher_transfer": {**transferred.summary, "loss_weight": transfer_weight} if transferred else None,
             "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
             "selection_subsets": config.get("selection_subsets", []), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
@@ -719,7 +751,7 @@ def train(job, progress=None, recovery=None):
                         quantization=quantization, step=trainer.state.global_step, evaluation=evaluation, stop_detail=stop_detail,
                         requires_calibration=deferred_selection,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
-                        encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
+                        encoder_training_mode={"ctc_lora": "lora", "ctc_partial_encoder": "upper_layers"}.get(job["method"], "frozen"),
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),
                         full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric,
                         model_selection={**selection, "checkpoint": checkpoint},

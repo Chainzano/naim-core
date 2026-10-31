@@ -55,6 +55,12 @@ class SpeechEngine:
         dtype = torch.bfloat16
         encoder = load_encoder(self.artifact, dtype=dtype).requires_grad_(False)
         self.vocabulary = Vocabulary(self.artifact, self.config["decoder"])
+        self.language_model = None
+        if self.config.get("ctc_lm_path"):
+            if self.vocabulary.decoder != "word_embeddings":
+                raise ValueError("word language models require the saved word reader")
+            from speech_language_model import checked_model
+            self.language_model = checked_model(self.artifact, self.config)
         self.model = CTCReader(encoder, self.vocabulary, {**self.config, "method": "ctc_head"})
         missing, unexpected = self.model.load_state_dict(load_file(str(self.artifact / "reader.safetensors")), strict=False)
         if unexpected or any(not key.startswith("encoder.") for key in missing):
@@ -110,9 +116,10 @@ class SpeechEngine:
                                          "tokens": (tokens + 1).cpu()})
                     from speech_diagnostics import blank_bias
                     ids, probabilities = frame_predictions(selected_logits, blank_bias(self.config, language))
-                    if self.config.get("ctc_search", "greedy") == "flashlight":
-                        from speech_decoder import beam_path
-                        ids = beam_path(selected_logits, blank_bias(self.config, language), self.config)
+                    from speech_decoder import beam_path, search_enabled
+                    if search_enabled(self.config, language):
+                        ids = beam_path(selected_logits, blank_bias(self.config, language), self.config,
+                                        self.vocabulary, self.language_model)
                     paths.append(ids.cpu())
                     posteriors.append(probabilities.cpu())
                 path = torch.cat(paths).tolist()

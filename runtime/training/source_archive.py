@@ -19,7 +19,7 @@ def archive_path(name):
 
 
 @contextmanager
-def open_archive(path):
+def open_archive(path, skip_tar_links=False):
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as source:
             def entries():
@@ -34,6 +34,11 @@ def open_archive(path):
         with tarfile.open(path, "r:*") as source:
             def entries():
                 for item in source:
+                    if skip_tar_links and (item.issym() or item.islnk()):
+                        archive_path(item.name)
+                        archive_path(item.linkname)
+                        yield item.name, False, 0, item
+                        continue
                     if not (item.isfile() or item.isdir()) or item.size < 0:
                         raise ValueError("archives must contain regular files and directories")
                     yield item.name, item.isdir(), item.size, item
@@ -51,10 +56,16 @@ def unpack(value, output_root):
     params = value["parameters"]
     member_root = archive_path(params.get("member_root", ""))
     limit = int(params.get("max_expanded_gib", 100) * 1024**3)
+    entry_limit = params.get("max_entries", 1000000)
+    if isinstance(entry_limit, bool) or not isinstance(entry_limit, int) or not 1 <= entry_limit <= 10000000:
+        raise ValueError("archive entry limit must be an integer from one through ten million")
     target = Path(output_root) / "unpacked"
-    chosen, names, total = [], {}, 0
+    skip_tar_links = params.get("skip_tar_links", False)
+    if not isinstance(skip_tar_links, bool):
+        raise ValueError("skip tar links must be a boolean")
+    chosen, names, total, skipped_links = [], {}, 0, 0
     next_update = 0
-    with open_archive(path) as (entries, reader):
+    with open_archive(path, skip_tar_links) as (entries, reader):
         # Inspect every header before writing, including unselected directories.
         for name, directory, size, item in entries:
             if stopped(): raise InterruptedError("archive expansion stopped")
@@ -62,8 +73,11 @@ def unpack(value, output_root):
             if relative in names or (not relative.parts and not directory):
                 raise ValueError("archive member paths must be unique")
             names[relative] = directory
-            if len(names) > 1000000:
+            if len(names) > entry_limit:
                 raise ValueError("the source archive contains too many entries")
+            if isinstance(item, tarfile.TarInfo) and (item.issym() or item.islnk()):
+                skipped_links += 1
+                continue
             if not directory and (relative == member_root or member_root in relative.parents):
                 selected = relative.relative_to(member_root)
                 if not selected.parts:
@@ -103,4 +117,4 @@ def unpack(value, output_root):
         raise ValueError("the source archive changed during expansion")
     return artifact("dataset", target, provenance={**source.get("provenance", {}),
         "source_artifact_id": source["sha256"], "archive_sha256": entry["sha256"],
-        "member_root": member_root.as_posix()})
+        "member_root": member_root.as_posix(), "skipped_tar_links": skipped_links})

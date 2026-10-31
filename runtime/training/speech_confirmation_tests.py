@@ -64,7 +64,7 @@ class ConfirmationTests(unittest.TestCase):
             (.4, 'different words with duplicate audio', 'speaker-three')]})
         russian = self.dataset('russian', {'test': [(.6, 'новая речь один', None), (.7, 'новая речь два', None)]})
         return {'output_root': str(self.output), 'node_name': 'store01', 'job_id': 'confirmation', 'assignment_id': 1,
-                'inputs': {'candidates': [english, russian], 'exclude': previous},
+                'inputs': {'candidates': [english, russian], 'exclude': [previous]},
                 'parameters': {'version': 'fresh-test', 'languages': ['en', 'ru'],
                                'min_recordings_per_language': 2, 'max_recordings_per_language': 100,
                                'max_recordings_per_speaker': 1, 'sample_seed': 42}}
@@ -78,7 +78,7 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(quality['exclusions']['speaker_id'], 1)
         self.assertEqual(quality['exclusions']['text'], 1)
         self.assertEqual(quality['exclusions']['prior_or_duplicate_pcm'], 2)
-        self.assertEqual(quality['excluded_dataset_id'], value['inputs']['exclude']['sha256'])
+        self.assertEqual(quality['excluded_dataset_ids'], [value['inputs']['exclude'][0]['sha256']])
         self.assertFalse(quality['speaker_separation_verified'])
         self.assertTrue(quality['pcm_overlap_verified'])
         self.assertEqual(quality['language_coverage']['ru']['known_speakers'], 0)
@@ -108,6 +108,17 @@ class ConfirmationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Connect more unseen test recordings'):
             confirmation(value)
         self.assertFalse((self.output / 'speech').exists())
+
+    def test_another_previous_check_is_also_excluded(self):
+        value = self.value()
+        old_check = self.dataset('old-check', {'test': [(.6, 'новая речь один', None)]})
+        value['inputs']['exclude'].append(old_check)
+        with self.assertRaisesRegex(ValueError, 'Connect more unseen test recordings'):
+            confirmation(value)
+        self.assertFalse((self.output / 'speech').exists())
+        value['inputs']['exclude'].append(old_check)
+        with self.assertRaisesRegex(ValueError, 'each prior speech dataset once'):
+            confirmation(value)
 
     def test_invalid_recording_limits_are_rejected(self):
         value = self.value()

@@ -18,6 +18,14 @@ def validate_options(config):
         raise ValueError("reader-body initialization requires a new subword head")
     if config.get("ctc_search", "greedy") not in {"greedy", "flashlight"}:
         raise ValueError("unsupported CTC search strategy")
+    weight = config.get("ctc_lm_weight", 0)
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or not 0 <= weight <= 10:
+        raise ValueError("language model weight must be finite and between zero and ten")
+    if config.get("ctc_lm_path") and (
+            config.get("ctc_search") != "flashlight" or not weight
+            or not re.fullmatch(r"[a-z]{2,3}", config.get("ctc_lm_language", ""))
+            or not re.fullmatch(r"[a-f0-9]{64}", config.get("ctc_lm_sha256", ""))):
+        raise ValueError("saved language model needs Flashlight, a positive weight, language and checksum")
     for key, default, maximum in [("ctc_beam_size", 16, 128), ("ctc_beam_tokens", 32, 128)]:
         value = config.get(key, default)
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
