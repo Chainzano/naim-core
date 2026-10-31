@@ -1,6 +1,7 @@
 """Synthetic real-HTTP controls for the fixed internal serving boundary."""
 import asyncio
 import contextlib
+import copy
 import io
 import importlib.util
 import json
@@ -164,7 +165,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
                 "web_lookup_disabled": True,
                 "messages": [{"role": "user", "content": PRIVATE + " Příliš 日本語 🧭 \u0000"}],
                 "model": "admitted-model", "temperature": .17, "max_tokens": 731,
-                "interaction_profile": "result_review", "thinking_budget_tokens": 91,
+                "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": {"type": "json_object"}, "stream": False,
                 "stream_options": {"include_usage": True}}
 
@@ -211,6 +212,60 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
             body[name] = value
             async with await self.send(body) as response:
                 self.assertEqual(response.status, 403)
+        self.assertEqual(self.captures, [])
+
+    def native_payload(self):
+        payload = self.payload()
+        call = lambda identity: {"id": identity, "type": "function", "function": {
+            "name": "observe", "arguments": '{"exact":"\\u0061", "number":1.00, "text":"日本語 🙂"}'}}
+        payload["messages"] += [
+            {"role": "developer", "content": "Explicit supplied rule."},
+            {"role": "user", "content": [{"type": "text", "text": "Supplied image"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U=", "detail": "high"}}]},
+            {"role": "assistant", "content": None, "tool_calls": [call(str(i)) for i in range(9)]}]
+        payload["messages"] += [{"role": "tool", "tool_call_id": str(i), "content": PRIVATE + " result\n"}
+                                for i in range(8, -1, -1)]
+        payload["messages"] += [{"role": "assistant", "tool_calls": [call("0")]},
+                                {"role": "tool", "tool_call_id": "0", "content": "A later occurrence"}]
+        payload["tools"] = [{"type": "function", "function": {"name": "observe",
+            "parameters": {"type": "object"}, "description": "Native observation", "strict": False}}]
+        payload["tool_choice"] = "auto"
+        payload["parallel_tool_calls"] = True
+        return payload
+
+    async def test_native_tools_results_roles_and_inline_images_keep_exact_bytes(self):
+        payload = self.native_payload()
+        for choice in ("auto", "none", "required", {"type": "function", "function": {"name": "observe"}}):
+            payload["tool_choice"] = choice
+            async with await self.send(payload) as response:
+                self.assertEqual(response.status, 200)
+                await response.read()
+            self.assertEqual(json.loads(self.captures[-1][2]), payload)
+
+    async def test_invalid_native_shapes_and_external_image_reads_are_preconnect_denied(self):
+        payload = self.native_payload()
+        invalid = []
+        for key, value in (("tools", {}), ("tools", [None]),
+                           ("tools", [{"type": "function", "function": {"name": "observe", "strict": 1}}]),
+                           ("tools", [{"type": "function", "function": {"name": "observe", "parameters": []}}]),
+                           ("tool_choice", {}), ("tool_choice", {"type": "function", "function": {"name": ""}}),
+                           ("parallel_tool_calls", 1), ("thinking_budget_tokens", 91)):
+            invalid.append({**payload, key: value})
+        changed = copy.deepcopy(payload)
+        changed["messages"][2]["content"][1]["image_url"]["url"] = "https://unrelated.invalid/" + PRIVATE
+        invalid.append(changed)
+        for changes in (lambda messages: messages.pop(),
+                        lambda messages: messages.append({"role": "tool", "tool_call_id": "0", "content": PRIVATE}),
+                        lambda messages: messages[3]["tool_calls"].append(messages[3]["tool_calls"][0]),
+                        lambda messages: messages[3]["tool_calls"][0]["function"].update(arguments={}),
+                        lambda messages: messages[0].update(source_url="https://unrelated.invalid/" + PRIVATE)):
+            changed = copy.deepcopy(payload)
+            changes(changed["messages"])
+            invalid.append(changed)
+        for body in invalid:
+            async with await self.send(body) as response:
+                self.assertEqual(response.status, 403)
+                await response.read()
         self.assertEqual(self.captures, [])
 
     async def test_authentication_does_not_accept_controller_secret(self):

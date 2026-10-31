@@ -18,10 +18,8 @@ class Denied(ValueError):
 PROVIDED_FIELDS = frozenset("""
 context_mode messages model temperature top_p max_tokens max_completion_tokens
 response_format chat_template_kwargs reasoning_effort presence_penalty frequency_penalty
-seed stop top_k min_p repetition_penalty structured_outputs max_continuations
-max_total_completion_tokens max_elapsed_time_ms target_completion_tokens
-interaction_profile thinking_budget_tokens stream stream_options store auto_skills
-web_lookup_disabled
+seed stop top_k min_p repetition_penalty stream stream_options store auto_skills
+web_lookup_disabled tools tool_choice parallel_tool_calls
 """.split())
 SPEECH_FIELDS = frozenset("""
 input text language preferred_language voice voice_profile instruct instructions
@@ -136,6 +134,90 @@ def parse_object(data):
     if not isinstance(result, dict):
         raise Denied("A JSON object is required")
     return result
+
+
+def require(condition, reason):
+    if not condition:
+        raise Denied(reason)
+
+
+def validate_content(content):
+    if content is None or isinstance(content, str):
+        return
+    require(isinstance(content, list), "Expected text, inline parts or null")
+    for part in content:
+        require(isinstance(part, dict), "Expected an inline content part")
+        if part.get("type") == "text":
+            require(set(part) == {"type", "text"} and isinstance(part["text"], str), "Invalid text part")
+        elif part.get("type") == "image_url":
+            require(set(part) == {"type", "image_url"} and isinstance(part["image_url"], dict), "Invalid image part")
+            image = part["image_url"]
+            require(set(image) <= {"url", "detail"} and isinstance(image.get("url"), str), "Invalid image data")
+            url = image["url"]
+            marker = url.find(";base64,")
+            require(url.startswith("data:image/") and marker >= 0 and marker + 8 < len(url),
+                    "External image lookup is disabled; supply inline image bytes")
+            if "detail" in image:
+                require(image["detail"] in ("auto", "low", "high"), "Invalid image detail")
+        else:
+            raise Denied("Unsupported inline content type")
+
+
+def validate_messages(messages):
+    require(isinstance(messages, list) and messages, "An explicit transcript is required")
+    pending = set()
+    for message in messages:
+        require(isinstance(message, dict), "Expected a message object")
+        role = message.get("role")
+        require(role in ("system", "developer", "user", "assistant", "tool"), "Unsupported message role")
+        require(set(message) <= {"role", "content", "name", "tool_calls", "tool_call_id"}, "Unsupported message field")
+        if "name" in message:
+            require(isinstance(message["name"], str), "Invalid message name")
+        if "content" in message:
+            validate_content(message["content"])
+        else:
+            require(role == "assistant" and "tool_calls" in message, "Missing message content")
+        if role == "tool":
+            identity = message.get("tool_call_id")
+            require(isinstance(identity, str) and identity in pending, "Tool result has no pending call or repeats a result")
+            pending.remove(identity)
+        else:
+            require("tool_call_id" not in message, "Tool call identity requires the tool role")
+        if "tool_calls" not in message:
+            continue
+        calls = message["tool_calls"]
+        require(role == "assistant" and isinstance(calls, list) and calls, "Invalid tool call batch")
+        for call in calls:
+            require(isinstance(call, dict) and set(call) == {"id", "type", "function"} and
+                    isinstance(call["id"], str) and call["id"] and call["type"] == "function" and
+                    isinstance(call["function"], dict), "Invalid function call")
+            function = call["function"]
+            require(set(function) == {"name", "arguments"} and isinstance(function["name"], str) and
+                    function["name"] and isinstance(function["arguments"], str), "Invalid literal function intent")
+            require(call["id"] not in pending, "Call identity is already pending")
+            pending.add(call["id"])
+    require(not pending, "Supply one result for each pending tool call before inference")
+
+
+def validate_tools(data):
+    if "tools" in data:
+        require(isinstance(data["tools"], list), "Expected a tool array")
+        for tool in data["tools"]:
+            require(isinstance(tool, dict) and tool.get("type") == "function" and
+                    isinstance(tool.get("function"), dict), "Expected a function descriptor")
+            function = tool["function"]
+            require(isinstance(function.get("name"), str) and function["name"], "Expected a function name")
+            for name, kind in (("parameters", dict), ("description", str), ("strict", bool)):
+                if name in function:
+                    require(isinstance(function[name], kind), "Invalid function descriptor field")
+    if "tool_choice" in data:
+        choice = data["tool_choice"]
+        named = (isinstance(choice, dict) and choice.get("type") == "function" and
+                 isinstance(choice.get("function"), dict) and
+                 isinstance(choice["function"].get("name"), str) and choice["function"]["name"])
+        require(choice in ("auto", "none", "required") or named, "Invalid tool choice")
+    if "parallel_tool_calls" in data:
+        require(type(data["parallel_tool_calls"]) is bool, "Invalid parallel tool flag")
 
 
 @dataclass(frozen=True)
@@ -276,14 +358,8 @@ class Policy:
                 raise Denied("Provided context is required")
             if "model" in data and (not isinstance(data["model"], str) or data["model"] not in self.models):
                 raise Denied("The selected model is not admitted")
-            messages = data.get("messages")
-            if not isinstance(messages, list) or not messages:
-                raise Denied("Messages are required")
-            for message in messages:
-                if (not isinstance(message, dict) or set(message) != {"role", "content"}
-                        or message["role"] not in ("system", "user", "assistant")
-                        or not isinstance(message["content"], str)):
-                    raise Denied("Unsupported message")
+            validate_messages(data.get("messages"))
+            validate_tools(data)
             if "stream" in data and type(data["stream"]) is not bool:
                 raise Denied("Invalid stream flag")
             if "stream_options" in data:
