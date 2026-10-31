@@ -9,3 +9,7 @@ python-multipart
 wordfreq==3.1.1
 jsonschema==4.25.1
 flashlight-text==0.0.7
+# The Dockerfile builds this wheel from the pinned upstream revision.
+kenlm==0.2.0
+torchaudio==2.10.0
+gigaam @ https://github.com/salute-developers/GigaAM/archive/7447938d791c4f3e643386ee22c33777004293a5.tar.gz

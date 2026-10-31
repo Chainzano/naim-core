@@ -15,6 +15,15 @@ from source_archive import unpack
 
 
 class SourceArchiveTests(unittest.TestCase):
+    def test_entry_budget_is_explicit_and_checked_before_extraction(self):
+        value = self.package("tar", [("dataset/one", b"one"), ("dataset/two", b"two")])
+        value["parameters"]["max_entries"] = 1
+        with self.assertRaisesRegex(ValueError, "too many entries"):
+            unpack(value, self.output)
+        self.assertFalse((self.output / "unpacked").exists())
+        value["parameters"]["max_entries"] = 2
+        self.assertEqual(len(unpack(value, self.output)["files"]), 2)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(); self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)

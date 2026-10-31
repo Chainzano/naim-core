@@ -51,6 +51,9 @@ def unpack(value, output_root):
     params = value["parameters"]
     member_root = archive_path(params.get("member_root", ""))
     limit = int(params.get("max_expanded_gib", 100) * 1024**3)
+    entry_limit = params.get("max_entries", 1000000)
+    if isinstance(entry_limit, bool) or not isinstance(entry_limit, int) or not 1 <= entry_limit <= 10000000:
+        raise ValueError("archive entry limit must be an integer from one through ten million")
     target = Path(output_root) / "unpacked"
     chosen, names, total = [], {}, 0
     next_update = 0
@@ -62,7 +65,7 @@ def unpack(value, output_root):
             if relative in names or (not relative.parts and not directory):
                 raise ValueError("archive member paths must be unique")
             names[relative] = directory
-            if len(names) > 1000000:
+            if len(names) > entry_limit:
                 raise ValueError("the source archive contains too many entries")
             if not directory and (relative == member_root or member_root in relative.parents):
                 selected = relative.relative_to(member_root)
