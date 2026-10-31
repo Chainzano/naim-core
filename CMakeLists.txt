@@ -1154,74 +1154,76 @@ if(NOT WIN32)
   endif()
   naim_enable_strict_warnings(naim-knowledged)
 
-  add_executable(
-    naim-inferctl
-    runtime/infer/src/app/infer_command_line.cpp
-    runtime/infer/src/app/infer_cli_output_support.cpp
-    runtime/infer/src/app/infer_model_cache_support.cpp
-    runtime/infer/src/app/infer_status_support.cpp
-    runtime/infer/src/http/local_http_server.cpp
-    runtime/infer/src/platform/infer_signal_service.cpp
-    runtime/infer/src/runtime/infer_control_support.cpp
-    runtime/infer/src/runtime/infer_prewarm_support.cpp
-    runtime/infer/src/runtime/infer_prewarm_profile.cpp
-    runtime/infer/src/runtime/infer_replica_support.cpp
-    runtime/infer/src/runtime/llama_library_engine.cpp
-    runtime/infer/src/runtime/llama_rpc_runtime.cpp
-    runtime/infer/src/runtime/local_runtime.cpp
-    runtime/infer/src/runtime/vllm_runtime.cpp
-    runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
-    runtime/infer/src/infer_app.cpp
-    runtime/infer/src/main.cpp
-    common/src/runtime/runtime_status.cpp
-  )
-  target_include_directories(naim-inferctl PRIVATE common/include runtime/infer/include)
-  target_include_directories(
-    naim-inferctl
-    BEFORE PRIVATE
-      "${llama_cpp_SOURCE_DIR}/include"
-      "${llama_cpp_SOURCE_DIR}/ggml/include"
-  )
-  target_link_libraries(
-    naim-inferctl
-    PRIVATE
-      naim-common
-      llama
-  )
-  naim_enable_strict_warnings(naim-inferctl)
+  if(NAIM_ENABLE_LLAMA_RUNTIME)
+    add_executable(
+      naim-inferctl
+      runtime/infer/src/app/infer_command_line.cpp
+      runtime/infer/src/app/infer_cli_output_support.cpp
+      runtime/infer/src/app/infer_model_cache_support.cpp
+      runtime/infer/src/app/infer_status_support.cpp
+      runtime/infer/src/http/local_http_server.cpp
+      runtime/infer/src/platform/infer_signal_service.cpp
+      runtime/infer/src/runtime/infer_control_support.cpp
+      runtime/infer/src/runtime/infer_prewarm_support.cpp
+      runtime/infer/src/runtime/infer_prewarm_profile.cpp
+      runtime/infer/src/runtime/infer_replica_support.cpp
+      runtime/infer/src/runtime/llama_library_engine.cpp
+      runtime/infer/src/runtime/llama_rpc_runtime.cpp
+      runtime/infer/src/runtime/local_runtime.cpp
+      runtime/infer/src/runtime/vllm_runtime.cpp
+      runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
+      runtime/infer/src/infer_app.cpp
+      runtime/infer/src/main.cpp
+      common/src/runtime/runtime_status.cpp
+    )
+    target_include_directories(naim-inferctl PRIVATE common/include runtime/infer/include)
+    target_include_directories(
+      naim-inferctl
+      BEFORE PRIVATE
+        "${llama_cpp_SOURCE_DIR}/include"
+        "${llama_cpp_SOURCE_DIR}/ggml/include"
+    )
+    target_link_libraries(
+      naim-inferctl
+      PRIVATE
+        naim-common
+        llama
+    )
+    naim_enable_strict_warnings(naim-inferctl)
 
-  add_executable(
-    naim-workerd
-    runtime/worker/src/worker_app.cpp
-    runtime/worker/src/worker_config_loader.cpp
-    runtime/worker/src/worker_engine_host.cpp
-    runtime/worker/src/worker_model_resolver.cpp
-    runtime/worker/src/worker_signal_service.cpp
-    runtime/worker/src/worker_status_service.cpp
-    # runtime/worker/src/llama_library_engine.cpp
-    runtime/worker/src/main.cpp
-    common/src/runtime/runtime_status.cpp
-  )
-  target_include_directories(naim-workerd PRIVATE common/include runtime/worker/include)
-  # target_include_directories(
-  #   naim-workerd
-  #   BEFORE PRIVATE
-  #     "${llama_cpp_SOURCE_DIR}/include"
-  #     "${llama_cpp_SOURCE_DIR}/ggml/include"
-  # )
-  target_link_libraries(
-    naim-workerd
-    PRIVATE
-      nlohmann_json::nlohmann_json
-  )
+    add_executable(
+      naim-workerd
+      runtime/worker/src/worker_app.cpp
+      runtime/worker/src/worker_config_loader.cpp
+      runtime/worker/src/worker_engine_host.cpp
+      runtime/worker/src/worker_model_resolver.cpp
+      runtime/worker/src/worker_signal_service.cpp
+      runtime/worker/src/worker_status_service.cpp
+      # runtime/worker/src/llama_library_engine.cpp
+      runtime/worker/src/main.cpp
+      common/src/runtime/runtime_status.cpp
+    )
+    target_include_directories(naim-workerd PRIVATE common/include runtime/worker/include)
+    # target_include_directories(
+    #   naim-workerd
+    #   BEFORE PRIVATE
+    #     "${llama_cpp_SOURCE_DIR}/include"
+    #     "${llama_cpp_SOURCE_DIR}/ggml/include"
+    # )
+    target_link_libraries(
+      naim-workerd
+      PRIVATE
+        nlohmann_json::nlohmann_json
+    )
 
-  target_link_libraries(
-    naim-workerd
-    PRIVATE
-      llama-common # llama common library
-  )
+    target_link_libraries(
+      naim-workerd
+      PRIVATE
+        llama-common # llama common library
+    )
 
-  naim_enable_strict_warnings(naim-workerd)
+    naim_enable_strict_warnings(naim-workerd)
+  endif()
 
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
