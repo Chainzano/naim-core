@@ -76,6 +76,18 @@ if(NAIM_EXECUTION_BUILD_HANDS)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(naim-hands-linux src/linux_hands_main.cpp)
     target_link_libraries(naim-hands-linux PRIVATE NaimExecution::LocalHands Boost::headers)
+    set_target_properties(naim-hands-linux PROPERTIES
+      INSTALL_RPATH "$ORIGIN/runtime-libs"
+      INSTALL_RPATH_USE_LINK_PATH FALSE)
+    install(TARGETS naim-hands-linux
+      RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution
+      COMPONENT NaimExecutionOwner)
+    install(FILES LICENSES/BSL-1.0.txt
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/boost
+      COMPONENT NaimExecutionOwner)
+    install(FILES ${naim_execution_vterm_SOURCE_DIR}/LICENSE
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/libvterm
+      COMPONENT NaimExecutionOwner)
     if(NAIM_EXECUTION_BUILD_SANDBOX_HELPER)
       add_dependencies(naim-hands-linux naim_execution_bwrap_build)
     endif()
@@ -142,6 +154,12 @@ if(NAIM_EXECUTION_BUILD_TESTS)
     if(NAIM_EXECUTION_BUILD_HANDS)
       list(APPEND naim_execution_package_targets naim_execution_hands)
     endif()
+    set(naim_execution_owner_relative "")
+    if(TARGET naim-hands-linux)
+      list(APPEND naim_execution_package_targets naim-hands-linux)
+      set(naim_execution_owner_relative
+        "${CMAKE_INSTALL_LIBEXECDIR}/naim-execution/$<TARGET_FILE_NAME:naim-hands-linux>")
+    endif()
     add_custom_target(naim_execution_package_check
       COMMAND ${CMAKE_COMMAND}
         "-Dparent_build=${CMAKE_BINARY_DIR}"
@@ -155,6 +173,8 @@ if(NAIM_EXECUTION_BUILD_TESTS)
         "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
         "-Dconfig=$<CONFIG>"
         "-Dctest=${CMAKE_CTEST_COMMAND}"
+        "-Downer_relative=${naim_execution_owner_relative}"
+        "-Dreadelf=${CMAKE_READELF}"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.cmake
       DEPENDS ${naim_execution_package_targets}
       USES_TERMINAL VERBATIM)
