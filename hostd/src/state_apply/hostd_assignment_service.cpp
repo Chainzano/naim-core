@@ -11,9 +11,12 @@
 #include <stdexcept>
 #include <thread>
 
+#include "app/hostd_model_device_admission.h"
 #include "app/hostd_training_gpu_lease.h"
 #include "backend/local_db_hostd_backend.h"
 #include "naim/core/runtime_http_policy.h"
+#include "naim/planning/compose_renderer.h"
+#include "naim/planning/planner.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -112,6 +115,27 @@ void HostdAssignmentService::ShowStateOps(
     const std::optional<std::string>& runtime_root,
     const std::string& state_root) const {
   support_.ShowStateOps(db_path, node_name, artifacts_root, storage_root, runtime_root, state_root);
+}
+
+std::string HostdAssignmentService::RenderStateCompose(
+    const std::string &db_path, const std::string &node_name,
+    const std::string &storage_root,
+    const std::optional<std::string> &runtime_root) const {
+  if (!std::filesystem::is_regular_file(db_path))
+    throw std::runtime_error(
+        "A compose preview needs an existing Controller database");
+  naim::ControllerStore store(db_path);
+  const auto state = store.LoadDesiredState();
+  if (!state)
+    throw std::runtime_error(
+        "No desired state is available for compose preview");
+  const auto rebased =
+      support_.RebaseStateForRuntimeRoot(*state, storage_root, runtime_root);
+  const auto desired = naim::SliceDesiredStateForNode(rebased, node_name);
+  const auto plan = naim::FindNodeComposePlan(desired, node_name);
+  if (!plan)
+    throw std::runtime_error("The requested node has no compose plan");
+  return naim::RenderComposeYaml(HostdModelDeviceAdmission{}.Admit(*plan));
 }
 
 void HostdAssignmentService::ApplyStateOps(

@@ -227,6 +227,10 @@ class HostdAssignmentService {
       const std::string& storage_root,
       const std::optional<std::string>& runtime_root,
       const std::string& state_root) const;
+  std::string
+  RenderStateCompose(const std::string &db_path, const std::string &node_name,
+                     const std::string &storage_root,
+                     const std::optional<std::string> &runtime_root) const;
   void ApplyStateOps(
       const std::string& db_path,
       const std::string& node_name,
