@@ -32,7 +32,8 @@ bool Done(const Json &stage) {
   return status == "completed" || status == "skipped" ||
          stage.value("branch_skipped", false);
 }
-bool HasFutureConsumer(const Json &run, const std::string &job) {
+bool HasFutureConsumer(const Json &run, const std::string &job,
+                       bool owns_inputs) {
   if (run.value("workflow_finished", false) ||
       run.value("control", std::string{}) != "running")
     return false;
@@ -40,13 +41,25 @@ bool HasFutureConsumer(const Json &run, const std::string &job) {
     if (std::find(source.at("job_ids").begin(), source.at("job_ids").end(),
                   Json(job)) == source.at("job_ids").end())
       continue;
-    for (const auto &edge : run.at("graph").at("edges")) {
-      if (edge.at("source") != source.at("key") ||
-          edge.value("targetHandle", std::string{}) == "after")
+    std::set<std::string> pending{source.at("key").get<std::string>()}, seen;
+    while (!pending.empty()) {
+      const auto key = *pending.begin();
+      pending.erase(pending.begin());
+      if (!seen.insert(key).second)
         continue;
-      for (const auto &consumer : run.at("stages"))
-        if (consumer.at("key") == edge.at("target") && !Done(consumer))
-          return true;
+      for (const auto &edge : run.at("graph").at("edges")) {
+        if (edge.at("source") != key ||
+            (!owns_inputs &&
+             edge.value("targetHandle", std::string{}) == "after"))
+          continue;
+        for (const auto &consumer : run.at("stages"))
+          if (consumer.at("key") == edge.at("target") && !Done(consumer))
+            return true;
+        // A preparation report gates model work that uses its owned input
+        // copies. Keep those copies through later dependent checks as well.
+        if (owns_inputs)
+          pending.insert(edge.at("target").get<std::string>());
+      }
     }
   }
   return false;
@@ -68,11 +81,13 @@ void Owned(const Json &plan, const std::string &run, int owner,
 }
 std::string RetentionReason(ControllerStore &store, const Json &source,
                             const std::string &job) {
-  if (HasFutureConsumer(source, job))
-    return "A graph consumer has not finished.";
   const auto work = store.LoadModelTrainingJob(job);
   if (!work)
     return "The recorded Training job is unavailable.";
+  const auto config = Json::parse(work->training_config_json);
+  if (HasFutureConsumer(source, job,
+                        config.value("executor_owned_inputs", false)))
+    return "A graph consumer has not finished.";
   // Legacy graph settings can contain literal paths. Keep these pins; checked
   // artifact edges are resolved again from canonical storage at dispatch.
   for (const auto &record : store.LoadPendingTrainingStoragePins()) {

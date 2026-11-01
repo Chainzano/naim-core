@@ -550,6 +550,53 @@ int training_workspace_lifecycle_tests() {
             lifecycle.Execute("source-run", preview.at("id"), 3, "other-key");
           },
           "another key executed the local cleanup plan");
+      {
+        auto shared = pending_source;
+        shared["stages"][0]["job_ids"] = Json::array({job.id});
+        shared["graph"]["edges"][0]["targetHandle"] = "after";
+        const auto pins_producer = [&](const Json &plan) {
+          return std::any_of(plan.at("retained").begin(),
+                             plan.at("retained").end(), [&](const Json &item) {
+                               return item.at("job_id") == job.id &&
+                                      item.at("reason") ==
+                                          "A graph consumer has not finished.";
+                             });
+        };
+        check(!pins_producer(lifecycle.Preview(shared, 3, "")),
+              "an ordinary sequencing report pinned its workspace");
+        auto prepared = job;
+        auto configuration = Json::parse(prepared.training_config_json);
+        configuration["executor_owned_inputs"] = true;
+        prepared.training_config_json = configuration.dump();
+        store.UpsertModelTrainingJob(prepared);
+        check(pins_producer(lifecycle.Preview(shared, 3, "")),
+              "a pending After consumer lost its prepared input copies");
+        auto later = shared.at("stages").at(1);
+        later["key"] = "later-check";
+        shared["stages"].push_back(later);
+        auto later_node = shared.at("graph").at("nodes").at(1);
+        later_node["id"] = "later-check";
+        shared["graph"]["nodes"].push_back(later_node);
+        shared["graph"]["edges"].push_back(
+            {{"id", "later-check-input"},
+             {"source", shared["stages"][1]["key"]},
+             {"sourceHandle", "model"},
+             {"target", "later-check"},
+             {"targetHandle", "model"}});
+        shared["stages"][1]["manual_status"] = "completed";
+        check(pins_producer(lifecycle.Preview(shared, 3, "")),
+              "a later dependent check lost its prepared input copies");
+        shared["stages"][2]["manual_status"] = "completed";
+        const auto finished = lifecycle.Preview(shared, 3, "");
+        check(!pins_producer(finished) &&
+                  std::any_of(finished.at("items").begin(),
+                              finished.at("items").end(),
+                              [&](const Json &item) {
+                                return item.at("job_id") == job.id;
+                              }),
+              "completed consumers kept the prepared workspace pinned");
+        store.UpsertModelTrainingJob(job);
+      }
       std::set<std::string> present{"cached"};
       check(
           naim::controller::TrainingStorageReservation(
