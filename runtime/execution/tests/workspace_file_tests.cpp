@@ -63,6 +63,66 @@ int main() {
     expect(applied.effect == FileSaveEffect::Applied &&
                applied.readback->bytes == bytes && applied.execution_finished,
            "exact save or terminal receipt differs");
+    {
+      WorkspaceFiles history(root, state, "history-principal", {});
+      const auto before = history.StoragePolicy()
+                              .at("checkpointUsedBytes")
+                              .get<std::uint64_t>();
+      for (int i = 1; i <= 3; ++i) {
+        const auto observed = history.Read("history.cpp");
+        auto intent =
+            save(observed, "history-operation-000" + std::to_string(i),
+                 std::string(i, 'x'));
+        intent.permissions = 0640;
+        expect(history.Save("history.cpp", intent).effect ==
+                   FileSaveEffect::Applied,
+               "Cannot prepare checkpoint history");
+      }
+      auto page =
+          workspace_file_operation(history, "file_checkpoint_list",
+                                   {{"path", "history.cpp"}, {"count", 1}});
+      expect(page.at("items").size() == 1 && page.at("hasMore") == true &&
+                 page.at("items")[0].at("exists") == false,
+             "Checkpoint history lost absence or its continuation");
+      const auto cursor = page.at("nextCursor").get<std::string>();
+      rejects([&] { owner.Checkpoints("history.cpp", cursor); },
+              "Checkpoint history cursor crossed users");
+      rejects([&] { history.Checkpoints("other.cpp", cursor); },
+              "Checkpoint history cursor crossed file paths");
+      auto next = history.Checkpoints("history.cpp", cursor, 1);
+      expect(next.at("items")[0].at("permissions") == 0640 &&
+                 next.at("hasMore") == true,
+             "Checkpoint history lost file permissions or skipped a page");
+      auto last = history.Checkpoints("history.cpp", next.at("nextCursor"), 1);
+      expect(last.at("items").size() == 1 && last.at("hasMore") == false &&
+                 last.at("nextCursor").is_null(),
+             "Checkpoint history did not terminate exactly");
+      expect(history.StoragePolicy()
+                     .at("checkpointUsedBytes")
+                     .get<std::uint64_t>() == before + 9,
+             "Storage policy does not match retained before and after bytes");
+      const auto checkpoint = history.Checkpoint("history-operation-0002");
+      auto restored = FileSaveRequest{
+          "history-restore-0001", history.Read("history.cpp").revision,
+          checkpoint.bytes, checkpoint.exists, checkpoint.permissions};
+      expect(history.Save("history.cpp", restored).effect ==
+                     FileSaveEffect::Applied &&
+                 history.Read("history.cpp").bytes == "x" &&
+                 history.Read("history.cpp").permissions == 0640,
+             "Restoring a checkpoint lost bytes or file permissions");
+      expect(history.Save("history.cpp", restored).effect ==
+                     FileSaveEffect::Applied &&
+                 history.Checkpoints("history.cpp").at("items").size() == 4,
+             "A lost restore acknowledgement repeated the effect");
+      auto absence = history.Checkpoint("history-operation-0001");
+      expect(history.Save("history.cpp",
+                          {"history-remove-0001",
+                           history.Read("history.cpp").revision, absence.bytes,
+                           absence.exists, absence.permissions})
+                         .effect == FileSaveEffect::Applied &&
+                 !history.Read("history.cpp").exists,
+             "Restoring an absent file did not remove the later file");
+    }
     CodeBuffer buffer(missing);
     buffer.Edit(bytes);
     const auto pending = buffer.BeginSave(request.operation_id);

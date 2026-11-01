@@ -53,7 +53,10 @@ void CodeBuffer::Observe(FileVersion version) {
   exists_ = baseline_.exists;
   remote_.reset();
 }
-FileSaveRequest CodeBuffer::BeginSave(std::string operation_id) {
+FileSaveRequest CodeBuffer::BeginSave(std::string operation_id,
+                                      std::optional<unsigned> permissions) {
+  if ((permissions && *permissions > 0777) || (!exists_ && permissions))
+    throw std::invalid_argument("Invalid file save permissions");
   if (operation_id.empty())
     throw std::invalid_argument("A file save requires an operation ID");
   if (used_operations_.contains(operation_id))
@@ -62,10 +65,11 @@ FileSaveRequest CodeBuffer::BeginSave(std::string operation_id) {
     throw std::logic_error("Resolve the pending save before another write");
   if (remote_)
     throw std::logic_error("Resolve the changed file version before saving");
-  if (!Dirty())
+  if (!Dirty() && (!permissions || permissions == baseline_.permissions))
     throw std::logic_error("The file has no changes to save");
   FileSaveRequest prepared{std::move(operation_id), baseline_.revision,
-                           exists_ ? bytes_ : std::string{}, exists_};
+                           exists_ ? bytes_ : std::string{}, exists_,
+                           permissions};
   used_operations_.insert(prepared.operation_id);
   pending_ = std::move(prepared);
   save_state_ = FileSaveState::Saving;

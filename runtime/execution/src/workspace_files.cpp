@@ -387,6 +387,84 @@ WorkspaceFiles::WorkspaceFiles(std::filesystem::path root,
   }
 }
 WorkspaceFiles::~WorkspaceFiles() = default;
+Json WorkspaceFiles::StoragePolicy() {
+  std::lock_guard guard(impl_->mutex);
+  Lock lock(impl_->lock_database.get());
+  Statement used(
+      impl_->database.get(),
+      "SELECT COALESCE(SUM(length(before_bytes)+length(new_bytes)),0) FROM "
+      "saves");
+  used.row();
+  return {{"fileBytes", impl_->limits.file_bytes},
+          {"checkpointBytes", impl_->limits.checkpoint_bytes},
+          {"checkpointUsedBytes", used.number(0)},
+          {"checkpointAccounting", "retained_before_and_after_payloads"},
+          {"capacityScope", "owner_journal"},
+          {"transferBytes", impl_->limits.transfer_bytes},
+          {"activeTransferLimit", impl_->limits.transfer_records},
+          {"chunkBytes", impl_->limits.transfer_chunk_bytes}};
+}
+Json WorkspaceFiles::Checkpoints(const std::filesystem::path &relative,
+                                 const std::string &cursor, std::size_t count) {
+  if (!count || count > 200)
+    throw std::invalid_argument("Select a checkpoint page of 1 to 200 entries");
+  const auto path = resource(relative);
+  const auto source = digest({impl_->scope, path});
+  std::string after;
+  if (!cursor.empty()) {
+    if (!cursor.starts_with(source + ":"))
+      throw std::invalid_argument(
+          "The checkpoint cursor belongs to another file owner");
+    after = cursor.substr(source.size() + 1);
+    operation_id(after);
+  }
+  std::lock_guard guard(impl_->mutex);
+  Lock lock(impl_->lock_database.get());
+  Statement rows(
+      impl_->database.get(),
+      "SELECT "
+      "saves.operation_id,before_revision,length(before_bytes),before_exists,"
+      "before_mode,effect,finished FROM saves LEFT JOIN save_permissions "
+      "USING(scope,operation_id) "
+      "WHERE scope=? AND saves.path=? AND saves.operation_id>? AND "
+      "before_revision<>'' "
+      "ORDER BY saves.operation_id LIMIT ?");
+  rows.text(1, impl_->scope);
+  rows.text(2, path);
+  rows.text(3, after);
+  rows.number(4, static_cast<sqlite3_int64>(count + 1));
+  Json items = Json::array();
+  bool more = false;
+  while (rows.row()) {
+    if (items.size() == count) {
+      more = true;
+      break;
+    }
+    const auto mode = rows.permissions(4);
+    const bool finished = rows.number(6) != 0;
+    const auto effect = static_cast<FileSaveEffect>(rows.number(5));
+    items.push_back(
+        {{"operationId", rows.string(0)},
+         {"revision", rows.string(1)},
+         {"size", rows.number(2)},
+         {"exists", rows.number(3) != 0},
+         {"permissions", mode ? Json(*mode) : Json(nullptr)},
+         {"effect", !finished || effect == FileSaveEffect::Unknown ? "unknown"
+                    : effect == FileSaveEffect::Applied ? "applied"
+                                                        : "not_applied"},
+         {"executionFinished", finished}});
+  }
+  return {{"path", path},
+          {"resourceId", source},
+          {"items", items},
+          {"view", "live"},
+          {"order", "operation_id"},
+          {"hasMore", more},
+          {"nextCursor",
+           more ? Json(source + ":" +
+                       items.back().at("operationId").get<std::string>())
+                : Json(nullptr)}};
+}
 FileVersion WorkspaceFiles::Read(const std::filesystem::path &relative) {
   std::lock_guard guard(impl_->mutex);
   Lock lock(impl_->lock_database.get());

@@ -48,7 +48,8 @@ public:
   void Edit(std::string bytes);
   void MarkDeleted();
   void Observe(FileVersion version);
-  FileSaveRequest BeginSave(std::string operation_id);
+  FileSaveRequest BeginSave(std::string operation_id,
+                            std::optional<unsigned> permissions = {});
   // Known effects are terminal owner receipts. execution_finished must come
   // from the authenticated owner, never from a client observation timeout.
   bool CompleteSave(const std::string &operation_id, FileSaveEffect effect,

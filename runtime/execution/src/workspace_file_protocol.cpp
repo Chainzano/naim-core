@@ -12,6 +12,8 @@ constexpr auto control_file_bytes = workspace_control_file_bytes;
 namespace {
 constexpr auto operations = std::to_array<std::pair<std::string_view, bool>>(
     {{"file_read", false},
+     {"file_checkpoint_list", false},
+     {"file_policy", false},
      {"file_checkpoint", false},
      {"file_save", true},
      {"file_receipt", false},
@@ -131,7 +133,14 @@ Json workspace_file_operation(WorkspaceFiles &owner,
   Json result{{"status", "ok"},
               {"controlFileBytes", control_file_bytes},
               {"fileBytes", owner.Limits().file_bytes}};
-  if (operation == "file_read") {
+  if (operation == "file_policy") {
+    result["policy"] = owner.StoragePolicy();
+  } else if (operation == "file_checkpoint_list") {
+    result.update(owner.Checkpoints(
+        request.at("path").get<std::string>(),
+        request.value("cursor", std::string{}),
+        request.contains("count") ? number(request, "count", 200) : 32));
+  } else if (operation == "file_read") {
     const auto path = request.at("path").get<std::string>();
     result["file"] = file_version(owner, owner.Read(path),
                                   FileTransferSource::Current, path);

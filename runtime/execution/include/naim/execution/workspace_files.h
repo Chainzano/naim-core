@@ -1,6 +1,7 @@
 #pragma once
 
 #include "naim/execution/code_buffer.h"
+#include "naim/execution/json.h"
 #include "naim/execution/task_files.h"
 #include <cstdint>
 #include <filesystem>
@@ -64,6 +65,10 @@ public:
   FileSaveReceipt Abandon(const std::filesystem::path &relative,
                           const FileSaveRequest &request);
   FileVersion Checkpoint(const std::string &operation_id);
+  // Live, keyset-paged metadata only. The cursor binds this exact resource.
+  Json Checkpoints(const std::filesystem::path &relative,
+                   const std::string &cursor = {}, std::size_t count = 32);
+  Json StoragePolicy();
   FileTransferInfo BeginDownload(const std::string &transfer_id,
                                  FileTransferSource source,
                                  const std::string &resource);

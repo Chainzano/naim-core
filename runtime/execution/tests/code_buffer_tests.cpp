@@ -152,6 +152,25 @@ int main() {
     expect(unchanged.BeginSave("new-operation").bytes == "local edits",
            "terminal unchanged readback blocked a new explicit save");
   }
+  {
+    CodeBuffer mode_only({"base-mode", "same bytes", true, 0600});
+    const auto request = mode_only.BeginSave("restore-mode-only", 0640);
+    expect(request.permissions == 0640 && request.bytes == "same bytes",
+           "A mode-only restore lost its exact save intent");
+    auto resumed = CodeBuffer::Resume(mode_only.Snapshot());
+    expect(resumed.PendingSave()->permissions == 0640,
+           "A restarted mode-only save lost its permissions");
+    resumed.CompleteSave("restore-mode-only", FileSaveEffect::Applied,
+                         FileVersion{"saved-mode", "same bytes", true, 0640});
+    expect(!resumed.Dirty() && !resumed.PendingSave() &&
+               resumed.Baseline().permissions == 0640,
+           "A mode-only receipt did not settle the save");
+    rejects([&] { resumed.BeginSave("unchanged-mode-save", 0640); },
+            "An unchanged explicit mode created a duplicate write");
+    resumed.MarkDeleted();
+    rejects([&] { resumed.BeginSave("invalid-absent-mode", 0640); },
+            "An absent file accepted permissions");
+  }
   std::cout << "code buffers: conflicts, in-flight edits, readback and unknown "
                "effects PASS\n";
 }
