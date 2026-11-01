@@ -68,12 +68,17 @@ std::string OperatorServiceTokenReader::Read(const std::filesystem::path& path) 
 #endif
 }
 
-std::string OperatorServiceTokenReader::KnowledgeFromEnvironment() const {
+std::filesystem::path OperatorServiceTokenReader::KnowledgeFileFromEnvironment()
+    const {
   const char* path = std::getenv("NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE");
   if (path == nullptr || *path == '\0') {
     throw std::runtime_error("A Knowledge Vault service token file is required");
   }
-  return Read(path);
+  return path;
+}
+
+std::string OperatorServiceTokenReader::KnowledgeFromEnvironment() const {
+  return Read(KnowledgeFileFromEnvironment());
 }
 
 std::string OperatorServiceTokenReader::VoiceForPlane(std::string_view plane) const {

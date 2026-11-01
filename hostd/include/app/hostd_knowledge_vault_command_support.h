@@ -17,24 +17,26 @@ class HostdKnowledgeVaultCommandSupport final {
   }
 
   std::string BuildRunCommand(
-      const HostdCommandSupport& command_support,
-      const std::string& docker,
-      const std::string& container_name,
-      const std::string& endpoint_host,
-      int port,
-      const std::string& service_root,
-      const std::string& service_id,
-      const std::string& node_name,
+      const HostdCommandSupport& command_support, const std::string& docker,
+      const std::string& container_name, const std::string& endpoint_host,
+      int port, const std::string& service_root, const std::string& service_id,
+      const std::string& node_name, const std::string& service_token_file,
       const std::string& image,
       const std::string& rocksdb_max_open_files = "256",
-      const std::string& log_driver = {},
-      const std::string& log_max_size = {},
+      const std::string& log_driver = {}, const std::string& log_max_size = {},
       const std::string& log_max_file = {},
       const std::string& log_compress = {},
       const std::string& malloc_arena_max = "4",
       const std::string& malloc_trim_threshold_bytes = "131072",
       bool read_only = false,
       const std::vector<std::string>& additional_endpoint_hosts = {}) const {
+    if (!std::filesystem::path(service_token_file).is_absolute() ||
+        std::filesystem::path(service_token_file).filename().empty() ||
+        service_token_file.find_first_of(":\r\n") != std::string::npos ||
+        service_token_file.find('\0') != std::string::npos) {
+      throw std::invalid_argument(
+          "knowledge vault needs an operator service key file");
+    }
     if (read_only &&
         (endpoint_host != "127.0.0.1" || !additional_endpoint_hosts.empty())) {
       throw std::invalid_argument("read-only knowledge archives must use local loopback");
@@ -79,22 +81,34 @@ class HostdKnowledgeVaultCommandSupport final {
       }
     }
     run_command
-        << " -v " << quote(service_root + ":/naim/knowledge" +
-                           (read_only ? ":ro" : ""))
-        << " -e " << quote("NAIM_KNOWLEDGE_SERVICE_ID=" + service_id)
-        << " -e " << quote("NAIM_NODE_NAME=" + node_name)
-        << " -e " << quote("NAIM_KNOWLEDGE_LISTEN_HOST=0.0.0.0")
-        << " -e " << quote("NAIM_KNOWLEDGE_PORT=" + std::to_string(port))
-        << " -e " << quote("NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store")
-        << " -e " << quote("NAIM_KNOWLEDGE_STATUS_PATH=" +
-                           std::string(read_only ? "/tmp/naim-knowledge-archive-status.json"
-                                                 : "/naim/knowledge/runtime-status.json"))
-        << " -e " << quote(std::string("NAIM_KNOWLEDGE_READ_ONLY=") +
-                           (read_only ? "1" : "0"))
-        << " -e " << quote("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=" + rocksdb_max_open_files)
+        << " -v "
+        << quote(service_root + ":/naim/knowledge" + (read_only ? ":ro" : ""))
+        << " -v "
+        << quote(service_token_file +
+                 ":/run/secrets/naim-knowledge-service-token:ro")
+        << " -e "
+        << quote(
+               "NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE=/run/secrets/"
+               "naim-knowledge-service-token")
+        << " -e " << quote("NAIM_KNOWLEDGE_SERVICE_ID=" + service_id) << " -e "
+        << quote("NAIM_NODE_NAME=" + node_name) << " -e "
+        << quote("NAIM_KNOWLEDGE_LISTEN_HOST=0.0.0.0") << " -e "
+        << quote("NAIM_KNOWLEDGE_PORT=" + std::to_string(port)) << " -e "
+        << quote("NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store") << " -e "
+        << quote("NAIM_KNOWLEDGE_STATUS_PATH=" +
+                 std::string(read_only
+                                 ? "/tmp/naim-knowledge-archive-status.json"
+                                 : "/naim/knowledge/runtime-status.json"))
+        << " -e "
+        << quote(std::string("NAIM_KNOWLEDGE_READ_ONLY=") +
+                 (read_only ? "1" : "0"))
+        << " -e "
+        << quote("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=" +
+                 rocksdb_max_open_files)
         << " -e " << quote("MALLOC_ARENA_MAX=" + effective_malloc_arena_max)
         << " -e "
-        << quote("MALLOC_TRIM_THRESHOLD_=" + effective_malloc_trim_threshold_bytes)
+        << quote("MALLOC_TRIM_THRESHOLD_=" +
+                 effective_malloc_trim_threshold_bytes)
         << " " << quote(image);
     return run_command.str();
   }

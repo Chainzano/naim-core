@@ -11,6 +11,7 @@ class OperatorServiceTokenReader {
  public:
   bool Matches(std::string_view provided, std::string_view expected) const noexcept;
   std::string Read(const std::filesystem::path& path) const;
+  std::filesystem::path KnowledgeFileFromEnvironment() const;
   std::string KnowledgeFromEnvironment() const;
   std::string VoiceForPlane(std::string_view plane) const;
 };

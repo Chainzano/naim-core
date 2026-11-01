@@ -28,20 +28,32 @@ int hostd_command_support_tests() {
           "/mnt/storage/knowledge-vault/kv_default/store",
       "knowledge vault inspection should target the RocksDB store directory");
   const std::string kv_run_command = kv_support.BuildRunCommand(
-      support,
-      "docker",
-      "naim-knowledge-vault-kv_default",
-      "127.0.0.1",
-      18200,
-      "/mnt/storage/knowledge-vault/kv_default",
-      "kv_default",
-      "store01",
-      "registry.example.org/naim/knowledge-runtime:test",
-      "256",
-      "local",
-      "20m",
-      "5",
+      support, "docker", "naim-knowledge-vault-kv_default", "127.0.0.1", 18200,
+      "/mnt/storage/knowledge-vault/kv_default", "kv_default", "store01",
+      "/etc/naim/knowledge-vault/active/token",
+      "registry.example.org/naim/knowledge-runtime:test", "256", "local", "20m", "5",
       "true");
+  Expect(kv_run_command.find("/etc/naim/knowledge-vault/active/token:/run/"
+                             "secrets/naim-knowledge-service-token:ro") !=
+                 std::string::npos &&
+             kv_run_command.find("NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE=/run/"
+                                 "secrets/naim-knowledge-service-token") !=
+                 std::string::npos,
+         "knowledge runtime must mount the operator key read-only and receive "
+         "only its container path");
+  for (const auto& invalid_key : {std::string{}, std::string("relative-key"),
+                                  std::string("/unsafe:key")}) {
+    bool rejected = false;
+    try {
+      (void)kv_support.BuildRunCommand(support, "docker", "kv", "127.0.0.1",
+                                       18200, "/data/kv", "kv_default", "node",
+                                       invalid_key, "image");
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    Expect(rejected,
+           "an invalid key mount must fail before runtime replacement");
+  }
   Expect(
       kv_run_command.find("--ulimit nofile=65535:65535") != std::string::npos,
       "knowledge vault container should raise the nofile limit");
@@ -65,10 +77,12 @@ int hostd_command_support_tests() {
           kv_run_command.find("0.0.0.0:18200:18200") == std::string::npos,
       "knowledge vault host publication should honor the canonical loopback endpoint");
   const std::string archive_run_command = kv_support.BuildRunCommand(
-      support, "docker", "naim-knowledge-vault-kv_sentinel_history", "127.0.0.1",
-      18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
-      "kv_sentinel_history", "store01", "registry.example.org/naim/knowledge-runtime:test",
-      "256", "", "", "", "", "4", "131072", true);
+      support, "docker", "naim-knowledge-vault-kv_sentinel_history",
+      "127.0.0.1", 18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
+      "kv_sentinel_history", "store01",
+      "/etc/naim/knowledge-vault/active/token",
+      "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
+      "131072", true);
   Expect(archive_run_command.find("NAIM_KNOWLEDGE_READ_ONLY=1") != std::string::npos &&
              archive_run_command.find("/naim/knowledge:ro") != std::string::npos &&
              archive_run_command.find("NAIM_KNOWLEDGE_STATUS_PATH=/tmp/") !=
@@ -77,42 +91,34 @@ int hostd_command_support_tests() {
   bool rejected_public_archive = false;
   try {
     (void)kv_support.BuildRunCommand(
-        support, "docker", "naim-knowledge-vault-kv_sentinel_history", "10.102.0.4",
-        18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
-        "kv_sentinel_history", "store01", "registry.example.org/naim/knowledge-runtime:test",
-        "256", "", "", "", "", "4", "131072", true);
+        support, "docker", "naim-knowledge-vault-kv_sentinel_history",
+        "10.102.0.4", 18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
+        "kv_sentinel_history", "store01",
+        "/etc/naim/knowledge-vault/active/token",
+        "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
+        "131072", true);
   } catch (const std::invalid_argument&) {
     rejected_public_archive = true;
   }
   Expect(rejected_public_archive,
          "archive container must not publish a direct network listener");
   const std::string private_run_command = kv_support.BuildRunCommand(
-      support, "docker", "naim-knowledge-vault-kv_default", "10.102.0.4",
-      18200, "/mnt/storage/knowledge-vault/kv_default", "kv_default", "store01",
-      "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "",
-      "4", "131072", false, {"10.101.23.2"});
+      support, "docker", "naim-knowledge-vault-kv_default", "10.102.0.4", 18200,
+      "/mnt/storage/knowledge-vault/kv_default", "kv_default", "store01",
+      "/etc/naim/knowledge-vault/active/token",
+      "registry.example.org/naim/knowledge-runtime:test", "256", "", "", "", "", "4",
+      "131072", false, {"10.101.23.2"});
   Expect(private_run_command.find("10.102.0.4:18200:18200") != std::string::npos &&
              private_run_command.find("10.101.23.2:18200:18200") != std::string::npos,
          "knowledge vault should publish on both overlay and direct WireGuard addresses");
   bool rejected_invalid_allocator_limit = false;
   try {
     kv_support.BuildRunCommand(
-        support,
-        "docker",
-        "naim-knowledge-vault-kv_default",
-        "127.0.0.1",
-        18200,
-        "/mnt/storage/knowledge-vault/kv_default",
-        "kv_default",
-        "store01",
-        "registry.example.org/naim/knowledge-runtime:test",
-        "256",
-        "local",
-        "20m",
-        "5",
-        "true",
-        "unbounded",
-        "131072");
+        support, "docker", "naim-knowledge-vault-kv_default", "127.0.0.1",
+        18200, "/mnt/storage/knowledge-vault/kv_default", "kv_default",
+        "store01", "/etc/naim/knowledge-vault/active/token",
+        "registry.example.org/naim/knowledge-runtime:test", "256", "local", "20m", "5",
+        "true", "unbounded", "131072");
   } catch (const std::runtime_error&) {
     rejected_invalid_allocator_limit = true;
   }
