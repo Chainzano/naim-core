@@ -20,7 +20,11 @@ def prepare(value):
     import soundfile as sf
     source, checks, card = [checked_input(value, key) for key in ["source", "checks", "source_card"]]
     root = Path(source["path"]).resolve()
+    separate_manifests = "manifests" in value["inputs"]
+    metadata = checked_input(value, "manifests") if separate_manifests else source
+    metadata_root = Path(metadata["path"]).resolve()
     config = value["parameters"]
+    prefix = safe_relative(config.get("audio_path_prefix", ""))
     maximum = config["max_train_hours"]
     if isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or not math.isfinite(maximum) or maximum <= 0:
         raise ValueError("set a finite positive training-hour limit")
@@ -32,11 +36,12 @@ def prepare(value):
     if not prior_training and not held_out:
         raise ValueError("connect prior speech partitions before preparing additional training")
     rows, files, identities = [], [], set()
+    source_exclusions = Counter()
     for manifest in config["manifest_files"]:
-        path = root / safe_relative(manifest)
-        if not path.resolve().is_relative_to(root) or not path.is_file():
+        path = metadata_root / safe_relative(manifest)
+        if not path.resolve().is_relative_to(metadata_root) or not path.is_file():
             raise ValueError("training manifests must stay inside their checked source")
-        files.append({"path": manifest, "sha256": checksum(path)})
+        files.append({"path": manifest, "sha256": checksum(path), "artifact_id": metadata["sha256"]})
         with path.open(encoding="utf-8") as reader:
             for index, line in enumerate(reader):
                 if stopped():
@@ -45,9 +50,14 @@ def prepare(value):
                 item = json.loads(line)
                 original = str(item[config["audio_column"]])
                 relative = safe_relative(original)
+                if prefix.parts:
+                    if prefix not in relative.parents:
+                        source_exclusions["outside_audio_prefix"] += 1
+                        continue
+                    relative = relative.relative_to(prefix)
                 if config["audio_suffix"]:
                     relative = relative.with_suffix(config["audio_suffix"])
-                audio = path.parent / relative
+                audio = (root if separate_manifests else path.parent) / relative
                 if not audio.resolve().is_relative_to(root) or not audio.is_file():
                     raise ValueError("manifest audio is missing or outside its source: " + original)
                 identity = str(audio.relative_to(root))
@@ -65,7 +75,8 @@ def prepare(value):
     # remain excluded; prior training recordings and text remain protected.
     rows, training_exclusions = protect_training(rows, prior_training, exclude_speakers=False)
     seen = {row["pcm_sha256"] for row in prior_training + held_out if row.get("pcm_sha256")}
-    rejected = Counter(exclusions)
+    rejected = Counter(source_exclusions)
+    rejected.update(exclusions)
     rejected.update({"prior_training:" + key: count for key, count in training_exclusions.items()})
     emit("metrics", phase="protecting-training", retained_rows=len(rows), exclusions=dict(rejected))
     target = Path(value["output_root"]) / "speech"
@@ -106,6 +117,7 @@ def prepare(value):
     if not prepared:
         raise ValueError("No new training recordings remain after overlap removal. Exclusions: " + json.dumps(dict(rejected), sort_keys=True))
     quality = {"declared_training_only": True, "protected_checks": [item["sha256"] for item in checks], "exclusions": dict(rejected),
+        "metadata_artifact_id": metadata["sha256"],
         "speaker_policy": "Allow new recordings from prior training speakers; exclude all known held-out speakers.",
         "training": {config["language"]: {"rows": len(prepared), "hours": seconds / 3600,
             "known_speakers": len({row["speaker_id"] for row in prepared if row.get("speaker_id")}),

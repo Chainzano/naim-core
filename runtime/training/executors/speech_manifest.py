@@ -95,7 +95,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "41", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "42", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -198,12 +198,14 @@ def build(image, catalogue):
     manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     manifest["operations"].append(operation("manifest_train", "Prepare manifest training audio",
         "Read selected training JSONL manifests on storage. Keep human text and source evidence. Exclude prior recordings and text, and all known held-out speakers. Existing training speakers can supply new utterances.",
-        [port("source", "dataset", "Checked corpus files", "Unpacked original audio and JSONL training manifests."),
+        [port("source", "dataset", "Checked corpus files", "Unpacked audio files. Include the training manifests here or connect Separate manifests."),
+         port("manifests", "dataset", "Separate manifests", "Optional checked JSONL files when the metadata and audio are separate. Audio paths are resolved from Checked corpus files.", required=False),
          port("source_card", "dataset", "Source card", "Pinned upstream README.md retained with the prepared data."),
          port("checks", "dataset", "Prior speech data", "Connect every prior training and held-out dataset, including previous independent checks, for overlap removal.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
         [port("dataset", "dataset", "Additional training speech", "Self-contained checked audio with original transcripts.", formats=["naim-speech-dataset-v1"])], {
-            "manifest_files": field("Training manifests", "Relative JSONL paths for official train files only. The selected paths are retained in provenance.", "array", minItems=1, uniqueItems=True, items={"type": "string", "minLength": 1}),
-            "audio_column": field("Audio field", "JSON field containing a path relative to each manifest.", default="audio_filepath"),
+            "manifest_files": field("Training manifests", "Paths are relative to Separate manifests when connected, otherwise to Checked corpus files. Select training data only. Paths and checksums are retained.", "array", minItems=1, uniqueItems=True, items={"type": "string", "minLength": 1}),
+            "audio_path_prefix": field("Audio path prefix", "Keep rows under this directory and remove the prefix before looking up audio, such as crowd. Empty keeps all paths.", default=""),
+            "audio_column": field("Audio field", "JSON field containing a relative audio path. Separate manifests use Checked corpus files as the audio root.", default="audio_filepath"),
             "text_column": field("Transcript field", "JSON field containing the human transcript.", default="text"),
             "speaker_column": field("Speaker field", "Optional JSON speaker field. Empty preserves unknown speaker status.", default=""),
             "audio_suffix": field("Audio suffix", "Optional suffix for an upstream alternative encoding, such as .opus. Empty keeps the manifest path.", pattern="^$|^\\.[a-z0-9]+$", default=""),
