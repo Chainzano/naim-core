@@ -1,5 +1,6 @@
 """Expand one checked source archive before dataset preparation, without a GPU."""
 from contextlib import contextmanager
+from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
 import shutil
 import stat
@@ -55,6 +56,10 @@ def unpack(value, output_root):
     before = path.stat()
     params = value["parameters"]
     member_root = archive_path(params.get("member_root", ""))
+    patterns = params.get("member_patterns", ["*"])
+    if not isinstance(patterns, list) or not 1 <= len(patterns) <= 64 or any(
+            not isinstance(pattern, str) or not pattern.strip() or len(pattern) > 1024 for pattern in patterns):
+        raise ValueError("Set 1 to 64 nonempty file patterns, each at most 1024 characters.")
     limit = int(params.get("max_expanded_gib", 100) * 1024**3)
     entry_limit = params.get("max_entries", 1000000)
     if isinstance(entry_limit, bool) or not isinstance(entry_limit, int) or not 1 <= entry_limit <= 10000000:
@@ -82,6 +87,8 @@ def unpack(value, output_root):
                 selected = relative.relative_to(member_root)
                 if not selected.parts:
                     raise ValueError("select a directory in the archive, not one file")
+                if not any(fnmatchcase(selected.as_posix(), pattern) for pattern in patterns):
+                    continue
                 total += size
                 if total > limit:
                     raise ValueError("expanded files exceed the configured archive size limit")
@@ -117,4 +124,4 @@ def unpack(value, output_root):
         raise ValueError("the source archive changed during expansion")
     return artifact("dataset", target, provenance={**source.get("provenance", {}),
         "source_artifact_id": source["sha256"], "archive_sha256": entry["sha256"],
-        "member_root": member_root.as_posix(), "skipped_tar_links": skipped_links})
+        "member_root": member_root.as_posix(), "member_patterns": patterns, "skipped_tar_links": skipped_links})

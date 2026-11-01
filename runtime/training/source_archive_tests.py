@@ -15,6 +15,17 @@ from source_archive import unpack
 
 
 class SourceArchiveTests(unittest.TestCase):
+    def test_remote_file_selection_is_separate_from_archive_member_selection(self):
+        from executors.core_manifest import build
+        from executor_runtime import validate_manifest
+        manifest = build("example.invalid/runtime@sha256:" + "a" * 64)
+        validate_manifest(manifest)
+        plan = next(item for item in manifest["plans"] if item["id"] == "prepare_archive_dataset")
+        source = next(node for node in plan["graph"]["nodes"] if node["id"] == "source")
+        unpack_node = next(node for node in plan["graph"]["nodes"] if node["id"] == "unpack")
+        self.assertEqual(source["settings"]["parameters"]["include_patterns"], {"$input": "include_patterns"})
+        self.assertEqual(unpack_node["settings"]["parameters"]["member_patterns"], {"$input": "member_patterns"})
+
     def test_entry_budget_is_explicit_and_checked_before_extraction(self):
         value = self.package("tar", [("dataset/one", b"one"), ("dataset/two", b"two")])
         value["parameters"]["max_entries"] = 1
@@ -67,6 +78,21 @@ class SourceArchiveTests(unittest.TestCase):
                     value = self.package(kind, [("dataset/good", b"kept"), (bad, b"bad")])
                     with self.assertRaises(ValueError): unpack(value, self.output)
                     self.assertFalse((self.output / "unpacked").exists())
+
+    def test_file_patterns_extract_metadata_and_still_check_unselected_paths(self):
+        for kind in ["zip", "tar"]:
+            with self.subTest(kind=kind):
+                value = self.package(kind, [("dataset/train.jsonl", b"{}"), ("dataset/audio/clip.wav", b"audio")])
+                value["parameters"]["member_patterns"] = ["*.jsonl"]
+                result = unpack(value, self.output)
+                self.assertEqual([row["path"] for row in result["files"]], ["train.jsonl"])
+                self.assertEqual(result["provenance"]["member_patterns"], ["*.jsonl"])
+                __import__("shutil").rmtree(result["path"])
+                value = self.package(kind, [("dataset/train.jsonl", b"{}"), ("../bad.wav", b"audio")])
+                value["parameters"]["member_patterns"] = ["*.jsonl"]
+                with self.assertRaises(ValueError):
+                    unpack(value, self.output)
+                self.assertFalse((self.output / "unpacked").exists())
 
     def test_unselected_links_are_rejected_in_both_formats(self):
         for kind in ("zip", "tar"):

@@ -69,6 +69,30 @@ class ManifestTrainingTests(unittest.TestCase):
             with patch("executors.speech_inputs.stopped", return_value=False), self.assertRaises(ValueError):
                 prepare(value)
 
+    def test_separate_metadata_selects_one_audio_prefix_and_records_its_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            value = self.example(root)
+            audio = Path(value["inputs"]["source"]["path"]) / "train/crowd"
+            source_manifest = audio / "manifest.jsonl"
+            rows = [json.loads(line) for line in source_manifest.read_text().splitlines()]
+            for row in rows:
+                row["audio_filepath"] = "crowd/" + row["audio_filepath"]
+            rows.append({"audio_filepath": "farfield/missing.wav", "text": "другой раздел"})
+            metadata = root / "metadata"; metadata.mkdir()
+            (metadata / "manifest.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+            source_manifest.unlink()
+            value["inputs"].update(source=artifact("dataset", audio), manifests=artifact("dataset", metadata))
+            value["parameters"].update(manifest_files=["manifest.jsonl"], audio_path_prefix="crowd")
+            with patch("executors.speech_manifest_training.stopped", return_value=False), \
+                    patch("executors.speech_manifest_training.emit"), patch("executors.speech_inputs.stopped", return_value=False):
+                result = prepare(value)
+            self.assertEqual(result["splits"]["train"], 2)
+            self.assertEqual(result["inspection"]["exclusions"]["outside_audio_prefix"], 1)
+            self.assertEqual(result["inspection"]["metadata_artifact_id"], value["inputs"]["manifests"]["sha256"])
+            sources = json.loads((Path(result["path"]) / "sources.json").read_text())
+            self.assertEqual(sources["source_files"][0]["artifact_id"], value["inputs"]["manifests"]["sha256"])
+
     def test_an_earlier_independent_check_also_protects_training_preparation(self):
         with tempfile.TemporaryDirectory() as temp:
             value = self.example(Path(temp))
