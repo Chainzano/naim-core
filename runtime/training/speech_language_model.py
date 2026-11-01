@@ -1,18 +1,10 @@
 """Train-only KenLM artifacts and compact-token Flashlight integration."""
-from functools import lru_cache
 import json
-import math
 from pathlib import Path
 import subprocess
 
 
-FORMAT = "kenlm-word-v1"
-
-
-@lru_cache(maxsize=4)
-def load_model(path, manifest_sha256):
-    import kenlm
-    return kenlm.Model(path)
+FORMAT = "kenlm-word-v2"
 
 
 def checked_model(root, config):
@@ -23,47 +15,25 @@ def checked_model(root, config):
     if not path.resolve().is_relative_to(root) or not path.is_file() or checksum(path) != config["ctc_lm_sha256"]:
         raise ValueError("the saved language model differs from its checked package")
     metadata = json.loads((path.parent / "language-model.json").read_text())
+    if metadata.get("format") != FORMAT or metadata.get("model_file") != path.name:
+        raise ValueError("connect a checked binary word language model")
+    if metadata["model_sha256"] != config["ctc_lm_sha256"]:
+        raise ValueError("language model identity differs from its checked package")
     if metadata["vocabulary_sha256"] != checksum(root / "words.json") or metadata["language"] != config["ctc_lm_language"]:
         raise ValueError("language model vocabulary or language differs from the checked package")
-    return load_model(str(path.resolve()), config["ctc_lm_sha256"])
+    return str(path.resolve())
 
 
 def flashlight_model(model, words):
-    """Map compact acoustic IDs to words, retaining Flashlight's state trie."""
-    import kenlm
-    from flashlight.lib.text.decoder import LM, LMState
-
-    class WordLM(LM):
-        def __init__(self):
-            super().__init__()
-            self.states, self.scores = {}, {}
-
-        def start(self, start_with_nothing):
-            state, native = LMState(), kenlm.State()
-            if start_with_nothing:
-                model.NullContextWrite(native)
-            else:
-                model.BeginSentenceWrite(native)
-            self.states[state] = native
-            return state
-
-        def transition(self, state, token, word):
-            child = state.child(token)
-            if child not in self.states:
-                native = kenlm.State()
-                score = model.BaseScore(self.states[state], word, native) * math.log(10)
-                self.states[child], self.scores[child] = native, score
-            return child, self.scores[child]
-
-        def score(self, state, token):
-            if not 0 < token < len(words):
-                raise ValueError("language model received a blank or unmapped acoustic token")
-            return self.transition(state, token, words[token])
-
-        def finish(self, state):
-            return self.transition(state, -1, "</s>")
-
-    return WordLM()
+    """Map compact CTC IDs through the standard native KenLM implementation."""
+    from flashlight.lib.text.decoder.kenlm import KenLM
+    from flashlight.lib.text.dictionary import Dictionary
+    dictionary = Dictionary()
+    for index, word in enumerate(words):
+        # Blank is never scored by the CTC decoder. Its dictionary slot must
+        # still exist so that all nonblank compact IDs retain their values.
+        dictionary.add_entry("" if word is None else word, index)
+    return KenLM(model, dictionary)
 
 
 def main():
@@ -96,10 +66,14 @@ def main():
     with (root / "training.txt").open("rb") as source_text, (root / "model.arpa").open("wb") as output:
         subprocess.run(["lmplz", "-o", str(config["order"]), "--discount_fallback", "--memory", "512M",
                         "--temp_prefix", str(root / "temporary")], stdin=source_text, stdout=output, check=True)
+    subprocess.run(["build_binary", str(root / "model.arpa"), str(root / "model.binary")], check=True)
+    arpa_sha256 = checksum(root / "model.arpa")
+    (root / "model.arpa").unlink()
     (root / "training.txt").unlink()
     atomic_json(root / "language-model.json", {"format": FORMAT, "language": config["language"],
+        "model_file": "model.binary", "arpa_sha256": arpa_sha256,
         "order": config["order"], "split": "train", "training_rows": count, "dataset_id": source["sha256"],
-        "vocabulary_sha256": checksum(words), "model_sha256": checksum(root / "model.arpa")})
+        "vocabulary_sha256": checksum(words), "model_sha256": checksum(root / "model.binary")})
     result({"model": artifact("model", root, format=FORMAT, complete=True)})
 
 

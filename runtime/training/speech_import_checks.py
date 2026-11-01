@@ -3,6 +3,7 @@ import argparse
 import importlib.metadata
 import json
 from pathlib import Path
+import shutil
 
 
 def main():
@@ -23,6 +24,8 @@ def main():
         raise ValueError("Use a CUDA-enabled PyTorch base")
     if torch.cuda.is_available():
         raise ValueError("Speech import checks must not expose CUDA devices")
+    if not all(shutil.which(tool) for tool in ["lmplz", "build_binary"]):
+        raise ValueError("Speech language-model tools are incomplete")
     import jiwer
     import jsonschema
     import scipy

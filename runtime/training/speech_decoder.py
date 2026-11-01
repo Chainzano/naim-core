@@ -1,5 +1,6 @@
 """Bounded Flashlight CTC decoding and immutable decoder configuration."""
 import json
+import math
 from pathlib import Path
 import shutil
 
@@ -27,6 +28,7 @@ def beam_path(logits, bias, config, vocabulary=None, language_model=None):
     emissions[:, 0] = logits[:, 0].float() + bias
     emissions.scatter_(1, inverse.reshape(indices.shape) + 1, values.float())
     scores = np.ascontiguousarray(emissions.cpu().numpy(), dtype=np.float32)
+    compact_tokens = tokens.cpu().tolist()
     lm, weight = ZeroLM(), 0
     if config.get("ctc_lm_path"):
         if vocabulary is None or vocabulary.decoder != "word_embeddings" or language_model is None:
@@ -34,16 +36,17 @@ def beam_path(logits, bias, config, vocabulary=None, language_model=None):
         from speech_language_model import flashlight_model
         if logits.shape[-1] != vocabulary.size:
             raise ValueError("language model dictionary differs from acoustic logits")
-        words = [None, *[vocabulary.words[index - 1] for index in tokens.cpu().tolist()]]
+        words = [None, *[vocabulary.words[index - 1] for index in compact_tokens]]
         lm = flashlight_model(language_model, words)
-        weight = float(config["ctc_lm_weight"])
+        # Native KenLM returns log10 scores; configured weights use natural logs.
+        weight = float(config["ctc_lm_weight"]) * math.log(10)
     options = LexiconFreeDecoderOptions(width, token_limit + 1, float(config.get("ctc_beam_threshold", 20)),
                                        weight, 0, True, CriterionType.CTC)
     decoder = LexiconFreeDecoder(options, lm, -1, 0, [])
     results = decoder.decode(scores.ctypes.data, scores.shape[0], scores.shape[1])
     if not results:
         raise ValueError("bounded CTC decoder returned no hypothesis")
-    mapping = [0, *tokens.cpu().tolist()]
+    mapping = [0, *compact_tokens]
     # Flashlight can pad the returned path with -1 outside the decoded frames.
     return torch.tensor([mapping[index] for index in results[0].tokens if index >= 0], dtype=torch.long)
 
@@ -66,22 +69,27 @@ def main():
     for key in ["ctc_lm_path", "ctc_lm_sha256", "ctc_lm_language"]:
         config.pop(key, None)
     if "language_model" in value["inputs"]:
+        from artifact_transfer import safe_relative
         from executors.framework_support import checked_input
+        from speech_language_model import FORMAT
         from executor_sdk import checksum
         if config.get("ctc_search") != "flashlight" or config.get("ctc_lm_weight", 0) <= 0:
             raise ValueError("language model decoding requires Flashlight and a positive weight")
         source = checked_input(value, "language_model")
         root = Path(source["path"])
         metadata = json.loads((root / "language-model.json").read_text())
+        if metadata.get("format") != FORMAT or metadata.get("model_file") != "model.binary":
+            raise ValueError("connect a checked binary word language model")
+        model_file = safe_relative(metadata["model_file"])
         if metadata["vocabulary_sha256"] != checksum(target / "words.json"):
             raise ValueError("language model was built for a different reader dictionary")
-        if metadata["model_sha256"] != checksum(root / "model.arpa"):
+        if metadata["model_sha256"] != checksum(root / model_file):
             raise ValueError("language model weights differ from their manifest")
         destination = target / "language_model"
         if destination.exists():
             shutil.rmtree(destination)
         shutil.copytree(root, destination, dirs_exist_ok=True)
-        config.update(ctc_lm_path="language_model/model.arpa", ctc_lm_sha256=metadata["model_sha256"],
+        config.update(ctc_lm_path="language_model/" + model_file.as_posix(), ctc_lm_sha256=metadata["model_sha256"],
                       ctc_lm_language=metadata["language"])
     elif config.get("ctc_lm_weight", 0):
         raise ValueError("connect a language model before selecting its weight")

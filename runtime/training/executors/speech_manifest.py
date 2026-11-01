@@ -95,7 +95,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "42", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "43", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -220,7 +220,7 @@ def build(image, catalogue):
     manifest["operations"].append(operation("decoder", "Configure speech decoder",
         "Create a new immutable package for a bounded decoder comparison. Language blank offsets stay attached to the model. Configure after greedy calibration.",
         [{**model, "formats": ["gemma-audio-reader-v1"]},
-         port("language_model", "model", "Word language model", "Checked train-only KenLM artifact for the same reader vocabulary.", formats=["kenlm-word-v1"], required=False)],
+         port("language_model", "model", "Word language model", "Checked train-only KenLM artifact for the same reader vocabulary.", formats=["kenlm-word-v2"], required=False)],
         [port("model", "model", "Configured reader", "Reader weights with explicit decoder settings.", formats=["gemma-audio-reader-v1"])], {
             "ctc_search": field("CTC search", "Greedy uses one path. Flashlight combines bounded CTC paths without an external language model.", enum=["greedy", "flashlight"], default="greedy"),
             "ctc_beam_size": field("Beam width", "Maximum paths retained at each frame.", "integer", minimum=1, maximum=128, default=16),
@@ -243,7 +243,7 @@ def build(image, catalogue):
             category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_teacher"]),
         operation("language_model", "Build a word language model", "Train KenLM only from the selected language's training transcripts. Bind the result to the saved reader dictionary.",
             [dataset, {**model, "formats": ["gemma-audio-reader-v1"]}],
-            [port("model", "model", "KenLM word model", "Portable ARPA model with training provenance and vocabulary checksum.", formats=["kenlm-word-v1"])], {
+            [port("model", "model", "KenLM word model", "Native binary model with training provenance and vocabulary checksum.", formats=["kenlm-word-v2"])], {
                 "language": field("Language", "Training transcript language. This model is used only with this explicit inference hint.", pattern="^[a-z]{2,3}$", default="ru"),
                 "order": field("N-gram order", "Maximum number of words in each sequence context.", "integer", minimum=2, maximum=4, default=3)},
             entrypoint=["python3", "-m", "speech_language_model"])
