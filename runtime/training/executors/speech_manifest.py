@@ -95,7 +95,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "39", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "40", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -197,7 +197,7 @@ def build(image, catalogue):
         category="source", entrypoint=["python3", "-m", "executors.speech_corpus_training"]))
     manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     manifest["operations"].append(operation("manifest_train", "Prepare manifest training audio",
-        "Read selected original training JSONL manifests on storage. Decode a bounded deterministic sample, retain human text and source evidence, and exclude every connected prior speech partition.",
+        "Read selected training JSONL manifests on storage. Keep human text and source evidence. Exclude prior recordings and text, and all known held-out speakers. Existing training speakers can supply new utterances.",
         [port("source", "dataset", "Checked corpus files", "Unpacked original audio and JSONL training manifests."),
          port("source_card", "dataset", "Source card", "Pinned upstream README.md retained with the prepared data."),
          port("checks", "dataset", "Prior speech data", "Connect every prior training and held-out dataset, including previous independent checks, for overlap removal.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
