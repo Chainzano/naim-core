@@ -64,6 +64,11 @@ def build(image):
                          [port("artifact", "artifact", "Artifact", "A versioned model, dataset or cache.")],
                          [port("output", "artifact", "Verified artifact", "The original artifact kind with checked local files.")], category="verify"))
     ops[-1]["owned_input_views"] = True
+    ops.append(operation("verify_inputs", "Prepare shared model inputs",
+        "Transfer and verify all connected model inputs on CPU before GPU work. Connect its report to the After port of each model action. Checked local copies can be reused by later actions.",
+        [port("artifacts", "artifact", "Model inputs", "Connect the models, datasets, caches and checkpoints needed by the model actions.", multiple=True)],
+        [port("report", "report", "Input preparation", "Complete checked input identities. This step does not accept a model for production.")], category="verify"))
+    ops[-1]["owned_input_views"] = True
     ops.append(operation("inspect", "Inspect source data", "Show source columns, examples, size and file counts.",
                          [port("artifact", "artifact", "Source", "Files to inspect.")],
                          [port("report", "report", "Data summary", "Measured file metadata and input examples.")], category="verify"))
@@ -149,6 +154,6 @@ def build(image):
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
             "settings": {"node_name": resource("/node_name"), "parameters": resource("/parameters")}}], "edges": []}}
-    return {"schema_version": 1, "id": "naim-files", "version": "17", "label": "NAIM data and artifacts",
+    return {"schema_version": 1, "id": "naim-files", "version": "18", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}

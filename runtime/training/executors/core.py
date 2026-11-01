@@ -97,6 +97,19 @@ def fetch(value, root, kind):
     result({"output": output})
 
 
+def verify_inputs(value):
+    from executors.framework_support import FrameworkProgress
+    sources = value["inputs"]["artifacts"]
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("connect at least one model input before preparation")
+    progress, checked = FrameworkProgress(value), set()
+    for source in sources:
+        verify(source, progress, checked=checked)
+    identities = sorted({source["sha256"] for source in sources})
+    result({"report": {"kind": "report", "complete": True, "passed": True,
+                       "artifact_ids": identities, "artifact_count": len(identities)}})
+
+
 def inspect(value):
     source = artifact_manifest(value["inputs"]["artifact"])
     verify(source)
@@ -196,6 +209,8 @@ def main():
     elif operation == "materialize":
         from executors.framework_support import FrameworkProgress
         result({"output": materialize(value["inputs"]["artifact"], root / "materialized", FrameworkProgress(value))})
+    elif operation == "verify_inputs":
+        verify_inputs(value)
     elif operation == "inspect":
         inspect(value)
     elif operation == "prepare":
