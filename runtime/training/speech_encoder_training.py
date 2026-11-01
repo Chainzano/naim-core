@@ -11,7 +11,8 @@ def enable_upper_layers(encoder, config):
     if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
         raise ValueError("encoder learning rate must be finite and positive")
     for layer in layers[-count:]:
-        layer.requires_grad_(True)
+        # Keep small optimizer updates in float32; autocast still handles compute.
+        layer.float().requires_grad_(True)
 
 
 def optimizer_groups(model, decay_names, reader_rate, encoder_rate, decay):
