@@ -112,6 +112,24 @@ int main() {
         self.assertNotEqual(self.run_tool("bash", STAGE_EXECUTABLE, original,
                                          relocated / "fixture", check=False).returncode, 0)
 
+    def test_release_uses_operator_ownership_and_executable_only_mode(self):
+        source = self.root / "writable-build-artifact"
+        shutil.copyfile("/bin/true", source)
+        source.chmod(0o777)
+        if os.geteuid() == 0:
+            # The privileged installer must not retain the builder's owner.
+            os.chown(source, 65534, 65534)
+        before = source.stat()
+        binary = self.root / "installed-artifact"
+        self.run_tool("bash", STAGE_EXECUTABLE, source, binary)
+        installed = binary.stat()
+        self.assertEqual(installed.st_uid, os.geteuid())
+        self.assertEqual(installed.st_gid, os.getegid())
+        self.assertEqual(installed.st_mode & 0o7777, 0o755)
+        self.assertEqual(source.stat().st_uid, before.st_uid)
+        self.assertEqual(source.stat().st_mode, before.st_mode)
+        self.assertEqual(self.run_tool(binary).returncode, 0)
+
     def test_missing_icu_fails_before_creating_bundle(self):
         binary = self.fixture()
         self.run_tool("patchelf", "--add-needed", "libicuMissing.so.999", binary)

@@ -9,7 +9,9 @@ if [[ ! -f "${source_path}" || -e "${target_path}" || -L "${target_path}" ]]; th
 fi
 command -v patchelf >/dev/null
 # Always copy. A hard link would also change the completed build artifact.
-cp -p -- "${source_path}" "${target_path}"
+# The operator owns the installed artifact. Do not retain build-user ownership,
+# group write access or special mode bits in a privileged release directory.
+install -m 755 -- "${source_path}" "${target_path}"
 # A release must not search writable build/dependency directories. System
 # libraries use the host loader cache; private libraries stay in this bundle.
 patchelf --set-rpath '$ORIGIN:$ORIGIN/runtime-libs' "${target_path}"
