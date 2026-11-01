@@ -10,13 +10,56 @@ import unittest
 from unittest.mock import patch
 
 from executor_sdk import artifact, checksum
-from speech_training_checkpoint import FORMAT, STATE, SpeechTrainingCheckpoint
+from speech_training_checkpoint import FORMAT, STATE, SpeechTrainingCheckpoint, recovery_callback
 from reader_candidates import copy_candidate
 from training_checkpoint_tests import native_files
 import training_checkpoint_tests as fixtures
 
 
 class SpeechTrainingCheckpointTests(unittest.TestCase):
+    def test_recovery_cadence_saves_complete_bounded_native_state_and_resumes_optimizer(self):
+        import torch
+        from transformers import Trainer, TrainerCallback, TrainingArguments
+        from training_checkpoint import trainer_state
+
+        torch.set_num_threads(1)
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.tensor(1.0))
+            def forward(self, x, labels):
+                return {"loss": (self.weight * x - labels).square().mean()}
+        class StopAtThree(TrainerCallback):
+            def on_step_end(self, args, state, control, **kwargs):
+                if state.global_step == 3:
+                    control.should_training_stop = True
+                return control
+        with tempfile.TemporaryDirectory() as directory:
+            args = TrainingArguments(output_dir=directory, use_cpu=True, max_steps=4,
+                save_steps=100000, save_total_limit=2, per_device_train_batch_size=1,
+                report_to=[], disable_tqdm=True)
+            dataset = [{"x": [1.0], "labels": [0.0]}] * 8
+            trainer = Trainer(model=Model(), args=args, train_dataset=dataset,
+                              callbacks=[recovery_callback(1), StopAtThree()])
+            trainer.train()
+            saved = sorted(path.name for path in Path(directory).glob("checkpoint-*"))
+            self.assertEqual(saved, ["checkpoint-2", "checkpoint-3"])
+            checkpoint = Path(directory) / "checkpoint-3"
+            self.assertEqual(trainer_state(checkpoint), 3)
+            resumed = Trainer(model=Model(), args=args, train_dataset=dataset,
+                              callbacks=[recovery_callback(1)])
+            resumed.train(resume_from_checkpoint=str(checkpoint))
+            state = torch.load(Path(directory) / "checkpoint-4/optimizer.pt", weights_only=True)
+            self.assertTrue(state["state"])
+            self.assertTrue(all(int(value["step"]) == 4 for value in state["state"].values()))
+            self.assertEqual(resumed.state.global_step, 4)
+            self.assertEqual(len(list(Path(directory).glob("checkpoint-*"))), 2)
+
+    def test_recovery_interval_requires_positive_whole_updates(self):
+        for value in [True, 0, -1, .5, float("inf"), float("nan"), "1000"]:
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "positive integer"):
+                recovery_callback(value)
+
     def test_candidate_links_survive_atomic_replacement_and_keep_metadata_separate(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

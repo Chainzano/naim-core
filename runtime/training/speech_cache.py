@@ -9,7 +9,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from progress import atomic_json, frozen_parameter_hash
-from speech_dataset import digest
+from speech_dataset import digest, identity
 
 _verified_caches = set()
 
@@ -20,13 +20,6 @@ def copy_vocabulary(source, target):
     for name in ["words.json", "prototypes.safetensors", "tokens.model", "tokens.vocab"]:
         path = Path(source) / name
         if path.is_file(): shutil.copyfile(path, target / name)
-
-
-def identity(row):
-    if row.get("sha256"):
-        return row["sha256"]
-    from speech_dataset import digest
-    return digest(row["audio_path"])
 
 
 class CachedSpeechDataset(torch.utils.data.Dataset):
@@ -80,33 +73,6 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
             hidden = source.get_slice("features")[entry["offset"]:entry["offset"] + entry["frames"]]
         from speech_diagnostics import sample_id
         return {"cached_features": hidden, "labels": self.vocabulary.encode(row["text"]), "sample_id": sample_id(row)}
-
-
-def filter_training_alignment(dataset, progress=None):
-    """Retain training records that can align with their frozen feature frames."""
-    retained, excluded = [], []
-    for row in dataset.rows:
-        key = identity(row)
-        _, entry = dataset.entries[key]
-        labels = dataset.vocabulary.encode(row["text"])
-        required = len(labels) + sum(left == right for left, right in zip(labels, labels[1:]))
-        if required > entry["frames"]:
-            excluded.append({"id": key, "source": row.get("dataset_source_name", "unknown"),
-                             "language": row.get("language"), "frames": entry["frames"],
-                             "minimum_frames": required, "reason": "ctc_alignment"})
-        else:
-            retained.append(row)
-    report = {"alignment_checked": True, "input_rows": len(dataset.rows),
-              "retained_rows": len(retained), "excluded_rows": len(excluded),
-              "excluded_records": excluded}
-    if progress:
-        progress.emit("events", phase="training-data-checked", input_rows=report["input_rows"],
-                      retained_rows=len(retained), excluded_rows=len(excluded),
-                      message=f"Training input check: {len(retained)} usable recordings; {len(excluded)} excluded.")
-    if not retained:
-        raise ValueError("no training recordings can align with the selected CTC vocabulary and feature frames")
-    dataset.rows = retained
-    return report
 
 
 def cached_collator(rows):

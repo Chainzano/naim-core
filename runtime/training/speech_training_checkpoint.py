@@ -14,6 +14,23 @@ FORMAT = "gemma-audio-trainer-state-v2"
 STATE = "naim-speech-state"
 
 
+def recovery_callback(interval=1000):
+    """Save bounded native recovery state independently of candidate selection."""
+    from transformers import TrainerCallback
+    if (isinstance(interval, bool) or not isinstance(interval, (int, float))
+            or not interval >= 1 or interval % 1 != 0):
+        raise ValueError("recovery checkpoint interval must be a positive integer")
+    interval = int(interval)
+
+    class RecoveryCallback(TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            if state.global_step > 0 and state.global_step % interval == 0:
+                control.should_save = True
+            return control
+
+    return RecoveryCallback()
+
+
 class SpeechTrainingCheckpoint(TrainerCheckpoint):
     def __init__(self, value):
         self.native = Path(value["output_root"]) / "native"

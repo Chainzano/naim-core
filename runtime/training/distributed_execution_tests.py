@@ -21,6 +21,7 @@ def worker():
     from executors.framework_support import FrameworkProgress
     from progress import atomic_json, trainer_callback
     from training_checkpoint import TrainerCheckpoint, save_before_rotation, trainer_state
+    from speech_training_checkpoint import recovery_callback
 
     torch.set_num_threads(1)
     root = Path(os.environ["NAIM_DISTRIBUTED_TEST_ROOT"])
@@ -91,7 +92,7 @@ def worker():
                     save_steps=50, save_total_limit=2, report_to=[], disable_tqdm=True,
                     ddp_find_unused_parameters=False, ddp_broadcast_buffers=False),
                 train_dataset=dataset,
-                callbacks=[StopAt(directory, step, step), trainer_callback(progress)])
+                callbacks=[StopAt(directory, step, step), trainer_callback(progress), recovery_callback(1)])
             trainer.train(resume_from_checkpoint=recovery.resume_path)
             if trainer.state.global_step != step:
                 raise AssertionError("distributed stop or native resume lost completed optimizer steps")
