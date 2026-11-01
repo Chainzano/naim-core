@@ -168,7 +168,7 @@ class SpeechSourceExecutorTests(unittest.TestCase):
             self.assertEqual(len(actual), 1600)
 
     def test_source_filters_are_literal_optional_and_reject_empty_patterns(self):
-        from speech_text import source_filter
+        from speech_hub import source_filter
         self.assertFalse(source_filter({})("IGNORE_TIME_SEGMENT_IN_SCORING"))
         excluded = source_filter({"exclude_text_values": [" IGNORE "], "exclude_text_fragments": ["<"]})
         self.assertTrue(excluded("ignore"))
