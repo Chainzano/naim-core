@@ -190,7 +190,8 @@ class KenLMIntegrationTests(unittest.TestCase):
                 confident = torch.full((len(frame_tokens), 6), -1000.)
                 for frame, token in enumerate(frame_tokens):
                     confident[frame, token] = 0.
-                path = beam_path(confident, 0, config, vocabulary, language_model).tolist()
+                path = beam_path(confident, 0, {**config, "ctc_beam_tokens": 1},
+                                 vocabulary, language_model).tolist()
                 collapsed = [token for index, token in enumerate(path)
                              if token and (index == 0 or path[index - 1] != token)]
                 self.assertEqual(collapsed, expected)
