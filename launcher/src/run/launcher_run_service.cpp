@@ -1679,7 +1679,9 @@ void LauncherRunService::PrepareSharedStateAccess(
   }
 
   const auto group_id = ResolveSharedStateGroupId(owner_probe_path);
-  if (!group_id.has_value()) {
+  // An operator-owned release in the root group has no shared user group.
+  // Do not undo the protected runtime parent layout on each service start.
+  if (!group_id.has_value() || *group_id == 0) {
     return;
   }
 
