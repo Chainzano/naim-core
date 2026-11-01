@@ -84,6 +84,31 @@ class ManifestTrainingTests(unittest.TestCase):
             self.assertEqual(output["inspection"]["protected_checks"], ids)
             self.assertEqual(json.loads((Path(output["path"]) / "sources.json").read_text())["protected_checks"], ids)
 
+    def test_training_speakers_can_add_recordings_but_held_out_speakers_cannot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            value = self.example(Path(temp))
+            root = Path(value["inputs"]["source"]["path"])
+            manifest = root / "train/crowd/manifest.jsonl"
+            rows = [json.loads(line) for line in manifest.read_text().splitlines()]
+            for row, speaker in zip(rows, ["other", "known-training", "held-out"]):
+                row["speaker"] = speaker
+            manifest.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            value["inputs"]["source"] = artifact("dataset", root)
+            prior = Path(value["inputs"]["checks"][0]["path"])
+            (prior / "train.jsonl").write_text(json.dumps({"source": "prior", "source_id": "old-training", "text": "старый текст", "speaker_id": "known-training"}) + "\n")
+            with (prior / "test.jsonl").open("a") as stream:
+                stream.write(json.dumps({"source": "prior", "source_id": "held", "text": "контрольный текст", "speaker_id": "held-out"}) + "\n")
+            value["inputs"]["checks"] = [artifact("dataset", prior, splits={"train": 1, "test": 2})]
+            value["parameters"]["speaker_column"] = "speaker"
+            with patch("executors.speech_manifest_training.stopped", return_value=False), \
+                    patch("executors.speech_manifest_training.emit"), patch("executors.speech_inputs.stopped", return_value=False):
+                output = prepare(value)
+            retained = [json.loads(line) for line in (Path(output["path"]) / "train.jsonl").read_text().splitlines()]
+            self.assertEqual(len(retained), 1)
+            self.assertEqual(retained[0]["speaker_id"], "known-training")
+            self.assertEqual(output["inspection"]["exclusions"]["speaker_id"], 1)
+            self.assertEqual(output["inspection"]["exclusions"]["text"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,9 +24,9 @@ def verify_source(source, progress=None):
     return root
 
 
-def protect_training(train, held_out):
+def protect_training(train, held_out, *, exclude_speakers=True):
     """Keep official held-outs intact; remove every known kind of training overlap."""
-    keys = ["pcm_sha256", "speaker_id"]
+    keys = ["pcm_sha256", "speaker_id"] if exclude_speakers else ["pcm_sha256"]
     held = {key: {row[key] for row in held_out if row.get(key)} for key in keys}
     ids = {(row["source"], row["source_id"]) for row in held_out}
     texts = {normalize(row["text"]) for row in held_out}

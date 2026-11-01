@@ -26,9 +26,10 @@ def prepare(value):
         raise ValueError("set a finite positive training-hour limit")
     if not checks or len({item["sha256"] for item in checks}) != len(checks):
         raise ValueError("connect each prior speech dataset once")
-    prior = [row for item in checks for split in dict.fromkeys(["train", "validation", "test", *item.get("splits", {})])
-             for row in read_rows(item, split)]
-    if not prior:
+    prior_training = [row for item in checks for row in read_rows(item, "train")]
+    held_out = [row for item in checks for split in dict.fromkeys(["validation", "test", *item.get("splits", {})])
+                if split != "train" for row in read_rows(item, split)]
+    if not prior_training and not held_out:
         raise ValueError("connect prior speech partitions before preparing additional training")
     rows, files, identities = [], [], set()
     for manifest in config["manifest_files"]:
@@ -59,9 +60,14 @@ def prepare(value):
                     "text": text, "original_text": item[config["text_column"]], "audio_path": identity})
                 if index % 10000 == 0:
                     emit("metrics", phase="source-metadata", records_seen=len(rows), manifest=manifest)
-    rows, exclusions = protect_training(rows, prior)
-    seen = {row["pcm_sha256"] for row in prior if row.get("pcm_sha256")}
+    rows, exclusions = protect_training(rows, held_out)
+    # Existing training speakers can supply new utterances. Held-out speakers
+    # remain excluded; prior training recordings and text remain protected.
+    rows, training_exclusions = protect_training(rows, prior_training, exclude_speakers=False)
+    seen = {row["pcm_sha256"] for row in prior_training + held_out if row.get("pcm_sha256")}
     rejected = Counter(exclusions)
+    rejected.update({"prior_training:" + key: count for key, count in training_exclusions.items()})
+    emit("metrics", phase="protecting-training", retained_rows=len(rows), exclusions=dict(rejected))
     target = Path(value["output_root"]) / "speech"
     (target / "audio").mkdir(parents=True)
     prepared, seconds = [], 0
@@ -98,8 +104,9 @@ def prepare(value):
         if seconds >= maximum * 3600 - 1:
             break
     if not prepared:
-        raise ValueError("no additional training audio remains after protection checks")
+        raise ValueError("No new training recordings remain after overlap removal. Exclusions: " + json.dumps(dict(rejected), sort_keys=True))
     quality = {"declared_training_only": True, "protected_checks": [item["sha256"] for item in checks], "exclusions": dict(rejected),
+        "speaker_policy": "Allow new recordings from prior training speakers; exclude all known held-out speakers.",
         "training": {config["language"]: {"rows": len(prepared), "hours": seconds / 3600,
             "known_speakers": len({row["speaker_id"] for row in prepared if row.get("speaker_id")}),
             "unknown_speaker_rows": sum(not row.get("speaker_id") for row in prepared)}}, "sampling": config,
