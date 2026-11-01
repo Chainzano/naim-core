@@ -551,20 +551,56 @@ int training_workspace_lifecycle_tests() {
           },
           "another key executed the local cleanup plan");
       {
+        auto prepared = job;
+        prepared.id = "prepared-input-lifetime";
+        prepared.status = "completed";
+        prepared.output_root =
+            "/compute/training/workflows/source-run/" + prepared.id;
+        store.UpsertModelTrainingJob(prepared);
+        auto prepared_assignment = original;
+        prepared_assignment.plane_name = "training:" + prepared.id;
+        prepared_assignment.desired_state_json =
+            Json{{"job_id", prepared.id}}.dump();
+        const auto prepared_id =
+            store.EnsureHostAssignment(prepared_assignment);
+        auto prepared_report = report;
+        prepared_report["job_id"] = prepared.id;
+        prepared_report["assignment_id"] = prepared_id;
+        prepared_report["status"] = "completed";
+        prepared_report.erase("stop_reason");
+        prepared_report["outputs"]["model"]["path"] =
+            prepared.output_root + "/model";
+        prepared_report["outputs"]["model"]["manifest_path"] =
+            prepared.output_root + "/manifests/model.json";
+        prepared_report["storage_publication"]["report_relative_path"] =
+            "training/workflows/source-run/" + prepared.id + "/report.json";
+        store.UpdateHostAssignmentStatus(prepared_id,
+                                         naim::HostAssignmentStatus::Claimed);
+        store.UpdateHostAssignmentProgress(
+            prepared_id, Json{{"report", prepared_report}}.dump());
+        store.UpdateHostAssignmentStatus(prepared_id,
+                                         naim::HostAssignmentStatus::Applied);
+        artifacts.RegisterJob(prepared.id, prepared.output_name);
         auto shared = pending_source;
-        shared["stages"][0]["job_ids"] = Json::array({job.id});
+        shared["stages"][0]["job_ids"] = Json::array({prepared.id});
         shared["graph"]["edges"][0]["targetHandle"] = "after";
         const auto pins_producer = [&](const Json &plan) {
           return std::any_of(plan.at("retained").begin(),
                              plan.at("retained").end(), [&](const Json &item) {
-                               return item.at("job_id") == job.id &&
+                               return item.at("job_id") == prepared.id &&
                                       item.at("reason") ==
                                           "A graph consumer has not finished.";
                              });
         };
-        check(!pins_producer(lifecycle.Preview(shared, 3, "")),
+        const auto ordinary = lifecycle.Preview(shared, 3, "");
+        const auto can_release = [&](const Json &plan) {
+          return std::any_of(plan.at("items").begin(), plan.at("items").end(),
+                             [&](const Json &item) {
+                               return item.at("job_id") == prepared.id;
+                             });
+        };
+        check(!pins_producer(ordinary) && can_release(ordinary),
               "an ordinary sequencing report pinned its workspace");
-        auto prepared = job;
         auto configuration = Json::parse(prepared.training_config_json);
         configuration["executor_owned_inputs"] = true;
         prepared.training_config_json = configuration.dump();
@@ -588,14 +624,8 @@ int training_workspace_lifecycle_tests() {
               "a later dependent check lost its prepared input copies");
         shared["stages"][2]["manual_status"] = "completed";
         const auto finished = lifecycle.Preview(shared, 3, "");
-        check(!pins_producer(finished) &&
-                  std::any_of(finished.at("items").begin(),
-                              finished.at("items").end(),
-                              [&](const Json &item) {
-                                return item.at("job_id") == job.id;
-                              }),
+        check(!pins_producer(finished) && can_release(finished),
               "completed consumers kept the prepared workspace pinned");
-        store.UpsertModelTrainingJob(job);
       }
       std::set<std::string> present{"cached"};
       check(
