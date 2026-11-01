@@ -162,6 +162,13 @@ if (NAIM_ENABLE_TESTS)
   endif()
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    if(UNIX)
+      add_test(NAME runtime-security-installer COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/install-runtime-security-tests.py")
+      add_test(NAME runtime-parent-migration COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/migrate-runtime-parents-tests.py")
+      set_tests_properties(runtime-security-installer runtime-parent-migration PROPERTIES TIMEOUT 30)
+    endif()
     if(TARGET naim-inferctl)
       add_test(NAME model-runtime-boot-control COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/model_runtime_boot_control.py" "$<TARGET_FILE:naim-inferctl>")
