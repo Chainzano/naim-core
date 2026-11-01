@@ -186,6 +186,21 @@ class CorpusTrainingTests(unittest.TestCase):
                           "inputs": {"training": expanded, "additions": [another]}})
         self.assertEqual(set(second["dependency_bindings"]), {"training", "extra", "another"})
         self.assertEqual(second["splits"], {"train": 3, "validation": 1, "test": 1, "regression-test": 1})
+        newer = dataset("extra-v2", {"train": [row("more", "more"), row("new", "new")]})
+        newer["source_name"] = "extra"
+        next_version = self.root / "next-version"; next_version.mkdir()
+        added_version = augment({**value, "output_root": str(next_version),
+            "inputs": {"training": expanded, "additions": [newer]}})
+        alias = "extra-" + newer["sha256"][:12]
+        self.assertEqual(set(added_version["dependency_bindings"]), {"training", "extra", alias})
+        self.assertEqual(added_version["splits"], {"train": 3, "validation": 1, "test": 1, "regression-test": 1})
+        report = json.loads((Path(added_version["path"]) / "quality.json").read_text())
+        self.assertEqual(report["additional_source_names"], {newer["sha256"]: alias})
+        records = [json.loads(line) for line in (Path(added_version["path"]) / "train.jsonl").read_text().splitlines()]
+        self.assertEqual([(row["source_id"], row["dataset_source_name"]) for row in records],
+                         [("original", "training"), ("new", "extra"), ("more", alias)])
+        with self.assertRaisesRegex(ValueError, "already connected"):
+            augment({**value, "inputs": {"training": expanded, "additions": [extra]}})
         from executors.speech import native_job
         native_output = self.root / "native"
         job = native_job({"job_id": "native", "assignment_id": 1, "operation": "train", "inputs": {},

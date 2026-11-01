@@ -148,24 +148,33 @@ def prepare(value):
             emit("metrics", phase="preparing-speech-training", language=language,
                  prepared_rows=len(selected), prepared_hours=seconds / 3600)
             prepared.extend(selected)
+    quality = {"training": summary, "exclusions": dict(exclusions),
+               "protected_checks": checks["sha256"], "sampling": parameters,
+               "official_training_only": True, "remote_code_executed": False}
+    return publish_training(value, target, source, checks, prepared, quality,
+        "common-voice-training-" + source["sha256"][:16], "common-voice-training-" + "-".join(languages), files, source)
+
+
+def publish_training(value, target, source, checks, prepared, quality, version, source_name, files, card):
+    """Publish native training rows and source evidence with no transfer archive."""
     splits = {"train": len(prepared), "validation": 0, "test": 0}
+    protected = [item["sha256"] for item in (checks if isinstance(checks, list) else [checks])]
+    quality = {**quality, "valid": True, "splits": splits, "protected_checks": protected}
     write_rows(target / "train.jsonl", prepared)
     for split in ["validation", "test"]:
         write_rows(target / (split + ".jsonl"), [])
     atomic_json(target / "words.json", ["<unk>"])
-    quality = {"valid": True, "splits": splits, "training": summary, "exclusions": dict(exclusions),
-               "protected_checks": checks["sha256"], "sampling": parameters,
-               "official_training_only": True, "remote_code_executed": False}
     atomic_json(target / "quality.json", quality)
-    atomic_json(target / "sources.json", {"source_artifact_id": source["sha256"], "provenance": origin,
-                                         "source_files": files, "protected_checks": checks["sha256"]})
+    atomic_json(target / "sources.json", {"source_artifact_id": source["sha256"], "provenance": source.get("provenance", {}),
+                                         "source_card_artifact_id": card["sha256"],
+                                         "source_files": files, "protected_checks": protected})
     (target / "licenses").mkdir()
-    shutil.copyfile(root / "README.md", target / "licenses/source-README.md")
+    shutil.copyfile(Path(card["path"]) / "README.md", target / "licenses/source-README.md")
     atomic_json(target / "dataset-version.json", {"format": "naim-speech-dataset-v1",
-        "version": "common-voice-training-" + source["sha256"][:16], "storage_node_name": value["node_name"],
+        "version": version, "storage_node_name": value["node_name"],
         "quality": quality, "files": artifact("dataset", target)["files"]})
     return artifact("dataset", target, format="naim-speech-dataset-v1", splits=splits, inspection=quality,
-                    source_name="common-voice-training-" + "-".join(languages),
+                    source_name=source_name,
                     native_manifest_sha256=checksum(target / "dataset-version.json"))
 
 

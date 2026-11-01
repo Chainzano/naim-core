@@ -150,6 +150,12 @@ def prepare(value):
                 raise ValueError("connect the saved reference reader for reference retention")
             reference = checked_input(value, "retention_reference")
             job["training_config"].update(reference_retention_path=reference["path"], reference_retention_sha256=reference["sha256"])
+        from speech_teacher import teacher_weight
+        if teacher_weight(value["parameters"]):
+            if "teacher_targets" not in value["inputs"]:
+                raise ValueError("connect checked training teacher targets before enabling their loss")
+            targets = checked_input(value, "teacher_targets")
+            job["training_config"].update(teacher_targets_path=targets["path"], teacher_targets_sha256=targets["sha256"])
     if value["operation"] == "train" and value["parameters"].get("vocabulary_policy") == "extend":
         if "vocabulary_model" not in value["inputs"]:
             raise ValueError("connect the full base text encoder to extend the saved word dictionary")
@@ -163,8 +169,8 @@ def execute(value, job):
     progress = FrameworkProgress(value)
     operation = value["operation"]
     if operation == "train":
-        if job["method"] == "ctc_lora" and job["training_config"].get("feature_cache_paths"):
-            raise ValueError("audio encoder LoRA requires raw audio; remove the frozen feature cache connection")
+        if job["method"] != "ctc_head" and job["training_config"].get("feature_cache_paths"):
+            raise ValueError("audio encoder training requires raw audio; remove the frozen feature cache connection")
         from audio_ctc import train
         from speech_training_checkpoint import SpeechTrainingCheckpoint
         recovery = SpeechTrainingCheckpoint(value)
@@ -222,6 +228,13 @@ def execute(value, job):
         output = evaluation(value, source, data, value["parameters"].get("split", "test"), measured,
                             passed=True, load_verified=True, **metadata)
         outputs = {"report": output}
+        import shutil
+        predictions = root / "predictions"
+        predictions.mkdir()
+        shutil.copyfile(Path(job["output_root"]) / "evaluation.json", predictions / "evaluation.json")
+        atomic_json(predictions / "identity.json", {"candidate_id": source["sha256"],
+            "dataset_manifest_sha256": data["sha256"], "split": value["parameters"].get("split", "test")})
+        outputs["predictions"] = artifact("dataset", predictions, format="speech-predictions-v1", complete=True)
         if "baseline" in value["inputs"]:
             from speech_quality import compare
             outputs["comparison"] = compare(value["inputs"]["baseline"], output)

@@ -4,6 +4,7 @@ import io
 import json
 import shutil
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -17,13 +18,36 @@ from speech_dataset import digest, publish_archive, read_normalized_audio, write
 from speech_text import normalize
 
 
+def source_filter(recipe):
+    """Exclude declared source rows; keep accepted human transcripts unchanged."""
+    def folded(value):
+        return unicodedata.normalize("NFKC", value).casefold().strip()
+    filters = {}
+    for key in ["exclude_text_values", "exclude_text_fragments"]:
+        items = recipe.get(key, [])
+        if not isinstance(items, list) or len(items) > 64 or any(
+                not isinstance(item, str) or not item.strip() or len(item) > 512 for item in items):
+            raise ValueError("source text filters require at most 64 nonempty strings, each at most 512 characters")
+        filters[key] = [folded(item) for item in items]
+    def excluded(text):
+        value = folded(str(text))
+        return value in filters["exclude_text_values"] or any(fragment in value for fragment in filters["exclude_text_fragments"])
+    return excluded
+
+
 def mono_audio(pcm, rate, identity):
-    """Remove duplicate channels without mixing or changing source samples."""
-    if rate != 16000 or pcm.ndim != 2 or pcm.shape[1] < 1:
+    """Keep mono samples at 16 kHz; resample other rates without mixing channels."""
+    if rate <= 0 or pcm.ndim != 2 or pcm.shape[1] < 1:
         raise ValueError(f"unsupported audio format for {identity}: {rate} Hz")
     if pcm.shape[1] != 1 and not np.array_equal(pcm, np.broadcast_to(pcm[:, :1], pcm.shape)):
         raise ValueError(f"distinct audio channels need an explicit channel policy for {identity}")
-    return pcm[:, :1]
+    mono = pcm[:, :1]
+    if rate != 16000 and len(mono):
+        from math import gcd
+        from scipy.signal import resample_poly
+        common = gcd(rate, 16000)
+        mono = resample_poly(mono, 16000 // common, rate // common, axis=0).astype(np.float32)
+    return mono
 
 
 def prepare_hub(job, progress, *, publish_package=True):
@@ -34,6 +58,7 @@ def prepare_hub(job, progress, *, publish_package=True):
     check_stop()
     root = Path(job["output_root"])
     recipe = job["training_config"]["dataset_recipe"]
+    exclude_text = source_filter(recipe)
     purpose = recipe.get("purpose", "training")
     if purpose not in {"training", "confirmation"}:
         raise ValueError("unknown speech source purpose")
@@ -106,6 +131,7 @@ def prepare_hub(job, progress, *, publish_package=True):
     splits = {part["split"]: [] for part, _ in partitions}
     rejected, source_files, invalid_audio = Counter(), [], []
     collapsed_channels = 0
+    resampled_recordings = 0
     # Read official held-outs first so PCM exclusions are known before training audio is retained.
     held_pcm = set()
     retained_train_seconds = 0
@@ -132,6 +158,9 @@ def prepare_hub(job, progress, *, publish_package=True):
                 text, identity = normalize(row[columns["text"]]), record_id(row, filename, file_row_index)
                 recording_id = f"{filename}:{file_row_index}"
                 file_row_index += 1
+                if exclude_text(row[columns["text"]]):
+                    rejected["source_text_filter"] += 1
+                    continue
                 speaker = speaker_id(row)
                 reason = None
                 if part["split"] == "train":
@@ -151,8 +180,11 @@ def prepare_hub(job, progress, *, publish_package=True):
                     continue
                 encoded = row[columns["audio"]]
                 pcm, rate = read_normalized_audio(io.BytesIO(encoded["bytes"]) if encoded.get("bytes") else encoded["path"])
+                source_rate = rate
                 source_channels = pcm.shape[1]
                 pcm = mono_audio(pcm, rate, identity)
+                resampled_recordings += rate != 16000 and bool(len(pcm))
+                rate = 16000
                 collapsed_channels += source_channels > 1
                 if not len(pcm):
                     invalid_audio.append({"source_id": identity, "split": part["split"], "reason": "empty_audio"})
@@ -180,6 +212,7 @@ def prepare_hub(job, progress, *, publish_package=True):
                 if actual_rate != rate or not np.array_equal(restored, pcm):
                     raise ValueError("prepared waveform differs from source")
                 splits[part["split"]].append({"audio_path": str(relative), "text": text,
+                    "source_sample_rate": source_rate,
                     "text_original": row.get(columns.get("original_text"), text), "language": recipe["language"],
                     "source": recipe["name"], "subset": part["subset"], "source_id": identity,
                     "recording_id": recording_id,
@@ -206,14 +239,19 @@ def prepare_hub(job, progress, *, publish_package=True):
     quality = {"valid": True, "splits": summary, "training_exclusions": dict(rejected),
                "purpose": purpose,
                "duplicate_channel_recordings": collapsed_channels,
+               "resampled_recordings": resampled_recordings,
+               "sample_rate_policy": "Preserve mono 16 kHz samples; otherwise use scipy.signal.resample_poly after duplicate-channel checks.",
+               "text_filters": {key: recipe.get(key, []) for key in ["exclude_text_values", "exclude_text_fragments"]},
                "speaker_overlap_checked": bool(columns.get("speaker")),
                "recording_id_policy": "pinned_file_row",
                "source_id_policy": "source_column" if columns.get("id") else "pinned_file_row",
-               "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio, "official_evaluation_sets_preserved": True}
+               "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio,
+               "official_evaluation_sets_preserved": not any(recipe.get(key) for key in ["exclude_text_values", "exclude_text_fragments"])}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,
                 "source_card_revision": card_revision, "license": recipe["license"], "license_url": recipe.get("license_url"), "url": "https://huggingface.co/datasets/" + repository,
                 "partitions": recipe["partitions"], "files": source_files,
+                "text_filters": quality["text_filters"], "sample_rate_policy": quality["sample_rate_policy"],
                 "sampling": {"max_train_hours": maximum_hours, "seed": recipe.get("sample_seed", 42)}})
     files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}
              for path in sorted(root.rglob("*")) if path.is_file() and path.relative_to(root).parts[0]

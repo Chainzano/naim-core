@@ -64,12 +64,20 @@ def build(image):
                          [port("artifact", "artifact", "Artifact", "A versioned model, dataset or cache.")],
                          [port("output", "artifact", "Verified artifact", "The original artifact kind with checked local files.")], category="verify"))
     ops[-1]["owned_input_views"] = True
+    ops.append(operation("verify_inputs", "Prepare shared model inputs",
+        "Transfer and verify all connected model inputs on CPU before GPU work. Connect its report to the After port of each model action. Checked local copies can be reused by later actions.",
+        [port("artifacts", "artifact", "Model inputs", "Connect the models, datasets, caches and checkpoints needed by the model actions.", multiple=True)],
+        [port("report", "report", "Input preparation", "Complete checked input identities. This step does not accept a model for production.")], category="verify"))
+    ops[-1]["owned_input_views"] = True
     ops.append(operation("inspect", "Inspect source data", "Show source columns, examples, size and file counts.",
                          [port("artifact", "artifact", "Source", "Files to inspect.")],
                          [port("report", "report", "Data summary", "Measured file metadata and input examples.")], category="verify"))
     archive = {
-        "member_root": field("Directory in archive", "Optional directory to use inside the archive. Empty uses all files. Links and special files are rejected.", default=""),
+        "member_root": field("Directory in archive", "Optional directory to use inside the archive. Empty uses all regular files. Special files are rejected.", default=""),
+        "member_patterns": field("Files to extract", "Match paths inside the selected directory, such as *.jsonl or audio/*. All archive paths are checked before extraction.", "array", minItems=1, maxItems=64, uniqueItems=True, items={"type": "string", "minLength": 1, "maxLength": 1024}, default=["*"]),
         "max_expanded_gib": field("Expanded size limit · GiB", "Maximum size of selected files after decompression. NAIM checks this limit and available space before writing. Later preparation can need additional space.", "number", minimum=.001, maximum=8192, default=100),
+        "max_entries": field("Archive entry limit", "Maximum headers to inspect, including unselected files and directories. Raise this for large speech corpora; path, link and size checks remain enabled.", "integer", minimum=1, maximum=10000000, default=1000000),
+        "skip_tar_links": field("Skip tar links", "Ignore contained tar aliases without creating or reading their targets. Link paths and targets must still be relative and contained. Default rejects all links; zip links and special files always fail.", "boolean", default=False),
     }
     ops.append(operation("unpack", "Unpack source archive", "Expand one checked ZIP or TAR archive, including compressed TAR, before dataset preparation. No GPU is used.",
                          [port("dataset", "dataset", "Source archive", "One archive file from storage, browser upload or a remote source.")],
@@ -146,6 +154,6 @@ def build(image):
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
             "settings": {"node_name": resource("/node_name"), "parameters": resource("/parameters")}}], "edges": []}}
-    return {"schema_version": 1, "id": "naim-files", "version": "14", "label": "NAIM data and artifacts",
+    return {"schema_version": 1, "id": "naim-files", "version": "18", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}

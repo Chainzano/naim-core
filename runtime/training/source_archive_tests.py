@@ -15,6 +15,26 @@ from source_archive import unpack
 
 
 class SourceArchiveTests(unittest.TestCase):
+    def test_remote_file_selection_is_separate_from_archive_member_selection(self):
+        from executors.core_manifest import build
+        from executor_runtime import validate_manifest
+        manifest = build("example.invalid/runtime@sha256:" + "a" * 64)
+        validate_manifest(manifest)
+        plan = next(item for item in manifest["plans"] if item["id"] == "prepare_archive_dataset")
+        source = next(node for node in plan["graph"]["nodes"] if node["id"] == "source")
+        unpack_node = next(node for node in plan["graph"]["nodes"] if node["id"] == "unpack")
+        self.assertEqual(source["settings"]["parameters"]["include_patterns"], {"$input": "include_patterns"})
+        self.assertEqual(unpack_node["settings"]["parameters"]["member_patterns"], {"$input": "member_patterns"})
+
+    def test_entry_budget_is_explicit_and_checked_before_extraction(self):
+        value = self.package("tar", [("dataset/one", b"one"), ("dataset/two", b"two")])
+        value["parameters"]["max_entries"] = 1
+        with self.assertRaisesRegex(ValueError, "too many entries"):
+            unpack(value, self.output)
+        self.assertFalse((self.output / "unpacked").exists())
+        value["parameters"]["max_entries"] = 2
+        self.assertEqual(len(unpack(value, self.output)["files"]), 2)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(); self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
@@ -59,6 +79,21 @@ class SourceArchiveTests(unittest.TestCase):
                     with self.assertRaises(ValueError): unpack(value, self.output)
                     self.assertFalse((self.output / "unpacked").exists())
 
+    def test_file_patterns_extract_metadata_and_still_check_unselected_paths(self):
+        for kind in ["zip", "tar"]:
+            with self.subTest(kind=kind):
+                value = self.package(kind, [("dataset/train.jsonl", b"{}"), ("dataset/audio/clip.wav", b"audio")])
+                value["parameters"]["member_patterns"] = ["*.jsonl"]
+                result = unpack(value, self.output)
+                self.assertEqual([row["path"] for row in result["files"]], ["train.jsonl"])
+                self.assertEqual(result["provenance"]["member_patterns"], ["*.jsonl"])
+                __import__("shutil").rmtree(result["path"])
+                value = self.package(kind, [("dataset/train.jsonl", b"{}"), ("../bad.wav", b"audio")])
+                value["parameters"]["member_patterns"] = ["*.jsonl"]
+                with self.assertRaises(ValueError):
+                    unpack(value, self.output)
+                self.assertFalse((self.output / "unpacked").exists())
+
     def test_unselected_links_are_rejected_in_both_formats(self):
         for kind in ("zip", "tar"):
             with self.subTest(kind=kind):
@@ -76,6 +111,40 @@ class SourceArchiveTests(unittest.TestCase):
                 value["inputs"]["dataset"] = artifact("dataset", source)
                 with self.assertRaisesRegex(ValueError, "regular files"): unpack(value, self.output)
                 self.assertFalse((self.output / "unpacked").exists())
+
+    def test_explicit_tar_alias_skip_keeps_only_real_files_and_counts_headers(self):
+        value = self.package("tar", [])
+        source = Path(value["inputs"]["dataset"]["path"])
+        with tarfile.open(source, "w:gz") as writer:
+            info = tarfile.TarInfo("dataset/manifest.jsonl"); info.size = 2
+            writer.addfile(info, io.BytesIO(b"{}"))
+            for name, kind, target in [("dataset/alias", tarfile.SYMTYPE, "manifest.jsonl"),
+                                       ("dataset/hard", tarfile.LNKTYPE, "dataset/manifest.jsonl")]:
+                info = tarfile.TarInfo(name); info.type = kind; info.linkname = target
+                writer.addfile(info)
+        value["inputs"]["dataset"] = artifact("dataset", source)
+        value["parameters"].update(skip_tar_links=True, max_entries=2)
+        with self.assertRaisesRegex(ValueError, "too many entries"):
+            unpack(value, self.output)
+        self.assertFalse((self.output / "unpacked").exists())
+        value["parameters"]["max_entries"] = 3
+        output = unpack(value, self.output)
+        self.assertEqual([row["path"] for row in output["files"]], ["manifest.jsonl"])
+        self.assertEqual(output["provenance"]["skipped_tar_links"], 2)
+        self.assertFalse((Path(output["path"]) / "alias").exists())
+
+    def test_skipped_tar_links_still_reject_unsafe_targets(self):
+        for name in ["../outside", "/outside", "C:/outside", "bad\\target"]:
+            value = self.package("tar", [])
+            source = Path(value["inputs"]["dataset"]["path"])
+            with tarfile.open(source, "w:gz") as writer:
+                info = tarfile.TarInfo("unselected/link"); info.type = tarfile.SYMTYPE; info.linkname = name
+                writer.addfile(info)
+            value["inputs"]["dataset"] = artifact("dataset", source)
+            value["parameters"]["skip_tar_links"] = True
+            with self.assertRaises(ValueError):
+                unpack(value, self.output)
+            self.assertFalse((self.output / "unpacked").exists())
 
     def test_size_space_missing_directory_changed_input_and_stop_cannot_publish(self):
         value = self.package("zip", [("dataset/data.jsonl", b"large" * 100)])

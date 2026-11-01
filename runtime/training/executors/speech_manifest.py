@@ -29,12 +29,15 @@ def build(image, catalogue):
     model = port("model", "model", "Audio model or reader", "A compatible Gemma audio model or a saved reader package.")
     features = port("features", "cache", "Audio features", "Complete caches or a checked feature set. Together they must cover all requested recordings with the same encoder and layer.", formats=["gemma-audio-features-v1", "gemma-audio-feature-set-v1"], required=False, multiple=True)
     props = parameters(catalogue, "train")
-    props["method"] = field("Training method", "Train the reader with a frozen encoder, or train audio LoRA parameters.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}], default="ctc_head")
+    props["method"] = field("Training method", "Train the reader with a frozen encoder, audio LoRA, or selected upper audio layers.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}, {"const": "ctc_partial_encoder", "title": "Upper audio layers and reader"}], default="ctc_head")
+    props["trainable_encoder_layers"] = field("Upper audio layers", "Number of upper encoder layers to train in the upper-layer method. Other encoder parameters stay frozen. Requires raw audio.", "integer", minimum=1, default=2)
+    props["encoder_learning_rate"] = field("Encoder learning rate", "Learning rate for selected audio layers. The reader uses its own learning rate.", "number", exclusiveMinimum=0, default=1e-7)
     props["profile_only"] = field("Resource profile only", "A short resource check cannot accept the model for automatic use.", "boolean", default=False)
     props["reader_initialization"] = field("Reader initialization", "Keep the full saved reader, or retain only its audio-to-reader body and train a new subword head and training-only vocabulary.", enum=["full", "body"], default="full")
     props["reference_retention_weight"] = field("Reference retention weight", "Add a frozen reference reader's probability targets to training loss. Zero disables retention. Requires full reader initialization and a connected reference.", "number", minimum=0, maximum=10, default=0)
     props["reference_retention_temperature"] = field("Reference temperature", "Smooth reference and candidate probabilities before comparing them. Training scales this loss by temperature squared.", "number", minimum=.1, maximum=20, default=2)
     props["reference_retention_languages"] = field("Retained languages", "Apply reference loss only to training rows with these language codes. Validation and final tests do not supply training targets.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
+    props["teacher_loss_weight"] = field("Text teacher loss weight", "Add CTC loss from checked training-only teacher text. Human transcripts remain the supervised target. Zero disables transfer. Unknown teacher words are reported and excluded from this extra loss.", "number", minimum=0, maximum=10, default=0)
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
@@ -51,6 +54,8 @@ def build(image, catalogue):
     train["resources"]["distributed"] = True
     train["inputs"].append(port("retention_reference", "model", "Frozen reference reader",
         "Retain this reader's behavior on selected training languages. Word IDs and vectors must remain an unchanged prefix, or the subword tokenizer must match exactly. Cached features require the same frozen encoder.", formats=["gemma-audio-reader-v1"], required=False))
+    train["inputs"].append(port("teacher_targets", "dataset", "Teacher text targets",
+        "Complete train-only targets for this exact dataset, with checked source PCM and file identities.", formats=["speech-teacher-targets-v1"], required=False))
     from speech_training_checkpoint import FORMAT
     train["inputs"].append(port("checkpoint", "checkpoint", "Resume speech training",
         "Continue from the last saved step. Keep the same model, data and settings. The checkpoint retains the optimizer, vocabulary, selection rules and saved readers used for comparison.",
@@ -72,6 +77,7 @@ def build(image, catalogue):
         [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset,
          port("baseline", "report", "Reference speech check", "Optional complete reference on the same recordings and scoring rules. Also produce the checked quality comparison.", required=False)],
         [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements."),
+         port("predictions", "dataset", "Retained predictions", "Complete per-record evidence for CPU error analysis.", formats=["speech-predictions-v1"]),
          port("comparison", "report", "Quality comparison", "Per-language WER change against the connected reference. Produced only when a reference is connected.", required=False)], parameters(catalogue, "evaluate"),
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
@@ -89,7 +95,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "37", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "43", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -137,7 +143,7 @@ def build(image, catalogue):
     formats = ["naim-speech-dataset-v1", "naim-speech-mixture-v1"]
     manifest["plans"] = [generated, saved_dataset(generated, formats), lora, saved_dataset(lora, formats)]
     corpus = operation("prepare_source", "Prepare a speech source",
-        "Download a pinned Parquet speech source on storage. Keep official partitions, checked recording identities, licenses and waveform checks. Publish files without a second transfer archive.", [],
+        "Download a pinned Parquet speech source on storage. Keep partitions, recording identities and licenses, resample speech to mono 16 kHz and retain the original rate. Optional literal transcript filters define a reported subset. Publish files without a second transfer archive.", [],
         [port("dataset", "dataset", "Prepared speech", "Complete source audio and records with checked Training, development and held-out partitions.", formats=["naim-speech-dataset-v1"])], {
             "repository": field("Repository", "Hugging Face dataset repository.", minLength=1),
             "revision": field("Data revision", "Pinned source commit, including a Parquet conversion commit when needed.", pattern="^[a-f0-9]{40}$"),
@@ -154,6 +160,8 @@ def build(image, catalogue):
             "vocabulary_size": field("Maximum Training words", "Build words only from retained Training transcripts. Development and test transcripts do not add words.", "integer", minimum=1, maximum=1000000, default=229457),
             "license": field("Source license", "License from the source card. NAIM retains that card with the prepared files.", default="See source dataset card"),
             "license_url": field("License reference", "Optional publisher page for the source license.", default=""),
+            "exclude_text_values": field("Excluded transcript values", "Drop a source recording when its full transcript matches a declared value. Matching ignores case and surrounding spaces. Human transcripts of retained recordings stay unchanged.", "array", maxItems=64, uniqueItems=True, items={"type": "string", "minLength": 1, "maxLength": 512}, default=[]),
+            "exclude_text_fragments": field("Excluded transcript fragments", "Drop a recording when its transcript contains a declared literal fragment, such as an annotation marker. Matching ignores case. No regular expressions or transcript rewrites run.", "array", maxItems=64, uniqueItems=True, items={"type": "string", "minLength": 1, "maxLength": 512}, default=[]),
         }, ["repository", "revision", "name", "version", "language", "partitions", "columns"], category="source", entrypoint=["python3", "-m", "executors.speech_source"])
     corpus["resources"].update(min_disk_mb=32768, min_host_memory_mb=4096)
     manifest["operations"].append(corpus)
@@ -188,15 +196,58 @@ def build(image, catalogue):
             "sample_seed": field("Sample seed", "Stable ordering for speakers and their recordings.", "integer", minimum=0, default=42)}, ["languages", "max_train_hours", "max_recordings_per_speaker", "sample_seed"],
         category="source", entrypoint=["python3", "-m", "executors.speech_corpus_training"]))
     manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
+    manifest["operations"].append(operation("manifest_train", "Prepare manifest training audio",
+        "Read selected training JSONL manifests on storage. Keep human text and source evidence. Exclude prior recordings and text, and all known held-out speakers. Existing training speakers can supply new utterances.",
+        [port("source", "dataset", "Checked corpus files", "Unpacked audio files. Include the training manifests here or connect Separate manifests."),
+         port("manifests", "dataset", "Separate manifests", "Optional checked JSONL files when the metadata and audio are separate. Audio paths are resolved from Checked corpus files.", required=False),
+         port("source_card", "dataset", "Source card", "Pinned upstream README.md retained with the prepared data."),
+         port("checks", "dataset", "Prior speech data", "Connect every prior training and held-out dataset, including previous independent checks, for overlap removal.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+        [port("dataset", "dataset", "Additional training speech", "Self-contained checked audio with original transcripts.", formats=["naim-speech-dataset-v1"])], {
+            "manifest_files": field("Training manifests", "Paths are relative to Separate manifests when connected, otherwise to Checked corpus files. Select training data only. Paths and checksums are retained.", "array", minItems=1, uniqueItems=True, items={"type": "string", "minLength": 1}),
+            "audio_path_prefix": field("Audio path prefix", "Keep rows under this directory and remove the prefix before looking up audio, such as crowd. Empty keeps all paths.", default=""),
+            "audio_column": field("Audio field", "JSON field containing a relative audio path. Separate manifests use Checked corpus files as the audio root.", default="audio_filepath"),
+            "text_column": field("Transcript field", "JSON field containing the human transcript.", default="text"),
+            "speaker_column": field("Speaker field", "Optional JSON speaker field. Empty preserves unknown speaker status.", default=""),
+            "audio_suffix": field("Audio suffix", "Optional suffix for an upstream alternative encoding, such as .opus. Empty keeps the manifest path.", pattern="^$|^\\.[a-z0-9]+$", default=""),
+            "source_name": field("Source name", "Distinct training source name used by mixture sampling.", pattern="^[a-zA-Z0-9_-]+$"),
+            "version": field("Dataset version", "Stable name for this prepared immutable data version.", minLength=1),
+            "language": field("Language", "Declared language of these training manifests.", pattern="^[a-z]{2,3}$", default="ru"),
+            "max_train_hours": field("Maximum training hours", "Measured duration ceiling after decoding and exclusion. Actual retained duration is reported.", "number", exclusiveMinimum=0, default=200),
+            "max_audio_seconds": field("Maximum clip duration", "Exclude longer recordings before training to keep memory use bounded.", "number", exclusiveMinimum=0, default=30),
+            "sample_seed": field("Sample seed", "Repeat the same ordering from the same original manifests.", "integer", minimum=0, default=44)},
+        ["manifest_files", "source_name", "version"], category="source", entrypoint=["python3", "-m", "executors.speech_manifest_training"]))
+    manifest["operations"][-1]["resources"].update(min_disk_mb=65536, min_host_memory_mb=8192)
     manifest["operations"].append(operation("decoder", "Configure speech decoder",
         "Create a new immutable package for a bounded decoder comparison. Language blank offsets stay attached to the model. Configure after greedy calibration.",
-        [{**model, "formats": ["gemma-audio-reader-v1"]}],
+        [{**model, "formats": ["gemma-audio-reader-v1"]},
+         port("language_model", "model", "Word language model", "Checked train-only KenLM artifact for the same reader vocabulary.", formats=["kenlm-word-v2"], required=False)],
         [port("model", "model", "Configured reader", "Reader weights with explicit decoder settings.", formats=["gemma-audio-reader-v1"])], {
             "ctc_search": field("CTC search", "Greedy uses one path. Flashlight combines bounded CTC paths without an external language model.", enum=["greedy", "flashlight"], default="greedy"),
             "ctc_beam_size": field("Beam width", "Maximum paths retained at each frame.", "integer", minimum=1, maximum=128, default=16),
             "ctc_beam_tokens": field("Tokens per frame", "Maximum nonblank tokens retained per frame before the CPU beam decoder.", "integer", minimum=1, maximum=128, default=32),
+            "ctc_lm_weight": field("Language model weight", "Combine word sequence scores with acoustic scores. Requires a connected language model and Flashlight. Other language hints keep greedy decoding.", "number", minimum=0, maximum=10, default=0),
             "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
         category="calibrate", entrypoint=["python3", "-m", "speech_decoder"]))
+    manifest["operations"].extend([
+        operation("error_audit", "Inspect speech errors", "Group complete development predictions by language, source and duration. Keep scoring and transcripts unchanged; show word confusions and missing speaker identities.",
+            [port("predictions", "dataset", "Development predictions", "Checked per-record development results.", formats=["speech-predictions-v1"])],
+            [port("report", "report", "Error analysis", "Measured edits, unknown words and grouped WER.")], category="evaluate", entrypoint=["python3", "-m", "speech_error_audit"]),
+        operation("teacher", "Run a speech teacher", "Measure a local teacher on complete development audio, or produce text targets from training audio. Source downloads are separate graph actions.",
+            [port("model", "model", "Local teacher", "Checked upstream checkpoint; no model download during inference."), dataset],
+            [port("targets", "dataset", "Training targets", "PCM-bound text targets; produced only for train.", formats=["speech-teacher-targets-v1"], required=False),
+             port("report", "report", "Teacher report", "Complete coverage and measured quality for development, or training target counts.")], {
+                "teacher_backend": field("Teacher framework", "Use the installed upstream GigaAM or Whisper implementation.", enum=["gigaam", "whisper"], default="gigaam"),
+                "teacher_model_name": field("GigaAM model name", "Name of the checked local checkpoint, for example v3_rnnt. Ignored for Whisper.", default="v3_rnnt"),
+                "languages": field("Teacher languages", "Select languages supported by this teacher. GigaAM v1 to v3 use ru.", "array", minItems=1, uniqueItems=True, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=["ru"]),
+                "split": field("Teacher partition", "Validation measures quality; train creates targets. Final test data cannot supply targets.", enum=["train", "validation"], default="validation")},
+            category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_teacher"]),
+        operation("language_model", "Build a word language model", "Train KenLM only from the selected language's training transcripts. Bind the result to the saved reader dictionary.",
+            [dataset, {**model, "formats": ["gemma-audio-reader-v1"]}],
+            [port("model", "model", "KenLM word model", "Native binary model with training provenance and vocabulary checksum.", formats=["kenlm-word-v2"])], {
+                "language": field("Language", "Training transcript language. This model is used only with this explicit inference hint.", pattern="^[a-z]{2,3}$", default="ru"),
+                "order": field("N-gram order", "Maximum number of words in each sequence context.", "integer", minimum=2, maximum=4, default=3)},
+            entrypoint=["python3", "-m", "speech_language_model"])
+    ])
     manifest["operations"].append(operation("benchmark", "Compare speech speed",
         "Run alternating warmed baseline/candidate pairs on one GPU. Time the full PCM path without cached features. This report can be connected to model acceptance.",
         [{**model, "formats": ["gemma-audio-reader-v1"]},
@@ -211,7 +262,7 @@ def build(image, catalogue):
         operation("confirmation", "Build independent speech check",
             "Create a final test from new recordings. Exclude all prior training and evaluation data. Use this output only after model selection.",
             [port("candidates", "dataset", "New test sources", "Prepared speech sources with test recordings.", multiple=True, formats=["naim-speech-dataset-v1"]),
-             port("exclude", "dataset", "Prior data", "Include every prior training, development, test and regression recording.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+             port("exclude", "dataset", "Prior data", "Connect every prior training, development, test and regression dataset, including previous independent checks.", multiple=True, formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
             [port("dataset", "dataset", "Independent final test", "Test records only. The report shows exclusions and missing speaker identities.", formats=["naim-speech-mixture-v1"])], {
                 "version": field("Dataset version", "Name for this independent final test.", minLength=1),
                 "languages": field("Languages", "Require enough new recordings for each listed language.", "array", minItems=1, maxItems=16, uniqueItems=True, items={"type": "string", "minLength": 2, "maxLength": 16}),
@@ -227,7 +278,7 @@ def build(image, catalogue):
              port("additions", "dataset", "Additional training sources", "Distinct named training-only speech sources.", multiple=True, formats=["naim-speech-dataset-v1"])],
             [port("dataset", "dataset", "Expanded protected speech mixture", "Existing checks and vocabulary with additional training rows.", formats=["naim-speech-mixture-v1"])], {
                 "version": field("Dataset version", "Name for this expanded dataset version.", minLength=1),
-                "sampling_weights": field("Additional source weights", "Positive sampling weights keyed by each additional source name. Existing source weights stay fixed.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
+                "sampling_weights": field("Additional source weights", "Positive weights keyed by each connected source name. Existing weights stay fixed. A new version of an existing source gets a checksum suffix in the reported mixture name; old training rows stay present.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
             ["version", "sampling_weights"], entrypoint=["python3", "-m", "executors.speech_inputs"]),
         operation("diagnose", "Inspect speech vocabulary errors",
             "Measure unknown reference words and their share of word errors on development data. A graph condition can use the declared thresholds to enable a subword trial.",
