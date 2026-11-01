@@ -4,7 +4,8 @@ import json
 import tempfile
 import unittest
 
-from speech_cache import copy_vocabulary, filter_training_alignment, load_feature_partitions
+from speech_cache import copy_vocabulary, load_feature_partitions
+from speech_alignment import filter_training_alignment
 
 
 class TrainingAlignmentTests(unittest.TestCase):
@@ -16,7 +17,7 @@ class TrainingAlignmentTests(unittest.TestCase):
             entries={name: (None, {"frames": frames})
                      for name, frames in [("distinct", 2), ("repeated", 3), ("short", 2)]},
             vocabulary=SimpleNamespace(encode=lambda text: [1, 2] if text == "distinct" else [1, 1]))
-        report = filter_training_alignment(dataset)
+        report = filter_training_alignment(dataset, lambda row: dataset.entries[row["sha256"]][1]["frames"])
         self.assertEqual([row["sha256"] for row in dataset.rows], ["distinct", "repeated"])
         self.assertEqual(len(rows), 3, "The source records remain available for evaluation and audit.")
         self.assertEqual((report["input_rows"], report["retained_rows"], report["excluded_rows"]), (3, 2, 1))
@@ -28,7 +29,7 @@ class TrainingAlignmentTests(unittest.TestCase):
         dataset = SimpleNamespace(rows=[{"sha256": "short", "text": "repeated"}],
             entries={"short": (None, {"frames": 2})}, vocabulary=SimpleNamespace(encode=lambda text: [1, 1]))
         with self.assertRaisesRegex(ValueError, "no training recordings"):
-            filter_training_alignment(dataset)
+            filter_training_alignment(dataset, lambda row: dataset.entries[row["sha256"]][1]["frames"])
 
 
 class FeaturePartitionTests(unittest.TestCase):

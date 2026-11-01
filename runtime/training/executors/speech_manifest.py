@@ -29,6 +29,7 @@ def build(image, catalogue):
     model = port("model", "model", "Audio model or reader", "A compatible Gemma audio model or a saved reader package.")
     features = port("features", "cache", "Audio features", "Complete caches or a checked feature set. Together they must cover all requested recordings with the same encoder and layer.", formats=["gemma-audio-features-v1", "gemma-audio-feature-set-v1"], required=False, multiple=True)
     props = parameters(catalogue, "train")
+    props["recovery_save_steps"]["type"] = "integer"
     props["method"] = field("Training method", "Train the reader with a frozen encoder, audio LoRA, or selected upper audio layers.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}, {"const": "ctc_partial_encoder", "title": "Upper audio layers and reader"}], default="ctc_head")
     props["trainable_encoder_layers"] = field("Upper audio layers", "Number of upper encoder layers to train in the upper-layer method. Other encoder parameters stay frozen. Requires raw audio.", "integer", minimum=1, default=2)
     props["encoder_learning_rate"] = field("Encoder learning rate", "Learning rate for selected audio layers. The reader uses its own learning rate.", "number", exclusiveMinimum=0, default=1e-7)
@@ -95,7 +96,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "44", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "45", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan

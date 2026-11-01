@@ -29,6 +29,10 @@ def digest(path, algorithm="sha256", progress=None):
     return value.hexdigest()
 
 
+def identity(row):
+    return row.get("sha256") or digest(row["audio_path"])
+
+
 def read_normalized_audio(source):
     import numpy as np
     import soundfile as sf

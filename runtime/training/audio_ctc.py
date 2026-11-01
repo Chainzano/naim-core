@@ -50,7 +50,8 @@ def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_aud
                 raise ValueError(f"duplicate audio at line {number}")
             seen.add(identity)
             rows.append({**row, "audio_path": str(audio), "text": text,
-                         "duration_seconds": info.duration, "sample_rate": info.samplerate})
+                         "duration_seconds": info.duration, "sample_rate": info.samplerate,
+                         "audio_frames": info.frames})
     if not rows and not allow_empty:
         raise ValueError("speech dataset is empty")
     return rows
@@ -526,10 +527,12 @@ def train(job, progress=None, recovery=None):
     source_training_rows = rows
     data_collator = collator(extractor)
     caches = config.get("feature_cache_paths") or config.get("feature_cache_path")
-    training_data_quality = None
+    from speech_alignment import filter_training_alignment, raw_frame_counter
+    frame_count = None
     if caches:
         from acoustic_identity import configuration_path, encoder_configuration, frontend_identity
-        from speech_cache import CachedSpeechDataset, cached_collator, filter_training_alignment
+        from speech_cache import CachedSpeechDataset, cached_collator
+        from speech_dataset import identity
         cache_options = {"source_config_documents": config.get("source_config_documents", [])}
         train_dataset = CachedSpeechDataset(caches, rows, vocabulary, progress, **cache_options)
         expected_config = (encoder_configuration(configuration_path(base).read_text())
@@ -539,14 +542,16 @@ def train(job, progress=None, recovery=None):
                 or train_dataset.frontend_sha256 != frontend_identity(Path(base) / "preprocessor_config.json")
                 or train_dataset.layer != config.get("audio_feature_layer", "projected")):
             raise ValueError("cached features do not match the selected encoder and audio layer")
-        training_data_quality = filter_training_alignment(train_dataset, progress)
-        rows = train_dataset.rows
-        if progress.rank == 0:
-            atomic_json(root / "training-data-quality.json", training_data_quality)
+        frame_count = lambda row: train_dataset.entries[identity(row)][1]["frames"]
         data_collator = cached_collator
         evaluations = {language: CachedSpeechDataset(caches,
                        [row for row in validation if row.get("language") == language], vocabulary, progress, **cache_options)
                        for language in evaluations}
+    training_data_quality = filter_training_alignment(
+        train_dataset, frame_count or raw_frame_counter(extractor, encoder), progress)
+    rows = train_dataset.rows
+    if progress.rank == 0:
+        atomic_json(root / "training-data-quality.json", training_data_quality)
     if caches:
         periodic_validation = CachedSpeechDataset(caches, periodic_rows, vocabulary, progress, **cache_options) if periodic_rows else None
     else:
@@ -584,7 +589,9 @@ def train(job, progress=None, recovery=None):
         def _save_checkpoint(self, model, trial):
             from training_checkpoint import save_before_rotation
             def complete():
-                if deferred_selection and job["method"] == "ctc_head":
+                if (deferred_selection and job["method"] == "ctc_head"
+                        and (self.state.global_step % self.args.save_steps == 0
+                             or self.control.should_training_stop)):
                     if retain_candidate(self.state.global_step):
                         self.control.should_training_stop = True
                         progress.emit("events", phase="candidate-limit", message="The declared reader-candidate limit was reached.")
@@ -656,11 +663,12 @@ def train(job, progress=None, recovery=None):
             raise ValueError("retain capacity for the initial reader and a trained candidate")
         retain_candidate(0)
 
+    from speech_training_checkpoint import recovery_callback
     trainer = SpeechTrainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
-                      callbacks=[trainer_callback(progress)])
+                      callbacks=[trainer_callback(progress), recovery_callback(config.get("recovery_save_steps", 1000))])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     if config.get("dataset_sources") and not resume:
         initialize_selection(trainer, config, selection, constraints, progress)
