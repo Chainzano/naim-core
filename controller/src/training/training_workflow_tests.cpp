@@ -368,6 +368,23 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   service.PumpWorkflows(path, directory.string());
   Check(store.LoadModelTrainingJobs().size() == 1 && store.LoadHostAssignments().empty(),
         "active workspace reservations were ignored");
+  other.training_config_json =
+      json{{"gpu_ids", json::array({"0"})}}.dump();
+  store.UpsertModelTrainingJob(other);
+  service.PumpWorkflows(path, directory.string());
+  const auto gpu_wait =
+      json::parse(call(Request("GET", "runs/" + run_id)).body).at("run");
+  Check(gpu_wait.at("stages")[0].at("resource_wait").at("type") ==
+                "gpu_busy" &&
+            gpu_wait.at("phase").get<std::string>().starts_with(
+                "Waiting for the requested GPUs") &&
+            !gpu_wait.at("stages")[0].at("resource_wait").contains(
+                "available_bytes") &&
+            store.LoadModelTrainingJobs().size() == 1 &&
+            store.LoadHostAssignments().empty() &&
+            ledger.Read(waiting.at("experiment_budget_id"))
+                    .at("reserved_gpu_ms") == 0,
+        "GPU contention kept a stale storage wait or created compute work");
   other.status = "completed";
   store.UpsertModelTrainingJob(other);
   service.PumpWorkflows(path, directory.string());
@@ -381,6 +398,10 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
             json::parse(current->training_config_json)
                     .at("executor_manifest") == corrected_executor,
         "the admitted job lost its selected pending executor");
+  const auto ready =
+      json::parse(call(Request("GET", "runs/" + run_id)).body).at("run");
+  Check(!ready.at("stages")[0].contains("resource_wait"),
+        "a dispatched action retained its resource wait");
   Check(call(Request("POST", recovery_route, update)).status_code == 409,
         "executor recovery bypassed an active worker job");
 }

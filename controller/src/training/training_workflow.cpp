@@ -3739,8 +3739,18 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               busy |= std::find(devices.begin(), devices.end(), gpu) !=
                       devices.end();
           }
-          if (busy)
+          if (busy) {
+            stage["resource_wait"] = {
+                {"type", "gpu_busy"},
+                {"node_name", settings.at("node_name")},
+                {"gpu_ids", selected_gpus},
+                {"message", "Waiting for the requested GPUs on " +
+                                settings.at("node_name").get<std::string>() +
+                                ". This action will continue automatically."}};
+            db.Event(raw, "gpu:" + jid, "resource_wait", "info",
+                     stage.at("resource_wait").at("message"));
             continue;
+          }
           const auto capacity_wait = StorageCapacityWait(store, job, active_jobs);
           if (!capacity_wait.empty()) {
             stage["resource_wait"] = capacity_wait;
