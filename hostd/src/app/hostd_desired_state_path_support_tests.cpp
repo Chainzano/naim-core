@@ -76,6 +76,7 @@ int hostd_desired_state_path_support_tests() {
     try {
       fs::create_directory_symlink(root / "runtime", root / "legacy-runtime");
       auto applied = BuildState();
+      applied.nodes.push_back({.name = "node-a"});
       auto desired = applied;
       applied.disks.front().host_path =
           (root / "legacy-runtime/shared").string();
