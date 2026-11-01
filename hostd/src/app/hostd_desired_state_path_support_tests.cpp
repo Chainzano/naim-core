@@ -21,6 +21,7 @@
 #include "app/hostd_local_state_repository.h"
 #include "app/hostd_model_status_admission.h"
 #include "app/hostd_runtime_telemetry_support.h"
+#include "naim/planning/execution_plan.h"
 
 namespace {
 
@@ -62,6 +63,72 @@ naim::DesiredState BuildState() {
 int hostd_desired_state_path_support_tests() {
 
   const naim::hostd::HostdDesiredStatePathSupport support;
+
+  {
+    namespace fs = std::filesystem;
+    const auto root =
+        fs::temp_directory_path() /
+        ("naim-disk-path-alias-" +
+         std::to_string(
+             std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "runtime/shared");
+    fs::create_directories(root / "other/shared");
+    try {
+      fs::create_directory_symlink(root / "runtime", root / "legacy-runtime");
+      auto applied = BuildState();
+      auto desired = applied;
+      applied.disks.front().host_path =
+          (root / "legacy-runtime/shared").string();
+      desired.disks.front().host_path = (root / "runtime/shared").string();
+      const auto has_disk_change = [&](const naim::DesiredState& before,
+                                       const naim::DesiredState& after) {
+        const auto plans =
+            naim::BuildNodeExecutionPlans(before, after, root.string());
+        return std::any_of(plans.begin(), plans.end(), [](const auto& plan) {
+          return std::any_of(
+              plan.operations.begin(), plan.operations.end(),
+              [](const auto& op) {
+                return op.kind == naim::HostOperationKind::RemoveDisk ||
+                       op.kind == naim::HostOperationKind::EnsureDisk;
+              });
+        });
+      };
+      Expect(has_disk_change(applied, desired),
+             "fixture must reproduce alias disk replacement");
+      auto reconciled = support.ReconcileAppliedDiskPaths(applied, desired);
+      Expect(!has_disk_change(reconciled, desired),
+             "an existing alias of the same disk must not unmount or replace "
+             "that disk");
+      auto changed_owner = desired;
+      changed_owner.disks.front().owner_name = "another-owner";
+      Expect(has_disk_change(reconciled, changed_owner),
+             "path reconciliation must preserve a real disk identity change");
+      auto larger = desired;
+      larger.disks.front().size_gb += 1;
+      Expect(has_disk_change(reconciled, larger),
+             "path reconciliation must preserve requested disk growth");
+      for (const auto& path : {root / "other/shared", root / "missing"}) {
+        auto distinct = desired;
+        distinct.disks.front().host_path = path.string();
+        reconciled = support.ReconcileAppliedDiskPaths(applied, distinct);
+        Expect(
+            reconciled.disks.front().host_path ==
+                    applied.disks.front().host_path &&
+                has_disk_change(reconciled, distinct),
+            "distinct or absent paths must retain the disk replacement plan");
+      }
+      auto another_node = desired;
+      another_node.disks.front().node_name = "node-b";
+      Expect(support.ReconcileAppliedDiskPaths(applied, another_node)
+                     .disks.front()
+                     .host_path == applied.disks.front().host_path,
+             "disk path aliases must not cross node identity");
+    } catch (...) {
+      fs::remove_all(root);
+      throw;
+    }
+    fs::remove_all(root);
+  }
 
   {
     auto state = BuildState();
@@ -343,6 +410,7 @@ elif args[0]=='top':
 #endif
 
   std::cout << "ok: hostd-desired-state-path-support-rebase-state\n";
+  std::cout << "ok: hostd-desired-state-path-support-disk-alias-identity\n";
   std::cout << "ok: hostd-desired-state-path-support-reject-double-runtime-root\n";
   std::cout << "ok: hostd-desired-state-path-support-control-file\n";
   std::cout << "ok: hostd-desired-state-path-support-runtime-status\n";

@@ -95,6 +95,29 @@ naim::DesiredState HostdDesiredStatePathSupport::RebaseStateForRuntimeRoot(
   return state;
 }
 
+naim::DesiredState HostdDesiredStatePathSupport::ReconcileAppliedDiskPaths(
+    naim::DesiredState applied, const naim::DesiredState& desired) const {
+  // Only the host that owns these mounts can establish filesystem identity.
+  // Keep the shared planner independent of the Controller's filesystem.
+  for (auto& disk : applied.disks) {
+    for (const auto& target : desired.disks) {
+      if (disk.name != target.name || disk.node_name != target.node_name ||
+          disk.host_path == target.host_path) {
+        continue;
+      }
+      std::error_code error;
+      if (std::filesystem::is_directory(disk.host_path, error) && !error &&
+          std::filesystem::equivalent(disk.host_path, target.host_path,
+                                      error) &&
+          !error) {
+        disk.host_path = target.host_path;
+      }
+      break;
+    }
+  }
+  return applied;
+}
+
 std::optional<std::string> HostdDesiredStatePathSupport::LiveManagedPathForRuntimePath(
     const std::string& path,
     const std::string& storage_root,

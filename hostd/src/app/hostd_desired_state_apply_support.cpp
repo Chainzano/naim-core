@@ -1,5 +1,8 @@
 #include "app/hostd_desired_state_apply_support.h"
 
+#include <netdb.h>
+#include <sodium.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -13,11 +16,12 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "app/hostd_desired_state_display_support.h"
 #include "app/hostd_file_support.h"
 #include "app/hostd_model_device_admission.h"
-#include "app/hostd_desired_state_display_support.h"
 #include "app/hostd_runtime_telemetry_support.h"
 #include "naim/core/platform_compat.h"
 #include "naim/planning/compose_renderer.h"
@@ -25,9 +29,6 @@
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/state_json.h"
-
-#include <netdb.h>
-#include <sodium.h>
 
 namespace naim::hostd {
 
@@ -1378,11 +1379,12 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
   const std::string node_name =
       local_state_repository_.RequireSingleNodeName(desired_node_state);
   const std::string& plane_name = desired_node_state.plane_name;
-  const auto current_local_state =
-      local_state_repository_.LoadLocalAppliedState(
-          state_root,
-          node_name,
-          plane_name);
+  auto current_local_state = local_state_repository_.LoadLocalAppliedState(
+      state_root, node_name, plane_name);
+  if (current_local_state.has_value()) {
+    current_local_state = path_support_.ReconcileAppliedDiskPaths(
+        std::move(*current_local_state), desired_node_state);
+  }
   const auto applied_generation =
       local_state_repository_.LoadLocalAppliedGeneration(
           state_root,
