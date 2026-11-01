@@ -126,11 +126,13 @@ void ReclaimRecordCopies(const TrainingPaths &paths, const Json &plan,
     throw std::runtime_error("Use the exact local workspace record directory.");
   const auto relative = plan.at("records_relative_root").get<std::string>();
   const auto &publication = saved.at("receipt").at("records_publication");
+  const auto manifest_sha =
+      publication.at("manifest_sha256").get<std::string>();
   if (publication.at("status") != "verified" ||
       publication.at("node_name") != plan.at("storage_node_name") ||
       publication.at("manifest_relative_path") !=
           relative + "/workspace-records.json" ||
-      !Digest(publication.at("manifest_sha256")))
+      !Digest(manifest_sha))
     throw std::runtime_error(
         "Keep records without checked canonical publication.");
   if (!saved.value("records_reclaim_ready", false)) {
@@ -138,8 +140,7 @@ void ReclaimRecordCopies(const TrainingPaths &paths, const Json &plan,
     paths.ValidateOutput(manifest_path);
     if (fs::is_symlink(manifest_path) || !fs::is_regular_file(manifest_path) ||
         fs::file_size(manifest_path) > 512ULL * 1024 * 1024 ||
-        naim::ComputeFileSha256Hex(manifest_path.string()) !=
-            publication.at("manifest_sha256"))
+        naim::ComputeFileSha256Hex(manifest_path.string()) != manifest_sha)
       throw std::runtime_error(
           "The retained workspace record manifest changed.");
     std::ifstream input(manifest_path);
@@ -152,23 +153,24 @@ void ReclaimRecordCopies(const TrainingPaths &paths, const Json &plan,
           "The retained records belong to different work.");
     for (const auto &record : manifest.at("records")) {
       const fs::path member(record.at("path").get<std::string>());
+      const auto sha = record.at("sha256").get<std::string>();
       const auto file = retained / member;
       if (member.empty() || member.is_absolute() ||
           member.lexically_normal() != member || *member.begin() != "files" ||
-          !Digest(record.at("sha256")))
+          !Digest(sha))
         throw std::runtime_error("Use a contained checked workspace record.");
       paths.ValidateOutput(file);
       if (fs::is_symlink(file) || !fs::is_regular_file(file) ||
           fs::weakly_canonical(file) != file ||
           fs::file_size(file) !=
               record.at("size_bytes").get<std::uintmax_t>() ||
-          naim::ComputeFileSha256Hex(file.string()) != record.at("sha256"))
+          naim::ComputeFileSha256Hex(file.string()) != sha)
         throw std::runtime_error("A retained workspace record changed.");
-      io.publish(file, relative + "/" + member.generic_string(),
-                 record.at("sha256"), fs::file_size(file));
+      io.publish(file, relative + "/" + member.generic_string(), sha,
+                 fs::file_size(file));
     }
     io.publish(manifest_path, relative + "/workspace-records.json",
-               publication.at("manifest_sha256"), fs::file_size(manifest_path));
+               manifest_sha, fs::file_size(manifest_path));
     // Persist canonical confirmation before deleting any local record. A retry
     // can finish a partial removal without rewriting the original receipt.
     saved["records_reclaim_ready"] = true;
