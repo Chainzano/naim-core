@@ -1,8 +1,11 @@
 #include "app/hostd_training_workspace_release.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include <chrono>
 #include <fstream>
 #include <future>
+#include <memory>
+#include <sqlite3.h>
 #include <sstream>
 #include <stdexcept>
 
@@ -102,6 +105,37 @@ struct Fixture {
     fs::remove_all(directory, error);
   }
   Json Run() { return naim::hostd::ReleaseTrainingWorkspace(payload, io); }
+  fs::path Records() const {
+    return storage / plan.at("records_relative_root").get<std::string>();
+  }
+  void RestoreRecordCopies(bool ready = false) {
+    fs::create_directories(Records().parent_path());
+    fs::copy(canonical / plan.at("records_relative_root").get<std::string>(),
+             Records(), fs::copy_options::recursive);
+    const auto path = state / "training-workspace-releases" /
+                      (plan.at("release_key").get<std::string>() + ".sqlite");
+    sqlite3 *raw = nullptr;
+    Check(sqlite3_open(path.c_str(), &raw) == SQLITE_OK,
+          "release fixture journal is unavailable");
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(raw,
+                                                                sqlite3_close);
+    Json document;
+    {
+      naim::SqliteStatement query(
+          raw, "SELECT document FROM release_state WHERE id=1");
+      Check(query.StepRow(), "release fixture proof is unavailable");
+      document = Json::parse(
+          reinterpret_cast<const char *>(sqlite3_column_text(query.raw(), 0)));
+    }
+    if (ready)
+      document["records_reclaim_ready"] = true;
+    else
+      document.erase("records_reclaim_ready");
+    naim::SqliteStatement update(
+        raw, "UPDATE release_state SET document=?1 WHERE id=1");
+    update.BindText(1, document.dump());
+    update.StepDone();
+  }
   Json Container(bool owned, bool running) const {
     return {{"id", std::string(64, 'a')},
             {"state", {{"Running", running}}},
@@ -212,6 +246,8 @@ int hostd_training_workspace_release_tests() {
                       .at("manifest_sha256")
                       .get<std::string>(),
           "release lost logs, reports or their verified manifest");
+    Check(!fs::exists(test.Records()),
+          "release kept published record copies on the compute node");
     const auto count = test.publications;
     Check(test.Run() == receipt && test.verifications == 1 &&
               test.publications == count,
@@ -222,6 +258,69 @@ int hostd_training_workspace_release_tests() {
     Check((fs::status(journal).permissions() &
            (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
           "the release journal is not private");
+  }
+  {
+    Fixture test;
+    const auto receipt = test.Run();
+    test.RestoreRecordCopies();
+    const auto canonical =
+        test.canonical /
+        test.plan.at("records_relative_root").get<std::string>();
+    Write(canonical / "files/logs.jsonl", "changed canonical copy");
+    const auto count = test.publications;
+    Check(test.Run() == receipt && !fs::exists(test.Records()) &&
+              test.publications > count && test.verifications == 1 &&
+              naim::ComputeFileSha256Hex(
+                  (canonical / "files/logs.jsonl").string()) ==
+                  naim::ComputeSha256Hex("{\"message\":\"complete\"}\n"),
+          "old record copies were removed without renewed publication or "
+          "changed the receipt");
+  }
+  {
+    Fixture test;
+    const auto receipt = test.Run();
+    test.RestoreRecordCopies();
+    auto publish = test.io.publish;
+    test.io.publish = [](const auto &, const auto &, const auto &, auto) {
+      throw std::runtime_error("record publication unavailable");
+    };
+    Rejects([&] { test.Run(); }, "unpublished old record copies were removed");
+    Check(fs::is_regular_file(test.Records() / "files/logs.jsonl"),
+          "failed canonical confirmation removed the local record");
+    test.io.publish = publish;
+    Check(
+        test.Run() == receipt && !fs::exists(test.Records()),
+        "old record confirmation could not retry without changing its receipt");
+  }
+  {
+    Fixture test;
+    test.Run();
+    test.RestoreRecordCopies();
+    Write(test.Records() / "files/logs.jsonl", "changed local record");
+    Rejects([&] { test.Run(); }, "changed record copies were removed");
+    Check(fs::is_regular_file(test.Records() / "files/logs.jsonl"),
+          "changed record evidence was deleted");
+  }
+  {
+    Fixture test;
+    const auto receipt = test.Run();
+    test.RestoreRecordCopies(true);
+    fs::remove(test.Records() / "files/logs.jsonl");
+    const auto count = test.publications;
+    Check(test.Run() == receipt && !fs::exists(test.Records()) &&
+              test.publications == count,
+          "confirmed partial record removal could not resume");
+  }
+  {
+    Fixture test;
+    test.plan.erase("release_key");
+    test.plan["storage_node_name"] = test.plan.at("node_name");
+    test.plan["release_key"] = naim::ComputeSha256Hex(test.plan.dump());
+    test.payload["plan"] = test.plan;
+    const auto receipt = test.Run();
+    Check(fs::is_regular_file(test.Records() / "files/logs.jsonl") &&
+              test.Run() == receipt,
+          "record cleanup removed the canonical node's records");
   }
   {
     Fixture test;

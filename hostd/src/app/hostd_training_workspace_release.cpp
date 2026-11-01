@@ -114,6 +114,69 @@ private:
                                                          sqlite3_close};
 };
 
+void ReclaimRecordCopies(const TrainingPaths &paths, const Json &plan,
+                         const fs::path &retained,
+                         const TrainingFileReleaseIO &io, Journal &journal,
+                         Json &saved) {
+  if (plan.at("node_name") == plan.at("storage_node_name") ||
+      (!fs::exists(retained) && !fs::is_symlink(retained)))
+    return;
+  if (fs::is_symlink(retained) || !fs::is_directory(retained) ||
+      fs::weakly_canonical(retained) != retained)
+    throw std::runtime_error("Use the exact local workspace record directory.");
+  const auto relative = plan.at("records_relative_root").get<std::string>();
+  const auto &publication = saved.at("receipt").at("records_publication");
+  if (publication.at("status") != "verified" ||
+      publication.at("node_name") != plan.at("storage_node_name") ||
+      publication.at("manifest_relative_path") !=
+          relative + "/workspace-records.json" ||
+      !Digest(publication.at("manifest_sha256")))
+    throw std::runtime_error(
+        "Keep records without checked canonical publication.");
+  if (!saved.value("records_reclaim_ready", false)) {
+    const auto manifest_path = retained / "workspace-records.json";
+    paths.ValidateOutput(manifest_path);
+    if (fs::is_symlink(manifest_path) || !fs::is_regular_file(manifest_path) ||
+        fs::file_size(manifest_path) > 512ULL * 1024 * 1024 ||
+        naim::ComputeFileSha256Hex(manifest_path.string()) !=
+            publication.at("manifest_sha256"))
+      throw std::runtime_error(
+          "The retained workspace record manifest changed.");
+    std::ifstream input(manifest_path);
+    Json manifest;
+    input >> manifest;
+    if (manifest.at("release_key") != plan.at("release_key") ||
+        manifest.at("job_id") != plan.at("job_id") ||
+        !manifest.at("records").is_array())
+      throw std::runtime_error(
+          "The retained records belong to different work.");
+    for (const auto &record : manifest.at("records")) {
+      const fs::path member(record.at("path").get<std::string>());
+      const auto file = retained / member;
+      if (member.empty() || member.is_absolute() ||
+          member.lexically_normal() != member || *member.begin() != "files" ||
+          !Digest(record.at("sha256")))
+        throw std::runtime_error("Use a contained checked workspace record.");
+      paths.ValidateOutput(file);
+      if (fs::is_symlink(file) || !fs::is_regular_file(file) ||
+          fs::weakly_canonical(file) != file ||
+          fs::file_size(file) !=
+              record.at("size_bytes").get<std::uintmax_t>() ||
+          naim::ComputeFileSha256Hex(file.string()) != record.at("sha256"))
+        throw std::runtime_error("A retained workspace record changed.");
+      io.publish(file, relative + "/" + member.generic_string(),
+                 record.at("sha256"), fs::file_size(file));
+    }
+    io.publish(manifest_path, relative + "/workspace-records.json",
+               publication.at("manifest_sha256"), fs::file_size(manifest_path));
+    // Persist canonical confirmation before deleting any local record. A retry
+    // can finish a partial removal without rewriting the original receipt.
+    saved["records_reclaim_ready"] = true;
+    journal.Save(saved);
+  }
+  fs::remove_all(retained);
+}
+
 std::vector<std::string> CheckContainers(const Json &containers,
                                          const Json &plan, const fs::path &root,
                                          const std::string &supervisor) {
@@ -235,20 +298,23 @@ Json ReleaseTrainingWorkspace(const Json &payload,
   if (!saved.is_null() && saved.at("plan") != plan)
     throw std::runtime_error(
         "The workspace release journal belongs to another plan.");
-  if (!saved.is_null() && saved.value("state", std::string{}) == "released")
-    return saved.at("receipt");
   const auto relative_root =
       "training/workspace-records/" + run_id + "/" + job_id;
   if (plan.at("records_relative_root") != relative_root)
     throw std::runtime_error("Use the recorded workspace log location.");
   const auto retained = storage / relative_root;
   paths.ValidateOutput(retained);
+  if (!saved.is_null() && saved.value("state", std::string{}) == "released") {
+    ReclaimRecordCopies(paths, plan, retained, io, journal, saved);
+    return saved.at("receipt");
+  }
   if (!fs::exists(root)) {
     if (saved.is_null() ||
         (saved.value("state", std::string{}) != "records_verified" &&
          saved.value("state", std::string{}) != "deleting"))
       throw std::runtime_error(
           "The workspace is absent and has no confirmed release record.");
+    ReclaimRecordCopies(paths, plan, retained, io, journal, saved);
     saved["state"] = "released";
     journal.Save(saved);
     return saved.at("receipt");
@@ -258,6 +324,7 @@ Json ReleaseTrainingWorkspace(const Json &payload,
                                           io.supervisor_container_id))
       io.remove_container(id);
     fs::remove_all(root);
+    ReclaimRecordCopies(paths, plan, retained, io, journal, saved);
     saved["state"] = "released";
     journal.Save(saved);
     return saved.at("receipt");
@@ -342,15 +409,24 @@ Json ReleaseTrainingWorkspace(const Json &payload,
         {"node_name", plan.at("storage_node_name")},
         {"manifest_relative_path", relative_root + "/workspace-records.json"},
         {"manifest_sha256", manifest_sha}}}};
-  journal.Save(
-      {{"plan", plan}, {"state", "records_verified"}, {"receipt", receipt}});
+  journal.Save({{"plan", plan},
+                {"state", "records_verified"},
+                {"receipt", receipt},
+                {"records_reclaim_ready", true}});
   for (const auto &id : CheckContainers(io.inspect_containers(), plan, root,
                                         io.supervisor_container_id))
     io.remove_container(id);
-  journal.Save({{"plan", plan}, {"state", "deleting"}, {"receipt", receipt}});
+  auto completed = Json{{"plan", plan},
+                        {"state", "deleting"},
+                        {"receipt", receipt},
+                        {"records_reclaim_ready", true}};
+  journal.Save(completed);
   fs::remove_all(root);
+  ReclaimRecordCopies(paths, plan, retained, io, journal, completed);
   receipt["free_bytes_after"] = fs::space(storage).available;
-  journal.Save({{"plan", plan}, {"state", "released"}, {"receipt", receipt}});
+  completed["receipt"] = receipt;
+  completed["state"] = "released";
+  journal.Save(completed);
   return receipt;
 }
 Json CleanupTrainingArtifactFiles(const Json &payload,
