@@ -146,7 +146,7 @@ class ErrorAndEncoderTests(unittest.TestCase):
             enable_upper_layers(model.encoder, {"trainable_encoder_layers": 5})
 
 
-@unittest.skipUnless(shutil.which("lmplz"), "requires the speech runtime's KenLM builder")
+@unittest.skipUnless(shutil.which("lmplz") and shutil.which("build_binary"), "requires the speech runtime's KenLM builder")
 class KenLMIntegrationTests(unittest.TestCase):
     def test_training_only_lm_changes_ambiguous_word_and_keeps_language_scope(self):
         import kenlm
@@ -171,9 +171,9 @@ class KenLMIntegrationTests(unittest.TestCase):
                     patch("executor_sdk.stopped", return_value=False):
                 main()
             lmroot = Path(results[0]["model"]["path"])
-            self.assertNotIn("секретное", kenlm.Model(str(lmroot / "model.arpa")))
+            self.assertNotIn("секретное", kenlm.Model(str(lmroot / "model.binary")))
             shutil.copytree(lmroot, package / "language_model")
-            config = {"ctc_search": "flashlight", "ctc_lm_path": "language_model/model.arpa", "ctc_lm_sha256": checksum(lmroot / "model.arpa"),
+            config = {"ctc_search": "flashlight", "ctc_lm_path": "language_model/model.binary", "ctc_lm_sha256": checksum(lmroot / "model.binary"),
                       "ctc_lm_language": "ru", "ctc_lm_weight": 1, "ctc_beam_size": 8, "ctc_beam_tokens": 5}
             language_model = checked_model(package, config)
             vocabulary = SimpleNamespace(words=words, size=6, decoder="word_embeddings")
@@ -185,6 +185,16 @@ class KenLMIntegrationTests(unittest.TestCase):
             self.assertIn(5, greedy)
             self.assertIn(4, selected)
             self.assertNotIn(5, selected)
+            for frame_tokens, expected in [([4, 4, 0, 4], [4, 4]), ([2, 0, 4], [2, 4]),
+                                           ([0, 0, 0], [])]:
+                confident = torch.full((len(frame_tokens), 6), -1000.)
+                for frame, token in enumerate(frame_tokens):
+                    confident[frame, token] = 0.
+                path = beam_path(confident, 0, {**config, "ctc_beam_tokens": 1},
+                                 vocabulary, language_model).tolist()
+                collapsed = [token for index, token in enumerate(path)
+                             if token and (index == 0 or path[index - 1] != token)]
+                self.assertEqual(collapsed, expected)
             self.assertTrue(search_enabled(config, "ru"))
             self.assertFalse(search_enabled(config, "en"))
             self.assertFalse(search_enabled(config, "auto"))

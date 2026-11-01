@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make 
 RUN mkdir /tmp/kenlm && curl -fsSL https://github.com/kpu/kenlm/archive/4cb443e60b7bf2c0ddf3c745378f76cb59e254e5.tar.gz \
     | tar -xz --strip-components=1 -C /tmp/kenlm \
     && cmake -S /tmp/kenlm -B /tmp/kenlm/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBoost_USE_STATIC_LIBS=ON \
-    && cmake --build /tmp/kenlm/build --target lmplz --parallel 2
+    && cmake --build /tmp/kenlm/build --target lmplz build_binary --parallel 2
 RUN apt-get update && apt-get install -y --no-install-recommends python3-dev \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m pip wheel --no-deps /tmp/kenlm -w /tmp/wheels
@@ -15,6 +15,7 @@ FROM ${SPEECH_CUDA_BASE_IMAGE} AS speech-dependencies
 
 USER root
 COPY --from=kenlm-build /tmp/kenlm/build/bin/lmplz /usr/local/bin/lmplz
+COPY --from=kenlm-build /tmp/kenlm/build/bin/build_binary /usr/local/bin/build_binary
 COPY --from=kenlm-build /tmp/wheels /tmp/kenlm-wheels
 WORKDIR /runtime/training
 COPY runtime/training/requirements-speech.txt /runtime/training/requirements-speech.txt
