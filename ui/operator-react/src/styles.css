@@ -2216,6 +2216,96 @@ a:any-link:focus-visible {
   padding: 14px;
 }
 
+/* Delegated task journal (dashboard "Delegated tasks" panel). */
+.delegated-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.delegated-task-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(120, 190, 255, 0.14);
+  background: rgba(8, 21, 42, 0.4);
+  padding: 8px 12px;
+}
+
+.delegated-task-id {
+  font-weight: 600;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delegated-task-operation {
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delegated-task-phase {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+/* Executor marking for a delegated task row. */
+.delegation-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--blue) 34%, transparent);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--blue);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.delegation-badge.is-local {
+  border-color: color-mix(in srgb, var(--green) 34%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+  color: var(--green);
+}
+
+.delegation-badge.is-pending {
+  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--yellow) 8%, transparent);
+  color: var(--yellow);
+}
+
+.delegation-badge.is-delegated {
+  border-color: color-mix(in srgb, var(--blue) 34%, transparent);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--blue);
+}
+
+.delegation-badge.is-active {
+  animation: delegation-badge-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes delegation-badge-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
 .banner-list {
   margin: 8px 0 0;
   padding-left: 18px;

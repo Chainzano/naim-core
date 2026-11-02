@@ -122,9 +122,12 @@ TaskDelegation::TaskDelegation(const std::string &database, Adapter adapter,
       "PRIMARY KEY(peer,id,sequence),FOREIGN KEY(peer,id) REFERENCES "
       "tasks(peer,id) ON DELETE CASCADE);"
       "CREATE TABLE IF NOT EXISTS outbound(owner TEXT NOT NULL,id TEXT NOT "
-      "NULL,digest TEXT NOT NULL,peer TEXT NOT NULL,state TEXT NOT NULL,"
-      "updated INTEGER NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0,PRIMARY "
-      "KEY(owner,id));");
+      "NULL,digest TEXT NOT NULL,peer TEXT NOT NULL,operation TEXT NOT NULL "
+      "DEFAULT '',state TEXT NOT NULL,updated INTEGER NOT NULL,cancelled "
+      "INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,id));");
+  // Journals created before the journal listed operations keep working.
+  naim::sqlite_store_support::EnsureColumn(db_.get(), "outbound", "operation",
+                                           "TEXT NOT NULL DEFAULT ''");
   // A restart must not re-run work with an unknown external side effect.
   // Interrupted reservations remain charged until explicit reconciliation.
   Exec(db_.get(), "UPDATE tasks SET phase='interrupted',cancelled=1 "
@@ -792,13 +795,14 @@ TaskDelegation::Json TaskDelegation::Submit(const std::string &owner,
     if (sqlite3_column_int(count.raw(), 0) >= 8192)
       Fail("task_limit", "The task journal is full.");
     Statement claim(db_.get(),
-                    "INSERT INTO outbound(owner,id,digest,peer,state,updated) "
-                    "VALUES(?1,?2,?3,'',?4,?5)");
+                    "INSERT INTO outbound(owner,id,digest,peer,operation,"
+                    "state,updated) VALUES(?1,?2,?3,'',?4,?5,?6)");
     claim.BindText(1, owner);
     claim.BindText(2, id);
     claim.BindText(3, Digest(task));
-    claim.BindText(4, initial.dump());
-    claim.BindInt64(5, clock_());
+    claim.BindText(4, task.at("operation").get<std::string>());
+    claim.BindText(5, initial.dump());
+    claim.BindInt64(6, clock_());
     claim.StepDone();
     transaction.Commit();
   }
@@ -995,6 +999,29 @@ TaskDelegation::Json TaskDelegation::Read(const std::string &owner,
     save.StepDone();
   }
   return state;
+}
+
+TaskDelegation::Json TaskDelegation::List(const std::string &owner) {
+  std::lock_guard lock(mutex_);
+  Text(owner);
+  Statement query(
+      db_.get(),
+      "SELECT id,peer,operation,"
+      "COALESCE(json_extract(state,'$.phase'),'dispatching'),updated,cancelled"
+      " FROM outbound WHERE owner=?1 ORDER BY updated DESC LIMIT 512");
+  query.BindText(1, owner);
+  Json result = Json::array();
+  while (query.StepRow()) {
+    result.push_back({
+        {"id", ToColumnText(query.raw(), 0)},
+        {"peer", ToColumnText(query.raw(), 1)},
+        {"operation", ToColumnText(query.raw(), 2)},
+        {"phase", ToColumnText(query.raw(), 3)},
+        {"updated", sqlite3_column_int64(query.raw(), 4)},
+        {"cancelled", sqlite3_column_int(query.raw(), 5) == 1},
+    });
+  }
+  return result;
 }
 
 TaskDelegation::Json TaskDelegation::Cancel(const std::string &owner,

@@ -61,6 +61,11 @@ public:
   Json Submit(const std::string &owner, const Json &request);
   Json Read(const std::string &owner, const std::string &id,
             std::int64_t after = 0);
+  // Owner-scoped journal view of submitted tasks. Local storage only: the
+  // phase is the last observed receipt and never a live peer probe, so this
+  // cannot stall on an unreachable executor. The peer field names the
+  // executor ("local" or an approved fingerprint; empty while dispatching).
+  Json List(const std::string &owner);
   Json Cancel(const std::string &owner, const std::string &id);
   Json Interrupted();
   // Local administrator action after the backend stop has been checked.
