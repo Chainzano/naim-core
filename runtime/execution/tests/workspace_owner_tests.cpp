@@ -1,5 +1,6 @@
 #include "naim/execution/binary_codec.h"
 #include "naim/execution/hands_workspace.h"
+#include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/workspace_owner.h"
 #include <iostream>
 #include <thread>
@@ -137,6 +138,117 @@ void boundary_checks() {
   expect(call("file_read", exact, binding.binding_id).at("argument") == exact,
          "Source removal lost access to the private retained task");
 }
+void device_import_checks() {
+  Scratch scratch;
+  const auto config = scratch.Config();
+  auto server = std::make_unique<WorkspaceOwnerServer>(config);
+  WorkspaceOwnerClient client(config.endpoint, ::geteuid());
+  auto call = [&](const std::string &operation, Json argument = Json::object(),
+                  bool approved = false, const std::string &principal = "alice",
+                  const std::filesystem::path &source = "/client/projects") {
+    return client.Call(principal, source, operation, argument, "", approved,
+                       3s);
+  };
+  const std::string content = "#!/bin/sh\r\nprintf 'Привет'\n";
+  const Json manifest{
+      {"schema", "maglev.device-project-manifest.v1"},
+      {"format", "file_tree"},
+      {"resourceIdentity", "selected-device-root"},
+      {"entries",
+       Json::array(
+           {{{"path", "src"}, {"kind", "directory"}, {"permissions", 0755}},
+            {{"path", "src/имя с пробелом\n.sh"},
+             {"kind", "file"},
+             {"size", content.size()},
+             {"sha256", workspace_file_content_sha256(content)},
+             {"permissions", 0755}},
+            {{"path", "alias"},
+             {"kind", "symlink"},
+             {"target", "src/имя с пробелом\n.sh"},
+             {"permissions", nullptr}}})}};
+  const auto bytes = manifest.dump();
+  Json begin{{"operationId", "device-project-one"},
+             {"grantId", "native-read-transfer"},
+             {"grantRevision", 1},
+             {"resourceIdentity", "selected-device-root"},
+             {"format", "file_tree"},
+             {"manifestSha256", workspace_file_content_sha256(bytes)},
+             {"manifestSize", bytes.size()}};
+  rejects([&] { call("source_import_begin", begin); });
+  const auto admitted = call("source_import_begin", begin, true);
+  const auto imported = admitted.at("id");
+  const Json selected{{"importId", imported}};
+  expect(call("source_import_begin", begin, true) == admitted,
+         "An import retry created another source");
+  auto changed = begin;
+  changed["resourceIdentity"] = "replaced-source";
+  rejects([&] { call("source_import_begin", changed, true); });
+  rejects([&] { call("source_import_state", selected, false, "bob"); });
+  auto chunk = selected;
+  chunk["offset"] = 0;
+  chunk["contentBase64"] = encode_binary_base64(bytes);
+  call("source_import_manifest_begin", selected);
+  call("source_import_manifest_part", chunk);
+  // Restart the actual authenticated owner transport before metadata commit.
+  server.reset();
+  server = std::make_unique<WorkspaceOwnerServer>(config);
+  call("source_import_manifest_commit", selected);
+  expect(call("source_import_manifest_begin", selected).at("applied") == true,
+         "A lost manifest acknowledgement created a new transfer intent");
+  const auto logical =
+      std::filesystem::path("/client/projects/.maglev-device-imports") /
+      workspace_file_content_sha256("alice") / imported.get<std::string>();
+  rejects([&] {
+    call("scope_prepare", {{"access", "observe"}}, false, "alice", logical);
+  });
+  auto file = selected;
+  file["path"] = "src/имя с пробелом\n.sh";
+  call("source_import_file_begin", file);
+  const auto importer_key = workspace_file_content_sha256(
+      Json::array({"alice", (scratch.root / "sources").string()}).dump());
+  const auto uploads = config.tasks.private_state / "device-source-imports" /
+                       importer_key / imported.get<std::string>() / "uploads";
+  const auto part_name =
+      workspace_file_content_sha256("src/имя с пробелом\n.sh") + ".part";
+  TaskFile::write(uploads, part_name, content.substr(0, 5), {}, 0600);
+  file["offset"] = 0;
+  file["contentBase64"] = encode_binary_base64(content);
+  call("source_import_file_part", file);
+  call("source_import_file_part",
+       file); // Exact chunk retry after a lost reply.
+  call("source_import_file_commit", file);
+  expect(call("source_import_file_begin", file).at("applied") == true,
+         "A committed imported file was written again");
+  const auto committed = call("source_import_commit", selected);
+  expect(committed.at("status") == "committed" &&
+             committed.at("logicalWorkspace") == logical.generic_string() &&
+             committed.at("coverage").at("history") == "not_verified" &&
+             !committed.at("coverage").at("posixModes").get<bool>(),
+         "Import publication fabricated Git or provider metadata guarantees");
+  expect(call("source_import_commit", selected) == committed,
+         "A publication retry changed its retained source");
+  const auto actual =
+      scratch.root / "sources" / logical.lexically_relative("/client/projects");
+  expect(
+      TaskFile(actual, "src/имя с пробелом\n.sh", {}).read_bytes(1024) ==
+              content &&
+          TaskFile(actual, "src/имя с пробелом\n.sh", {}).mode() == 0755 &&
+          std::filesystem::read_symlink(actual / "alias") ==
+              "src/имя с пробелом\n.sh",
+      "The owner import changed exact names, bytes, links or executable mode");
+  expect(call("scope_prepare", {{"access", "observe"}}, false, "alice", logical)
+             .contains("status"),
+         "The committed import was not available to normal protected task "
+         "creation");
+  rejects([&] {
+    call("scope_prepare", {{"access", "observe"}}, false, "bob", logical);
+  });
+  rejects([&] { call("source_import_file_begin", file); });
+  // A source tree containing another principal's imports cannot copy them.
+  const auto whole = call("scope_prepare", {{"access", "observe"}});
+  expect(whole.contains("status"),
+         "The reserved import folder broke ordinary sources");
+}
 void sandbox_checks(const char *service, const char *launcher) {
   Scratch scratch;
   auto config = scratch.Config();
@@ -248,6 +360,7 @@ void sandbox_checks(const char *service, const char *launcher) {
 int main(int argc, char **argv) {
   try {
     boundary_checks();
+    device_import_checks();
     if (argc == 3)
       sandbox_checks(argv[1], argv[2]);
     else

@@ -13,6 +13,8 @@ struct WorkspaceOwnerConfig {
   std::vector<WorkspaceSourceMapping> sources;
   TaskFilePolicy source_policy;
   std::size_t source_owners = 128;
+  TaskCopyLimits source_import_limits;
+  std::size_t retained_source_imports = 128;
 };
 
 // Private host service for a containerized Head. Kernel peer identity admits

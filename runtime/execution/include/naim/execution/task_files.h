@@ -21,6 +21,12 @@ struct TaskFilePolicy {
   std::vector<std::filesystem::path> protected_paths;
   std::stop_token cancellation;
   bool allow_hard_links = false;
+  // Native picker grant identity. Checked on the opened root descriptor,
+  // before a relative descriptor walk can access its contents.
+  std::optional<std::string> expected_root_identity{};
+  // Trusted native broker checks current lease/grant immediately before an
+  // original entry changes. Throwing aborts the effect and removes temp data.
+  std::function<void()> before_effect{};
 };
 // The opened inode stays pinned while a parser or stream reads its fd path.
 class TaskFile {
@@ -30,6 +36,7 @@ public:
   ~TaskFile();
   TaskFile(const TaskFile &) = delete;
   TaskFile &operator=(const TaskFile &) = delete;
+  static std::string RootIdentity(const std::filesystem::path &root);
   std::filesystem::path descriptor_path() const;
   std::uintmax_t size() const;
   unsigned mode() const;
@@ -44,7 +51,8 @@ public:
                                 const std::filesystem::path &target,
                                 const std::filesystem::path &source,
                                 const TaskFilePolicy &policy,
-                                std::uintmax_t max_bytes);
+                                std::uintmax_t max_bytes,
+                                std::optional<unsigned> permissions = {});
   // The callback returns whether a directory should be expanded. Names are
   // obtained through pinned directory descriptors; symbolic links are skipped.
   using Visitor = std::function<bool(const std::filesystem::path &, bool,
@@ -63,6 +71,14 @@ public:
                     const std::filesystem::path &target,
                     const std::string &content, const TaskFilePolicy &policy,
                     std::optional<unsigned> permissions = {});
+  static void create_directory(const std::filesystem::path &root,
+                               const std::filesystem::path &target,
+                               const TaskFilePolicy &policy);
+  // Renames an entry without replacing any existing destination.
+  static void rename(const std::filesystem::path &root,
+                     const std::filesystem::path &target,
+                     const std::filesystem::path &destination,
+                     const TaskFilePolicy &policy);
   static void remove(const std::filesystem::path &root,
                      const std::filesystem::path &target,
                      const TaskFilePolicy &policy);

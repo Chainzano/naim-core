@@ -1,5 +1,6 @@
 #include "naim/execution/task_files.h"
 #include "naim/execution/detail/task_file_descriptor.h"
+#include "naim/execution/workspace_file_protocol.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -16,6 +17,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace naim::execution {
@@ -52,6 +56,38 @@ std::string private_nonce() {
   return value;
 }
 using detail::TaskFileDescriptor;
+std::string root_identity(int descriptor) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  struct statx metadata{};
+  if (::statx(descriptor, "", AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW,
+              STATX_INO | STATX_BTIME | STATX_TYPE, &metadata) != 0 ||
+      (metadata.stx_mask & STATX_BTIME) == 0 || !S_ISDIR(metadata.stx_mode))
+    throw std::runtime_error(
+        "The source filesystem has no stable root identity");
+  const auto value = Json::array(
+      {metadata.stx_dev_major, metadata.stx_dev_minor, metadata.stx_ino,
+       metadata.stx_btime.tv_sec, metadata.stx_btime.tv_nsec});
+#elif defined(__APPLE__)
+  struct stat metadata{};
+  if (::fstat(descriptor, &metadata) != 0 || !S_ISDIR(metadata.st_mode))
+    throw std::runtime_error("The source root descriptor is unavailable");
+  const auto value = Json::array({static_cast<std::uint64_t>(metadata.st_dev),
+                                  static_cast<std::uint64_t>(metadata.st_ino),
+                                  metadata.st_birthtimespec.tv_sec,
+                                  metadata.st_birthtimespec.tv_nsec});
+#else
+  (void)descriptor;
+  throw std::runtime_error(
+      "Stable source root identity is unavailable on this host");
+  const Json value;
+#endif
+  return workspace_file_content_sha256(value.dump());
+}
+void check_root_identity(int descriptor, const TaskFilePolicy &policy) {
+  if (policy.expected_root_identity &&
+      root_identity(descriptor) != *policy.expected_root_identity)
+    throw std::runtime_error("The selected source folder was replaced");
+}
 struct Parent {
   TaskFileDescriptor directory;
   std::string name;
@@ -85,6 +121,17 @@ void protect_path(const std::filesystem::path &path,
           "Head credentials and control state are not task files");
   }
 }
+void protect_directory(const std::filesystem::path &root,
+                       const std::filesystem::path &target,
+                       const TaskFilePolicy &policy) {
+  const auto selected =
+      (std::filesystem::weakly_canonical(root) / target).lexically_normal();
+  for (const auto &protected_path : policy.protected_paths)
+    if (!protected_path.empty() &&
+        within(std::filesystem::weakly_canonical(protected_path), selected))
+      throw std::runtime_error("A folder that contains private owner state "
+                               "cannot be moved or removed");
+}
 void protect_identity(const struct stat &metadata,
                       const TaskFilePolicy &policy) {
   for (const auto &path : policy.protected_paths) {
@@ -116,6 +163,7 @@ Parent parent_directory(const std::filesystem::path &root,
       admitted.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if (directory.value < 0)
     throw std::runtime_error("The admitted task folder is unavailable");
+  check_root_identity(directory.value, policy);
   struct stat admitted_metadata{};
   if (::fstat(directory.value, &admitted_metadata) != 0)
     throw std::runtime_error("The admitted task folder is unavailable");
@@ -123,7 +171,12 @@ Parent parent_directory(const std::filesystem::path &root,
   for (const auto &component : relative.parent_path()) {
     if (component == "." || component.empty())
       continue;
-    if (create) {
+    if (create &&
+        ::faccessat(directory.value, component.c_str(), F_OK,
+                    AT_SYMLINK_NOFOLLOW) != 0 &&
+        errno == ENOENT) {
+      if (policy.before_effect)
+        policy.before_effect();
       const auto created = ::mkdirat(directory.value, component.c_str(), 0700);
       if (created < 0 && errno != EEXIST)
         throw std::runtime_error("The task folder could not be created");
@@ -166,6 +219,22 @@ void protect_target(const Parent &parent, const TaskFilePolicy &policy) {
 }
 #endif
 } // namespace
+
+std::string TaskFile::RootIdentity(const std::filesystem::path &root) {
+#if !defined(_WIN32)
+  validate_paths(root, {});
+  TaskFileDescriptor directory(
+      ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (directory.value < 0)
+    throw std::runtime_error(
+        "The selected source folder is unavailable or is a symbolic link");
+  return root_identity(directory.value);
+#else
+  (void)root;
+  throw std::runtime_error(
+      "Native source root identity is unavailable on this platform");
+#endif
+}
 
 TaskFile::TaskFile(const std::filesystem::path &root,
                    const std::filesystem::path &target,
@@ -452,8 +521,11 @@ void TaskFile::write(const std::filesystem::path &root,
     // Recheck the current leaf inode. Atomic replacement never follows it.
     protect_target(parent, policy);
     if (::fchmod(file.value, permissions.value_or(mode)) != 0 ||
-        ::fsync(file.value) != 0 ||
-        ::renameat(parent.directory.value, temporary.c_str(),
+        ::fsync(file.value) != 0)
+      throw std::runtime_error("The task file could not be prepared");
+    if (policy.before_effect)
+      policy.before_effect();
+    if (::renameat(parent.directory.value, temporary.c_str(),
                    parent.directory.value, parent.name.c_str()) != 0 ||
         ::fsync(parent.directory.value) != 0)
       throw std::runtime_error("The task file could not be committed");
@@ -474,7 +546,8 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
                                  const std::filesystem::path &target,
                                  const std::filesystem::path &source,
                                  const TaskFilePolicy &policy,
-                                 std::uintmax_t max_bytes) {
+                                 std::uintmax_t max_bytes,
+                                 std::optional<unsigned> permissions) {
 #if !defined(_WIN32)
   const auto parent = parent_directory(root, target, policy, true);
   protect_target(parent, policy);
@@ -485,6 +558,14 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
       !S_ISREG(metadata.st_mode) || metadata.st_size < 0 ||
       static_cast<std::uintmax_t>(metadata.st_size) > max_bytes)
     throw std::runtime_error("The private checkpoint is unavailable");
+  struct stat previous{};
+  const auto mode = ::fstatat(parent.directory.value, parent.name.c_str(),
+                              &previous, AT_SYMLINK_NOFOLLOW) == 0
+                        ? previous.st_mode & 0777
+                        : metadata.st_mode & 0777;
+  if (permissions && (*permissions & ~0777U) != 0)
+    throw std::invalid_argument(
+        "File permissions contain unsupported mode bits");
   const auto temporary = ".maglev-write-" + private_nonce();
   TaskFileDescriptor output(
       ::openat(parent.directory.value, temporary.c_str(),
@@ -519,14 +600,19 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
       }
       copied += static_cast<std::uintmax_t>(count);
     }
-    if (copied != static_cast<std::uintmax_t>(metadata.st_size))
+    struct stat after{};
+    if (copied != static_cast<std::uintmax_t>(metadata.st_size) ||
+        ::fstat(input.value, &after) != 0 || !same_file_state(metadata, after))
       throw std::runtime_error("The private checkpoint changed");
     if (policy.cancellation.stop_requested())
       throw std::runtime_error("The file action was stopped");
     protect_target(parent, policy);
-    if (::fchmod(output.value, metadata.st_mode & 0777) != 0 ||
-        ::fsync(output.value) != 0 ||
-        ::renameat(parent.directory.value, temporary.c_str(),
+    if (::fchmod(output.value, permissions.value_or(mode)) != 0 ||
+        ::fsync(output.value) != 0)
+      throw std::runtime_error("The task file could not be prepared");
+    if (policy.before_effect)
+      policy.before_effect();
+    if (::renameat(parent.directory.value, temporary.c_str(),
                    parent.directory.value, parent.name.c_str()) != 0 ||
         ::fsync(parent.directory.value) != 0)
       throw std::runtime_error("The task file could not be committed");
@@ -540,6 +626,7 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
   (void)source;
   (void)policy;
   (void)max_bytes;
+  (void)permissions;
   throw std::runtime_error(
       "Native task file access is unavailable on this platform");
 #endif
@@ -597,6 +684,8 @@ void visit_entries_impl(const std::filesystem::path &root,
   if (start.value < 0)
     throw std::runtime_error(
         "The task folder is unavailable or is a symbolic link");
+  if (selected == admitted)
+    check_root_identity(start.value, policy);
   const auto walk = [&](auto &&self, TaskFileDescriptor directory,
                         const std::filesystem::path &path,
                         std::size_t depth) -> void {
@@ -695,15 +784,102 @@ void visit_entries_impl(const std::filesystem::path &root,
 #endif
 }
 } // namespace
+void TaskFile::create_directory(const std::filesystem::path &root,
+                                const std::filesystem::path &target,
+                                const TaskFilePolicy &policy) {
+#if !defined(_WIN32)
+  const auto parent = parent_directory(root, target, policy, true);
+  struct stat current{};
+  if (::fstatat(parent.directory.value, parent.name.c_str(), &current,
+                AT_SYMLINK_NOFOLLOW) == 0) {
+    if (!S_ISDIR(current.st_mode))
+      throw std::runtime_error("The requested folder name is already in use");
+    protect_identity(current, policy);
+    return;
+  }
+  if (errno != ENOENT || policy.cancellation.stop_requested())
+    throw std::runtime_error("The folder action cannot proceed");
+  if (policy.before_effect)
+    policy.before_effect();
+  if (::mkdirat(parent.directory.value, parent.name.c_str(), 0700) != 0 ||
+      ::fsync(parent.directory.value) != 0)
+    throw std::runtime_error("The folder could not be committed");
+#else
+  (void)root;
+  (void)target;
+  (void)policy;
+  throw std::runtime_error(
+      "Native folder creation is unavailable on this platform");
+#endif
+}
+void TaskFile::rename(const std::filesystem::path &root,
+                      const std::filesystem::path &target,
+                      const std::filesystem::path &destination,
+                      const TaskFilePolicy &policy) {
+#if defined(__APPLE__) || defined(__linux__)
+  const auto from = parent_directory(root, target, policy, false);
+  const auto to = parent_directory(root, destination, policy, false);
+  struct stat current{};
+  if (::fstatat(from.directory.value, from.name.c_str(), &current,
+                AT_SYMLINK_NOFOLLOW) != 0)
+    throw std::runtime_error("The source entry is unavailable");
+  if (S_ISDIR(current.st_mode)) {
+    protect_identity(current, policy);
+    protect_directory(root, target, policy);
+  } else if (S_ISLNK(current.st_mode))
+    protect_identity(current, policy); // Move the entry, never its target.
+  else
+    protect_inode(current, policy);
+  if (policy.cancellation.stop_requested())
+    throw std::runtime_error("The file action was stopped");
+  if (policy.before_effect)
+    policy.before_effect();
+#if defined(__APPLE__)
+  const auto result =
+      ::renameatx_np(from.directory.value, from.name.c_str(),
+                     to.directory.value, to.name.c_str(), RENAME_EXCL);
+#else
+  const auto result =
+      ::syscall(SYS_renameat2, from.directory.value, from.name.c_str(),
+                to.directory.value, to.name.c_str(), 1U /* RENAME_NOREPLACE */);
+#endif
+  if (result != 0)
+    throw std::runtime_error(
+        "The entry could not be renamed without replacement");
+  if (::fsync(from.directory.value) != 0 || ::fsync(to.directory.value) != 0)
+    throw std::runtime_error("The entry rename could not be committed");
+#else
+  (void)root;
+  (void)target;
+  (void)destination;
+  (void)policy;
+  throw std::runtime_error(
+      "Native exclusive rename is unavailable on this platform");
+#endif
+}
 void TaskFile::remove(const std::filesystem::path &root,
                       const std::filesystem::path &target,
                       const TaskFilePolicy &policy) {
 #if !defined(_WIN32)
   const auto parent = parent_directory(root, target, policy, false);
-  protect_target(parent, policy);
+  struct stat current{};
+  if (::fstatat(parent.directory.value, parent.name.c_str(), &current,
+                AT_SYMLINK_NOFOLLOW) != 0)
+    throw std::runtime_error("The entry to remove is unavailable");
+  const bool directory = S_ISDIR(current.st_mode);
+  if (directory)
+    protect_directory(root, target, policy);
+  if (directory || S_ISLNK(current.st_mode))
+    protect_identity(current,
+                     policy); // Unlinking a link never follows its target.
+  else
+    protect_inode(current, policy);
   if (policy.cancellation.stop_requested())
     throw std::runtime_error("The file action was stopped");
-  if (::unlinkat(parent.directory.value, parent.name.c_str(), 0) != 0)
+  if (policy.before_effect)
+    policy.before_effect();
+  if (::unlinkat(parent.directory.value, parent.name.c_str(),
+                 directory ? AT_REMOVEDIR : 0) != 0)
     throw std::runtime_error("The task file could not be removed");
   if (::fsync(parent.directory.value) != 0)
     throw std::runtime_error("The task file removal could not be committed");

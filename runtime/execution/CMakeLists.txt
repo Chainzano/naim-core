@@ -67,7 +67,7 @@ if(NAIM_EXECUTION_BUILD_HANDS)
   endif()
   find_package(Boost 1.83 CONFIG REQUIRED)
   add_library(naim_execution_hands STATIC src/local_hands.cpp src/hands_workspace.cpp
-    src/workspace_task_host.cpp src/workspace_task_router.cpp src/workspace_owner.cpp)
+    src/workspace_task_host.cpp src/workspace_task_router.cpp src/workspace_owner.cpp src/workspace_import.cpp)
   add_library(NaimExecution::LocalHands ALIAS naim_execution_hands)
   set_target_properties(naim_execution_hands PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME LocalHands)
   target_link_libraries(naim_execution_hands PUBLIC NaimExecution::Runtime

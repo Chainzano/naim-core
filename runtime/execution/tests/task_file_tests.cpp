@@ -166,6 +166,122 @@ int main() try {
             "Task creation bypassed the source hard-link policy");
     expect(!std::filesystem::exists(alias_copy),
            "A rejected outside alias left a partial task copy");
+    const auto granted = root / "granted", moved = root / "moved";
+    std::filesystem::create_directory(granted);
+    TaskFile::write(granted, "selected.txt", "selected", {}, 0644);
+    TaskFilePolicy captured;
+    captured.expected_root_identity = TaskFile::RootIdentity(granted);
+    expect(*captured.expected_root_identity == TaskFile::RootIdentity(granted),
+           "Root identity changed without a replacement");
+    TaskFile::copy_from_private(granted, "selected.txt",
+                                private_root / "snapshot", captured, 100);
+    expect(TaskFile(granted, "selected.txt", captured).mode() == 0644,
+           "A private transfer changed existing file permissions");
+    TaskFile::copy_from_private(granted, "new.txt", private_root / "snapshot",
+                                captured, 100, 0640);
+    expect(TaskFile(granted, "new.txt", captured).mode() == 0640,
+           "A private transfer ignored explicit permissions");
+    rejects(
+        [&] {
+          TaskFile::copy_from_private(granted, "bad-mode",
+                                      private_root / "snapshot", captured, 100,
+                                      04777);
+        },
+        "A private transfer admitted special permission bits");
+    TaskFilePolicy checked = captured;
+    unsigned validations = 0;
+    checked.before_effect = [&] {
+      ++validations;
+      throw std::runtime_error("Grant withdrawn");
+    };
+    rejects(
+        [&] {
+          TaskFile::copy_from_private(granted, "selected.txt",
+                                      private_root / "snapshot", checked, 100);
+        },
+        "A withdrawn grant committed a streaming replacement");
+    expect(validations == 1 &&
+               TaskFile(granted, "selected.txt", captured).read_bytes(100) ==
+                   bytes,
+           "The pre-commit callback ran late or changed the original");
+    rejects(
+        [&] { TaskFile::create_directory(granted, "blocked/sub", checked); },
+        "A withdrawn grant created a parent directory");
+    expect(!std::filesystem::exists(granted / "blocked"),
+           "A refused folder action left a visible parent");
+    rejects([&] { TaskFile::remove(granted, "selected.txt", checked); },
+            "A withdrawn grant removed the selected file");
+    TaskFile::create_directory(granted, "empty/nested", captured);
+    TaskFile::rename(granted, "new.txt", "renamed.txt", captured);
+    rejects(
+        [&] {
+          TaskFile::rename(granted, "renamed.txt", "selected.txt", captured);
+        },
+        "Exclusive rename replaced an existing destination");
+    expect(TaskFile(granted, "selected.txt", captured).read_bytes(100) ==
+                   bytes &&
+               TaskFile::exists(granted, "renamed.txt", captured),
+           "A refused rename changed either entry");
+    rejects(
+        [&] { TaskFile::rename(granted, "renamed.txt", "late.txt", checked); },
+        "A withdrawn grant renamed an entry");
+    rejects([&] { TaskFile::remove(granted, "empty", captured); },
+            "A directory removal recursively removed unreviewed children");
+    std::filesystem::create_symlink(private_root / "snapshot",
+                                    granted / "outside-link");
+    TaskFile::rename(granted, "outside-link", "moved-link", captured);
+    TaskFile::remove(granted, "moved-link", captured);
+    TaskFilePolicy fixture_links;
+    fixture_links.allow_hard_links = true;
+    expect(TaskFile(private_root, "snapshot", fixture_links).read_bytes(100) ==
+               bytes,
+           "Removing or renaming a link changed its outside target");
+    TaskFilePolicy nested_private = captured;
+    nested_private.protected_paths = {granted / "empty/nested"};
+    rejects(
+        [&] {
+          TaskFile::rename(granted, "empty", "moved-private", nested_private);
+        },
+        "Renaming a parent moved private owner state");
+    nested_private.protected_paths = {granted /
+                                      "empty/nested/future-private-key"};
+    rejects([&] { TaskFile::remove(granted, "empty/nested", nested_private); },
+            "Removing an empty parent removed a protected future state path");
+    TaskFile::remove(granted, "empty/nested", captured);
+    TaskFile::remove(granted, "empty", captured);
+    std::filesystem::rename(granted, moved);
+    std::filesystem::create_directory(granted);
+    TaskFile::write(granted, "selected.txt", "replacement root", {});
+    rejects([&] { TaskFile(granted, "selected.txt", captured); },
+            "A replaced folder retained read authority");
+    rejects([&] { TaskFile::write(granted, "selected.txt", "bad", captured); },
+            "A replaced folder retained write authority");
+    rejects(
+        [&] {
+          TaskFile::copy_from_private(granted, "copy.txt",
+                                      private_root / "snapshot", captured, 100);
+        },
+        "A replaced folder retained transfer authority");
+    rejects([&] { TaskFile::exists(granted, "selected.txt", captured); },
+            "A replaced folder retained metadata authority");
+    rejects(
+        [&] {
+          TaskFile::visit_entries(granted, ".", captured,
+                                  [](const TaskFileEntry &) { return true; });
+        },
+        "A replaced folder retained list authority");
+    rejects([&] { TaskFile::remove(granted, "selected.txt", captured); },
+            "A replaced folder retained remove authority");
+    expect(TaskFile(granted, "selected.txt", {}).read_bytes(100) ==
+               "replacement root",
+           "A refused operation changed the replacement folder");
+    expect(
+        TaskFile(moved, "selected.txt", captured).read_bytes(100) == bytes,
+        "An unchanged selected folder lost its stable identity after a rename");
+    std::filesystem::remove_all(granted);
+    std::filesystem::create_directory_symlink(moved, granted);
+    rejects([&] { TaskFile::RootIdentity(granted); },
+            "A symbolic link was accepted as a newly selected root");
     std::stop_source stop;
     policy.cancellation = stop.get_token();
     stop.request_stop();

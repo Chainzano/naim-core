@@ -1,9 +1,12 @@
 #include "naim/execution/workspace_owner.h"
 #include "naim/execution/workspace_file_protocol.h"
+#include "naim/execution/workspace_import.h"
 #include "naim/execution/workspace_task_router.h"
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace naim::execution {
 namespace {
@@ -35,6 +38,7 @@ struct WorkspaceOwnerServer::Impl {
   WorkspaceOwnerConfig config;
   std::mutex mutex;
   std::map<std::string, std::shared_ptr<WorkspaceTaskRouter>> owners;
+  std::map<std::string, std::shared_ptr<WorkspaceImports>> import_owners;
   // Destroy the transport first. It joins admitted calls before owners stop.
   std::unique_ptr<LocalHandsServer> server;
 
@@ -62,6 +66,9 @@ struct WorkspaceOwnerServer::Impl {
           throw std::invalid_argument(
               "Workspace source mappings must not overlap");
     }
+    for (const auto &mapping : config.sources)
+      config.source_policy.protected_paths.push_back(mapping.owner_root /
+                                                     ".maglev-device-imports");
     for (const auto &path : config.source_policy.protected_paths)
       absolute_path(path);
     LocalHandsLimits limits;
@@ -85,8 +92,10 @@ struct WorkspaceOwnerServer::Impl {
         request.at("sourceRoot").get<std::string>();
     absolute_path(head_source);
     std::filesystem::path source;
+    const WorkspaceSourceMapping *selected_mapping = nullptr;
     for (const auto &mapping : config.sources)
       if (within(head_source, mapping.head_root)) {
+        selected_mapping = &mapping;
         source = head_source == mapping.head_root
                      ? mapping.owner_root
                      : (mapping.owner_root /
@@ -97,7 +106,56 @@ struct WorkspaceOwnerServer::Impl {
     if (source.empty() || std::filesystem::weakly_canonical(source) != source)
       throw std::runtime_error(
           "The source is outside the configured workspace mapping");
-    for (const auto &path : config.source_policy.protected_paths)
+    auto source_policy = config.source_policy;
+    const auto import_base =
+        selected_mapping->owner_root / ".maglev-device-imports";
+    if (is_workspace_import_operation(operation) ||
+        within(source, import_base)) {
+      const auto import_key = workspace_file_content_sha256(
+          Json::array({principal, selected_mapping->owner_root.string()})
+              .dump());
+      std::shared_ptr<WorkspaceImports> importer;
+      {
+        const std::lock_guard lock(mutex);
+        auto &selected = import_owners[import_key];
+        if (!selected) {
+          const auto parent =
+              config.tasks.private_state / "device-source-imports";
+          for (const auto &directory :
+               {config.tasks.private_state, parent, parent / import_key}) {
+            if (!std::filesystem::exists(directory) &&
+                ::mkdir(directory.c_str(), 0700) != 0)
+              throw std::runtime_error(
+                  "Cannot create private source import state");
+            struct stat metadata{};
+            if (::lstat(directory.c_str(), &metadata) != 0 ||
+                !S_ISDIR(metadata.st_mode) || metadata.st_uid != ::geteuid() ||
+                (metadata.st_mode & 0077) != 0 ||
+                std::filesystem::canonical(directory) != directory)
+              throw std::runtime_error(
+                  "Source imports need private real state directories");
+          }
+          selected = std::make_shared<WorkspaceImports>(
+              parent / import_key, selected_mapping->owner_root,
+              selected_mapping->head_root, principal,
+              config.source_import_limits, config.retained_source_imports);
+        }
+        importer = selected;
+      }
+      if (is_workspace_import_operation(operation)) {
+        if (head_source != selected_mapping->head_root ||
+            !request.at("bindingId").get<std::string>().empty())
+          throw std::invalid_argument(
+              "Import transport must select its configured mapping root");
+        return importer->Call(operation, request.at("argument"),
+                              request.at("approved").get<bool>());
+      }
+      if (!importer->IsCommittedSource(source))
+        throw std::invalid_argument(
+            "Only this principal's committed import may be a project source");
+      std::erase(source_policy.protected_paths, import_base);
+    }
+    for (const auto &path : source_policy.protected_paths)
       if (within(source, path))
         throw std::runtime_error(
             "Private owner state cannot be used as a project source");
@@ -126,7 +184,7 @@ struct WorkspaceOwnerServer::Impl {
         // cancellation before creation. Other sources cannot observe them.
         tasks.private_state /= key;
         owner = std::make_shared<WorkspaceTaskRouter>(std::move(tasks), source,
-                                                      config.source_policy);
+                                                      source_policy);
         owners.emplace(key, owner);
       }
     }
