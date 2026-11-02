@@ -201,7 +201,7 @@ def _wait_until_ready(url, process, timeout_seconds):
     raise RuntimeError("timed out waiting for vLLM-Omni: " + last_error)
 
 
-def _deploy_config():
+def _deploy_config(output):
     import yaml
 
     package = importlib.util.find_spec("vllm_omni")
@@ -221,12 +221,18 @@ def _deploy_config():
         Path(speaker_samples_dir).mkdir(parents=True, exist_ok=True)
     _apply_streaming_tuning(config)
     _apply_runtime_limits(config)
-    output = Path(tempfile.gettempdir()) / "naim-qwen3-tts-deploy.yaml"
-    output.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                   "w", encoding="utf-8") as file:
+        file.write(yaml.safe_dump(config, sort_keys=False))
     return output
 
 
 def _run_services():
+    with tempfile.TemporaryDirectory(prefix="naim-voice-maker-") as directory:
+        return _run_services_in_directory(Path(directory))
+
+
+def _run_services_in_directory(directory):
     backend = None
     if ENGINE in QWEN_ENGINES:
         model_path = os.environ.get("QWEN3_TTS_MODEL_PATH", "/models/qwen3-tts")
@@ -245,7 +251,7 @@ def _run_services():
             "--port",
             str(backend_port),
             "--deploy-config",
-            str(_deploy_config()),
+            str(_deploy_config(directory / "deploy.yaml")),
         ]
         backend_environment = os.environ.copy()
         backend_environment.pop("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE", None)

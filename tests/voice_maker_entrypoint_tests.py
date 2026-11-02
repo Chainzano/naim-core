@@ -123,10 +123,34 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
             ), mock.patch.dict(module.os.environ, environment, clear=True), mock.patch.dict(
                 module.sys.modules, {"vllm_omni": None, "yaml": yaml_module}
             ):
-                output = module._deploy_config()
+                output = module._deploy_config(pathlib.Path(directory) / "resolved.yaml")
+                self.assertTrue(output.is_file())
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(output.read_text(), "rendered: true\n")
+                with self.assertRaises(FileExistsError):
+                    module._deploy_config(output)
 
-            self.assertTrue(output.is_file())
             self.assertIsNone(module.sys.modules.get("vllm_omni"))
+
+    def test_failed_backend_start_removes_its_private_deploy_folder(self):
+        module = load_entrypoint()
+        paths = []
+
+        def prepared(path):
+            path.write_text("synthetic deployment\n")
+            paths.append(path)
+            return path
+
+        with (
+            mock.patch.dict(module.os.environ, {}, clear=True),
+            mock.patch.object(module, "ENGINE", "qwen3-tts"),
+            mock.patch.object(module, "_deploy_config", side_effect=prepared),
+            mock.patch.object(module.subprocess, "Popen", side_effect=OSError("synthetic failure")),
+        ):
+            with self.assertRaisesRegex(OSError, "synthetic failure"):
+                module._run_services()
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].parent.exists())
 
     def test_total_gpu_budget_is_shared_between_stages(self):
         module = load_entrypoint()
