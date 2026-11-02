@@ -61,7 +61,8 @@ json Write(const std::string& type, const std::string& id, const json& payload,
           {"operation", operation}, {"base_hash", hash}, {"payload", payload}};
 }
 json Push(Store& store, const Access& access, const json& writes) {
-  return store.ClientSyncPush({{"writes", writes}}, access);
+  return store.ClientSyncPush({{"writes", writes}, {"protocol_version", 2}},
+                              access);
 }
 json Read(Store& store, const std::string& id) { return store.ReadBlock(id).at("block"); }
 std::set<std::string> Ids(const json& page, const char* collection, const char* field) {
@@ -80,6 +81,13 @@ void TwoTenantIsolationTest() {
   auto other_plane = alice;
   other_plane.plane_id = "plane-two";
 
+  for (const auto &unsupported : json::array(
+           {json{{"writes", json::array()}},
+            json{{"writes", json::array()}, {"protocol_version", 1}}})) {
+    ExpectThrows<std::invalid_argument>(
+        [&] { store.ClientSyncPush(unsupported, alice); },
+        "an unsupported receipt protocol must fail before a scoped write");
+  }
   store.WriteBlock(Block("shared-1"));
   store.WriteBlock(Block("shared-2"));
   store.WriteBlock(Block("legacy-unknown", "LEGACY_PRIVATE_CANARY"));

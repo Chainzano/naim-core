@@ -287,7 +287,11 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
 json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   std::lock_guard lock(mutation_mutex_);
   naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
-  ClientSyncRecordPolicy{}.ValidateFields(payload, {"writes"});
+  ClientSyncRecordPolicy{}.ValidateFields(payload,
+                                          {"writes", "protocol_version"});
+  if (payload.value("protocol_version", 0) != 2)
+    throw std::invalid_argument(
+        "Subject knowledge sync requires protocol version 2");
   if (!payload.contains("writes") || !payload.at("writes").is_array()) {
     throw std::invalid_argument("Client sync writes must be an array");
   }
