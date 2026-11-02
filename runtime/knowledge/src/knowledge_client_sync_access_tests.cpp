@@ -98,6 +98,26 @@ void TwoTenantIsolationTest() {
       Write("kv_block", "alice-1", alice_block)}));
   Expect(created.at("accepted_outbox_ids").size() == 3,
          "a relation before its new block endpoints must succeed");
+  Expect(created.at("accepted_versions").size() == 3,
+         "each acknowledged write must return its exact stored version");
+  for (const auto &version : created.at("accepted_versions")) {
+    if (version.at("entity_type") == "kv_block") {
+      const auto current =
+          Read(store, version.at("entity_id").get<std::string>());
+      Expect(version.at("hash") == naim::ComputeSha256Hex(current.dump()),
+             "block acknowledgement must use the actual canonical server hash");
+    } else {
+      const auto exported = store.ClientSyncExport(json::object(), alice);
+      const auto found = std::find_if(
+          exported.at("relations").begin(), exported.at("relations").end(),
+          [&](const json &row) {
+            return row.at("relation_id") == version.at("entity_id");
+          });
+      Expect(found != exported.at("relations").end() &&
+                 version.at("hash") == found->at("_sync_hash"),
+             "relation acknowledgement must use the exported metadata version");
+    }
+  }
   const auto canonical = Read(store, "alice-1");
   Expect(canonical.at("owner_plane_id") == alice.plane_id &&
       canonical.at("scope_ids") == json::array({alice.owner_scope}),
@@ -217,6 +237,10 @@ void CursorAndConflictTest() {
   const auto repeated = Push(store, alice, json::array({Write("kv_block", "a-2", json::object(), "delete")}));
   Expect(deleted.at("accepted_outbox_ids") == repeated.at("accepted_outbox_ids"),
          "an owned block deletion must be idempotent");
+  Expect(
+      deleted.at("accepted_versions") == repeated.at("accepted_versions") &&
+          deleted.at("accepted_versions").size() == 1,
+      "a repeated deletion must return the same exact stored version receipt");
 }
 const json& FindRow(const json& page, const char* collection, const char* field,
                     const std::string& id) {

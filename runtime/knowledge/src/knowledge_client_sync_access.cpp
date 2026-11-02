@@ -361,6 +361,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
     }
   }
   json accepted = json::array(), conflicts = json::array();
+  json accepted_versions = json::array();
   // Persist new block endpoints before relations, independent of outbox order.
   for (const auto* selected_type : {"kv_block", "kv_relation"}) {
     for (const auto& write : payload.at("writes")) {
@@ -425,12 +426,35 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
         relation["relation_id"] = id;
         WriteRelationWithAccess(relation, &access);
       }
+      const auto stored_primary =
+          type == "kv_relation" ? repository_->GetRaw("relations:" + id)
+                                : std::optional<std::string>{"blocks:" + id};
+      const auto stored =
+          stored_primary.has_value()
+              ? repository_->GetJson(*stored_primary)
+              : repository_->GetJson("tombstones:relations:" + id);
+      const auto stored_record = stored.has_value() && type == "kv_relation"
+                                     ? ClientSyncRelationRecord(*stored, access)
+                                     : stored.value_or(json::object());
+      const auto stored_hash =
+          type == "kv_relation" && stored.has_value()
+              ? stored_record.at("_sync_hash").get<std::string>()
+              : naim::ComputeSha256Hex(stored_record.dump());
+      accepted_versions.push_back({{"outbox_id", outbox_id},
+                                   {"entity_type", type},
+                                   {"entity_id", id},
+                                   {"hash", stored_hash}});
       accepted.push_back(outbox_id);
     }
   }
-  return {{"status", conflicts.empty() ? "ok" : "conflicts"},
-          {"subject_handle", access.owner_scope}, {"accepted_outbox_ids", accepted},
-          {"conflicts", conflicts}, {"revision", {{"mode", "subject_write"}, {"owner", ClientSyncFingerprint(access)}}}};
+  return {
+      {"status", conflicts.empty() ? "ok" : "conflicts"},
+      {"subject_handle", access.owner_scope},
+      {"accepted_outbox_ids", accepted},
+      {"accepted_versions", accepted_versions},
+      {"conflicts", conflicts},
+      {"revision",
+       {{"mode", "subject_write"}, {"owner", ClientSyncFingerprint(access)}}}};
 }
 
 }  // namespace naim::knowledge_runtime
