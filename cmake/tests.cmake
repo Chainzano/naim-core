@@ -161,6 +161,7 @@ if (NAIM_ENABLE_TESTS)
     tests/controller_http_transport_probe.cpp
     runtime/interaction/src/interaction_prompt_budget.cpp
     controller/src/voice/plane_voice_service.cpp
+    controller/src/skills/plane_skills_target_resolver.cpp
     hostd/src/app/hostd_runtime_http_proxy.cpp
     controller/src/http/controller_http_transport.cpp
     controller/src/http/scoped_interaction_client_cancellation.cpp

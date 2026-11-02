@@ -1,8 +1,9 @@
+#include "app/hostd_runtime_http_proxy.h"
 #include "http/controller_http_transport.h"
 #include "interaction/interaction_prompt_budget.h"
-#include "voice/plane_voice_service.h"
-#include "app/hostd_runtime_http_proxy.h"
 #include "naim/security/crypto_utils.h"
+#include "skills/plane_skills_target_resolver.h"
+#include "voice/plane_voice_service.h"
 
 #include <iostream>
 #include <iterator>
@@ -35,7 +36,11 @@ int main(int argc, char** argv) {
           {"body_text", error ? error->body : body}}.dump() << '\n';
       return 0;
     }
-    if (argc == 3) {
+    if (argc == 3 && std::string(argv[2]) == "skills-timeout") {
+      response =
+          naim::controller::PlaneSkillsTargetResolver::SendPlaneLocalRequest(
+              "", "synthetic", target, "GET", "/", "", {}, 150);
+    } else if (argc == 3) {
       const std::string body = R"({"text":"a","language":"de","sampleRate":24000,"pcmBase64":"AP8BgA==","phonemes":[{"phoneme":"a"}]})";
       const bool foreign = std::string(argv[2]).find("foreign") != std::string::npos;
       if (std::string(argv[2]).starts_with("hostd-alignment")) {
