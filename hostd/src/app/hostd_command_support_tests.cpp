@@ -1,6 +1,12 @@
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_compose_runtime_support.h"
@@ -14,9 +20,75 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
+#if !defined(_WIN32)
+void CheckLocalImageAcquisition() {
+  char pattern[] = "/tmp/naim-image-acquisition-XXXXXX";
+  const auto created = ::mkdtemp(pattern);
+  Expect(created != nullptr, "Cannot create the private image fixture");
+  struct Scratch {
+    std::filesystem::path root;
+    ~Scratch() {
+      std::error_code ignored;
+      std::filesystem::remove_all(root, ignored);
+    }
+  } scratch{created};
+  const naim::hostd::HostdCommandSupport support;
+  const auto command = scratch.root / "docker";
+  const auto present = scratch.root / "present";
+  const auto pulled = scratch.root / "pull-ok";
+  const auto log = scratch.root / "calls";
+  const auto sentinel = scratch.root / "must-not-exist";
+  {
+    std::ofstream script(command);
+    script << "#!/bin/sh\n"
+           << "printf '%s\\n' \"$*\" >> " << support.ShellQuote(log.string())
+           << "\n"
+           << "if [ \"$1\" = image ]; then test -f "
+           << support.ShellQuote(present.string()) << "; exit $?; fi\n"
+           << "if [ \"$1\" = pull ]; then test -f "
+           << support.ShellQuote(pulled.string()) << "; exit $?; fi\n"
+           << "exit 91\n";
+  }
+  std::filesystem::permissions(command, std::filesystem::perms::owner_all);
+  const auto docker = support.ShellQuote(command.string());
+  const auto calls = [&] {
+    std::ifstream input(log);
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  std::ofstream(present) << "local";
+  Expect(support.EnsureDockerImage(docker, "sha256:local-only") &&
+             calls() == "image inspect sha256:local-only\n",
+         "A local-only image unexpectedly required a registry pull");
+  std::filesystem::remove(present);
+  std::filesystem::remove(log);
+  std::ofstream(pulled) << "available";
+  Expect(support.EnsureDockerImage(docker,
+                                   "registry.example/runtime@sha256:fixture") &&
+             calls() ==
+                 "image inspect registry.example/runtime@sha256:fixture\npull "
+                 "registry.example/runtime@sha256:fixture\n",
+         "A missing image did not use the requested registry source");
+  std::filesystem::remove(pulled);
+  std::filesystem::remove(log);
+  Expect(!support.EnsureDockerImage(docker, "missing:offline") &&
+             calls() == "image inspect missing:offline\npull missing:offline\n",
+         "Failed image acquisition was reported as ready");
+  std::ofstream(present) << "local";
+  const auto literal = "literal'; touch " + sentinel.string() + "; #";
+  Expect(support.EnsureDockerImage(docker, literal) &&
+             !std::filesystem::exists(sentinel),
+         "An image reference escaped its Docker argument");
+  std::cout
+      << "ok: hostd-image-acquisition-local-offline-and-literal-reference\n";
+}
+#endif
+
 }  // namespace
 
 int hostd_command_support_tests() {
+#if !defined(_WIN32)
+  CheckLocalImageAcquisition();
+#endif
   const naim::hostd::HostdCommandSupport support;
   Expect(support.Trim("  hello \n") == "hello", "Trim should strip outer whitespace");
   Expect(

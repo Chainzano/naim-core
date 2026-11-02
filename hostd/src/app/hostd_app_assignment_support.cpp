@@ -628,11 +628,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     if (image.find("@sha256:") == std::string::npos)
       throw std::runtime_error(
           "GPU leases require an immutable Training image.");
-    if (!command_support_.RunCommandOk(docker + " image inspect " +
-                                       command_support_.ShellQuote(image) +
-                                       " >/dev/null 2>&1") &&
-        !command_support_.RunCommandOk(docker + " pull " +
-                                       command_support_.ShellQuote(image)))
+    if (!command_support_.EnsureDockerImage(docker, image))
       throw std::runtime_error(
           "Cannot acquire the pinned Training image before GPU allocation.");
     if (!command_support_.RunCommandOk(
@@ -1992,8 +1988,7 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
           payload.value("malloc_arena_max", std::string("4")),
           payload.value("malloc_trim_threshold_bytes", std::string("131072")),
           read_only, additional_endpoint_hosts);
-  if (!command_support_.RunCommandOk(docker + " pull " +
-                                     command_support_.ShellQuote(image))) {
+  if (!command_support_.EnsureDockerImage(docker, image)) {
     throw std::runtime_error("failed to pull knowledge vault image: " + image);
   }
   command_support_.RunCommandOk(docker + " rm -f " +
