@@ -58,7 +58,9 @@ def main():
     from executors.framework_support import FrameworkProgress, checked_input
     from executors.speech_inputs import read_rows
     value = request()
-    data, source, model = [checked_input(value, key) for key in ["dataset", "teacher_targets", "model"]]
+    data = checked_input(value, "dataset", files=["train.jsonl"])
+    source = checked_input(value, "teacher_targets", files=["targets.json", "targets.jsonl"])
+    model = checked_input(value, "model", files=["asr-config.json"])
     rows = read_rows(data, "train")
     if not rows:
         raise ValueError("connect a nonempty training dataset")
@@ -67,13 +69,15 @@ def main():
     config = json.loads((root / "asr-config.json").read_text())
     vocabulary = SimpleNamespace(decoder=config["decoder"])
     if vocabulary.decoder == "word_embeddings":
+        checked_input(value, "model", files=["words.json"])
         vocabulary.ids = set(json.loads((root / "words.json").read_text()))
     elif vocabulary.decoder != "subword":
         raise ValueError("connect a supported word or subword reader")
     report = audit(rows, targets, vocabulary, FrameworkProgress(value))
     report.update(dataset_manifest_sha256=data["sha256"], candidate_id=model["sha256"],
                   teacher_targets_id=source["sha256"], teacher_model_id=meta["teacher_model_id"],
-                  normalizer_sha256=checksum(Path(__file__).with_name("speech_text.py")))
+                  normalizer_sha256=checksum(Path(__file__).with_name("speech_text.py")),
+                  input_verification_scope="Used metadata files only. Source audio and model tensors were not read.")
     if vocabulary.decoder == "word_embeddings":
         report["vocabulary_sha256"] = checksum(root / "words.json")
     result({"report": report})

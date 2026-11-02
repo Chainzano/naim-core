@@ -68,14 +68,15 @@ def audit(measured, training_rows=None):
             for (language, subset, bucket), counts in sorted(coverage.items(), key=lambda item: (
                 item[0][0], item[0][1] or "", item[0][2]))]
         evaluation["frequency_interpretation"] = "Counts describe training-source text, not sampled exposure. Reference-side errors exclude insertions. These groups do not establish an error cause."
-    return {"kind": "report", "complete": True, "passed": True, "split": "validation", "evaluation": evaluation}
+    return {"kind": "report", "complete": True, "passed": True, "split": "validation",
+            "acceptance_eligible": False, "evaluation": evaluation}
 
 
 def main():
     from executor_sdk import request, result
     from executors.framework_support import checked_input
     value = request()
-    source = checked_input(value, "predictions")
+    source = checked_input(value, "predictions", files=["identity.json", "evaluation.json"])
     root = Path(source["path"])
     identity = json.loads((root / "identity.json").read_text())
     if identity.get("split") != "validation":
@@ -84,11 +85,13 @@ def main():
     rows = None
     if "training_dataset" in value["inputs"]:
         from executors.speech_inputs import read_rows
-        training = checked_input(value, "training_dataset")
+        training = checked_input(value, "training_dataset", files=["train.jsonl"])
         rows = read_rows(training, "train")
         if not rows:
             raise ValueError("connect a nonempty training dataset for word coverage")
     report = {**audit(json.loads((root / "evaluation.json").read_text()), rows), **identity}
+    report["input_verification_scope"] = "Used metadata files only. Source audio and model tensors were not read."
+    report["acceptance_eligible"] = False
     if training is not None:
         report["training_dataset_id"] = training["sha256"]
     result({"report": report})

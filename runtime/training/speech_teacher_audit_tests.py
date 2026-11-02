@@ -56,7 +56,7 @@ class TeacherAuditTests(unittest.TestCase):
             reports = []
             with patch("executor_sdk.request", return_value=value), \
                     patch("executor_sdk.result", side_effect=reports.append), \
-                    patch("executors.framework_support.checked_input", side_effect=lambda request, key: request["inputs"][key]) as checked, \
+                    patch("executors.framework_support.checked_input", side_effect=lambda request, key, **kwargs: request["inputs"][key]) as checked, \
                     patch("executors.framework_support.FrameworkProgress") as progress, \
                     patch("executors.speech_inputs.stopped", return_value=False):
                 progress.return_value.should_stop.return_value = False
