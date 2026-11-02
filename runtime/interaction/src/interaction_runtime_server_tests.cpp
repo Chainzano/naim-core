@@ -207,7 +207,7 @@ private:
 class ProvidedPayloadCaptureServer final {
  public:
   explicit ProvidedPayloadCaptureServer(int mode = 0)
-      : mode_(mode), json_reply_(mode == 0) {
+      : mode_(mode), json_reply_(mode <= 0) {
     naim::platform::EnsureSocketsInitialized();
     listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (!naim::platform::IsSocketValid(listen_fd_)) {
@@ -373,7 +373,10 @@ class ProvidedPayloadCaptureServer final {
       return;
     }
     const std::string body =
-        json_reply_
+        mode_ < 0 ? nlohmann::json{{"count", mode_ == -1 ? 42 : 2000000},
+                                   {"max_model_len", 1048576}}
+                        .dump()
+        : json_reply_
             ? R"({"choices":[{"message":{"role":"assistant","content":"{\"answer\":\"public result\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})"
             : "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n"
               "data: [DONE]\n\n";
@@ -1628,6 +1631,89 @@ void TestProvidedRuntimePreservesPayloadAndAcknowledges() {
 #endif
 }
 
+void TestProvidedPreparationUsesOnlyActualTokenizer() {
+#ifndef _WIN32
+  using nlohmann::json;
+  for (const bool wrapped : {false, true}) {
+    for (const int mode : {-1, -2}) {
+      TempDir temp;
+      auto state = BuildDesiredState();
+      state.interaction->system_prompt = "UNREQUESTED_PREPARATION_CONTEXT";
+      state.interaction->max_prompt_tokens = 1024;
+      WriteSnapshot(temp.path(), state);
+      ProvidedPayloadCaptureServer upstream(mode);
+      auto runtime = BuildServer(temp.path());
+      runtime.config_.upstream_base =
+          "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+      auto payload = ProvidedPayload();
+      payload["tools"] =
+          json::array({{{"type", "function"},
+                        {"function",
+                         {{"name", "read_source"},
+                          {"parameters", {{"type", "object"}}}}}}});
+      payload["tool_choice"] = "auto";
+      auto request = RawChatRequest(payload.dump());
+      if (wrapped) {
+        naim::controller::InteractionRuntimeExecutionRequest envelope;
+        envelope.desired_state = state;
+        envelope.payload = payload;
+        envelope.resolved_policy =
+            naim::controller::InteractionCompletionPolicySupport{}
+                .ResolvePolicy(state, payload);
+        request.body =
+            naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
+                envelope);
+      }
+      request.path = "/v1/chat/completions/prepare";
+      const auto response = runtime.HandlePost(request);
+      upstream.Wait();
+      const auto measured = json::parse(response.body);
+      Expect(response.status_code == 200 &&
+                 measured.at("admitted") == (mode == -1) &&
+                 measured.at("generation_calls") == 0 &&
+                 response.headers.at("x-naim-context-mode") == "provided_only",
+             "preparation lost measured admission or its provided-only "
+             "acknowledgement");
+      const auto actual = json::parse(upstream.request_body());
+      Expect(upstream.request_line().find("POST /tokenize ") == 0 &&
+                 actual.at("messages") == payload.at("messages") &&
+                 actual.at("tools") == payload.at("tools") &&
+                 actual.dump().find("UNREQUESTED_PREPARATION_CONTEXT") ==
+                     std::string::npos,
+             "preparation generated a reply, changed sources or inserted "
+             "backend context");
+    }
+  }
+#endif
+}
+
+void TestProvidedPreparationRejectsGenerationOptions() {
+#ifndef _WIN32
+  TempDir temp;
+  WriteSnapshot(temp.path(), BuildDesiredState());
+  auto runtime = BuildServer(temp.path());
+  // There is no upstream listener: refusal must precede tokenization.
+  for (const int mode : {0, 1, 2}) {
+    auto payload = ProvidedPayload();
+    if (mode == 0)
+      payload["stream"] = true;
+    else if (mode == 1)
+      payload["stream_options"] = {{"include_usage", true}};
+    else
+      payload.erase("context_mode");
+    auto request = RawChatRequest(payload.dump());
+    request.path = "/v1/chat/completions/prepare";
+    Expect(runtime.HandlePost(request).status_code == 400,
+           "Preparation admitted generation options or automatic context");
+  }
+  runtime.config_.direct_proxy_token = "protected-preparation";
+  auto request = RawChatRequest(ProvidedPayload().dump());
+  request.path = "/v1/chat/completions/prepare";
+  Expect(runtime.HandlePost(request).status_code == 401,
+         "Preparation bypassed the direct runtime credential");
+#endif
+}
+
 void TestQuietStreamCancellation() {
 #ifndef _WIN32
   int downstream[2], upstream[2];
@@ -1667,6 +1753,8 @@ void TestQuietStreamCancellation() {
 
 int interaction_runtime_server_tests() {
   TestProvidedRuntimePreservesPayloadAndAcknowledges();
+  TestProvidedPreparationUsesOnlyActualTokenizer();
+  TestProvidedPreparationRejectsGenerationOptions();
   TestQuietStreamCancellation();
   TestRawRequestUsesLocalSnapshot();
   TestRuntimePreservesPlaneThinking();

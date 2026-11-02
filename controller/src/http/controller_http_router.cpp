@@ -19,6 +19,7 @@
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_response_features.h"
 #include "interaction/interaction_service.h"
+#include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "knowledge/knowledge_vault_service_repository.h"
@@ -853,9 +854,12 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
   }
 
   if (interaction_chat_pos != std::string::npos &&
-      interaction_chat_pos +
-              std::string("/interaction/chat/completions").size() ==
-          remainder.size()) {
+      (interaction_chat_pos +
+               std::string("/interaction/chat/completions").size() ==
+           remainder.size() ||
+       remainder.substr(interaction_chat_pos) ==
+           "/interaction/chat/completions/prepare")) {
+    const bool prepare_only = remainder.ends_with("/prepare");
     const std::string request_id = request_identity_support.GenerateRequestId();
     const std::string plane_name = remainder.substr(0, interaction_chat_pos);
     const auto build_standalone_error =
@@ -933,6 +937,33 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       if (!principal.has_value()) {
         return build_plane_error(403, "subject_scope_forbidden",
                                  "external subject requires a scoped service account", false);
+      }
+      if (prepare_only) {
+        if (!ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload) ||
+            request_context.payload.value("stream", false) ||
+            request_context.payload.contains("stream_options"))
+          return build_plane_error(
+              400, "provided_preparation_required",
+              "Preparation requires nonstreaming provided context", false);
+        auto prepared = interaction_service_.ProxyJson(
+            resolution, request_id, "POST", "/v1/chat/completions/prepare",
+            request_context.payload.dump());
+        if (prepared.status_code >= 200 && prepared.status_code < 300) {
+          std::size_t acknowledgements = 0;
+          for (const auto &[name, value] : prepared.headers)
+            if (LowercaseCopy(name) == "x-naim-context-mode") {
+              if (value != "provided_only")
+                return build_plane_error(
+                    502, "provided_context_not_confirmed",
+                    "Preparation did not confirm provided context", false);
+              ++acknowledgements;
+            }
+          if (acknowledgements != 1)
+            return build_plane_error(
+                502, "provided_context_not_confirmed",
+                "Preparation did not confirm provided context", false);
+        }
+        return prepared;
       }
       if (const auto validation_error =
               InteractionConversationService().PrepareRequest(

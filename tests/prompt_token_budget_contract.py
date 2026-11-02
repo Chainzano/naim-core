@@ -19,7 +19,8 @@ input_messages = {"messages": base["messages"], "model": "synthetic",
 controls = 0
 
 
-def control(payload, replies, expected_status=200, expected_code=None, raw=None):
+def control(payload, replies, expected_status=200, expected_code=None, raw=None,
+            inspect=False, admitted=None):
     global controls
     captures, failures = [], []
 
@@ -55,13 +56,19 @@ def control(payload, replies, expected_status=200, expected_code=None, raw=None)
     source = wire(payload) if raw is None else raw
     try:
         # The runtime adapter must remove /v1 for tokenizer operations.
-        result = subprocess.run([sys.argv[1], f"http://127.0.0.1:{server.server_port}/v1", "prompt-budget"],
+        result = subprocess.run([sys.argv[1], f"http://127.0.0.1:{server.server_port}/v1",
+                                 "prompt-inspect" if inspect else "prompt-budget"],
                                 input=source, capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stdout
         actual = json.loads(result.stdout)
         assert actual["status"] == expected_status, actual
         if expected_code:
             assert actual["body"]["error"]["code"] == expected_code, actual
+        elif inspect:
+            assert actual["body"]["schema"] == "naim.prompt-budget.v1", actual
+            assert actual["body"]["admitted"] is admitted, actual
+            assert actual["body"]["generation_calls"] == 0, actual
+            assert actual["headers"]["x-naim-context-mode"] == "provided_only", actual
         else:
             expected = {key: value for key, value in payload.items() if key != "__naim_max_prompt_tokens"}
             expected_text = source if "__naim_max_prompt_tokens" not in payload else wire(expected)
@@ -107,4 +114,8 @@ control(base, [tokenize(b"not-json")], 503, "token_count_unavailable")
 control(base, [tokenize({"tokens": [1]}),
               ("POST", "/apply-template", wire(input_messages), 200, {"prompt": ""})],
         503, "token_count_unavailable")
+control(base, [tokenize({"count": 8, "max_model_len": 1024})], inspect=True, admitted=True)
+control(base, [tokenize({"count": 669, "max_model_len": 1024})], inspect=True, admitted=False)
+control(without, [tokenize({"count": 8, "max_model_len": 1024})], inspect=True, admitted=True)
+control(base, [tokenize({}, status=503)], 503, "token_count_unavailable", inspect=True)
 print(json.dumps({"controls": controls, "passed": True, "models": 0}))

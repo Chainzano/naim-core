@@ -395,7 +395,8 @@ class Policy:
                 re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", path[len(skills) + 1:])):
             return Route("skill_sync_delete", path)
         if method == "POST" and path in (self.prefix + "/interaction/chat/completions",
-                                          self.prefix + "/interaction/chat/completions/stream") and not query:
+                                          self.prefix + "/interaction/chat/completions/stream",
+                                          self.prefix + "/interaction/chat/completions/prepare") and not query:
             if content_type != "application/json":
                 raise Denied("Interaction requires JSON")
             data = parse_object(body)
@@ -414,7 +415,11 @@ class Policy:
                 if (not isinstance(options, dict) or set(options) != {"include_usage"}
                         or type(options["include_usage"]) is not bool):
                     raise Denied("Invalid stream options")
-            return Route("interaction", path, True, data.get("stream", False) or path.endswith("/stream"))
+            prepare = path.endswith("/prepare")
+            if prepare and (data.get("stream", False) or "stream_options" in data):
+                raise Denied("Preparation cannot request a stream")
+            return Route("interaction_prepare" if prepare else "interaction", path,
+                         True, data.get("stream", False) or path.endswith("/stream"))
         if method == "POST" and not query and content_type == "application/json":
             if path == self.prefix + "/voice-maker/audio/speech":
                 data = parse_object(body)

@@ -1368,7 +1368,7 @@ InteractionProxyResult InteractionProxyExecutor::Execute(
     }
 
     InteractionUpstreamResponse upstream;
-    constexpr int kMaxAttempts = 3;
+    const int kMaxAttempts = path == "/v1/chat/completions/prepare" ? 1 : 3;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
       try {
         upstream = send_proxy_request_(

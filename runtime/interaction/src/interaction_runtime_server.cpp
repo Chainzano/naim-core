@@ -642,7 +642,8 @@ HttpResponse InteractionRuntimeServer::HandleGet(const HttpRequest& request) {
 
 HttpResponse InteractionRuntimeServer::HandlePost(const HttpRequest& request) {
   if (request.path == "/v1/chat/completions" ||
-      request.path == "/v1/chat/completions/stream") {
+      request.path == "/v1/chat/completions/stream" ||
+      request.path == "/v1/chat/completions/prepare") {
     if (!DirectProxyTokenMatches(request, config_.direct_proxy_token)) {
       return BuildJsonResponse(
           401,
@@ -650,11 +651,39 @@ HttpResponse InteractionRuntimeServer::HandlePost(const HttpRequest& request) {
               {"error", "unauthorized"},
               {"message", "interaction runtime requires controller direct proxy token"}});
     }
-    return ExecuteNonStream(request);
+    return request.path == "/v1/chat/completions/prepare"
+               ? PrepareConversation(request)
+               : ExecuteNonStream(request);
   }
   return BuildJsonResponse(
       404,
       nlohmann::json{{"error", "not_found"}, {"message", "route not found"}});
+}
+
+HttpResponse
+InteractionRuntimeServer::PrepareConversation(const HttpRequest &request) {
+  if (ShouldProxyRawRequestThroughController(request))
+    return ProxyRawRequestThroughController(
+        request, "/api/v1/planes/" + config_.plane_name +
+                     "/interaction/chat/completions/prepare");
+  auto wrapped = TryBuildWrappedRuntimeExecution(request.body);
+  if (!wrapped) {
+    const auto payload = nlohmann::json::parse(request.body);
+    if (!naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(payload))
+      return BuildJsonResponse(400, {{"error", "provided_context_required"}});
+    wrapped = BuildDirectRuntimeExecution(request);
+  }
+  auto &execution = *wrapped;
+  if (!naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          execution.request_context.payload) ||
+      execution.force_stream ||
+      execution.request_context.payload.value("stream", false) ||
+      execution.request_context.payload.contains("stream_options"))
+    return BuildJsonResponse(400, {{"error", "provided_preparation_required"}});
+  const auto body = naim::controller::BuildInteractionUpstreamBodyPayload(
+      execution.resolution, execution.request_context.payload, false,
+      execution.resolved_policy, execution.structured_output_json);
+  return InteractionPromptBudget{UpstreamTarget()}.Inspect(body);
 }
 
 HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& request) {

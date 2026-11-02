@@ -9,11 +9,26 @@ namespace naim::runtime {
 
 PromptTokenBudget::PromptTokenBudget(const PromptTokenizer& tokenizer) : tokenizer_(tokenizer) {}
 
-nlohmann::json PromptTokenBudget::Prepare(nlohmann::json payload, std::int64_t model_context) const {
+nlohmann::json PromptTokenBudget::Prepare(nlohmann::json payload,
+                                          std::int64_t model_context) const {
+  const auto limit = payload.value("__naim_max_prompt_tokens", std::int64_t{0});
+  if (limit <= 0) {
+    payload.erase("__naim_max_prompt_tokens");
+    return payload;
+  }
+  const auto measurement = Inspect(payload, model_context);
+  if (!measurement.at("admitted").get<bool>())
+    throw PromptTokenBudgetError(400, {{"code", "context_length_exceeded"},
+                                       {"retryable", false},
+                                       {"details", measurement.at("details")}});
+  payload.erase("__naim_max_prompt_tokens");
+  return payload;
+}
+
+nlohmann::json PromptTokenBudget::Inspect(const nlohmann::json &payload,
+                                          std::int64_t model_context) const {
   using nlohmann::json;
   const auto limit = payload.value("__naim_max_prompt_tokens", std::int64_t{0});
-  payload.erase("__naim_max_prompt_tokens");
-  if (limit <= 0) return payload;
   std::int64_t count = -1;
   std::int64_t output = -1;
   try {
@@ -51,13 +66,18 @@ nlohmann::json PromptTokenBudget::Prepare(nlohmann::json payload, std::int64_t m
   } catch (const std::exception&) {
     throw PromptTokenBudgetError(503, {{"code", "token_count_unavailable"}, {"retryable", true}});
   }
-  if (count > limit || output >= model_context || model_context - output <= 256 ||
-      count > model_context - output - 256)
-    throw PromptTokenBudgetError(400,
-        {{"code", "context_length_exceeded"}, {"retryable", false},
-         {"details", {{"prompt_tokens", count}, {"max_prompt_tokens", limit},
-                      {"max_model_len", model_context}, {"max_tokens", output}}}});
-  return payload;
+  const bool context_fits = output < model_context &&
+                            model_context - output > 256 &&
+                            count <= model_context - output - 256;
+  return {{"schema", "naim.prompt-budget.v1"},
+          {"admitted", (limit <= 0 || count <= limit) && context_fits},
+          {"generation_calls", 0},
+          {"details",
+           {{"prompt_tokens", count},
+            {"max_prompt_tokens", limit > 0 ? limit : model_context},
+            {"max_model_len", model_context},
+            {"max_tokens", output},
+            {"safety_tokens", 256}}}};
 }
 
 }  // namespace naim::runtime

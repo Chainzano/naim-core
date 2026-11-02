@@ -17,6 +17,16 @@ if (NAIM_ENABLE_TESTS)
     target_link_libraries(naim-transfer-benchmark PRIVATE naim-common CURL::libcurl Threads::Threads)
   endif()
   enable_testing()
+  add_executable(naim-prompt-budget-tests
+    tests/prompt_token_budget_tests.cpp
+    common/src/runtime/prompt_token_budget.cpp
+    common/src/runtime/prompt_token_budget_error.cpp
+    common/src/runtime/prompt_tokenizer.cpp)
+  target_include_directories(naim-prompt-budget-tests PRIVATE common/include)
+  target_link_libraries(naim-prompt-budget-tests PRIVATE nlohmann_json::nlohmann_json)
+  naim_enable_strict_warnings(naim-prompt-budget-tests)
+  add_test(NAME prompt-token-budget-inspection COMMAND naim-prompt-budget-tests)
+  set_tests_properties(prompt-token-budget-inspection PROPERTIES TIMEOUT 30)
   add_executable(naim-provided-context-tests
     tests/provided_context_policy_tests.cpp
     controller/src/interaction/provided_context_policy.cpp)

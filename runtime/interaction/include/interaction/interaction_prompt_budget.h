@@ -13,8 +13,9 @@ class InteractionPromptBudget final : private naim::runtime::PromptTokenizer {
  public:
   explicit InteractionPromptBudget(naim::controller::ControllerEndpointTarget target);
   std::optional<HttpResponse> Prepare(std::string* body) const;
+  HttpResponse Inspect(const std::string &body) const;
 
- private:
+private:
   nlohmann::json Tokenize(const nlohmann::json& input) const override;
   nlohmann::json ApplyTemplate(const nlohmann::json& input) const override;
   nlohmann::json Properties() const override;

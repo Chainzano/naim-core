@@ -248,6 +248,28 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(HEAD, str(headers))
         self.assertEqual(self.authority_calls, 2, "Requests must not add another startup check")
 
+    async def test_preparation_preserves_context_authority_and_cannot_stream(self):
+        payload = self.payload()
+        payload.pop("stream_options")
+        path = PREFIX + "/interaction/chat/completions/prepare"
+        async with await self.send(payload, path=path,
+                                   headers={"Authorization": "Bearer " + HEAD,
+                                            "x-naim-subject-id": "owner"}) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.getall("x-naim-context-mode"), ["provided_only"])
+            await response.read()
+        actual_path, headers, body = self.captures[0]
+        self.assertEqual(actual_path, path)
+        self.assertEqual(json.loads(body), payload)
+        self.assertEqual(headers["Authorization"], "Bearer " + CONTROL)
+        self.assertEqual(headers["x-naim-subject-id"], "owner")
+        for change in ({"stream": True}, {"stream_options": {"include_usage": True}},
+                       {"context_mode": "automatic"}):
+            async with await self.send({**payload, **change}, path=path) as response:
+                self.assertEqual(response.status, 403)
+                await response.read()
+        self.assertEqual(len(self.captures), 1)
+
     async def test_unknown_path_method_plane_query_and_admin_are_preconnect_denied(self):
         for path in ("/api/v1/model-library/download", "/api/v1/auth/ssh/challenge",
                      "/api/v1/planes/foreign/interaction/chat/completions",

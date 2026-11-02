@@ -49,4 +49,20 @@ std::optional<HttpResponse> InteractionPromptBudget::Prepare(std::string* body) 
   return std::nullopt;
 }
 
+HttpResponse InteractionPromptBudget::Inspect(const std::string &body) const {
+  HttpResponse response;
+  response.content_type = "application/json";
+  try {
+    response.body = naim::runtime::PromptTokenBudget{*this}
+                        .Inspect(nlohmann::json::parse(body))
+                        .dump();
+    response.status_code = 200;
+    response.headers["x-naim-context-mode"] = "provided_only";
+  } catch (const naim::runtime::PromptTokenBudgetError &error) {
+    response.status_code = error.status_code;
+    response.body = error.payload.dump();
+  }
+  return response;
+}
+
 }  // namespace naim::interaction_runtime

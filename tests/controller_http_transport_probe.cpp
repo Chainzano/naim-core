@@ -13,6 +13,20 @@ int main(int argc, char** argv) {
   try {
     const auto target = ParseControllerEndpointTarget(argv[1]);
     HttpResponse response;
+    if (argc == 3 && std::string(argv[2]) == "prompt-inspect") {
+      const std::string body{std::istreambuf_iterator<char>(std::cin),
+                             std::istreambuf_iterator<char>()};
+      const auto inspected =
+          naim::interaction_runtime::InteractionPromptBudget{target}.Inspect(
+              body);
+      std::cout << nlohmann::json{{"status", inspected.status_code},
+                                  {"body",
+                                   nlohmann::json::parse(inspected.body)},
+                                  {"headers", inspected.headers}}
+                       .dump()
+                << '\n';
+      return 0;
+    }
     if (argc == 3 && std::string(argv[2]) == "prompt-budget") {
       std::string body{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
       const auto error = naim::interaction_runtime::InteractionPromptBudget{target}.Prepare(&body);
