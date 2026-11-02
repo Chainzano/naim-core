@@ -300,6 +300,16 @@ def _run_qwen():
 def main():
     if ENGINE not in QWEN_ENGINES:
         os.execv(sys.executable, [sys.executable, SERVER])
+    if importlib.util.find_spec("vllm_omni") is None:
+        # This image was built without vLLM (no backend wheel); the qwen3-tts
+        # engine cannot run, so fall back to the omnivoice engine instead of
+        # crashing on the missing package.
+        print(
+            "[naim-voice-maker] engine '" + ENGINE + "' requires vLLM-Omni, which "
+            "this image does not bundle; falling back to the omnivoice engine",
+            flush=True,
+        )
+        os.execv(sys.executable, [sys.executable, SERVER])
     return _run_qwen()
 
 

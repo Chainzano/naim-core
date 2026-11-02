@@ -4,13 +4,11 @@ set -euo pipefail
 # Use one official PyTorch index for the selected device. An extra index can
 # otherwise select a CUDA wheel for a ROCm image. Offline mode never falls back
 # to a public package index when the wheelhouse is empty.
+# Vulkan has no PyTorch backend, so Vulkan images use the CPU build.
 case "${NAIM_RUNTIME_BACKEND:?Set the runtime backend}" in
   rocm) torch_index=https://download.pytorch.org/whl/rocm7.1 ;;
   cuda) torch_index=https://download.pytorch.org/whl/cu130 ;;
-  cpu) torch_index=https://download.pytorch.org/whl/cpu ;;
-  vulkan)
-    echo 'This PyTorch executor requires an explicitly supported Vulkan implementation.' >&2
-    exit 1 ;;
+  cpu|vulkan) torch_index=https://download.pytorch.org/whl/cpu ;;
   *) echo 'Unsupported PyTorch runtime backend.' >&2; exit 1 ;;
 esac
 
@@ -42,7 +40,7 @@ if backend == 'rocm' and not hip:
     raise SystemExit('The ROCm executor requires a HIP-enabled PyTorch build.')
 if backend == 'cuda' and not cuda:
     raise SystemExit('The CUDA executor requires a CUDA-enabled PyTorch build.')
-if backend == 'cpu' and (hip or cuda):
-    raise SystemExit('The CPU executor requires a CPU PyTorch build.')
+if backend in ('cpu', 'vulkan') and (hip or cuda):
+    raise SystemExit('The CPU/Vulkan executor requires a CPU PyTorch build.')
 print('PyTorch backend verified:', backend)
 PY
