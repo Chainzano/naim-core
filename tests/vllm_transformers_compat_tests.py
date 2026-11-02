@@ -66,28 +66,30 @@ def fake_transformers_modules(fast_tokenizer):
 
 class TransformersCompatibilityTests(unittest.TestCase):
     def test_runtime_and_release_paths_pin_supported_transformers_major(self):
-        sources = (
-            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile.in",
-            REPOSITORY_ROOT / "scripts" / "ci" / "buildhost-build-common.sh",
-            REPOSITORY_ROOT / "scripts" / "release" / "build-and-push-images.sh",
-        )
+        # The pinned package set lives in the vLLM dependency Dockerfile as the
+        # single source of truth; CI and release scripts read it from there.
+        dockerfile = (
+            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile.in"
+        ).read_text(encoding="utf-8")
+        self.assertIn(VLLM_PACKAGE_SET, dockerfile)
 
-        for source in sources:
-            with self.subTest(source=source):
-                self.assertIn(VLLM_PACKAGE_SET, source.read_text(encoding="utf-8"))
+        ci_script = (
+            REPOSITORY_ROOT / "scripts" / "ci" / "buildhost-build-common.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("naim_ci_dockerfile_arg_default", ci_script)
+        self.assertIn("VLLM_PIP_PACKAGES", ci_script)
 
     def test_dependency_image_runs_the_upstream_runtime_contract(self):
-        for source in (
-            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile.in",
-            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile",
-        ):
-            with self.subTest(source=source):
-                text = source.read_text(encoding="utf-8")
-                self.assertIn("naim_vllm_runtime_contract.py", text)
-                self.assertIn("--vllm-version 0.26.0", text)
-                self.assertIn("--transformers-version 5.13.0", text)
-                self.assertIn("--ray-version 2.56.1", text)
-                self.assertIn("--llguidance-version 1.7.6", text)
+        # The generated runtime/vllm-deps/Dockerfile is not committed; the
+        # template is the source of truth for the build.
+        text = (
+            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile.in"
+        ).read_text(encoding="utf-8")
+        self.assertIn("naim_vllm_runtime_contract.py", text)
+        self.assertIn("--vllm-version 0.26.0", text)
+        self.assertIn("--transformers-version 5.13.0", text)
+        self.assertIn("--ray-version 2.56.1", text)
+        self.assertIn("--llguidance-version 1.7.6", text)
 
         compile(
             RUNTIME_CONTRACT_PATH.read_text(encoding="utf-8"),
@@ -125,8 +127,12 @@ class TransformersCompatibilityTests(unittest.TestCase):
             REPOSITORY_ROOT / "runtime" / "vllm" / "Dockerfile.in"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("cuda-nvcc-13-0 cuda-cudart-dev-13-0", cmake)
-        self.assertIn("@NAIM_VLLM_JIT_SYSTEM_PACKAGES@", dockerfile)
+        # The JIT package list moved out of CMake into the Dockerfile template.
+        self.assertNotIn("NAIM_VLLM_JIT_SYSTEM_PACKAGES", cmake)
+        self.assertIn(
+            'cuda) naim_jit_packages="g++ gcc python3-dev cuda-nvcc-13-0 cuda-cudart-dev-13-0 libcurand-dev-13-0"',
+            dockerfile,
+        )
 
     def test_installs_named_fast_tokenizer_compatibility_class(self):
         class FakeFastTokenizer:

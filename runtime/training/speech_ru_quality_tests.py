@@ -145,6 +145,41 @@ class ErrorAndEncoderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             enable_upper_layers(model.encoder, {"trainable_encoder_layers": 5})
 
+    def test_small_encoder_updates_survive_low_precision_loading(self):
+        for dtype in [torch.bfloat16, torch.float16]:
+            with self.subTest(dtype=dtype):
+                model = torch.nn.Module()
+                model.encoder = torch.nn.Module()
+                model.encoder.layers = torch.nn.ModuleList([
+                    torch.nn.Linear(4, 4, bias=False) for _ in range(3)])
+                model.encoder.to(dtype=dtype).requires_grad_(False)
+                model.reader = torch.nn.Linear(4, 4)
+                for parameter in model.encoder.parameters():
+                    torch.nn.init.constant_(parameter, .01)
+                frozen = model.encoder.layers[0].weight.detach().clone()
+                enable_upper_layers(model.encoder, {"trainable_encoder_layers": 2})
+                self.assertEqual(model.encoder.layers[0].weight.dtype, dtype)
+                self.assertEqual(model.encoder.layers[-1].weight.dtype, torch.float32)
+                parameter = model.encoder.layers[-1].weight
+                before = parameter.detach().clone()
+                with torch.autocast("cpu", dtype=torch.bfloat16):
+                    hidden = torch.ones(1, 4, dtype=dtype)
+                    for layer in model.encoder.layers:
+                        hidden = layer(hidden)
+                    model.reader(hidden).float().square().mean().backward()
+                self.assertEqual(parameter.grad.dtype, torch.float32)
+                self.assertGreater(parameter.grad.abs().sum().item(), 0)
+                self.assertIsNone(model.encoder.layers[0].weight.grad)
+                groups = optimizer_groups(model, set(), 1e-6, 1e-7, .01)
+                optimizer = torch.optim.AdamW(groups)
+                for _ in range(100):
+                    optimizer.zero_grad(set_to_none=True)
+                    parameter.grad = torch.full_like(parameter, .001)
+                    optimizer.step()
+                self.assertTrue(torch.all(parameter.detach() != before))
+                self.assertTrue(torch.equal(model.encoder.layers[0].weight, frozen))
+                self.assertFalse(model.encoder.layers[0].weight.requires_grad)
+
 
 @unittest.skipUnless(shutil.which("lmplz") and shutil.which("build_binary"), "requires the speech runtime's KenLM builder")
 class KenLMIntegrationTests(unittest.TestCase):

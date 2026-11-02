@@ -5,6 +5,12 @@ ARG NAIM_TORCH_PACKAGES=
 ARG VLLM_BACKEND_WHEEL=
 COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
 
+# PyTorch pins are the single source of truth for this image tree: the vLLM and
+# Voice Maker images are built on top of this layer and must not reinstall it.
+# Vulkan has no PyTorch backend, so it resolves to the CPU build.
+ARG NAIM_TORCH_CUDA_PACKAGES="torch==2.11.0+cu130 torchaudio==2.11.0+cu130"
+ARG NAIM_TORCH_ROCM_PACKAGES="torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
+ARG NAIM_TORCH_CPU_PACKAGES="torch==2.10.0 torchaudio==2.10.0"
 
 ARG VLLM_PIP_PACKAGE=vllm==0.26.0
 ARG VLLM_PIP_PACKAGES="vllm==0.26.0 transformers==5.13.0 ray==2.56.1 llguidance==1.7.6"
@@ -20,17 +26,18 @@ COPY runtime/infer/vllm/naim_vllm_runtime_contract.py /runtime/validation/naim_v
 
 RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
     --mount=type=bind,source=runtime/vllm/wheelhouse,target=/runtime/vllm/wheelhouse,ro \
-    apt-get update \
+    case "${NAIM_RUNTIME_BACKEND}" in \
+        cuda) naim_torch_packages="${NAIM_TORCH_CUDA_PACKAGES}" ;; \
+        rocm) naim_torch_packages="${NAIM_TORCH_ROCM_PACKAGES}" ;; \
+        cpu|vulkan) naim_torch_packages="${NAIM_TORCH_CPU_PACKAGES}" ;; \
+        *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
+    esac \
+    && if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
-      bash \
-      ca-certificates \
-      curl \
       libgomp1 \
-      python3 \
       python3-pip \
       python3-venv \
-      tini \
-      @BACK_END_DEPENDS_LIST@ \
     && packages="${VLLM_PIP_PACKAGES:-${VLLM_PIP_PACKAGE}}" \
     && pip_args=( \
       --break-system-packages \
@@ -52,7 +59,7 @@ RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
     && NAIM_TORCH_FIND_LINKS="${VLLM_PIP_FIND_LINKS}" \
        NAIM_TORCH_NO_INDEX="${VLLM_PIP_NO_INDEX}" \
        bash /runtime/validation/install-torch-backend.sh \
-    && if [[ "${NAIM_RUNTIME_BACKEND}" == rocm || "${NAIM_RUNTIME_BACKEND}" == cpu ]]; then \
+    && if [[ "${NAIM_RUNTIME_BACKEND}" == rocm || "${NAIM_RUNTIME_BACKEND}" == cpu || "${NAIM_RUNTIME_BACKEND}" == vulkan ]]; then \
       if [[ -z "${VLLM_BACKEND_WHEEL}" || "${VLLM_BACKEND_WHEEL}" == */* || \
             ! -f "${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}" ]]; then \
         echo 'Set VLLM_BACKEND_WHEEL to a compatible CPU or ROCm wheel in the local wheelhouse.' >&2; \

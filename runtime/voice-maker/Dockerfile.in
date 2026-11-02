@@ -34,8 +34,11 @@ ENV HOST=0.0.0.0 \
     CC=/usr/bin/gcc \
     NAIM_VOICE_MAKER_REQUIRED_DEVICE=@NAIM_VOICE_MAKER_REQUIRED_DEVICE@
 
+# espeak-ng/ffmpeg are the TTS audio toolchain; gcc/libc6-dev/python3-dev allow
+# runtime JIT of small native extensions. The rest is provided by the
+# voice-maker-python-deps base image.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl espeak-ng ffmpeg gcc libc6-dev libsndfile1 python3-dev @BACK_END_DEPENDS_LIST@ \
+  && apt-get install -y --no-install-recommends --no-install-suggests espeak-ng ffmpeg gcc libc6-dev python3-dev \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /models /tmp/naim-voice-maker /runtime/voice-maker
 

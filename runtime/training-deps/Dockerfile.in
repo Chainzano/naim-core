@@ -5,6 +5,11 @@ ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
 ARG NAIM_TORCH_PACKAGES=
 COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
 
+# PyTorch pins for the training tree. Vulkan has no PyTorch backend, so it
+# resolves to the CPU build.
+ARG NAIM_TORCH_CUDA_PACKAGES="torch==2.11.0+cu130 torchaudio==2.11.0+cu130"
+ARG NAIM_TORCH_ROCM_PACKAGES="torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
+ARG NAIM_TORCH_CPU_PACKAGES="torch==2.10.0 torchaudio==2.10.0"
 
 ARG TRAINING_PIP_PACKAGES="torch torchaudio transformers==5.19.0 datasets accelerate peft==0.21.2 trl bitsandbytes==0.50.2 safetensors scipy soundfile sentencepiece jiwer"
 ARG TRAINING_PIP_EXTRA_ARGS=
@@ -17,18 +22,19 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
     --mount=type=bind,source=runtime/training-deps/wheelhouse,target=/runtime/training-deps/wheelhouse,ro \
-    apt-get update \
+    case "${NAIM_RUNTIME_BACKEND}" in \
+        cuda) naim_torch_packages="${NAIM_TORCH_CUDA_PACKAGES}" ;; \
+        rocm) naim_torch_packages="${NAIM_TORCH_ROCM_PACKAGES}" ;; \
+        cpu|vulkan) naim_torch_packages="${NAIM_TORCH_CPU_PACKAGES}" ;; \
+        *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
+    esac \
+    && if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
-      bash \
-      ca-certificates \
-      curl \
       git \
       libgomp1 \
-      python3 \
       python3-pip \
       python3-venv \
-      tini \
-      @BACK_END_DEPENDS_LIST@ \
     && pip_args=( \
       --break-system-packages \
       --prefer-binary \

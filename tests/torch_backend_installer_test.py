@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,11 @@ class TorchInstaller(unittest.TestCase):
         repo = SCRIPT.parents[2]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            # The CI helper now reads the package list from the Dockerfile
+            # template, so the fixture repo must carry the real template.
+            recipe = repo / 'runtime/training-deps/Dockerfile.in'
+            (root / 'runtime/training-deps').mkdir(parents=True)
+            shutil.copy2(recipe, root / 'runtime/training-deps/Dockerfile.in')
             shim = root / 'python3'
             shim.write_text('#!' + sys.executable + '\n'
                             'import json,os,sys\n'
@@ -112,7 +118,9 @@ else:
             return result, json.loads(record.read_text()) if record.exists() else []
 
     def test_indexes(self):
-        for backend, index in [('cpu', 'cpu'), ('cuda', 'cu130'), ('rocm', 'rocm7.1')]:
+        # Vulkan resolves to the CPU index: there is no PyTorch Vulkan build.
+        for backend, index in [('cpu', 'cpu'), ('cuda', 'cu130'), ('rocm', 'rocm7.1'),
+                               ('vulkan', 'cpu')]:
             with self.subTest(backend=backend):
                 result, args = self.run_installer(backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -121,7 +129,7 @@ else:
                 self.assertNotIn('--no-index', args)
 
     def test_offline_empty_wheelhouse(self):
-        for backend in ['cpu', 'cuda', 'rocm']:
+        for backend in ['cpu', 'cuda', 'rocm', 'vulkan']:
             result, args = self.run_installer(backend, offline=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('--no-index', args)
@@ -137,11 +145,18 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(args, [])
 
-    def test_unknown_and_vulkan_pytorch_fail(self):
-        for backend in ['vulkan', 'unknown']:
-            result, args = self.run_installer(backend)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(args, [])
+    def test_vulkan_accepts_cpu_build(self):
+        # Vulkan images install the CPU PyTorch build; validation must pass.
+        result, args = self.run_installer('vulkan')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('https://download.pytorch.org/whl/cpu', args)
+        with_cuda, _ = self.run_installer('vulkan', actual='cuda')
+        self.assertNotEqual(with_cuda.returncode, 0)
+
+    def test_unknown_pytorch_fails(self):
+        result, args = self.run_installer('unknown')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(args, [])
 
 
 if __name__ == '__main__':

@@ -1,17 +1,28 @@
+# The backend arg must be declared after FROM: build args declared before FROM
+# only apply to the FROM line itself and are empty in later instructions.
 FROM @DOCKER_GPU_BASE_IMAGE@
+ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
 
 COPY runtime/gpu-base/nvidia-headless-icd.json /runtime/vulkan/nvidia-headless-icd.json
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update \
+# Backend-specific runtime libraries. ROCm ships its toolchain inside the base
+# image; CUDA needs the InfiniBand verbs for NCCL; Vulkan needs the ICD stack.
+RUN case "${NAIM_RUNTIME_BACKEND}" in \
+        cuda) naim_backend_packages="libibverbs1" ;; \
+        vulkan) naim_backend_packages="libvulkan1 mesa-vulkan-drivers vulkan-tools libxext6" ;; \
+        rocm|cpu) naim_backend_packages="" ;; \
+        *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
+    esac \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       bash \
       ca-certificates \
       curl \
       python3 \
       tini \
-      @BACK_END_DEPENDS_LIST@ \
+      ${naim_backend_packages} \
     && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=C.UTF-8

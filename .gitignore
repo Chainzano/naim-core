@@ -81,6 +81,10 @@ Testing/
 .cache/
 .qtcreator/
 
+# Python
+__pycache__/
+*.py[cod]
+
 # configured files
 runtime/base/Dockerfile
 runtime/infer/Dockerfile

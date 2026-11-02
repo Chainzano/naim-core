@@ -311,6 +311,12 @@ def main():
     # mount and must not import the public authentication process.
     if "NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE" in os.environ:
         raise ValueError("The model service must not receive a Voice Maker key path")
+    if ENGINE in QWEN_ENGINES and importlib.util.find_spec("vllm_omni") is None:
+        raise RuntimeError(
+            "The configured Qwen3-TTS engine requires vLLM-Omni, which this "
+            "image does not contain. Install its dependencies or explicitly "
+            "select an available engine and its model."
+        )
     return _run_services()
 
 

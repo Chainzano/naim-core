@@ -813,6 +813,17 @@ R"CATALOG({
           "min": 1
         },
         {
+          "key": "recovery_save_steps",
+          "label": "Recovery checkpoint interval",
+          "type": "number",
+          "default": 1000,
+          "help": "Save recovery state after this many weight updates, even between quality checks. Keeps the latest checkpoints within the save limit. Does not add reader candidates or quality checks.",
+          "min": 1,
+          "when": {
+            "method": ["ctc_head", "ctc_lora", "ctc_partial_encoder"]
+          }
+        },
+        {
           "key": "early_stopping_patience",
           "label": "Early stopping patience",
           "type": "number",

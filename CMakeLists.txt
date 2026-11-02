@@ -34,17 +34,6 @@ option(NAIM_ENABLE_VOICE_MODULE
 set(NAIM_CEF_DOWNLOAD_SHA256 "" CACHE STRING "SHA256 of the pinned CEF archive")
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/voice-maker-options.cmake")
-
-function(naim_is_amd64 output_var)
-  string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _naim_system_processor)
-  if(_naim_system_processor MATCHES "^(x86_64|amd64)$")
-    set("${output_var}" TRUE PARENT_SCOPE)
-  else()
-    set("${output_var}" FALSE PARENT_SCOPE)
-  endif()
-endfunction()
-
 
 if (CCACHE_ENABLED)
     include(cmake/ccache.cmake)
@@ -127,42 +116,16 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 
-set(DOCKER_BASE_IMAGE "ubuntu:26.04" CACHE STRING "Base image matching the artifact build environment")
+# Build-control data only: CMake selects the base image and the runtime
+# backend. All apt/pip package lists live in runtime/*/Dockerfile.in.
+# The default matches the 24.04 base shared by the ROCm/CUDA vendor images;
+# environments that build artifacts on a newer ubuntu (e.g. the x64 26.04
+# release) override DOCKER_BASE_IMAGE.
+set(DOCKER_BASE_IMAGE "ubuntu:24.04" CACHE STRING "Base image matching the artifact build environment")
 set(DOCKER_GPU_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
-set(BACK_END_DEPENDS_LIST "")
 set(NAIM_EXTRA_DEPENDS_LIB "")
 set(NAIM_RUNTIME_BACKEND "cpu")
-set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
-set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
-set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-    "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA or ROCm.')\"")
-set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
-set(NAIM_VLLM_JIT_SYSTEM_PACKAGES
-    "g++ gcc python3-dev"
-    CACHE STRING
-    "System packages needed by vLLM and runtime JIT compilation")
-set(NAIM_VLLM_CUDA_JIT_SYSTEM_PACKAGES
-    "cuda-nvcc-13-0 cuda-cudart-dev-13-0"
-    CACHE STRING
-    "Additional CUDA packages needed by FlashInfer runtime JIT compilation")
-set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION "v0.26.0" CACHE STRING
-    "Pinned vLLM-Omni revision used by the Qwen3-TTS Voice Maker runtime")
-set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION "0.26.0" CACHE STRING
-    "Expected vLLM-Omni package version used by the Qwen3-TTS Voice Maker runtime")
-set(NAIM_VOICE_MAKER_VLLM_VERSION "0.26.0" CACHE STRING
-    "Pinned vLLM version used by the Qwen3-TTS Voice Maker runtime")
-if(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION STREQUAL "v0.26.0rc1")
-  set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION
-      "v0.26.0"
-      CACHE STRING "Pinned vLLM-Omni revision used by the Qwen3-TTS Voice Maker runtime" FORCE)
-endif()
-if(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION STREQUAL "0.26.0rc1")
-  set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION
-      "0.26.0"
-      CACHE STRING "Expected vLLM-Omni package version used by the Qwen3-TTS Voice Maker runtime" FORCE)
-endif()
-set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-    "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} git+https://github.com/k2-fsa/OmniVoice.git")
+set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cpu")
 
 # Select one implementation. Conflicting flags must not silently choose CUDA.
 set(_naim_gpu_backends "")
@@ -341,52 +304,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim CUDA explicit architectures: ${NAIM_CUDA_ARCHITECTURES}")
     add_definitions(-DNAIM_RUNTIME_CUDA)
     set(DOCKER_GPU_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
-    string(APPEND NAIM_VLLM_JIT_SYSTEM_PACKAGES
-           " ${NAIM_VLLM_CUDA_JIT_SYSTEM_PACKAGES} libcurand-dev-13-0")
-    set(BACK_END_DEPENDS_LIST libibverbs1)
     set(NAIM_RUNTIME_BACKEND "cuda")
-    naim_is_amd64(_naim_voice_maker_amd64)
-    if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE)
-      set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE}")
-    elseif(_naim_voice_maker_amd64 AND NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE)
-      set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE}")
-    else()
-      set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_GPU_BASE_IMAGE}")
-    endif()
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")
-    set(_naim_voice_maker_cuda_deps_preloaded OFF)
-    if(_naim_voice_maker_amd64 AND NOT NAIM_VOICE_MAKER_DEPS_BASE_IMAGE STREQUAL DOCKER_GPU_BASE_IMAGE)
-      set(_naim_voice_maker_cuda_deps_preloaded ON)
-    endif()
-    if(NOT _naim_voice_maker_cuda_deps_preloaded AND NOT NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
-      set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-          "torch==2.11.0+cu130 torchaudio==2.11.0+cu130 torchvision==0.26.0+cu130")
-      set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
-          "--index-url https://download.pytorch.org/whl/cu130")
-    endif()
-    if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
-      if(_naim_voice_maker_cuda_deps_preloaded)
-        set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-            "python3 -m pip install --break-system-packages --prefer-binary --no-deps ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
-      else()
-        set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-            "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
-      endif()
-    else()
-      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-          "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
-    endif()
-    if(_naim_voice_maker_cuda_deps_preloaded)
-      set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
-          "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
-      set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-          "python3 -m pip install --break-system-packages --prefer-binary pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} && python3 -c \"import importlib.metadata, numpy, soundfile, omnivoice, torch, torchaudio, torchvision, vllm, vllm_omni; cuda=tuple(int(v) for v in torch.version.cuda.split('.')[:2]); omni=importlib.metadata.version('vllm-omni').split('+', 1)[0]; assert cuda >= (13, 0), 'SM 12.x Voice Maker requires PyTorch CUDA 13.0 or newer'; assert vllm.__version__ == '${NAIM_VOICE_MAKER_VLLM_VERSION}'; assert omni == '${NAIM_VOICE_MAKER_VLLM_OMNI_VERSION}'; print('Voice Maker runtime dependencies are ready:', torch.__version__, torch.version.cuda, vllm.__version__, omni)\"")
-    else()
-      set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
-          "apt-get update && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip ${BACK_END_DEPENDS_LIST} && rm -rf /var/lib/apt/lists/*")
-      set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-          "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} git+https://github.com/k2-fsa/OmniVoice.git && python3 -c \"import importlib.metadata, torch, torchaudio, torchvision, vllm, vllm_omni; cuda=tuple(int(v) for v in torch.version.cuda.split('.')[:2]); omni=importlib.metadata.version('vllm-omni').split('+', 1)[0]; assert cuda >= (13, 0), 'SM 12.x Voice Maker requires PyTorch CUDA 13.0 or newer'; assert vllm.__version__ == '${NAIM_VOICE_MAKER_VLLM_VERSION}'; assert omni == '${NAIM_VOICE_MAKER_VLLM_OMNI_VERSION}'; print('Voice Maker CUDA dependencies are compatible:', torch.__version__, torch.version.cuda, vllm.__version__, omni)\"")
-    endif()
 
   elseif(NAIM_ENABLE_VULKAN)
     find_package(Vulkan REQUIRED COMPONENTS glslc)
@@ -399,11 +318,19 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim runtime: VULKAN")
     add_definitions(-DNAIM_RUNTIME_VULKAN)
 
-    # The NVIDIA Vulkan ICD links libXext even for headless compute.
-    set(BACK_END_DEPENDS_LIST libvulkan1\ mesa-vulkan-drivers\ vulkan-tools\ libxext6)
     set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
     set(NAIM_RUNTIME_BACKEND "vulkan")
-    message(STATUS "Vulkan supports native inference; PyTorch training, vLLM and Voice Maker images are excluded.")
+    # Vulkan behaves like the other GPU backends: every runtime image line
+    # shares the 24.04 base of the artifact build environment. The Vulkan
+    # toolchain is not baked into the base; gpu-base installs libvulkan/mesa
+    # itself.
+    set(NAIM_VULKAN_BASE_IMAGE "ubuntu:24.04" CACHE STRING "Vulkan base matching the artifact build environment")
+    set(DOCKER_GPU_BASE_IMAGE "${NAIM_VULKAN_BASE_IMAGE}")
+    set(DOCKER_BASE_IMAGE "${NAIM_VULKAN_BASE_IMAGE}")
+    # PyTorch has no Vulkan backend: vLLM, Voice Maker and Training resolve to
+    # CPU dependencies in the Dockerfiles.
+    set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cpu")
+    message(STATUS "Vulkan supports native inference; PyTorch components (vLLM, Voice Maker, Training) use CPU dependencies.")
 
   elseif(NAIM_ENABLE_ROCM)
 
@@ -418,6 +345,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(NAIM_ROCM_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.1.1-complete"
         CACHE STRING "ROCm base matching the HIP artifact build environment")
     set(DOCKER_GPU_BASE_IMAGE "${NAIM_ROCM_BASE_IMAGE}")
+    # The non-GPU image line (hostd, controller, skills, ...) keeps the
+    # 24.04 default, matching the ROCm build environment.
 
     message(STATUS "Naim runtime: ROCm")
     add_definitions(-DNAIM_RUNTIME_ROCM)
@@ -425,8 +354,6 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(NAIM_EXTRA_DEPENDS_LIB amd_smi)
     set(NAIM_RUNTIME_BACKEND "rocm")
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "rocm")
-    set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-        "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_ROCM_TORCH_INDEX_ARGS}")
 
   else()
     # choose backed depends of the envirement
@@ -437,23 +364,17 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
 
   message(STATUS "Voice Maker runtime backend: ${NAIM_RUNTIME_BACKEND}")
   message(STATUS "Voice Maker required device: ${NAIM_VOICE_MAKER_REQUIRED_DEVICE}")
-  message(STATUS "Voice Maker dependency base image: ${NAIM_VOICE_MAKER_DEPS_BASE_IMAGE}")
-  if(NOT NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND)
-    set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
-        "apt-get update && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip ${BACK_END_DEPENDS_LIST} && rm -rf /var/lib/apt/lists/*")
-  endif()
 
+  # Every backend receives the full Dockerfile set; per-backend package
+  # selection lives in the Dockerfile.in files themselves (Vulkan resolves to
+  # CPU dependencies where no Vulkan package exists).
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu-base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/infer/Dockerfile")
-  if(NOT NAIM_RUNTIME_BACKEND STREQUAL "vulkan")
-    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm-deps/Dockerfile")
-    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm/Dockerfile")
-  endif()
+  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm-deps/Dockerfile")
+  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/worker/Dockerfile")
-  if(NOT NAIM_RUNTIME_BACKEND STREQUAL "vulkan")
-    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
-  endif()
+  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
   if(NAIM_FEATURE_DELEGATION)
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/connector-server/Dockerfile")
@@ -1231,10 +1152,8 @@ if(NOT WIN32)
   if(NAIM_ENABLE_VOICE_MODULE)
 
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice/Dockerfile")
-    if(NOT NAIM_RUNTIME_BACKEND STREQUAL "vulkan")
-      configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker-deps/Dockerfile")
-      configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/Dockerfile")
-    endif()
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker-deps/Dockerfile")
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/Dockerfile")
 
 
     set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING

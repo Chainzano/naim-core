@@ -865,19 +865,15 @@ def _select_device(torch):
             "CPU fallback is disabled."
         )
 
-    if REQUIRED_DEVICE == "vulkan":
-        vulkan = getattr(getattr(torch, "backends", None), "vulkan", None)
-        if vulkan is not None and vulkan.is_available():
-            return "vulkan", _torch_dtype(torch, torch.float32)
-        raise RuntimeError(
-            "Voice Maker requires a Vulkan-capable Torch backend; "
-            "CPU fallback is disabled."
-        )
+    if REQUIRED_DEVICE in ("vulkan", "cpu"):
+        # PyTorch has no Vulkan backend, so Vulkan images resolve to the CPU
+        # PyTorch build (the native inference engines use Vulkan directly).
+        return "cpu", _torch_dtype(torch, torch.float32)
 
     raise RuntimeError(
         "Unsupported NAIM_VOICE_MAKER_REQUIRED_DEVICE="
         + REQUIRED_DEVICE
-        + "; expected cuda, rocm, gpu, or vulkan."
+        + "; expected cuda, rocm, gpu, vulkan, or cpu."
     )
 
 

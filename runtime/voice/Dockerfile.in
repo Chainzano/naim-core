@@ -1,5 +1,6 @@
-ARG BASE_IMAGE=naim/base-runtime:dev
+ARG BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${BASE_IMAGE}
+ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
 
@@ -12,8 +13,10 @@ ENV HOST=0.0.0.0 \
     VOICE_BODY_LIMIT_BYTES=16777216 \
     VOICE_LISTENER_WAKE_PHRASE="Hey Naim"
 
+# ffmpeg/libgomp1 are the only runtime extras; the GPU/Vulkan backend libraries
+# already come from the gpu-base image this builds on.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl ffmpeg libgomp1 @BACK_END_DEPENDS_LIST@ \
+  && apt-get install -y --no-install-recommends --no-install-suggests ffmpeg libgomp1 \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /models /tmp/naim-voice-module /runtime/bin
 
