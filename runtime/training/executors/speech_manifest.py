@@ -96,7 +96,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "45", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "46", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -230,8 +230,15 @@ def build(image, catalogue):
             "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
         category="calibrate", entrypoint=["python3", "-m", "speech_decoder"]))
     manifest["operations"].extend([
+        operation("teacher_audit", "Inspect teacher targets", "Compare training-only teacher text with human labels. Report exact agreement, conflicts and whole phrases excluded by the reader dictionary. This CPU check does not change labels or training weights.",
+            [{**dataset, "splits": ["train"]},
+             port("teacher_targets", "dataset", "Teacher text targets", "Complete train-only targets for this exact dataset.", formats=["speech-teacher-targets-v1"]),
+             {**model, "formats": ["gemma-audio-reader-v1"]}],
+            [port("report", "report", "Teacher coverage", "Coverage and agreement by language and source. Agreement is not proof of transcript correctness.")],
+            category="evaluate", entrypoint=["python3", "-m", "speech_teacher_audit"]),
         operation("error_audit", "Inspect speech errors", "Group complete development predictions by language, source and duration. Keep scoring and transcripts unchanged; show word confusions and missing speaker identities.",
-            [port("predictions", "dataset", "Development predictions", "Checked per-record development results.", formats=["speech-predictions-v1"])],
+            [port("predictions", "dataset", "Development predictions", "Checked per-record development results.", formats=["speech-predictions-v1"]),
+             port("training_dataset", "dataset", "Training word coverage", "Optional training-source text. Group development reference errors by word frequency without model inference or a scoring change.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"], splits=["train"], required=False)],
             [port("report", "report", "Error analysis", "Measured edits, unknown words and grouped WER.")], category="evaluate", entrypoint=["python3", "-m", "speech_error_audit"]),
         operation("teacher", "Run a speech teacher", "Measure a local teacher on complete development audio, or produce text targets from training audio. Source downloads are separate graph actions.",
             [port("model", "model", "Local teacher", "Checked upstream checkpoint; no model download during inference."), dataset],
@@ -305,6 +312,9 @@ def build(image, catalogue):
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
     next(item for item in manifest["operations"] if item["id"] == "confirmation")["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
+    for item in manifest["operations"]:
+        if item["id"] in {"teacher_audit", "error_audit"}:
+            item["resources"]["min_host_memory_mb"] = 4096
     # Binding writes one small feature-set document. Cache and dataset payloads
     # stay in their checked dependencies; missing input space is planned apart.
     next(item for item in manifest["operations"] if item["id"] == "bind_features")["resources"]["disk_usage"].update(

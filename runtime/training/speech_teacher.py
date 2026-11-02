@@ -19,29 +19,44 @@ def teacher_weight(config):
     return float(value)
 
 
-class TeacherDataset:
-    def __init__(self, dataset, rows, vocabulary, path, dataset_id, *, training_rows=None):
-        self.dataset = dataset
-        root = Path(path)
-        meta = json.loads((root / "targets.json").read_text())
-        if meta.get("format") != FORMAT or meta.get("dataset_id") != dataset_id or meta.get("split") != "train" or meta.get("complete") is not True:
-            raise ValueError("connect complete teacher targets for this exact training dataset")
-        targets = {}
-        for line in (root / "targets.jsonl").read_text().splitlines():
+def load_targets(path, dataset_id, training_rows):
+    """Share train-only identity checks between training and the CPU audit."""
+    root = Path(path)
+    meta = json.loads((root / "targets.json").read_text())
+    if meta.get("format") != FORMAT or meta.get("dataset_id") != dataset_id or meta.get("split") != "train" or meta.get("complete") is not True:
+        raise ValueError("connect complete teacher targets for this exact training dataset")
+    targets = {}
+    with (root / "targets.jsonl").open(encoding="utf-8") as stream:
+        for line in stream:
             row = json.loads(line)
             key = row["pcm_sha256"]
             if not re.fullmatch(r"[a-f0-9]{64}", key) or key in targets or row["language"] not in meta["languages"]:
                 raise ValueError("teacher targets need distinct checked PCM identities and selected languages")
             targets[key] = row
-        if len(targets) != meta["rows"]:
-            raise ValueError("teacher target count differs from its manifest")
-        prepared = {row.get("pcm_sha256"): row for row in (training_rows if training_rows is not None else rows)}
-        if set(targets) - set(prepared):
-            raise ValueError("teacher target audio is outside the training partition")
-        for key, target in targets.items():
-            row = prepared[key]
-            if target["language"] != row["language"] or target.get("source_sha256") != row.get("sha256"):
-                raise ValueError("teacher target source differs from its training recording")
+    if len(targets) != meta["rows"]:
+        raise ValueError("teacher target count differs from its manifest")
+    prepared = {row.get("pcm_sha256"): row for row in training_rows}
+    if set(targets) - set(prepared):
+        raise ValueError("teacher target audio is outside the training partition")
+    for key, target in targets.items():
+        row = prepared[key]
+        if target["language"] != row["language"] or target.get("source_sha256") != row.get("sha256"):
+            raise ValueError("teacher target source differs from its training recording")
+    return meta, targets
+
+
+def target_status(text, vocabulary):
+    if not text:
+        return "empty_target"
+    if vocabulary.decoder == "word_embeddings" and any(word not in vocabulary.ids for word in text.split()):
+        return "unknown_word"
+    return "usable"
+
+
+class TeacherDataset:
+    def __init__(self, dataset, rows, vocabulary, path, dataset_id, *, training_rows=None):
+        self.dataset = dataset
+        meta, targets = load_targets(path, dataset_id, training_rows if training_rows is not None else rows)
         self.labels, reasons = [], Counter()
         for row in rows:
             target = targets.get(row.get("pcm_sha256"))
@@ -52,13 +67,10 @@ class TeacherDataset:
                 raise ValueError("teacher target language differs from its training recording")
             else:
                 text = normalize(target["text"])
-                if not text:
-                    reasons["empty_target"] += 1
-                elif vocabulary.decoder == "word_embeddings" and any(word not in vocabulary.ids for word in text.split()):
-                    reasons["unknown_word"] += 1
-                else:
+                status = target_status(text, vocabulary)
+                reasons[status] += 1
+                if status == "usable":
                     labels = vocabulary.encode(text)
-                    reasons["usable"] += 1
             self.labels.append(labels)
         if not reasons["usable"]:
             raise ValueError("the teacher has no usable training targets in this reader vocabulary")
