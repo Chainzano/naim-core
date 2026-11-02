@@ -136,7 +136,8 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
     const std::vector<std::pair<std::string, std::string>>& headers,
     int timeout_ms) {
   if (!target.route_via_hostd_proxy) {
-    return SendControllerHttpRequest(target, method, path, body, headers);
+    return SendControllerHttpRequest(target, method, path, body, headers,
+                                     timeout_ms);
   }
   if (db_path.empty() || target.node_name.empty()) {
     return BuildProxyErrorResponse(
