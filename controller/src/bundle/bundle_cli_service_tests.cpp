@@ -8,9 +8,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/controller_time_support.h"
 #include "bundle/bundle_cli_service.h"
 #include "infra/controller_print_service.h"
 #include "infra/controller_runtime_support_service.h"
+#include "knowledge/knowledge_vault_service_repository.h"
 #include "plane/desired_state_policy_service.h"
 #include "plane/plane_realization_service.h"
 
@@ -164,6 +166,51 @@ int bundle_cli_service_tests() {
   Expect(
     store.LoadSkillsFactorySkill("knowledge-vault-replica-search").has_value(),
     "Knowledge Vault common skill should be seeded during apply");
+
+  {
+    const auto managed_db = (temp_root / "managed.sqlite").string();
+    const auto managed_artifacts = (temp_root / "managed-artifacts").string();
+    naim::ControllerStore managed_store(managed_db);
+    managed_store.Initialize();
+    naim::RegisteredHostRecord host;
+    host.node_name = "gpu-hostd";
+    host.registration_state = "registered";
+    host.onboarding_state = "completed";
+    host.session_state = "connected";
+    host.transport_mode = "out";
+    host.execution_mode = "mixed";
+    host.derived_role = "storage";
+    host.storage_role_enabled = true;
+    host.session_expires_at =
+        naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+    host.last_heartbeat_at =
+        naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+    host.capabilities_json = json{{"storage_root", temp_root.string()}}.dump();
+    managed_store.UpsertRegisteredHost(host);
+
+    Expect(bundle_cli_service.ApplyDesiredState(
+               managed_db, BuildRenderedState(16, true), managed_artifacts,
+               "managed-rollout-test", false) == 0,
+           "managed rollout should stage without a running hostd");
+    const auto plane = managed_store.LoadPlane("apply-runtime-overrides");
+    Expect(plane.has_value() && plane->generation == 1 &&
+               plane->applied_generation == 0 && plane->state == "stopped",
+           "managed rollout should retain unapplied lifecycle state");
+    Expect(managed_store
+               .LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt)
+               .empty(),
+           "staging must not enqueue runtime probes or service creation");
+    Expect(!naim::controller::KnowledgeVaultServiceRepository{}
+                .LoadService(managed_db, "kv_default")
+                .has_value(),
+           "staging must leave Knowledge Vault admission to start-plane");
+    Expect(!fs::exists(managed_artifacts),
+           "managed staging must not materialize runtime artifacts");
+    Expect(
+        managed_store.LoadSkillsFactorySkill("knowledge-vault-replica-search")
+            .has_value(),
+        "managed staging must still retain the local common Skill records");
+  }
 
   {
     const auto lifecycle_state = BuildRenderedState(16);
