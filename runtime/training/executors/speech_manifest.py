@@ -39,6 +39,9 @@ def build(image, catalogue):
     props["reference_retention_temperature"] = field("Reference temperature", "Smooth reference and candidate probabilities before comparing them. Training scales this loss by temperature squared.", "number", minimum=.1, maximum=20, default=2)
     props["reference_retention_languages"] = field("Retained languages", "Apply reference loss only to training rows with these language codes. Validation and final tests do not supply training targets.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["teacher_loss_weight"] = field("Text teacher loss weight", "Add CTC loss from checked training-only teacher text. Human transcripts remain the supervised target. Zero disables transfer. Unknown teacher words are reported and excluded from this extra loss.", "number", minimum=0, maximum=10, default=0)
+    props["word_sampling_exponent"] = field("Rare word sampling", "Prefer training clips with less frequent words inside each source and language. Zero keeps the existing sampling. Counts use training text only.", "number", minimum=0, maximum=1, default=0)
+    props["word_sampling_max_boost"] = field("Maximum sampling change", "Bound each clip's sampling change relative to its existing probability. Source and language totals stay fixed. One disables the change.", "number", minimum=1, maximum=10, default=4)
+    props["word_sampling_languages"] = field("Sampling languages", "Apply rare word sampling only to these training languages. Empty selects all languages. Other languages keep their existing clip probabilities.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
@@ -96,7 +99,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "46", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "47", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
