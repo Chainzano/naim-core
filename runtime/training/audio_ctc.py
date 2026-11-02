@@ -570,7 +570,8 @@ def train(job, progress=None, recovery=None):
         train_dataset = transferred = TeacherDataset(train_dataset, rows, vocabulary,
             config.get("teacher_targets_path"), config["dataset_version"], training_rows=source_training_rows)
         data_collator = teacher_collator(data_collator)
-    from speech_sampling import EpochWeightedSampler, eligible, mixture_weights
+    from speech_sampling import EpochWeightedSampler, eligible, sampling_summary, sampling_weights
+    sample_weights = sampling_weights(rows, config.get("sampling_sources", config.get("dataset_sources")), config)
     selection_path = root / "model-selection.json"
     selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
     constraints = dict(config.get("selection_constraints", {}))
@@ -621,9 +622,8 @@ def train(job, progress=None, recovery=None):
             return (loss, outputs) if return_outputs else loss
 
         def _get_train_sampler(self, train_dataset=None):
-            sources = config.get("sampling_sources", config.get("dataset_sources"))
-            if sources:
-                return EpochWeightedSampler(mixture_weights(rows, sources, config.get("source_sampling_weights")), arguments.seed)
+            if sample_weights is not None:
+                return EpochWeightedSampler(sample_weights, arguments.seed)
             return super()._get_train_sampler(train_dataset)
 
         def _determine_best_metric(self, metrics, trial):
@@ -740,6 +740,7 @@ def train(job, progress=None, recovery=None):
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
             "dataset_version": config.get("dataset_version"),
             "source_sampling_weights": config.get("source_sampling_weights"),
+            "word_sampling": sampling_summary(rows, sample_weights, config),
             "reference_retention": retention.summary if retention else None,
             "teacher_transfer": {**transferred.summary, "loss_weight": transfer_weight} if transferred else None,
             "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
