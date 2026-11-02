@@ -105,7 +105,7 @@ class FrameworkPlanTests(unittest.TestCase):
             ports = [port for port in operation["inputs"] if port["key"] == "dataset"]
             if not ports or "naim-speech-dataset-v1" not in ports[0].get("formats", []):
                 continue
-            if operation["id"] == "train":
+            if "train" in ports[0].get("splits", []):
                 with self.assertRaisesRegex(ValueError, "nonempty required split"):
                     validate_port(data, ports[0])
             else:
