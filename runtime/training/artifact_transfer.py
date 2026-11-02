@@ -1,4 +1,5 @@
 """Materialize a checked artifact without allocating model compute."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,35 @@ def safe_relative(value):
     if path.is_absolute() or ".." in path.parts:
         raise ValueError("artifact archive paths must be relative and contained")
     return path
+
+
+def verify_selected(value, files, progress=None):
+    """Verify declared files against the full immutable manifest, without media dependencies."""
+    from artifact_identity import relative_path, validate_identity
+    from input_verification import verify_files
+    value = artifact_manifest(value)
+    validate_identity(value)
+    if not isinstance(files, (list, tuple)) or not files:
+        raise ValueError("select nonempty metadata file names")
+    names = [relative_path(name) for name in files]
+    if len(set(names)) != len(names):
+        raise ValueError("selected metadata files must be distinct")
+    entries = {entry["path"]: entry for entry in value["files"]}
+    if set(names) - set(entries):
+        raise ValueError("selected metadata file is outside the immutable manifest")
+    root = Path(value["path"])
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("metadata input must be a directory without a root link")
+    for name in names:
+        path = root
+        for part in Path(name).parts:
+            path = path / part
+            if path.is_symlink():
+                raise ValueError("selected metadata files must not contain links")
+    scope = hashlib.sha256(json.dumps(sorted(names), separators=(",", ":")).encode()).hexdigest()
+    verify_files(root, [entries[name] for name in sorted(names)],
+                 value["sha256"] + ":files:" + scope, progress, verified_version=value["sha256"])
+    return value
 
 
 def verify(value, progress=None, *, _files_only=False, checked=None):

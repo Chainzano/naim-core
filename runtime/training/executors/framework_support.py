@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import time
 
-from artifact_transfer import safe_relative, verify
+from artifact_transfer import safe_relative, verify, verify_selected
 from executor_sdk import artifact, emit, stopped
 from progress import Progress
 
@@ -19,12 +19,13 @@ def cuda(value):
     return device
 
 
-def checked_input(value, key):
+def checked_input(value, key, *, files=None):
     item = value["inputs"][key]
-    if isinstance(item, list):
-        for selected in item: verify(selected, FrameworkProgress(value))
-    else:
-        verify(item, FrameworkProgress(value))
+    for selected in item if isinstance(item, list) else [item]:
+        if files is None:
+            verify(selected, FrameworkProgress(value))
+        else:
+            verify_selected(selected, files, FrameworkProgress(value))
     return item
 
 
