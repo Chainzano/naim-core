@@ -2355,7 +2355,10 @@ function App() {
   const [huggingFaceToken, setHuggingFaceToken] = useState("");
   const [huggingFaceBusy, setHuggingFaceBusy] = useState(false);
   const [huggingFaceError, setHuggingFaceError] = useState("");
-  const [modelsTab, setModelsTab] = useState(() => new URLSearchParams(window.location.search).get("tab") === "training" ? "training" : "library");
+  const [modelsTab, setModelsTab] = useState(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return tab === "quantization" || tab === "downloads" || tab === "training" ? tab : "library";
+  });
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
   const [trainingJobs, setTrainingJobs] = useState([]);
@@ -4583,11 +4586,16 @@ function App() {
       params.delete("plane");
     }
     params.set("page", selectedPage);
+    if (selectedPage === "models") {
+      params.set("tab", modelsTab);
+    } else {
+      params.delete("tab");
+    }
     const next = params.toString()
       ? `${window.location.pathname}?${params.toString()}`
       : window.location.pathname;
     window.history.replaceState({}, "", next);
-  }, [selectedPlane, selectedPage]);
+  }, [selectedPlane, selectedPage, modelsTab]);
 
   const desiredState = planeDetail?.desired_state || null;
   const desiredStateV2 = planeDetail?.desired_state_v2 || null;
