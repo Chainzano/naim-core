@@ -999,6 +999,7 @@ if(NOT WIN32)
   target_link_libraries(
     naim-skillsd
     PRIVATE
+      naim-http-decoder-headers
       nlohmann_json::nlohmann_json
       unofficial::sqlite3::sqlite3
   )
