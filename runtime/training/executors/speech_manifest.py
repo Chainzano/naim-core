@@ -99,7 +99,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "48", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "49", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -233,6 +233,18 @@ def build(image, catalogue):
             "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
         category="calibrate", entrypoint=["python3", "-m", "speech_decoder"]))
     manifest["operations"].extend([
+        operation("decoder_audit", "Inspect decoder alternatives",
+            "Compare the normal transcript with bounded alternatives on development audio. The reference selects a diagnostic best match only; this result cannot accept a model for production.",
+            [{**model, "formats": ["gemma-audio-reader-v1"]}, {**dataset, "splits": ["validation"]}],
+            [port("report", "report", "Decoder diagnosis", "Word-weighted normal, beam and retained-oracle error rates. Missing alternatives do not prove an acoustic failure."),
+             port("hypotheses", "dataset", "Retained alternatives", "Per-record text, decoder scores and exact diagnostic choices.", formats=["speech-decoder-hypotheses-v1"])], {
+                "languages": field("Languages", "Inspect every development record in these languages. Empty selects all available languages; a missing requested language stops the check.", "array", maxItems=16, uniqueItems=True,
+                    items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[]),
+                "n_best": field("Retained alternatives", "Maximum paths retained for a recording. At most the beam width. Long recordings use bounded scored combinations of audio chunks.", "integer", minimum=1, maximum=32, default=8),
+                "ctc_beam_size": field("Beam width", "Maximum paths kept during each chunk search. Must be at least the retained alternative count.", "integer", minimum=1, maximum=128, default=8),
+                "ctc_beam_tokens": field("Tokens per frame", "Maximum nonblank tokens kept per frame before the CPU beam search. The audio model still runs on CUDA.", "integer", minimum=1, maximum=128, default=32),
+                "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
+            category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_decoder_audit"]),
         operation("teacher_audit", "Inspect teacher targets", "Compare training-only teacher text with human labels. Report exact agreement, conflicts and whole phrases excluded by the reader dictionary. This CPU check does not change labels or training weights.",
             [{**dataset, "splits": ["train"]},
              port("teacher_targets", "dataset", "Teacher text targets", "Complete train-only targets for this exact dataset.", formats=["speech-teacher-targets-v1"]),
@@ -259,6 +271,8 @@ def build(image, catalogue):
                 "order": field("N-gram order", "Maximum number of words in each sequence context.", "integer", minimum=2, maximum=4, default=3)},
             entrypoint=["python3", "-m", "speech_language_model"])
     ])
+    next(item for item in manifest["operations"] if item["id"] == "decoder_audit")["resources"].update(
+        min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=4096)
     manifest["operations"].append(operation("benchmark", "Compare speech speed",
         "Run alternating warmed baseline/candidate pairs on one GPU. Time the full PCM path without cached features. This report can be connected to model acceptance.",
         [{**model, "formats": ["gemma-audio-reader-v1"]},

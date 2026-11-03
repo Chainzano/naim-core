@@ -39,6 +39,11 @@ def frame_predictions(logits, blank_bias=0):
     return ids, probabilities.gather(-1, ids[spoken].unsqueeze(-1)).squeeze(-1)
 
 
+def strip_wake_phrase(text, phrase):
+    match = re.match(re.escape(phrase) + r"(?=$|[\s,.:;\-])", text, re.IGNORECASE) if phrase else None
+    return (text[match.end():].lstrip(" ,.:;-\t\n") if match else text), bool(match)
+
+
 class SpeechEngine:
     def __init__(self, artifact, device="cuda"):
         from safetensors.torch import load_file
@@ -76,7 +81,7 @@ class SpeechEngine:
                                          self.model.prototypes, self.device)
         self.lock = threading.Lock()
 
-    def transcribe(self, audio, language="auto", capture_scores=False):
+    def transcribe(self, audio, language="auto", capture_scores=False, *, decoder_probe=None):
         if not len(audio) or not np.isfinite(audio).all():
             raise ValueError("audio is empty or contains invalid samples")
         if len(audio) / 16000 > float(os.environ.get("VOICE_MAX_AUDIO_SECONDS", "3600")):
@@ -84,6 +89,11 @@ class SpeechEngine:
         started = time.monotonic()
         text, confidence = "", 0.0
         captured = []
+        alternatives, chunks = [{"tokens": [], "score": 0.0}], 0
+        probe = None
+        if decoder_probe is not None:
+            from speech_decoder import probe_options
+            probe = probe_options(decoder_probe)
         if np.sqrt(np.mean(np.square(audio, dtype=np.float64))) >= float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
             if len(audio) <= self.extractor.frame_length // 2:
                 raise ValueError("speech recording is too short for the audio frontend")
@@ -95,12 +105,16 @@ class SpeechEngine:
                 if core <= 0:
                     raise ValueError("chunk duration must exceed twice the overlap")
                 for start in range(0, len(audio), core):
+                    chunks += 1
                     end = min(start + core, len(audio))
                     if np.sqrt(np.mean(np.square(audio[start:end], dtype=np.float64))) < float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
                         paths.append(torch.zeros(1, dtype=torch.long))
                         if capture_scores:
                             captured.append({"blank": torch.ones(1), "spoken": torch.full((1,), -float("inf")), "tokens": torch.ones(1, dtype=torch.long)})
                         posteriors.append(torch.empty(0))
+                        if probe:
+                            from speech_decoder import combine_paths
+                            alternatives = combine_paths(alternatives, [{"tokens": [0], "score": 0.0}], probe["n_best"])
                         continue
                     window_start, window_end = max(0, start - overlap), min(len(audio), end + overlap)
                     features = self.frontend([audio[window_start:window_end]])
@@ -120,6 +134,16 @@ class SpeechEngine:
                     if search_enabled(self.config, language):
                         ids = beam_path(selected_logits, blank_bias(self.config, language), self.config,
                                         self.vocabulary, self.language_model)
+                    if probe:
+                        from speech_decoder import beam_hypotheses, combine_paths
+                        search = {**self.config, **probe, "ctc_search": "flashlight"}
+                        if not search_enabled(search, language):
+                            search.pop("ctc_lm_path", None)
+                            search["ctc_lm_weight"] = 0
+                        choices = beam_hypotheses(selected_logits, blank_bias(self.config, language), search,
+                                                  self.vocabulary, self.language_model if search.get("ctc_lm_path") else None,
+                                                  count=probe["n_best"])
+                        alternatives = combine_paths(alternatives, choices, probe["n_best"])
                     paths.append(ids.cpu())
                     posteriors.append(probabilities.cpu())
                 path = torch.cat(paths).tolist()
@@ -130,18 +154,24 @@ class SpeechEngine:
                 confidence = emitted.mean().item() if emitted.numel() else 0.0
         audio_ms = round(len(audio) / 16)
         wake_phrase = os.environ.get("VOICE_LISTENER_WAKE_PHRASE", os.environ.get("NAIM_VOICE_LISTENER_WAKE_PHRASE", "")).strip()
-        wake_match = re.match(re.escape(wake_phrase) + r"(?=$|[\s,.:;\-])", text, re.IGNORECASE) if wake_phrase else None
-        if wake_match:
-            text = text[wake_match.end():].lstrip(" ,.:;-\t\n")
+        text, wake_detected = strip_wake_phrase(text, wake_phrase)
         result = {"text": text, "transcript": text, "language": language,
                 "asr_confidence": confidence, "confidence_kind": "ctc_posterior_uncalibrated",
                 "segments": [{"text": text, "start_ms": 0, "end_ms": audio_ms, "confidence": confidence}] if text else [],
                 "audio_duration_ms": audio_ms, "duration_ms": round((time.monotonic() - started) * 1000),
-                "request_id": uuid.uuid4().hex, "wake_phrase_detected": bool(wake_match),
+                "request_id": uuid.uuid4().hex, "wake_phrase_detected": wake_detected,
                 "wake_phrase": wake_phrase, "engine": "gemma-ctc"}
         if capture_scores:
             result["_ctc_scores"] = {key: torch.cat([chunk[key] for chunk in captured]) if captured else torch.empty(0, dtype=torch.long if key == "tokens" else torch.float32)
                                      for key in ["blank", "spoken", "tokens"]}
+        if probe:
+            unique = {}
+            for choice in alternatives:
+                candidate = strip_wake_phrase(self.vocabulary.decode(choice["tokens"]), wake_phrase)[0]
+                if candidate not in unique or choice["score"] > unique[candidate]:
+                    unique[candidate] = choice["score"]
+            result["_decoder_probe"] = {"options": probe, "chunks": chunks,
+                "hypotheses": [{"text": candidate, "score": score} for candidate, score in unique.items()]}
         return result
 
 
