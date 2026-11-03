@@ -67,12 +67,12 @@ bool HostdDesiredStateApplyPlanSupport::ApplyAppImageUpdates(
       throw std::invalid_argument("app image update cannot start a model service");
   }
   const auto app_file = std::filesystem::path(compose_file_path).parent_path() / "docker-compose.app-images.yml";
-  file_support_.WriteTextFile(app_file.string(), RenderComposeYaml(compose_plan));
   if (compose_mode == ComposeMode::Exec) {
     // A cold or partly stopped plane must use the full startup and model guards.
+    if (!std::filesystem::is_regular_file(compose_file_path)) return false;
     const auto output = command_support_.RunCommandCapture(
         command_support_.ResolvedDockerComposeCommand() + " -f " +
-        command_support_.ShellQuote(app_file.string()) + " ps --status running --services");
+        command_support_.ShellQuote(compose_file_path) + " ps --status running --services");
     std::istringstream lines(output);
     std::set<std::string> running;
     for (std::string name; std::getline(lines, name);) running.insert(command_support_.Trim(name));
@@ -80,6 +80,11 @@ bool HostdDesiredStateApplyPlanSupport::ApplyAppImageUpdates(
       if (!selected.contains(service.name) && !running.contains(service.name)) return false;
     }
   }
+  // The dependencies are already running. Keep them out of this Compose file so
+  // unused model networks are not created or required during application updates.
+  for (auto& service : app_plan.services) service.depends_on.clear();
+  app_plan.model_control_seeds.clear();
+  file_support_.WriteTextFile(app_file.string(), RenderComposeYaml(app_plan));
   compose_runtime_support_.EnsureComposeImagesAvailable(app_plan, compose_mode);
   std::string command = "up -d --wait --wait-timeout 120 --no-deps";
   for (const auto& target : targets) command += " " + command_support_.ShellQuote(target);

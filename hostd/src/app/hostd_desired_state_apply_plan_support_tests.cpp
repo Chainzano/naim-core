@@ -15,6 +15,7 @@
 #include "app/hostd_disk_runtime_support.h"
 #include "app/hostd_file_support.h"
 #include "naim/planning/execution_plan.h"
+#include "naim/planning/compose_renderer.h"
 #include "naim/planning/planner.h"
 #include "naim/state/demo_state.h"
 #include "naim/state/state_json.h"
