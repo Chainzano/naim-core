@@ -109,7 +109,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "53", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "54", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -348,7 +348,7 @@ def build(image, catalogue):
         category="prepare", entrypoint=["python3", "-m", "speech_word_dictionary"]))
     manifest["operations"][-1]["resources"]["disk_usage"].update(input_multiplier=0, model_multiplier=0)
     manifest["operations"].append(operation("teacher_features", "Extract acoustic teacher features",
-        "Save frozen GigaAM encoder representations for complete selected training languages. No text decoding, label replacement or held-out data is used.",
+        "Save frozen GigaAM encoder representations within the allocated Peak workspace space. Increase that space for a larger cache. No text decoding, label replacement or held-out data is used.",
         [port("model", "model", "Local GigaAM teacher", "A complete checked local GigaAM CTC or RNNT checkpoint."),
          {**dataset, "splits": ["train"]}],
         [port("features", "cache", "Acoustic teacher features", "Indexed frame shards with exact training audio and teacher identities.", formats=["speech-teacher-features-v1"]),
@@ -358,7 +358,9 @@ def build(image, catalogue):
                             "array", minItems=1, uniqueItems=True, items={"type": "string", "pattern": "^[a-z]{2,3}$"})},
         ["languages"], category="prepare", gpu=True, entrypoint=["python3", "-m", "speech_teacher_features"]))
     next(item for item in manifest["operations"] if item["id"] == "teacher_features")["resources"].update(
-        min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
+        min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=65536,
+        disk_usage={"temporary_bytes": 64 * 1024 ** 3, "input_multiplier": 0, "model_multiplier": 0,
+                    "checkpoint_copies": 0, "complete": False})
     next(item for item in manifest["operations"] if item["id"] == "confirmation")["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     for item in manifest["operations"]:
         if item["id"] in {"teacher_audit", "error_audit"}:

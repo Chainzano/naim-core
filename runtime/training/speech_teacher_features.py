@@ -1,6 +1,7 @@
 """Checked training-only acoustic teacher shards and their dataset view."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
@@ -11,6 +12,28 @@ from safetensors.torch import save_file
 from speech_dataset import digest, identity
 
 FORMAT = "speech-teacher-features-v1"
+
+
+def metadata_budget(rows):
+    # Two index copies during atomic replacement, shard headers and the final
+    # checked-file manifest fit here. Each serialized index entry is bounded.
+    return 1024 ** 2 + rows * 32 * 1024
+
+
+def cache_capacity(value, rows):
+    try:
+        reserved = int(os.environ.get("NAIM_EXECUTOR_WORKSPACE_BYTES", "0"))
+    except ValueError as error:
+        raise ValueError("acoustic teacher extraction needs an allocated workspace size") from error
+    if reserved <= 0:
+        raise ValueError("acoustic teacher extraction needs an allocated workspace size")
+    views = Path(value["output_root"]) / "record-views"
+    existing = sum(path.stat().st_size for path in views.iterdir() if path.is_file()) if views.exists() else 0
+    # Keep framework progress, request and publication files outside the cache.
+    limit = reserved - existing - 1024 ** 3
+    if limit <= metadata_budget(rows):
+        raise ValueError("increase Peak workspace space to hold the teacher cache and its index")
+    return limit
 
 
 def selected_rows(rows, languages):
@@ -25,7 +48,7 @@ def selected_rows(rows, languages):
     return selected
 
 
-def extract(rows, encode, target, metadata, progress=None, read_audio=None, shard_bytes=32 * 1024 * 1024):
+def extract(rows, encode, target, metadata, *, max_output_bytes, progress=None, read_audio=None, shard_bytes=32 * 1024 * 1024):
     """Publish complete indexed shards; a stopped extraction has no complete marker."""
     from progress import atomic_json
     from executor_sdk import artifact
@@ -34,10 +57,14 @@ def extract(rows, encode, target, metadata, progress=None, read_audio=None, shar
     import numpy as np
     if not rows or isinstance(shard_bytes, bool) or not isinstance(shard_bytes, int) or shard_bytes < 1:
         raise ValueError("acoustic teacher extraction needs recordings and a positive shard size")
+    if (isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int)
+            or max_output_bytes <= metadata_budget(len(rows))):
+        raise ValueError("increase Peak workspace space to hold the teacher cache and its index")
+    payload_limit = max_output_bytes - metadata_budget(len(rows))
     target = Path(target)
     target.mkdir()
     index, pending, frames, size, width, total = [], [], 0, 0, None, 0
-    shard_index, last_progress = 0, time.monotonic()
+    shard_index, payload_bytes, last_progress = 0, 0, time.monotonic()
 
     def flush():
         nonlocal pending, frames, size, shard_index
@@ -63,16 +90,21 @@ def extract(rows, encode, target, metadata, progress=None, read_audio=None, shar
             raise ValueError("acoustic teacher representation width changed")
         width = features.shape[1]
         amount = features.numel() * features.element_size()
+        if payload_bytes + amount > payload_limit:
+            raise ValueError("teacher cache capacity reached; increase Peak workspace space before retrying")
         if size and size + amount > shard_bytes:
             flush()
         shard = f"features-{shard_index:05d}.safetensors"
         index.append({"id": identity(row), "shard": shard, "offset": frames, "frames": len(features),
                       "language": row["language"], "source_pcm_sha256": row.get("pcm_sha256"),
                       "decoded_pcm_sha256": hashlib.sha256(audio.tobytes()).hexdigest(), "audio_seconds": len(audio) / 16000})
+        if len(json.dumps(index[-1], ensure_ascii=False).encode("utf-8")) > 4096:
+            raise ValueError("the acoustic teacher index entry exceeds its reserved size")
         pending.append(features)
         frames += len(features)
         total += len(features)
         size += amount
+        payload_bytes += amount
         now = time.monotonic()
         if progress and (now - last_progress >= 2 or len(index) == len(rows)):
             progress.emit("metrics", phase="extracting-teacher-features", rows_done=len(index), total_rows=len(rows))
@@ -80,7 +112,8 @@ def extract(rows, encode, target, metadata, progress=None, read_audio=None, shar
     flush()
     files = artifact("cache", target)["files"]
     report = {**metadata, "format": FORMAT, "split": "train", "complete": True,
-              "rows": len(index), "frames": total, "width": width, "dtype": "float16", "files": files}
+              "rows": len(index), "frames": total, "width": width, "dtype": "float16", "files": files,
+              "max_output_bytes": max_output_bytes, "payload_bytes": payload_bytes}
     atomic_json(target / "teacher-features.json", report)
     return report
 
@@ -155,6 +188,7 @@ def main():
     rows = load_manifest(job["dataset_source"], job["training_config"]["dataset_root"], job["training_config"]["dataset_sources"],
                          languages=value["parameters"]["languages"], allow_empty=True)
     rows = selected_rows(rows, value["parameters"]["languages"])
+    capacity = cache_capacity(value, len(rows))
     device = cuda(value)
     model = load_gigaam(source, value["parameters"], device).requires_grad_(False).eval()
     def encode(audio):
@@ -167,7 +201,7 @@ def main():
     target = Path(value["output_root"]) / "teacher-features"
     meta = extract(rows, encode, target, {"dataset_id": data["sha256"], "teacher_model_id": source["sha256"],
                    "teacher_model_name": str(model.cfg.model_name), "languages": value["parameters"]["languages"],
-                   "runtime_image": value["resources"]["image"]}, FrameworkProgress(value))
+                   "runtime_image": value["resources"]["image"]}, max_output_bytes=capacity, progress=FrameworkProgress(value))
     result({"features": artifact("cache", target, format=FORMAT, dataset_id=data["sha256"]),
             "report": {"kind": "report", "complete": True, "acceptance_eligible": False,
                        "split": "train", "evaluation": {key: meta[key] for key in ["rows", "frames", "width", "languages"]}}})

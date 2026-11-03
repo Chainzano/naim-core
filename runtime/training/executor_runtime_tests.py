@@ -283,22 +283,24 @@ while True: time.sleep(.01)
             root = Path(temp)
             child = root / "prepare.py"
             child.write_text('''from pathlib import Path
+import os
 from executor_sdk import request, result, artifact, emit
 value = request()
 root = Path(value["output_root"]) / "prepared"
 root.mkdir()
 (root / "train.jsonl").write_text('{"text":"example"}\\n')
+(root / "workspace.txt").write_text(os.environ["NAIM_EXECUTOR_WORKSPACE_BYTES"])
 emit("metrics", prepared_rows=1)
 result({"data": artifact("dataset", root)})
 ''')
             executor = manifest([sys.executable, str(child)])
             job = {"job_id": "files", "assignment_id": 1, "output_root": str(root / "attempt"),
                    "training_config": {"executor_manifest": executor, "executor_operation": "prepare",
-                                       "executor_parameters": {}, "executor_inputs": {}, "gpu_ids": [],
+                                       "executor_parameters": {}, "executor_inputs": {}, "gpu_ids": [], "min_free_disk_bytes": 65536,
                                        "previous_output_root": str(root / "previous-attempt"),
                                        "recovery_input": {"mode": "weights_only", "version": "a" * 64}}}
             progress = Progress(job)
-            with patch.dict(os.environ, {"PYTHONPATH": str(Path(__file__).parent.resolve())}):
+            with patch.dict(os.environ, {"PYTHONPATH": str(Path(__file__).parent.resolve()), "NAIM_EXECUTOR_WORKSPACE_BYTES": "999999"}):
                 run(job, progress)
             report = json.loads((progress.root / "training-report.json").read_text())
             self.assertEqual(report["status"], "completed")
@@ -313,6 +315,7 @@ result({"data": artifact("dataset", root)})
             self.assertEqual(request["recovery_input"], job["training_config"]["recovery_input"])
             self.assertEqual(request["previous_output_root"], job["training_config"]["previous_output_root"])
             self.assertTrue(report["outputs"]["data"]["sha256"])
+            self.assertEqual((progress.root / "prepared/workspace.txt").read_text(), "65536")
             with self.assertRaisesRegex(ValueError, "already exists"):
                 run(job, progress)
 
