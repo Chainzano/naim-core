@@ -29,7 +29,7 @@ def export_reader_snapshots(root, candidates, model_id, job_id):
                     source_model_id=model_id, source_job_id=job_id)
 
 
-def native_job(value, data, model):
+def native_job(value, data, model, *, selected_splits=None):
     """Create small local record views; audio remains in the checked dataset."""
     root = Path(value["output_root"]); views = root / "record-views"; views.mkdir(parents=True, exist_ok=True)
     source_root = Path(data["path"])
@@ -48,7 +48,8 @@ def native_job(value, data, model):
         source_specs[name] = {**{key: source[key] for key in ["name", "dataset_artifact", "sampling_weight", "vocabulary", "splits"] if key in source},
                               "dataset_root": selected["path"]}
     groups, training_groups, subsets = set(), Counter(), set()
-    names = list(dict.fromkeys(["train", "validation", "test", *data.get("splits", {})]))
+    names = list(dict.fromkeys(selected_splits if selected_splits is not None else
+                               ["train", "validation", "test", *data.get("splits", {})]))
     for split in names:
         from artifact_transfer import safe_relative
         if len(safe_relative(split + ".jsonl").parts) != 1:
