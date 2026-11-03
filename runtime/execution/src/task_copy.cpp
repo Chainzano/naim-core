@@ -1,47 +1,70 @@
 #include "naim/execution/task_copy.h"
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/detail/path_codec.h"
 #include <algorithm>
 #include <stdexcept>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 namespace naim::execution {
-#if !defined(_WIN32)
 namespace {
 bool within(const std::filesystem::path &path,
             const std::filesystem::path &parent) {
+#if defined(_WIN32)
+  return detail::windows::path_within(path, parent);
+#else
   const auto relative = path.lexically_relative(parent);
   return path == parent ||
          (!relative.empty() && !relative.is_absolute() &&
           std::none_of(relative.begin(), relative.end(),
                        [](const auto &part) { return part == ".."; }));
+#endif
+}
+bool same_path(const std::filesystem::path &left,
+               const std::filesystem::path &right) {
+#if defined(_WIN32)
+  return detail::windows::same_path(left, right);
+#else
+  return left == right;
+#endif
 }
 } // namespace
-#endif
 TaskCopyResult create_task_copy(const std::filesystem::path &source,
                                 const std::filesystem::path &destination,
                                 const std::filesystem::path &visible_workspace,
                                 const TaskFilePolicy &source_policy,
                                 TaskCopyLimits limits) {
-#if !defined(_WIN32)
   const auto no_null = [](const std::filesystem::path &path) {
-    return path.native().find('\0') == std::string::npos;
+    return path.native().find(std::filesystem::path::value_type{}) ==
+           std::string::npos;
   };
   if (!source.is_absolute() || !destination.is_absolute() ||
       !visible_workspace.is_absolute() || !no_null(source) ||
       !no_null(destination) || !no_null(visible_workspace) ||
-      source != std::filesystem::canonical(source) ||
+      !same_path(source, std::filesystem::canonical(source)) ||
       destination != destination.lexically_normal() ||
       visible_workspace != visible_workspace.lexically_normal() ||
-      destination.parent_path() !=
-          std::filesystem::canonical(destination.parent_path()) ||
+      !same_path(destination.parent_path(),
+                 std::filesystem::canonical(destination.parent_path())) ||
       within(source, destination) || within(destination, source) ||
       !limits.file_bytes || !limits.total_bytes || !limits.entries ||
       !limits.depth || limits.manifest_bytes < 2)
     throw std::invalid_argument(
         "A task copy needs exact disjoint roots and bounded storage");
+#if defined(_WIN32)
+  const auto parent =
+      detail::windows::open_directory(destination.parent_path());
+  detail::windows::require_private(parent.get());
+  const auto original = TaskFile::RootIdentity(source);
+  detail::windows::PrivateSecurity security;
+  if (!CreateDirectoryW(destination.c_str(), security.attributes()))
+    throw std::runtime_error(
+        "The task copy already exists or cannot be created");
+#else
   struct stat parent{}, original{};
   if (::lstat(destination.parent_path().c_str(), &parent) != 0 ||
       !S_ISDIR(parent.st_mode) || parent.st_uid != ::geteuid() ||
@@ -52,6 +75,7 @@ TaskCopyResult create_task_copy(const std::filesystem::path &source,
   if (::mkdir(destination.c_str(), 0700) != 0)
     throw std::runtime_error(
         "The task copy already exists or cannot be created");
+#endif
   TaskCopyResult result;
   std::vector<std::pair<std::filesystem::path, unsigned>> directories;
   try {
@@ -63,7 +87,8 @@ TaskCopyResult create_task_copy(const std::filesystem::path &source,
             throw std::runtime_error(
                 "The task copy exceeds its entry or depth policy");
           const auto relative = entry.path.lexically_relative(source);
-          Json record{{"pathBase64", encode_binary_base64(relative.native())},
+          Json record{{"pathBase64", encode_binary_base64(
+                                         detail::native_path_bytes(relative))},
                       {"mode", entry.mode}};
           const auto target = destination / relative;
           if (entry.kind == TaskFileKind::Directory) {
@@ -103,9 +128,10 @@ TaskCopyResult create_task_copy(const std::filesystem::path &source,
                      link.lexically_normal().lexically_relative(source);
             std::filesystem::create_symlink(link, target);
             record["kind"] = "symlink";
-            record["targetBase64"] =
-                encode_binary_base64(entry.link_target.native());
-            record["copyTargetBase64"] = encode_binary_base64(link.native());
+            record["targetBase64"] = encode_binary_base64(
+                detail::native_path_bytes(entry.link_target));
+            record["copyTargetBase64"] =
+                encode_binary_base64(detail::native_path_bytes(link));
           } else {
             record["kind"] = "unavailable";
             record["reason"] =
@@ -123,6 +149,11 @@ TaskCopyResult create_task_copy(const std::filesystem::path &source,
         });
     if (source_policy.cancellation.stop_requested())
       throw std::runtime_error("The file action was stopped");
+#if defined(_WIN32)
+    if (TaskFile::RootIdentity(source) != original)
+      throw std::runtime_error(
+          "The source root changed during task copy creation");
+#else
     for (auto item = directories.rbegin(); item != directories.rend(); ++item)
       if (::chmod(item->first.c_str(), item->second) != 0)
         throw std::runtime_error(
@@ -133,26 +164,23 @@ TaskCopyResult create_task_copy(const std::filesystem::path &source,
         !S_ISDIR(after.st_mode))
       throw std::runtime_error(
           "The source root changed during task copy creation");
+#endif
     return result;
   } catch (...) {
     // Only this unpublished tree changes. Parents precede their children.
     for (const auto &[directory, mode] : directories) {
       (void)mode;
+#if defined(_WIN32)
+      std::filesystem::permissions(directory,
+                                   std::filesystem::perms::owner_all);
+#else
       ::chmod(directory.c_str(), 0700);
+#endif
     }
     std::error_code ignored;
     // This new private tree has not been published or given to a process.
     std::filesystem::remove_all(destination, ignored);
     throw;
   }
-#else
-  (void)source;
-  (void)destination;
-  (void)visible_workspace;
-  (void)source_policy;
-  (void)limits;
-  throw std::runtime_error(
-      "Native task copy creation is unavailable on this platform");
-#endif
 }
 } // namespace naim::execution

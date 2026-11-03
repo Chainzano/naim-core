@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#if defined(_WIN32)
+#include "naim/execution/task_files.h"
+#endif
 
 namespace naim::execution {
 namespace {
@@ -18,11 +21,16 @@ ProcessOutputLog::ProcessOutputLog(const std::filesystem::path &path,
                                    std::uint64_t capacity)
     : capacity_(capacity) {
   validate_capacity(capacity);
+#if defined(_WIN32)
+  TaskFile::write(path.parent_path(), path.filename(), "", {});
+#endif
   file_.exceptions(std::ios::badbit | std::ios::failbit);
   file_.open(path,
              std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
+#if !defined(_WIN32)
   std::filesystem::permissions(path, std::filesystem::perms::owner_read |
                                          std::filesystem::perms::owner_write);
+#endif
 }
 
 ProcessOutputLog::ProcessOutputLog(const std::filesystem::path &path,

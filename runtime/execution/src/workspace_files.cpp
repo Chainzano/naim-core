@@ -1,5 +1,6 @@
 #include "naim/execution/workspace_files.h"
 #include "naim/execution/detail/file_transfer_store.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/detail/task_file_descriptor.h"
 
 #include <array>
@@ -10,7 +11,9 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
@@ -143,7 +146,7 @@ std::string resource(const std::filesystem::path &path) {
   const auto normalized = path.lexically_normal();
   if (normalized == ".")
     throw std::runtime_error("Select a workspace file, not a folder");
-  return normalized.generic_string();
+  return detail::path_bytes(normalized);
 }
 void operation_id(const std::string &id) {
   if (id.size() < 16 || id.size() > 128 ||
@@ -164,18 +167,29 @@ Database open_database(const std::filesystem::path &directory,
   else if (errno != EEXIST)
     throw std::runtime_error("The file journal could not be created");
 #else
-  throw std::runtime_error("Native Windows file journals are not available");
+  auto parent = detail::windows::open_directory(directory);
+  auto file = detail::windows::open_relative(
+      parent.get(), detail::windows::wide(name),
+      GENERIC_READ | GENERIC_WRITE | WRITE_DAC, false, true);
+  if (detail::windows::information(file.get()).nNumberOfLinks != 1)
+    throw std::runtime_error("The file journal cannot be a hard link");
+  detail::windows::secure(file.get());
+  file.reset();
 #endif
   // Reject symbolic links and hard links before SQLite opens the private file.
-  TaskFile checked(directory, name, {});
+  {
+    TaskFile checked(directory, name, {});
+  }
+#if !defined(_WIN32)
   const auto permissions = std::filesystem::status(path).permissions();
   if ((permissions & (std::filesystem::perms::group_all |
                       std::filesystem::perms::others_all)) !=
       std::filesystem::perms::none)
     throw std::runtime_error("The file journal must be private");
+#endif
   sqlite3 *raw = nullptr;
   const auto result =
-      sqlite3_open_v2(path.string().c_str(), &raw,
+      sqlite3_open_v2(detail::path_bytes(path).c_str(), &raw,
                       SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr);
   Database database(raw, sqlite3_close);
   check(result, database.get());
@@ -253,9 +267,10 @@ struct WorkspaceFiles::Impl {
   }
 
   FileVersion read(const std::string &path) {
-    if (!TaskFile::exists(root, path, policy))
+    const auto native = detail::path_from_bytes(path);
+    if (!TaskFile::exists(root, native, policy))
       return version(scope, path, {}, false);
-    const TaskFile file(root, path, policy);
+    const TaskFile file(root, native, policy);
     const auto permissions = file.mode();
     auto bytes = file.read_bytes(limits.file_bytes);
     if (file.mode() != permissions)
@@ -341,9 +356,13 @@ WorkspaceFiles::WorkspaceFiles(std::filesystem::path root,
   for (auto missing = private_state; !std::filesystem::exists(missing);
        missing = missing.parent_path())
     created_directories.push_back(missing);
+#if defined(_WIN32)
+  detail::windows::private_directory(private_state);
+#else
   std::filesystem::create_directories(private_state);
   for (const auto &created : created_directories)
     std::filesystem::permissions(created, std::filesystem::perms::owner_all);
+#endif
 #if !defined(_WIN32)
   if (!created_directories.empty()) {
     created_directories.push_back(created_directories.back().parent_path());
@@ -356,15 +375,17 @@ WorkspaceFiles::WorkspaceFiles(std::filesystem::path root,
     }
   }
 #endif
+#if !defined(_WIN32)
   const auto permissions = std::filesystem::status(private_state).permissions();
   if ((permissions & (std::filesystem::perms::group_all |
                       std::filesystem::perms::others_all)) !=
       std::filesystem::perms::none)
     throw std::runtime_error("The file journal folder must be private");
+#endif
   policy.protected_paths.push_back(private_state);
   impl_->policy = std::move(policy);
   impl_->limits = limits;
-  impl_->scope = digest({impl_->root.generic_string(), principal});
+  impl_->scope = digest({detail::path_bytes(impl_->root), principal});
   impl_->lock_database = open_database(private_state, "owner-lock.sqlite");
   {
     Lock lock(impl_->lock_database.get());
@@ -450,7 +471,7 @@ Json WorkspaceFiles::Checkpoints(const std::filesystem::path &relative,
          {"exists", rows.number(3) != 0},
          {"permissions", mode ? Json(*mode) : Json(nullptr)},
          {"effect", !finished || effect == FileSaveEffect::Unknown ? "unknown"
-                    : effect == FileSaveEffect::Applied ? "applied"
+                    : effect == FileSaveEffect::Applied            ? "applied"
                                                         : "not_applied"},
          {"executionFinished", finished}});
   }
@@ -550,9 +571,10 @@ WorkspaceFiles::Impl::save(const std::filesystem::path &relative,
     } else {
       invoked = true;
       if (request.exists)
-        TaskFile::write(root, path, request.bytes, policy, new_mode);
+        TaskFile::write(root, detail::path_from_bytes(path), request.bytes,
+                        policy, new_mode);
       else if (before.exists)
-        TaskFile::remove(root, path, policy);
+        TaskFile::remove(root, detail::path_from_bytes(path), policy);
       result.readback = read(path);
       if (result.readback->exists == request.exists &&
           result.readback->bytes == request.bytes &&
@@ -657,8 +679,9 @@ FileTransferInfo WorkspaceFiles::BeginDownload(const std::string &id,
       source != FileTransferSource::Checkpoint &&
       source != FileTransferSource::Receipt)
     throw std::runtime_error("Invalid file snapshot source");
-  const auto selected =
-      source == FileTransferSource::Current ? resource(target) : target;
+  const auto selected = source == FileTransferSource::Current
+                            ? resource(detail::path_from_bytes(target))
+                            : target;
   if (source != FileTransferSource::Current)
     operation_id(selected);
   const auto origin =
@@ -775,7 +798,7 @@ FileSaveReceipt WorkspaceFiles::CommitUpload(const std::string &id) {
   if (info->closed)
     return impl_->pending_transfer(*info);
   const auto request = impl_->transfers->Ready(id);
-  return impl_->save(info->path, request);
+  return impl_->save(detail::path_from_bytes(info->path), request);
 }
 FileSaveReceipt WorkspaceFiles::AbortUpload(const std::string &id) {
   std::lock_guard guard(impl_->mutex);

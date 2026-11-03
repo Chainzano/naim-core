@@ -1,6 +1,6 @@
 #include "naim/execution/detail/terminal_snapshot.h"
-#include "naim/execution/json.h"
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/json.h"
 #include <array>
 #include <map>
 #include <stdexcept>
@@ -55,8 +55,9 @@ Json frame_json(const TerminalFrame &frame, std::uint64_t offset) {
       if (!scalar(point))
         throw std::runtime_error("Invalid terminal Unicode scalar");
     const auto flags = static_cast<std::uint8_t>(
-        cell.bold | (cell.italic << 1) | (cell.underline << 2) |
-        (cell.strike << 3) | (cell.conceal << 4));
+        unsigned(cell.bold) | (unsigned(cell.italic) << 1) |
+        (unsigned(cell.underline) << 2) | (unsigned(cell.strike) << 3) |
+        (unsigned(cell.conceal) << 4));
     const std::array<std::uint8_t, 7> style{cell.foreground.red,
                                             cell.foreground.green,
                                             cell.foreground.blue,

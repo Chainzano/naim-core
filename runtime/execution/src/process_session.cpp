@@ -3,14 +3,6 @@
 #include <stdexcept>
 
 namespace naim::execution {
-#if defined(_WIN32)
-std::unique_ptr<ProcessTransport>
-detail::make_native_process_transport(const ProcessLaunch &,
-                                      ProcessOutputObserver) {
-  throw std::runtime_error(
-      "Native Windows process execution is not available in this build");
-}
-#endif
 ProcessSession::ProcessSession(const ProcessLaunch &launch,
                                OutputObserver observer) {
   if (launch.transport_factory)

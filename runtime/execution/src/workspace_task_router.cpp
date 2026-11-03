@@ -1,4 +1,5 @@
 #include "naim/execution/workspace_task_router.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/process_protocol.h"
 #include "naim/execution/workspace_file_protocol.h"
@@ -89,9 +90,10 @@ Json WorkspaceTaskRouter::Call(const std::string &operation,
         argument.value("comparison", std::string("task_start"));
     if (comparison != "task_start" && comparison != "original")
       throw std::invalid_argument("Select task_start or original comparison");
-    return host_.Preview(selected.task_id, binding,
-                         argument.at("path").get<std::string>(),
-                         std::move(policy), comparison == "original");
+    return host_.Preview(
+        selected.task_id, binding,
+        detail::path_from_bytes(argument.at("path").get<std::string>()),
+        std::move(policy), comparison == "original");
   }
   if (operation != "scope_state" && operation != "scope_stop" &&
       !is_process_session_operation(operation) &&

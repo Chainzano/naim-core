@@ -1,6 +1,5 @@
 #pragma once
 
-#if !defined(_WIN32)
 namespace naim::execution::detail {
 
 struct TaskFileDescriptor {
@@ -13,4 +12,3 @@ struct TaskFileDescriptor {
 };
 
 } // namespace naim::execution::detail
-#endif

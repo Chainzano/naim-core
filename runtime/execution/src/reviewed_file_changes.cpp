@@ -1,11 +1,14 @@
 #include "naim/execution/reviewed_file_changes.h"
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/detail/task_file_descriptor.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include <array>
 #include <openssl/rand.h>
 #include <stdexcept>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -44,13 +47,28 @@ public:
         ::flock(file_.value, LOCK_EX) != 0)
       throw std::runtime_error("The file review journal is unavailable");
 #else
-    (void)path;
-    throw std::runtime_error("Native file review locking is unavailable");
+    namespace win = detail::windows;
+    win::PrivateSecurity security;
+    file_.reset(
+        CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, security.attributes(),
+                    OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!file_ || win::information(file_.get()).nNumberOfLinks != 1)
+      throw std::runtime_error("The file review journal is unavailable");
+    win::secure(file_.get());
+    OVERLAPPED offset{};
+    if (!LockFileEx(file_.get(), LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD,
+                    &offset))
+      win::fail("The file review journal could not be locked");
 #endif
   }
 
 private:
+#if defined(_WIN32)
+  detail::windows::Handle file_;
+#else
   detail::TaskFileDescriptor file_;
+#endif
 };
 Json permissions(std::optional<unsigned> value) {
   return value ? Json(*value) : Json(nullptr);
@@ -72,6 +90,9 @@ struct ReviewedFileChanges::Impl {
         limits.file_bytes > 8 * 1024 * 1024 || !limits.storage_bytes ||
         !limits.records)
       throw std::invalid_argument("Invalid file review configuration");
+#if defined(_WIN32)
+    detail::windows::private_directory(records);
+#else
     if (std::filesystem::create_directory(records))
       std::filesystem::permissions(records, std::filesystem::perms::owner_all);
     if (std::filesystem::canonical(records) != records ||
@@ -79,6 +100,7 @@ struct ReviewedFileChanges::Impl {
          (std::filesystem::perms::group_all |
           std::filesystem::perms::others_all)) != std::filesystem::perms::none)
       throw std::runtime_error("File reviews require private owner storage");
+#endif
   }
   Json read(const std::string &id) const {
     identifier(id);
@@ -159,17 +181,18 @@ Json ReviewedFileChanges::Prepare(const std::filesystem::path &path,
             {"message",
              "The original changed during review. Refresh the comparison."}};
   const auto id = nonce();
-  Json record{{"version", 1},
-              {"reviewId", id},
-              {"principal", owner.principal},
-              {"binding", owner.binding},
-              {"phase", "reviewed"},
-              {"pathBase64", encode_binary_base64(path.native())},
-              {"expectedRevision", expected_source.revision},
-              {"target",
-               {{"bytes", encode_binary_base64(target.bytes)},
-                {"exists", target.exists},
-                {"permissions", permissions(target.permissions)}}}};
+  Json record{
+      {"version", 1},
+      {"reviewId", id},
+      {"principal", owner.principal},
+      {"binding", owner.binding},
+      {"phase", "reviewed"},
+      {"pathBase64", encode_binary_base64(detail::native_path_bytes(path))},
+      {"expectedRevision", expected_source.revision},
+      {"target",
+       {{"bytes", encode_binary_base64(target.bytes)},
+        {"exists", target.exists},
+        {"permissions", permissions(target.permissions)}}}};
   const auto charge = record.dump().size();
   std::uintmax_t used = 0;
   std::size_t count = 0;
@@ -208,7 +231,7 @@ Json ReviewedFileChanges::Apply(const std::string &id) {
   auto record = owner.read(id);
   if (record.at("phase") == "finished")
     return record.at("result");
-  const auto path = std::filesystem::path(
+  const auto path = detail::path_from_bytes(
       decode_binary_base64(record.at("pathBase64").get<std::string>()));
   const auto intent = owner.intent(record);
   if (record.at("phase") != "reviewed")
@@ -223,7 +246,7 @@ Json ReviewedFileChanges::Check(const std::string &id) {
   auto record = owner.read(id);
   if (record.at("phase") == "finished")
     return record.at("result");
-  const auto path = std::filesystem::path(
+  const auto path = detail::path_from_bytes(
       decode_binary_base64(record.at("pathBase64").get<std::string>()));
   return owner.finish(record, owner.files.Abandon(path, owner.intent(record)));
 }
