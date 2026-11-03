@@ -3,6 +3,7 @@ from collections import defaultdict
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -141,7 +142,7 @@ def main():
               "limits": ["Reference text selects the reported oracle; it is not an inference method or a quality acceptance result.",
                          "Chunk combinations are pruned by summed decoder scores. Missing reference text does not prove acoustic failure.",
                          "This diagnostic is not a deployment speed check."],
-              "hardware": {"node_name": value["node_name"], "gpu_ids": value["resources"]["gpu_ids"]}}
+              "hardware": {"node_name": os.environ.get("NAIM_EXECUTOR_NODE", ""), "gpu_ids": value["resources"]["gpu_ids"]}}
     target = Path(value["output_root"]) / "hypotheses"
     target.mkdir()
     atomic_json(target / "inspection.json", {**report, "records": measured["records"]})
