@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from speech_feature_transfer import collator, options, similarity_loss
-from speech_teacher_features import extract, selected_rows, TeacherFeaturesDataset
+from speech_teacher_features import cache_capacity, extract, metadata_budget, selected_rows, TeacherFeaturesDataset
 
 
 class FeatureTransferTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class FeatureTransferTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); rows, metadata = self.fixtures(root)
             report = extract(rows, lambda audio: torch.ones(len(audio), 4), root / 'features', metadata,
-                             read_audio=lambda path: np.ones(3, dtype=np.float32), shard_bytes=24)
+                             max_output_bytes=4 * 1024 ** 2, read_audio=lambda path: np.ones(3, dtype=np.float32), shard_bytes=24)
             self.assertEqual(report['rows'], 3)
             self.assertEqual(len(list((root / 'features').glob('*.safetensors'))), 3)
             dataset = TeacherFeaturesDataset([{'labels': [1]}] * 3, rows, root / 'features', metadata['dataset_id'], {'ru'})
@@ -86,7 +86,7 @@ class FeatureTransferTests(unittest.TestCase):
             root = Path(directory); rows, metadata = self.fixtures(root)
             progress = Mock(); progress.should_stop.return_value = True
             with self.assertRaises(InterruptedError):
-                extract(rows, Mock(), root / 'features', metadata, progress=progress)
+                extract(rows, Mock(), root / 'features', metadata, max_output_bytes=4 * 1024 ** 2, progress=progress)
             self.assertFalse((root / 'features/teacher-features.json').exists())
 
     def test_distinct_recordings_keep_exact_features_across_shard_boundaries(self):
@@ -95,7 +95,7 @@ class FeatureTransferTests(unittest.TestCase):
             for limit, shards in [(24, 3), (48, 2), (256, 1)]:
                 target = root / str(limit)
                 extract(rows, lambda audio: torch.as_tensor(audio)[:, None].repeat(1, 4), target, metadata,
-                        read_audio=lambda path: np.full(3, int(Path(path).name) + 1, dtype=np.float32), shard_bytes=limit)
+                        max_output_bytes=4 * 1024 ** 2, read_audio=lambda path: np.full(3, int(Path(path).name) + 1, dtype=np.float32), shard_bytes=limit)
                 self.assertEqual(len(list(target.glob('*.safetensors'))), shards)
                 dataset = TeacherFeaturesDataset([{}] * 3, rows, target, metadata['dataset_id'], {'ru'})
                 for index in range(3):
@@ -106,7 +106,7 @@ class FeatureTransferTests(unittest.TestCase):
             root = Path(directory); rows, metadata = self.fixtures(root)
             target = root / 'features'
             extract(rows, lambda audio: torch.ones(3, 4), target, metadata,
-                    read_audio=lambda path: np.ones(3, dtype=np.float32))
+                    max_output_bytes=4 * 1024 ** 2, read_audio=lambda path: np.ones(3, dtype=np.float32))
             with self.assertRaises(ValueError):
                 TeacherFeaturesDataset([{}], [{**rows[0], 'sha256': 'f' * 64}], target,
                                        metadata['dataset_id'], {'ru'}, training_rows=rows)
@@ -116,6 +116,37 @@ class FeatureTransferTests(unittest.TestCase):
             path.write_text(json.dumps(changed))
             with self.assertRaises(ValueError):
                 TeacherFeaturesDataset([{}] * 3, rows, target, metadata['dataset_id'], {'ru'})
+
+    def test_workspace_allocation_keeps_views_and_framework_headroom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); views = root / 'record-views'; views.mkdir()
+            (views / 'train.jsonl').write_bytes(b'x' * 2000)
+            value = {'output_root': directory}
+            with patch.dict('os.environ', {'NAIM_EXECUTOR_WORKSPACE_BYTES': str(2 * 1024 ** 3)}):
+                self.assertEqual(cache_capacity(value, 3), 1024 ** 3 - 2000)
+            for allocation in ['0', '-1', 'True', '1.5', 'nan', str(1024 ** 3)]:
+                with patch.dict('os.environ', {'NAIM_EXECUTOR_WORKSPACE_BYTES': allocation}):
+                    with self.assertRaises(ValueError): cache_capacity(value, 3)
+
+    def test_capacity_stops_before_excess_payload_or_complete_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); rows, metadata = self.fixtures(root); target = root / 'features'
+            limit = metadata_budget(len(rows)) + 60
+            with self.assertRaisesRegex(ValueError, 'capacity reached'):
+                extract(rows, lambda audio: torch.ones(3, 4), target, metadata,
+                        max_output_bytes=limit, read_audio=lambda path: np.ones(3, dtype=np.float32), shard_bytes=24)
+            self.assertFalse((target / 'teacher-features.json').exists())
+            self.assertLessEqual(sum(p.stat().st_size for p in target.iterdir()), limit)
+            self.assertLessEqual(len(list(target.glob('*.safetensors'))), 1)
+
+    def test_invalid_capacity_is_rejected_without_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); rows, metadata = self.fixtures(root)
+            for index, limit in enumerate([True, 0, -1, float('nan'), metadata_budget(len(rows))]):
+                target = root / str(index)
+                with self.assertRaises(ValueError):
+                    extract(rows, Mock(), target, metadata, max_output_bytes=limit)
+                self.assertFalse(target.exists())
 
     def test_language_filter_does_not_open_unselected_audio(self):
         from audio_ctc import load_manifest
@@ -138,6 +169,9 @@ class FeatureTransferTests(unittest.TestCase):
         action = next(item for item in manifest['operations'] if item['id'] == 'teacher_features')
         self.assertEqual(next(port for port in action['inputs'] if port['key'] == 'dataset')['splits'], ['train'])
         self.assertNotIn('max_minutes', action['parameters']['properties'])
+        self.assertEqual(action['resources']['disk_usage']['input_multiplier'], 0)
+        self.assertEqual(action['resources']['min_disk_mb'] * 1024 ** 2, 64 * 1024 ** 3)
+        self.assertEqual(action['resources']['disk_usage']['temporary_bytes'], 64 * 1024 ** 3)
         train = next(item for item in manifest['operations'] if item['id'] == 'train')
         self.assertEqual(train['parameters']['properties']['teacher_feature_weight']['default'], 0)
         self.assertTrue(next(port for port in train['inputs'] if port['key'] == 'teacher_features')['required'] is False)
