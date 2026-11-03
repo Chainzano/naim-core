@@ -263,6 +263,15 @@ public:
                             const std::vector<std::string> &paths) override {
     if (!verification_endpoint.empty()) {
       transfer_batch_sizes.push_back(paths.size());
+      if (!forced_transfer_status.empty() ||
+          transfer_batch_sizes.size() == unavailable_on_transfer_request)
+        return nlohmann::json{
+            {"status", forced_transfer_status.empty() ? "not_available"
+                                                      : forced_transfer_status},
+            {"message", forced_transfer_status.empty() ||
+                                forced_transfer_status == "not_available"
+                            ? "Storage connection is temporarily unavailable."
+                            : "Storage transfer request was refused."}};
       auto resolved = nlohmann::json::array();
       for (const auto &path : paths)
         resolved.push_back((verification_root / path).string());
@@ -315,6 +324,8 @@ public:
   std::string verification_endpoint;
   std::filesystem::path verification_root;
   std::vector<std::size_t> transfer_batch_sizes;
+  std::size_t unavailable_on_transfer_request = 0;
+  std::string forced_transfer_status;
 
 private:
   struct Request {
@@ -483,7 +494,9 @@ int hostd_bootstrap_model_support_factory_tests() {
           {relative, naim::ComputeSha256Hex(contents), contents.size()});
     }
     std::atomic<int> corruption{0};
+    std::atomic<int> verification_requests{0};
     ManifestPeerFixture peer([&](const Json &request) {
+      ++verification_requests;
       Expect(request.at("ticket_id") == "verification-fixture" &&
                  request.at("defer_sha256") == false,
              "workspace verification deferred canonical hashes");
@@ -527,15 +540,27 @@ int hostd_bootstrap_model_support_factory_tests() {
     RelayHostdBackend backend("unused");
     backend.verification_endpoint = peer.endpoint;
     backend.verification_root = storage;
+    backend.unavailable_on_transfer_request = 2;
     auto support = factory.Create();
     support.VerifyStorageArtifactFiles(files, "storage-a", "node-a", &backend,
                                        78, [] { return true; });
-    Expect(
-        backend.transfer_batch_sizes == std::vector<std::size_t>({128, 1}) &&
-            backend.upload_ticket_requests == 0 &&
-            backend.progress_updates.back().at("bytes_done") ==
-                backend.progress_updates.back().at("bytes_total"),
-        "canonical verification did not batch files or report checked bytes");
+    Expect(backend.transfer_batch_sizes ==
+                   std::vector<std::size_t>({128, 1, 1}) &&
+               verification_requests.load() == 2 &&
+               backend.upload_ticket_requests == 0 &&
+               backend.progress_updates.back().at("bytes_done") ==
+                   backend.progress_updates.back().at("bytes_total"),
+           "canonical verification repeated checked batches after a temporary "
+           "disconnect");
+    Expect(std::any_of(backend.progress_updates.begin(),
+                       backend.progress_updates.end(),
+                       [](const auto &progress) {
+                         return progress.value("phase", std::string{}) ==
+                                    "waiting-for-storage" &&
+                                progress.at("bytes_done") > 0;
+                       }),
+           "temporary storage loss did not retain checked-byte progress");
+    backend.unavailable_on_transfer_request = 0;
     const std::vector<naim::hostd::TrainingStorageFile> pair(files.begin(),
                                                              files.begin() + 2);
     for (int mode = 1; mode <= 6; ++mode) {
@@ -570,6 +595,38 @@ int hostd_bootstrap_model_support_factory_tests() {
       stopped = true;
     }
     Expect(stopped, "a stop after hashing became a successful verification");
+    RelayHostdBackend waiting("unused");
+    waiting.verification_endpoint = peer.endpoint;
+    waiting.verification_root = storage;
+    waiting.forced_transfer_status = "not_available";
+    controls = 0;
+    stopped = false;
+    const auto checked_before_wait = verification_requests.load();
+    try {
+      support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a", &waiting,
+                                         78, [&] { return ++controls < 4; });
+    } catch (const std::runtime_error &error) {
+      stopped = std::string(error.what()).find("stopped") != std::string::npos;
+    }
+    Expect(
+        stopped && waiting.transfer_batch_sizes.size() == 2 &&
+            verification_requests.load() == checked_before_wait,
+        "waiting for storage ignored cancellation or started a peer transfer");
+    for (const auto &status : {"bad_request", "forbidden"}) {
+      waiting.forced_transfer_status = status;
+      waiting.transfer_batch_sizes.clear();
+      waiting.progress_updates.clear();
+      bool refused = false;
+      try {
+        support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a",
+                                           &waiting, 78, [] { return true; });
+      } catch (const std::runtime_error &error) {
+        refused = std::string(error.what()).find(status) != std::string::npos;
+      }
+      Expect(refused && waiting.transfer_batch_sizes.size() == 1 &&
+                 waiting.progress_updates.empty(),
+             "verification retried a permission or request failure");
+    }
     // The peer hashes real sparse files. The byte bound must split a batch
     // before the count bound and also allow one file larger than the bound.
     std::vector<naim::hostd::TrainingStorageFile> large;
