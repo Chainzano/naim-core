@@ -1481,6 +1481,22 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     }
   };
 
+  const auto app_image_targets = current_local_state.has_value()
+      ? HostdDesiredStateApplyPlanSupport::AppImageUpdateTargets(*current_local_state, desired_node_state)
+      : std::vector<std::string>{};
+  if (!app_image_targets.empty() && apply_plan_support_.ApplyAppImageUpdates(
+          compose_plan, execution_plan.compose_file_path, app_image_targets, compose_mode)) {
+    local_state_repository_.SaveLocalAppliedState(state_root, node_name, desired_node_state, plane_name);
+    if (desired_generation.has_value())
+      local_state_repository_.SaveLocalAppliedGeneration(state_root, node_name, *desired_generation, plane_name);
+    local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
+    local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
+    maybe_publish_progress("completed", "Assignment complete",
+        "Application images were updated; other runtime services were retained.",
+        100, plane_name, node_name);
+    return;
+  }
+
   // A cold start can leave a managed image detached while its mount point is
   // an empty directory. Mount every desired disk before writing control files.
   // Otherwise the snapshot itself becomes directory-backed payload and blocks
