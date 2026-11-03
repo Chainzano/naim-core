@@ -864,6 +864,87 @@ int training_workspace_lifecycle_tests() {
         [&] { artifacts.PreviewWorkspaceRelease(preparation.id); },
         "partial preparation release accepted an unavailable canonical source");
 
+    auto evaluation = preparation;
+    evaluation.id = "failed-evaluation";
+    evaluation.output_root =
+        "/compute/training/workflows/discard-run/failed-evaluation";
+    auto evaluation_config = preparation_config;
+    evaluation_config["executor_inputs"]["artifact"] =
+        artifacts.Resolve(sha, "store01", true);
+    evaluation_config["executor_manifest"]["id"] = "calculation-runtime";
+    auto &evaluation_operation =
+        evaluation_config["executor_manifest"]["operations"][0];
+    evaluation_operation["id"] = "inspect";
+    evaluation_operation["category"] = "evaluate";
+    evaluation_operation["resources"]["gpu"] = true;
+    evaluation_operation["outputs"] = {{{"type", "report"}},
+                                       {{"type", "dataset"}}};
+    evaluation_config["executor_operation"] = "inspect";
+    evaluation_config["gpu_ids"] = {"0"};
+    evaluation.training_config_json = evaluation_config.dump();
+    store.UpsertModelTrainingJob(evaluation);
+    auto evaluation_assignment = preparation_assignment;
+    evaluation_assignment.plane_name = "training:" + evaluation.id;
+    evaluation_assignment.desired_state_json =
+        Json{{"job_id", evaluation.id}}.dump();
+    const auto evaluation_id =
+        store.EnsureHostAssignment(evaluation_assignment);
+    auto evaluation_report = Json{{"job_id", evaluation.id},
+                                  {"assignment_id", evaluation_id},
+                                  {"status", "failed"},
+                                  {"gpu_count", 1}};
+    const auto save_evaluation_report = [&] {
+      store.UpdateHostAssignmentStatus(evaluation_id,
+                                       naim::HostAssignmentStatus::Claimed);
+      store.UpdateHostAssignmentProgress(
+          evaluation_id, Json{{"report", evaluation_report}}.dump());
+      store.UpdateHostAssignmentStatus(evaluation_id,
+                                       naim::HostAssignmentStatus::Failed);
+    };
+    save_evaluation_report();
+    check(artifacts.CanRetireWorkspace(evaluation.id),
+          "a failed check without learned state could not be retired");
+    const auto evaluation_plan =
+        artifacts.PreviewWorkspaceRelease(evaluation.id);
+    check(evaluation_plan.at("copies").empty() &&
+              evaluation_plan.at("source_report_sha256") ==
+                  naim::ComputeSha256Hex(evaluation_report.dump()),
+          "failed check release lost its exact receipt");
+    for (const auto *field : {"outputs", "checkpoints", "checkpoint_recovery",
+                              "job_id", "assignment_id", "gpu_count"}) {
+      const auto previous = evaluation_report;
+      if (std::string(field) == "outputs")
+        evaluation_report[field] = {{"model", model}};
+      else if (std::string(field) == "checkpoint_recovery")
+        evaluation_report[field] = {{"status", "verified"}};
+      else if (std::string(field) == "job_id")
+        evaluation_report[field] = "different-job";
+      else if (std::string(field) == "assignment_id")
+        evaluation_report[field] = evaluation_id + 1;
+      else if (std::string(field) == "gpu_count")
+        evaluation_report[field] = 2;
+      else
+        evaluation_report[field] = {{{"path", "native-checkpoint"}}};
+      save_evaluation_report();
+      check(
+          !artifacts.CanRetireWorkspace(evaluation.id),
+          "failed check release accepted retained work or a different receipt");
+      evaluation_report = previous;
+    }
+    save_evaluation_report();
+    evaluation_operation["category"] = "train";
+    evaluation.training_config_json = evaluation_config.dump();
+    store.UpsertModelTrainingJob(evaluation);
+    check(!artifacts.CanRetireWorkspace(evaluation.id),
+          "training with unpublished state was treated as a disposable check");
+    evaluation_operation["category"] = "evaluate";
+    evaluation_config["executor_inputs"]["artifact"]["sha256"] =
+        std::string(64, 'f');
+    evaluation.training_config_json = evaluation_config.dump();
+    store.UpsertModelTrainingJob(evaluation);
+    rejects([&] { artifacts.PreviewWorkspaceRelease(evaluation.id); },
+            "failed check release accepted an unavailable canonical source");
+
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;

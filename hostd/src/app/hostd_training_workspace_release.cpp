@@ -1,4 +1,5 @@
 #include "app/hostd_training_workspace_release.h"
+#include "naim/runtime/training_workspace_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -248,19 +249,8 @@ Json TrainingWorkspacePublicationReport(const Json &job, const Json &plan,
                                         const Json &report) {
   if (report.contains("outputs"))
     return report;
-  const auto config = job.at("training_config");
-  const auto manifest = config.value("executor_manifest", Json::object());
-  if (!plan.at("copies").empty() ||
-      (report.value("status", std::string{}) != "failed" &&
-       report.value("status", std::string{}) != "stopped") ||
-      report.value("gpu_count", -1) != 0 ||
-      !config.value("gpu_ids", Json::array()).empty() ||
-      manifest.value("id", std::string{}) != "naim-files" ||
-      config.value("executor_operation", std::string{}) != "materialize" ||
-      !report.value("checkpoints", Json::array()).empty() ||
-      !report.value("materialized_replicas", Json::array()).empty() ||
-      report.value("checkpoint_recovery", Json::object())
-              .value("status", std::string{}) == "verified")
+  if (!plan.at("copies").empty() || !naim::MayDiscardUnpublishedExecutorWork(
+                                        job.at("training_config"), report))
     throw std::runtime_error(
         "Keep the original outputs before workspace release.");
   auto publication = report;

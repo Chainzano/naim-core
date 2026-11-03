@@ -152,7 +152,12 @@ struct Fixture {
 int hostd_training_workspace_release_tests() {
   {
     const Json job = {{"training_config",
-                       {{"executor_manifest", {{"id", "naim-files"}}},
+                       {{"executor_manifest",
+                         {{"id", "naim-files"},
+                          {"operations",
+                           {{{"id", "materialize"},
+                             {"resources", {{"gpu", false}}},
+                             {"outputs", {{{"type", "artifact"}}}}}}}}},
                         {"executor_operation", "materialize"},
                         {"gpu_ids", Json::array()}}}};
     Json plan = {{"copies", Json::array()}};
@@ -186,6 +191,72 @@ int hostd_training_workspace_release_tests() {
                                                           report);
         },
         "model training without outputs was accepted for release");
+  }
+  {
+    Json job = {
+        {"training_config",
+         {{"executor_manifest",
+           {{"id", "calculation-runtime"},
+            {"operations",
+             {{{"id", "inspect"},
+               {"category", "evaluate"},
+               {"resources", {{"gpu", true}}},
+               {"outputs", {{{"type", "report"}}, {{"type", "dataset"}}}}}}}}},
+          {"executor_operation", "inspect"},
+          {"gpu_ids", {"gpu-zero"}}}}};
+    Json report = {{"status", "failed"}, {"gpu_count", 1}};
+    Json plan = {{"copies", Json::array()}};
+    const auto original = report.dump();
+    const auto publication =
+        naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+    Check(publication.at("outputs").empty() && report.dump() == original,
+          "a failed check without learned state did not preserve its receipt");
+    for (const auto *field : {"checkpoints", "materialized_replicas",
+                              "checkpoint_recovery", "gpu_count", "status"}) {
+      auto changed = report;
+      if (std::string(field) == "gpu_count")
+        changed[field] = 2;
+      else if (std::string(field) == "status")
+        changed[field] = "completed";
+      else if (std::string(field) == "checkpoint_recovery")
+        changed[field] = {{"status", "verified"}};
+      else
+        changed[field] = {{{"path", "retained-work"}}};
+      Rejects(
+          [&] {
+            naim::hostd::TrainingWorkspacePublicationReport(job, plan, changed);
+          },
+          "failed check release accepted work or a mismatched GPU count");
+    }
+    auto &operation =
+        job["training_config"]["executor_manifest"]["operations"][0];
+    operation["category"] = "train";
+    Rejects(
+        [&] {
+          naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+        },
+        "a training operation was treated as disposable computation");
+    operation["category"] = "evaluate";
+    for (const auto *type : {"model", "checkpoint", "artifact"}) {
+      operation["outputs"][0]["type"] = type;
+      Rejects(
+          [&] {
+            naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+          },
+          "an operation with model or unknown output was disposable");
+    }
+    operation["outputs"][0]["type"] = "cache";
+    operation["category"] = "prepare";
+    Check(naim::hostd::TrainingWorkspacePublicationReport(job, plan, report)
+              .at("outputs")
+              .empty(),
+          "a failed derived cache without learned state was retained");
+    plan["copies"].push_back({{"sha256", "registered-copy"}});
+    Rejects(
+        [&] {
+          naim::hostd::TrainingWorkspacePublicationReport(job, plan, report);
+        },
+        "registered derived results were released without their outputs");
   }
   {
     const std::string id(64, 'a');
