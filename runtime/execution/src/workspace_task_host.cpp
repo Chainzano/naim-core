@@ -344,10 +344,15 @@ struct WorkspaceTaskHost::Impl {
         detail::windows::fail("The Windows runtime root is unavailable");
       system.resize(size);
       service["headSid"] = detail::windows::current_user_sid();
+      auto runtime_path =
+          detail::path_bytes(config.git_executable.parent_path());
+      for (const auto &path : config.public_runtime)
+        runtime_path += ";" + detail::path_bytes(path);
+
       service["environment"] = {
           {"SystemRoot", detail::windows::utf8(system)},
-          {"PATH", detail::path_bytes(config.git_executable.parent_path()) +
-                       ";" + detail::windows::utf8(system) + "\\System32"},
+          {"PATH",
+           runtime_path + ";" + detail::windows::utf8(system) + "\\System32"},
           {"TERM", "xterm-256color"},
           {"PYTHONUTF8", "1"}};
       TaskFile::write(control, "config.json", service.dump(), {});
@@ -375,7 +380,12 @@ struct WorkspaceTaskHost::Impl {
       if (bootstrap.Wait(4s).exit_code != 0)
         throw std::runtime_error("The execution owner bootstrap failed");
 #endif
-      const auto until = std::chrono::steady_clock::now() + 6s;
+      const auto until = std::chrono::steady_clock::now() +
+#if defined(_WIN32)
+                         30s;
+#else
+                         6s;
+#endif
       Json scope;
       for (;;) {
         cancelled(folder, combined.get_token());
