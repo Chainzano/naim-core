@@ -1025,10 +1025,11 @@ Json TrainingControllerChecks::Dispatch(const Json &spec) {
   const auto reservation_key = "controller-check/" + request;
   auto lease = ledger.FindReservation(reservation_key);
   if (!lease) {
-    const auto remaining =
-        ledger.RunUsage(spec.at("run_id"), spec.at("run_limit_hours"))
-            .at("remaining_gpu_ms")
-            .get<std::int64_t>();
+    const auto remaining = ledger.AvailableForRun(
+        spec.at("budget_id"), spec.at("run_id"), spec.at("run_limit_hours"));
+    if (remaining < static_cast<std::int64_t>(spec.at("gpu_ids").size()) * 10000)
+      throw TrainingBudgetConflict(
+          "The shared experiment GPU budget has insufficient unreserved time.");
     lease = ledger.Reserve(
         spec.at("budget_id"), reservation_key, spec.at("run_id"),
         prepared.at("job_id"),
