@@ -212,6 +212,59 @@ void CheckExecutorWriteEstimates(const json &executor) {
   Check(refused, "negative checkpoint workspace multiplier was accepted");
 }
 
+void CheckSharedCompletionBudget(const std::filesystem::path &root, json executor) {
+  const auto directory = root / "shared-completion-budget";
+  std::filesystem::create_directory(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  naim::RegisteredHostRecord host;
+  host.node_name = "compute";
+  host.registration_state = "registered";
+  host.session_state = "connected";
+  host.storage_role_enabled = true;
+  host.capabilities_json = R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
+  RegisterObservedHost(store, host);
+  executor["operations"][0]["resources"]["gpu"] = true;
+  store.UpsertControllerSetting("training.executors.v1", json::array({executor}).dump());
+  naim::controller::TrainingBudgetLedger ledger(path);
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto call = [&](const HttpRequest &request) {
+    return *service.HandleRequest(path, directory.string(), request);
+  };
+  const json graph = {{"nodes", json::array({{{"id", "check"},
+      {"type", "runtime.files.prepare"}, {"settings", {{"node_name", "compute"},
+      {"gpu_ids", json::array({"0"})}, {"parameters", json::object()}}}}})},
+      {"edges", json::array()}};
+  const auto created = call(Request("POST", "drafts", {{"output_name", "Shared completion"},
+      {"storage_node", "compute"}, {"gpu_budget_hours", 24},
+      {"graph", graph}}));
+  Check(created.status_code == 201, "shared completion draft was refused");
+  const auto draft = json::parse(created.body).at("draft");
+  const auto started = call(Request("POST", "drafts/" + draft.at("id").get<std::string>() + "/start",
+                                  {{"revision", draft.at("revision")}}));
+  Check(started.status_code == 202, "shared completion run was refused: " + started.body);
+  const auto run_id = json::parse(started.body).at("run").at("id").get<std::string>();
+  const auto budget_id = json::parse(started.body).at("run").at("experiment_budget_id");
+  const auto earlier = ledger.Reserve(budget_id, "earlier-run/check", "earlier-run",
+                                       "earlier-check", "compute", 1, 12345678);
+  ledger.Activate(earlier.at("id"), 800, "compute");
+  ledger.Settle(earlier.at("id"), 800, 10593067, "earlier-final");
+  service.PumpWorkflows(path, directory.string());
+  const auto run = json::parse(store.LoadModelTrainingRun(run_id)->payload_json);
+  Check(!run.at("stages")[0].at("job_ids").empty(),
+        "a completion action waited despite a usable shared balance");
+  const auto job_id = run.at("stages")[0].at("job_ids").back().get<std::string>();
+  const auto lease = ledger.FindReservation(run_id + "/" + job_id);
+  Check(lease && lease->at("maximum_gpu_ms") == 75806933,
+        "completion dispatch ignored other runs or rounded above the shared balance");
+  service.PumpWorkflows(path, directory.string());
+  Check(ledger.Leases(budget_id).size() == 2,
+        "repeated completion dispatch created another reservation");
+}
+
 void CheckStorageCapacityAdmission(const std::filesystem::path &root,
                                    json executor) {
   const auto directory = root / "storage-admission";
@@ -1990,6 +2043,7 @@ int training_workflow_tests() {
   CheckOptionalRecoveryModelPort();
   CheckPartialDraftUpdates(root);
   CheckMeasuredProgress(root);
+  CheckSharedCompletionBudget(root, executor);
   CheckExecutorWriteEstimates(executor);
   CheckStorageCapacityAdmission(root, executor);
   CheckSkippedBranchInputs(root, executor);

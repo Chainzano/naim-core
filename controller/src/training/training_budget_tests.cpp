@@ -65,6 +65,27 @@ int training_budget_tests() {
           "Budget initialization did not wait for the existing schema writer");
     }
     TrainingBudgetLedger ledger(path, clock);
+    {
+      const auto shared = ledger.Create("Sequential checks", 24, 30, 43).at("id");
+      const auto first = ledger.Reserve(shared, "earlier-reservation", "earlier-run",
+                                        "earlier-check", "buildhost", 1, 12345678);
+      ledger.Activate(first.at("id"), 101, "buildhost");
+      ledger.Settle(first.at("id"), 101, 10593067, "earlier-final");
+      const auto available = ledger.AvailableForRun(shared, "next-run", 24);
+      check(available == 75806933 &&
+                ledger.RunUsage("next-run", 24).at("remaining_gpu_ms") == 86400000,
+            "a new check ignored compute charged by another run");
+      check(ledger.AvailableForRun(shared, "next-run", 1) == 3600000,
+            "shared availability bypassed the narrower run limit");
+      const auto next = ledger.Reserve(shared, "next-reservation", "next-run",
+                                       "next-check", "buildhost", 1, available);
+      check(ledger.AvailableForRun(shared, "another-run", 24) == 0 &&
+                ledger.Lease(next.at("id")).at("maximum_gpu_ms") == available,
+            "a second check overreserved shared or fractional GPU time");
+      ledger.CancelQueued(next.at("id"));
+      check(ledger.AvailableForRun(shared, "next-run", 24) == available,
+            "an unstarted check did not return the exact shared allowance");
+    }
     const auto budget = ledger.Create("Complete workflow acceptance", 8, 3, 42);
     const std::string id = budget.at("id");
     check(budget.at("remaining_gpu_ms") == 28800000,

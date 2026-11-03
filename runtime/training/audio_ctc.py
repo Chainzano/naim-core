@@ -17,7 +17,7 @@ from progress import Progress, ValidationStopped, atomic_json, trainer_callback,
 from speech_text import normalize
 
 
-def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False, *, source_names=None, allow_empty=False):
+def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False, *, source_names=None, allow_empty=False, languages=None):
     import soundfile as sf
     path = Path(path).resolve()
     root = Path(dataset_root or path.parent).resolve()
@@ -31,6 +31,8 @@ def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_aud
             if not isinstance(row, dict) or any(not isinstance(row.get(key), str) or not row[key].strip()
                                                for key in ["audio_path", "text", "language"]):
                 raise ValueError(f"speech row {number} requires audio_path, text and language strings")
+            if languages is not None and row["language"] not in languages:
+                continue
             source_root = root
             if row.get("dataset_source_name"):
                 if row["dataset_source_name"] not in sources:
@@ -226,6 +228,8 @@ class CTCReader(nn.Module):
         super().__init__()
         from speech_diagnostics import validate_options
         validate_options(config)
+        from speech_feature_transfer import options as feature_options
+        self.teacher_feature_weight, _, _ = feature_options(config)
         self.augmentation_config = config
         self.encoder = encoder
         self.decoder = vocabulary.decoder
@@ -245,6 +249,9 @@ class CTCReader(nn.Module):
             self.blank = nn.Linear(width, 1)
             self.log_scale = nn.Parameter(torch.tensor(3.0))
         self.loss = nn.CTCLoss(blank=0, zero_infinity=False)
+        from speech_word_correction import build as build_correction, rank as correction_rank
+        count = correction_rank(config, self.decoder)
+        self.word_correction = build_correction(width, len(self.prototypes), count, config.get("seed", 42)) if count else None
         self.train_encoder = config.get("method") in {"ctc_lora", "ctc_partial_encoder"}
 
     def train(self, mode=True):
@@ -276,10 +283,19 @@ class CTCReader(nn.Module):
             # Autocast handles matmul inputs; do not expand the fixed dictionary first.
             prototypes = self.prototypes if torch.is_autocast_enabled(projected.device.type) else self.prototypes.to(projected.dtype)
             scores = projected @ prototypes.T
-            logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
+            scores = scores * self.log_scale.exp().clamp(max=100)
+            if self.word_correction is not None:
+                reduced = self.word_correction[0](hidden)
+                # Fuse the residual product and addition instead of allocating
+                # a second full dictionary-sized intermediate score tensor.
+                scores = torch.addmm(scores.reshape(-1, scores.shape[-1]),
+                    reduced.reshape(-1, reduced.shape[-1]), self.word_correction[1].weight.T).reshape_as(scores)
+            logits = torch.cat((self.blank(hidden), scores), -1)
         logits = logits.masked_fill(~mask[..., None], -10000)
         lengths = mask.sum(-1).long()
         result = {"logits": logits, "frame_lengths": lengths}
+        if self.training and self.teacher_feature_weight:
+            result["teacher_hidden"] = hidden
         if labels is not None:
             mask = labels >= 0
             target_lengths = mask.sum(-1)
@@ -380,8 +396,11 @@ def initialize_reader(model, path, config):
         if previous is None or not torch.equal(previous, model.prototypes[:len(previous)].cpu()):
             raise ValueError("vocabulary extension changed the saved word vectors")
         state["prototypes"] = model.prototypes.detach().cpu()
+    from speech_word_correction import initialize_state
+    allowed_missing = initialize_state(model, state, config) if not body_only else set()
     missing, unexpected = model.load_state_dict(state, strict=False)
-    if unexpected or any(not name.startswith("encoder.") and not (body_only and name.startswith("head.")) for name in missing):
+    if unexpected or any(not name.startswith("encoder.") and name not in allowed_missing
+                         and not (body_only and name.startswith("head.")) for name in missing):
         raise ValueError("initial CTC reader does not match the training configuration")
 
 
@@ -570,6 +589,15 @@ def train(job, progress=None, recovery=None):
         train_dataset = transferred = TeacherDataset(train_dataset, rows, vocabulary,
             config.get("teacher_targets_path"), config["dataset_version"], training_rows=source_training_rows)
         data_collator = teacher_collator(data_collator)
+    from speech_feature_transfer import options as feature_options, collator as feature_collator, similarity_loss
+    feature_weight, feature_points, feature_languages = feature_options(config)
+    transferred_features = None
+    if feature_weight:
+        from speech_teacher_features import TeacherFeaturesDataset
+        transferred_features = TeacherFeaturesDataset(train_dataset, rows, config["teacher_feature_path"],
+            config["dataset_version"], feature_languages, training_rows=source_training_rows, progress=progress)
+        train_dataset = transferred_features
+        data_collator = feature_collator(data_collator)
     from speech_sampling import EpochWeightedSampler, eligible, sampling_summary, sampling_weights
     sample_weights = sampling_weights(rows, config.get("sampling_sources", config.get("dataset_sources")), config)
     selection_path = root / "model-selection.json"
@@ -609,6 +637,9 @@ def train(job, progress=None, recovery=None):
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
             selected = inputs.pop("reference_retention", None)
             teacher_labels = inputs.pop("teacher_labels", None)
+            teacher_features = inputs.pop("teacher_features", None)
+            teacher_feature_lengths = inputs.pop("teacher_feature_lengths", None)
+            teacher_feature_selected = inputs.pop("teacher_feature_selected", None)
             inputs["augmentation_step"] = self.state.global_step
             loss, outputs = super().compute_loss(model, inputs, return_outputs=True, **kwargs)
             if retention and model.training and selected is not None and selected.any():
@@ -619,6 +650,10 @@ def train(job, progress=None, recovery=None):
                 for key, count in counts.items():
                     name = "rank_0_" + key + "_presentations"
                     transferred.summary[name] = transferred.summary.get(name, 0) + count
+            if feature_weight and model.training and teacher_feature_selected is not None and teacher_feature_selected.any():
+                extra = similarity_loss(outputs["teacher_hidden"], teacher_features, outputs["frame_lengths"],
+                    teacher_feature_lengths, teacher_feature_selected, feature_points)
+                loss = loss + feature_weight * extra
             return (loss, outputs) if return_outputs else loss
 
         def _get_train_sampler(self, train_dataset=None):
@@ -739,10 +774,15 @@ def train(job, progress=None, recovery=None):
             "initial_reader_sha256": digest(Path(config["initial_reader_path"]) / "reader.safetensors") if config.get("initial_reader_path") else None,
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
             "dataset_version": config.get("dataset_version"),
+            "word_dictionary_sha256": config.get("word_dictionary_sha256"),
             "source_sampling_weights": config.get("source_sampling_weights"),
             "word_sampling": sampling_summary(rows, sample_weights, config),
             "reference_retention": retention.summary if retention else None,
             "teacher_transfer": {**transferred.summary, "loss_weight": transfer_weight} if transferred else None,
+            "teacher_feature_transfer": {**transferred_features.summary, "loss_weight": feature_weight,
+                "temporal_points": feature_points, "selected_languages": sorted(feature_languages),
+                "cache_sha256": config["teacher_feature_sha256"], "loss": "off_diagonal_temporal_cosine_gram_mse"}
+                if transferred_features else None,
             "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
             "selection_subsets": config.get("selection_subsets", []), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
@@ -751,7 +791,7 @@ def train(job, progress=None, recovery=None):
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
                     **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",
-                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout", "ctc_blank_logit_bias"] if key in config},
+                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout", "ctc_blank_logit_bias", "word_correction_rank"] if key in config},
                     "encoder_quantization": quantization, "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         from reader_candidates import saved_candidates

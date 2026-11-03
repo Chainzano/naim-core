@@ -299,7 +299,8 @@ def run(job, progress):
                    "NAIM_EXECUTOR_REQUEST": str(request_file),
                    "NAIM_EXECUTOR_RESULT": str(result_file), "NAIM_EXECUTOR_OUTPUT": str(root),
                    "NAIM_EXECUTOR_ASSIGNMENT": str(job["assignment_id"]),
-                   "NAIM_TRAINING_JOB_ID": job["job_id"], "NAIM_EXECUTOR_NODE": job.get("node_name", "")}
+                   "NAIM_TRAINING_JOB_ID": job["job_id"], "NAIM_EXECUTOR_NODE": job.get("node_name", ""),
+                   "NAIM_EXECUTOR_WORKSPACE_BYTES": str(config.get("min_free_disk_bytes", 0))}
     progress.emit("events", phase="executor-starting", executor_id=manifest["id"],
                   executor_version=manifest["version"], operation=operation["id"])
     with (root / "executor-console.log").open("ab", buffering=0) as console:

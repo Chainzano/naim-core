@@ -3789,6 +3789,17 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               raw.value("execution_contract_version", 0) == 2
                   ? ledger.FindReservation(reservation_key)
                   : std::nullopt;
+          std::int64_t available_gpu_ms = 0;
+          if (count && raw.value("execution_contract_version", 0) == 2 &&
+              !previous_reservation) {
+            const auto run_id = raw.at("id").get<std::string>();
+            const double run_limit = raw.at("budget").at("limit_hours");
+            available_gpu_ms = timed
+                ? ledger.RunUsage(run_id, run_limit)
+                      .at("remaining_gpu_ms").get<std::int64_t>()
+                : ledger.AvailableForRun(raw.at("experiment_budget_id"),
+                                         run_id, run_limit);
+          }
           if (previous_reservation) {
             if (previous_reservation->at("state") != "queued")
               throw TrainingBudgetConflict(
@@ -3799,9 +3810,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 3600000;
           }
           if (count) {
-            const double left = previous_reservation
-                                    ? allowance
-                                    : budget["remaining_hours"].get<double>();
+            double left = budget["remaining_hours"].get<double>();
+            if (previous_reservation)
+              left = allowance;
+            else if (raw.value("execution_contract_version", 0) == 2)
+              left = double(available_gpu_ms) / 3600000;
             if (left <= .0001 && budget.value("reserved_hours", 0.0) > 0) {
               stage["resource_wait"] = {
                   {"type", "gpu_reservation"},
@@ -3844,11 +3857,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                           .get<std::int64_t>()
                     : std::min(static_cast<std::int64_t>(
                                    std::ceil(allowance * 3600000)),
-                               ledger
-                                   .RunUsage(raw.at("id"),
-                                             raw.at("budget").at("limit_hours"))
-                                   .at("remaining_gpu_ms")
-                                   .get<std::int64_t>()));
+                               available_gpu_ms));
             config["experiment_budget_id"] = group;
             config["gpu_lease_id"] = lease.at("id");
             config["execution_contract_version"] = 2;
