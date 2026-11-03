@@ -15,6 +15,7 @@ add_executable(
 
   # network
   controller/src/http/controller_http_transport.cpp
+  controller/src/http/scoped_interaction_client_cancellation.cpp
   controller/src/http/controller_http_server_support.cpp
   controller/src/infra/controller_network_manager.cpp
 
