@@ -42,6 +42,7 @@ def build(image, catalogue):
     props["teacher_feature_weight"] = field("Acoustic teacher weight", "Compare temporal similarities in the reader and a frozen teacher. Human transcripts remain unchanged. Zero disables this experimental loss; no teacher is needed at inference.", "number", minimum=0, maximum=10, default=0)
     props["teacher_feature_points"] = field("Teacher comparison points", "Maximum evenly spaced frames per recording used for the similarity matrix. More points increase training compute. Valid frames only; teacher and reader widths can differ.", "integer", minimum=2, maximum=256, default=64)
     props["teacher_feature_languages"] = field("Acoustic transfer languages", "Apply acoustic transfer only to these training languages. Choose explicit languages when the weight is positive. Other languages keep their existing losses.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
+    props["word_correction_rank"] = field("Learned word correction", "Zero keeps the selected reader unchanged. A positive rank adds a small learned correction to word scores, initially zero. Existing corrections retain their saved rank. Word dictionary only; larger ranks add memory and compute.", "integer", minimum=0, maximum=64, default=0)
     props["word_sampling_exponent"] = field("Rare word sampling", "Prefer training clips with less frequent words inside each source and language. Zero keeps the existing sampling. Counts use training text only.", "number", minimum=0, maximum=1, default=0)
     props["word_sampling_max_boost"] = field("Maximum sampling change", "Bound each clip's sampling change relative to its existing probability. Source and language totals stay fixed. One disables the change.", "number", minimum=1, maximum=10, default=4)
     props["word_sampling_languages"] = field("Sampling languages", "Apply rare word sampling only to these training languages. Empty selects all languages. Other languages keep their existing clip probabilities.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
@@ -105,7 +106,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "50", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "51", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan

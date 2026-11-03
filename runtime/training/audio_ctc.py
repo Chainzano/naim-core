@@ -249,6 +249,9 @@ class CTCReader(nn.Module):
             self.blank = nn.Linear(width, 1)
             self.log_scale = nn.Parameter(torch.tensor(3.0))
         self.loss = nn.CTCLoss(blank=0, zero_infinity=False)
+        from speech_word_correction import build as build_correction, rank as correction_rank
+        count = correction_rank(config, self.decoder)
+        self.word_correction = build_correction(width, len(self.prototypes), count, config.get("seed", 42)) if count else None
         self.train_encoder = config.get("method") in {"ctc_lora", "ctc_partial_encoder"}
 
     def train(self, mode=True):
@@ -280,7 +283,14 @@ class CTCReader(nn.Module):
             # Autocast handles matmul inputs; do not expand the fixed dictionary first.
             prototypes = self.prototypes if torch.is_autocast_enabled(projected.device.type) else self.prototypes.to(projected.dtype)
             scores = projected @ prototypes.T
-            logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
+            scores = scores * self.log_scale.exp().clamp(max=100)
+            if self.word_correction is not None:
+                reduced = self.word_correction[0](hidden)
+                # Fuse the residual product and addition instead of allocating
+                # a second full dictionary-sized intermediate score tensor.
+                scores = torch.addmm(scores.reshape(-1, scores.shape[-1]),
+                    reduced.reshape(-1, reduced.shape[-1]), self.word_correction[1].weight.T).reshape_as(scores)
+            logits = torch.cat((self.blank(hidden), scores), -1)
         logits = logits.masked_fill(~mask[..., None], -10000)
         lengths = mask.sum(-1).long()
         result = {"logits": logits, "frame_lengths": lengths}
@@ -386,8 +396,11 @@ def initialize_reader(model, path, config):
         if previous is None or not torch.equal(previous, model.prototypes[:len(previous)].cpu()):
             raise ValueError("vocabulary extension changed the saved word vectors")
         state["prototypes"] = model.prototypes.detach().cpu()
+    from speech_word_correction import initialize_state
+    allowed_missing = initialize_state(model, state, config) if not body_only else set()
     missing, unexpected = model.load_state_dict(state, strict=False)
-    if unexpected or any(not name.startswith("encoder.") and not (body_only and name.startswith("head.")) for name in missing):
+    if unexpected or any(not name.startswith("encoder.") and name not in allowed_missing
+                         and not (body_only and name.startswith("head.")) for name in missing):
         raise ValueError("initial CTC reader does not match the training configuration")
 
 
@@ -777,7 +790,7 @@ def train(job, progress=None, recovery=None):
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
                     **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",
-                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout", "ctc_blank_logit_bias"] if key in config},
+                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout", "ctc_blank_logit_bias", "word_correction_rank"] if key in config},
                     "encoder_quantization": quantization, "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         from reader_candidates import saved_candidates
