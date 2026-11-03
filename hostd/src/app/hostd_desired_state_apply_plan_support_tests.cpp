@@ -141,6 +141,13 @@ int hostd_desired_state_apply_plan_support_tests() {
         "application startup must select one service and wait for its readiness");
     Expect(commands.find("model@sha256") == std::string::npos && commands.find("--remove-orphans") == std::string::npos,
         "an application update must not pull model images or remove other services");
+    std::ifstream app_stream(root / "docker-compose.app-images.yml");
+    const std::string app_yaml{std::istreambuf_iterator<char>(app_stream), std::istreambuf_iterator<char>()};
+    Expect(app_yaml.find("infer-test:") == std::string::npos && app_yaml.find("model@sha256") == std::string::npos,
+        "the application Compose file must not require unchanged model services or networks");
+    std::ifstream full_stream(root / "docker-compose.yml");
+    const std::string full_yaml{std::istreambuf_iterator<char>(full_stream), std::istreambuf_iterator<char>()};
+    Expect(full_yaml == naim::RenderComposeYaml(plan), "the canonical artifact must match the applied state");
     bool refused = false;
     try { support.ApplyAppImageUpdates(plan, (root / "docker-compose.yml").string(), {model.name},
         naim::hostd::ComposeMode::Exec); } catch (const std::invalid_argument&) { refused = true; }

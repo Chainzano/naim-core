@@ -90,6 +90,8 @@ bool HostdDesiredStateApplyPlanSupport::ApplyAppImageUpdates(
   for (const auto& target : targets) command += " " + command_support_.ShellQuote(target);
   // No model service is selected, no dependency is started, and no orphan is removed.
   compose_runtime_support_.RunComposeCommand(app_file.string(), command, compose_mode);
+  // Keep the canonical artifact in step with the applied state after readiness.
+  file_support_.WriteTextFile(compose_file_path, RenderComposeYaml(compose_plan));
   return true;
 }
 
