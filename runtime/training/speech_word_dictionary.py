@@ -38,8 +38,7 @@ def extend(previous, rows, maximum, progress=None):
 
 def prepare(value):
     from executor_sdk import artifact, checksum
-    from executors.framework_support import FrameworkProgress, checked_input
-    from executors.speech_inputs import read_rows
+    from executors.framework_support import FrameworkProgress, checked_input, records
     from progress import atomic_json
     data = checked_input(value, "dataset", files=["train.jsonl"])
     model = checked_input(value, "model", files=["asr-config.json", "words.json"])
@@ -47,7 +46,7 @@ def prepare(value):
     if json.loads((source / "asr-config.json").read_text()).get("decoder") != "word_embeddings":
         raise ValueError("Connect a saved whole-word reader to extend its dictionary.")
     maximum = value["parameters"].get("max_new_words", 50000)
-    words, summary = extend(json.loads((source / "words.json").read_text()), read_rows(data, "train"),
+    words, summary = extend(json.loads((source / "words.json").read_text()), records(data, "train"),
                             maximum, FrameworkProgress(value))
     root = Path(value["output_root"]) / "dictionary"
     root.mkdir()
@@ -64,8 +63,7 @@ def prepare(value):
 
 def bind(value, job):
     from executor_sdk import checksum
-    from executors.framework_support import FrameworkProgress, checked_input
-    from executors.speech_inputs import read_rows
+    from executors.framework_support import FrameworkProgress, checked_input, records
     config = job["training_config"]
     if config.get("vocabulary_policy") != "extend" or config.get("decoder") != "word_embeddings":
         raise ValueError("Choose dictionary extension with a whole-word reader before connecting New word dictionary.")
@@ -78,7 +76,7 @@ def bind(value, job):
             or meta.get("source_words_sha256") != checksum(source)
             or meta.get("normalizer_sha256") != checksum(Path(__file__).with_name("speech_text.py"))):
         raise ValueError("Prepare a new word dictionary for this exact reader, training dataset and text rules.")
-    words, summary = extend(json.loads(source.read_text()), read_rows(value["inputs"]["dataset"], "train"),
+    words, summary = extend(json.loads(source.read_text()), records(value["inputs"]["dataset"], "train"),
                             meta.get("max_new_words"), FrameworkProgress(value))
     if json.loads((root / "words.json").read_text()) != words or meta.get("evaluation") != summary:
         raise ValueError("Rebuild the word dictionary from the connected training partition; keep existing word IDs.")
