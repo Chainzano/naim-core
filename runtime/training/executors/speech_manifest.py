@@ -39,6 +39,9 @@ def build(image, catalogue):
     props["reference_retention_temperature"] = field("Reference temperature", "Smooth reference and candidate probabilities before comparing them. Training scales this loss by temperature squared.", "number", minimum=.1, maximum=20, default=2)
     props["reference_retention_languages"] = field("Retained languages", "Apply reference loss only to training rows with these language codes. Validation and final tests do not supply training targets.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["teacher_loss_weight"] = field("Text teacher loss weight", "Add CTC loss from checked training-only teacher text. Human transcripts remain the supervised target. Zero disables transfer. Unknown teacher words are reported and excluded from this extra loss.", "number", minimum=0, maximum=10, default=0)
+    props["teacher_feature_weight"] = field("Acoustic teacher weight", "Compare temporal similarities in the reader and a frozen teacher. Human transcripts remain unchanged. Zero disables this experimental loss; no teacher is needed at inference.", "number", minimum=0, maximum=10, default=0)
+    props["teacher_feature_points"] = field("Teacher comparison points", "Maximum evenly spaced frames per recording used for the similarity matrix. More points increase training compute. Valid frames only; teacher and reader widths can differ.", "integer", minimum=2, maximum=256, default=64)
+    props["teacher_feature_languages"] = field("Acoustic transfer languages", "Apply acoustic transfer only to these training languages. Choose explicit languages when the weight is positive. Other languages keep their existing losses.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["word_sampling_exponent"] = field("Rare word sampling", "Prefer training clips with less frequent words inside each source and language. Zero keeps the existing sampling. Counts use training text only.", "number", minimum=0, maximum=1, default=0)
     props["word_sampling_max_boost"] = field("Maximum sampling change", "Bound each clip's sampling change relative to its existing probability. Source and language totals stay fixed. One disables the change.", "number", minimum=1, maximum=10, default=4)
     props["word_sampling_languages"] = field("Sampling languages", "Apply rare word sampling only to these training languages. Empty selects all languages. Other languages keep their existing clip probabilities.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
@@ -60,6 +63,9 @@ def build(image, catalogue):
         "Retain this reader's behavior on selected training languages. Word IDs and vectors must remain an unchanged prefix, or the subword tokenizer must match exactly. Cached features require the same frozen encoder.", formats=["gemma-audio-reader-v1"], required=False))
     train["inputs"].append(port("teacher_targets", "dataset", "Teacher text targets",
         "Complete train-only targets for this exact dataset, with checked source PCM and file identities.", formats=["speech-teacher-targets-v1"], required=False))
+    train["inputs"].append(port("teacher_features", "cache", "Acoustic teacher features",
+        "Complete training-only acoustic features bound to this exact dataset and teacher. No text labels are replaced.",
+        formats=["speech-teacher-features-v1"], required=False))
     from speech_training_checkpoint import FORMAT
     train["inputs"].append(port("checkpoint", "checkpoint", "Resume speech training",
         "Continue from the last saved step. Keep the same model, data and settings. The checkpoint retains the optimizer, vocabulary, selection rules and saved readers used for comparison.",
@@ -99,7 +105,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "49", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "50", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -328,6 +334,18 @@ def build(image, catalogue):
                 "array", items={"type": "string", "maxLength": 65536}, maxItems=32, default=[])},
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
+    manifest["operations"].append(operation("teacher_features", "Extract acoustic teacher features",
+        "Save frozen GigaAM encoder representations for complete selected training languages. No text decoding, label replacement or held-out data is used.",
+        [port("model", "model", "Local GigaAM teacher", "A complete checked local GigaAM CTC or RNNT checkpoint."),
+         {**dataset, "splits": ["train"]}],
+        [port("features", "cache", "Acoustic teacher features", "Indexed frame shards with exact training audio and teacher identities.", formats=["speech-teacher-features-v1"]),
+         port("report", "report", "Feature coverage", "Completed training coverage only; not a recognition quality result.")],
+        {"teacher_model_name": field("GigaAM model name", "Name of the connected local checkpoint. The operation never downloads teacher weights.", pattern="^v[123]_(ctc|rnnt)$", default="v3_rnnt"),
+         "languages": field("Training languages", "Extract every training recording in these languages. A missing language stops the action. Development and final-test records are not read.",
+                            "array", minItems=1, uniqueItems=True, items={"type": "string", "pattern": "^[a-z]{2,3}$"})},
+        ["languages"], category="prepare", gpu=True, entrypoint=["python3", "-m", "speech_teacher_features"]))
+    next(item for item in manifest["operations"] if item["id"] == "teacher_features")["resources"].update(
+        min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     next(item for item in manifest["operations"] if item["id"] == "confirmation")["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     for item in manifest["operations"]:
         if item["id"] in {"teacher_audit", "error_audit"}:

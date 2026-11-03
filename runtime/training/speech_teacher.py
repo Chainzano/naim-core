@@ -114,17 +114,23 @@ def sequence_loss(outputs, labels, *, return_counts=False):
     return (loss, counts) if return_counts else loss
 
 
+def load_gigaam(source, parameters, device):
+    """Load the checked local teacher for text or acoustic features."""
+    import gigaam
+    root = Path(source["path"])
+    name = parameters.get("teacher_model_name", "v3_rnnt")
+    if not re.fullmatch(r"v[123]_(ctc|rnnt)", name) or not (root / (name + ".ckpt")).is_file():
+        raise ValueError("connect the checked local GigaAM checkpoint for the selected model name")
+    if name == "v1_rnnt" and not (root / (name + "_tokenizer.model")).is_file():
+        raise ValueError("connect the local GigaAM tokenizer required by this checkpoint")
+    return gigaam.load_model(name, device=device, download_root=str(root), use_flash=False)
+
+
 def transcriber(source, parameters, device):
     """Use installed upstream code; source acquisition belongs to NAIM."""
     root = Path(source["path"])
     if parameters["teacher_backend"] == "gigaam":
-        import gigaam
-        name = parameters["teacher_model_name"]
-        if not re.fullmatch(r"v[123]_(ctc|rnnt)", name) or not (root / (name + ".ckpt")).is_file():
-            raise ValueError("connect the checked local GigaAM checkpoint for the selected model name")
-        if name == "v1_rnnt" and not (root / (name + "_tokenizer.model")).is_file():
-            raise ValueError("connect the local GigaAM tokenizer required by this checkpoint")
-        model = gigaam.load_model(name, device=device, download_root=str(root), use_flash=False)
+        model = load_gigaam(source, parameters, device)
         def transcribe(audio, language):
             import torch
             if language not in {"ru", "auto"}:
