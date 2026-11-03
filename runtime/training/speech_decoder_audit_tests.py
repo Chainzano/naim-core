@@ -167,7 +167,7 @@ class DecoderAuditTests(unittest.TestCase):
             (data / "train.jsonl").write_text("invalid training data must not be read")
             (data / "test.jsonl").write_text("invalid final data must not be read")
             (model / "asr-config.json").write_text('{"decoder":"word_embeddings"}')
-            value = {"job_id": "inspection", "assignment_id": 1, "node_name": "node", "operation": "decoder_audit", "output_root": str(output),
+            value = {"job_id": "inspection", "assignment_id": 1, "operation": "decoder_audit", "output_root": str(output),
                      "parameters": {"languages": ["ru"]}, "resources": {"gpu_ids": ["0"], "image": "pinned"},
                      "inputs": {"dataset": {"path": str(data), "sha256": "data-id", "format": "naim-speech-dataset-v1"},
                                 "model": {"path": str(model), "sha256": "model-id"}}}
@@ -175,7 +175,8 @@ class DecoderAuditTests(unittest.TestCase):
                 return {"text": "ошибка", "_decoder_probe": {"options": decoder_probe, "chunks": 1,
                         "hypotheses": [{"text": "привет", "score": 0}]}}
             reports = []
-            with patch("executor_sdk.request", return_value=value), patch("executor_sdk.result", side_effect=reports.append), \
+            with patch.dict("os.environ", {"NAIM_EXECUTOR_NODE": "node"}), \
+                    patch("executor_sdk.request", return_value=value), patch("executor_sdk.result", side_effect=reports.append), \
                     patch("executors.framework_support.checked_input", side_effect=lambda request, key: request["inputs"][key]), \
                     patch("executors.framework_support.cuda"), patch("asr_server.SpeechEngine", return_value=SimpleNamespace(config={}, transcribe=transcribe)), \
                     patch("executors.framework_support.FrameworkProgress", return_value=SimpleNamespace(should_stop=lambda: False, emit=lambda *args, **kwargs: None)):
@@ -186,6 +187,7 @@ class DecoderAuditTests(unittest.TestCase):
             self.assertEqual(report["evaluation"]["overall"]["oracle_wer"], 0)
             self.assertFalse(report["acceptance_eligible"])
             self.assertEqual(report["candidate_id"], "model-id")
+            self.assertEqual(report["hardware"], {"node_name": "node", "gpu_ids": ["0"]})
             self.assertEqual(reports[0]["hypotheses"]["format"], "speech-decoder-hypotheses-v1")
             device = {"complete": True, "candidate_id": "model-id", "passed": True, "load_verified": True}
             decision = evaluate({"sha256": "model-id"}, {"quality": report, "device": device},
