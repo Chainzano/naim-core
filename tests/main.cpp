@@ -236,6 +236,8 @@ int main(int argc, char** argv) {
         {"host_registry_service_tests", host_registry_service_tests},
         {"hostd_http_service_tests", hostd_http_service_tests},
         {"file_batch_tests", file_batch_tests},
+        {"hostd_desired_state_apply_plan_support_tests",
+         hostd_desired_state_apply_plan_support_tests},
         {"hostd_desired_state_apply_support_tests",
          hostd_desired_state_apply_support_tests},
         {"plane_registry_service_tests", plane_registry_service_tests},
