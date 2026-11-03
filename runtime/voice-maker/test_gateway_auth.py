@@ -335,6 +335,7 @@ class VoiceStartupTests(unittest.TestCase):
                 calls.clear()
                 with patch.dict(os.environ, {}, clear=True), \
                      patch.object(entrypoint, "ENGINE", engine), \
+                     patch.object(entrypoint.importlib.util, "find_spec", return_value=object()), \
                      patch.object(entrypoint, "_deploy_config", return_value=Path(root) / "synthetic.yaml"), \
                      patch.object(entrypoint, "_wait_until_ready"), \
                      patch.object(entrypoint.subprocess, "Popen", Process), \
