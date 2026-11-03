@@ -88,6 +88,8 @@ def native_job(value, data, model, *, selected_splits=None):
                 raise ValueError("saved decoder selection requires full reader initialization")
             config["decoder"] = saved["decoder"]
         body_only = config.get("reader_initialization", "full") == "body"
+        from speech_word_correction import continue_rank
+        continue_rank(config, saved)
         for key in ["decoder", "reader_hidden_size", "reader_layers", "reader_attention_heads", "reader_intermediate_size", "reader_position_kernel", "audio_feature_layer"]:
             if key == "decoder" and body_only and config.get("decoder") == "subword":
                 continue
