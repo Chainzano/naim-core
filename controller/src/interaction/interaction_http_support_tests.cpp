@@ -1,6 +1,7 @@
 #include "interaction/interaction_knowledge_context.h"
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "interaction/interaction_http_support.h"
+#include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_http_service.h"
 #include "interaction/interaction_sse_frame_builder.h"
 #include "interaction/interaction_service.h"
@@ -16,6 +18,12 @@
 #include "interaction/interaction_upstream_event_parser.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
+#if !defined(_WIN32)
+#include <httplib.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "naim/platform/posix_file_descriptor.h"
+#endif
 
 namespace {
 
@@ -24,6 +32,105 @@ void Expect(bool condition, const std::string& message) {
     throw std::runtime_error(message);
   }
 }
+
+#if !defined(_WIN32)
+void TestProvidedHttpFailureBeforeAcknowledgement(int upstream_status = 422, int client_status = 422) {
+  using namespace naim::controller;
+  using nlohmann::json;
+  const std::string private_marker = "SYNTHETIC_PRIVATE_RESPONSE_BODY";
+  std::atomic<unsigned> calls{0};
+  const auto code = upstream_status == 401 ? "unauthorized" : "prompt_token_budget_exceeded";
+  httplib::Server upstream;
+  upstream.Post(R"(/.*)", [&](const auto &, auto &response) {
+    ++calls;
+    response.status = upstream_status;
+    response.set_content(json{{"error", {{"code", code},
+        {"message", private_marker}, {"retryable", false},
+        {"details", {{"prompt_tokens", 1200}, {"max_prompt_tokens", 1000},
+                     {"private_data", private_marker}}}}},
+        {"request_excerpt", private_marker}}.dump(), "application/json");
+  });
+  const auto port = upstream.bind_to_any_port("127.0.0.1");
+  Expect(port > 0, "provided HTTP fixture must bind loopback");
+  std::jthread worker([&] { upstream.listen_after_bind(); });
+  struct StopServer {
+    httplib::Server &server;
+    ~StopServer() { server.stop(); }
+  } stop{upstream};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!upstream.is_running()) {
+    Expect(std::chrono::steady_clock::now() < deadline,
+           "provided HTTP fixture must become ready");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const ControllerRuntimeSupportService runtime_support;
+  const DesiredStatePolicyService desired_policy;
+  const InteractionRuntimeSupportService interaction_support;
+  InteractionHttpService service(InteractionHttpSupport(runtime_support, desired_policy,
+                                                       interaction_support));
+  InteractionStreamSetup setup;
+  setup.plane_name = "provided-http-check";
+  setup.resolution.desired_state.plane_name = setup.plane_name;
+  setup.resolution.target = ControllerEndpointTarget{
+      "http://127.0.0.1:" + std::to_string(port), "127.0.0.1", port, ""};
+  setup.request_context.request_id = "provided-http-request";
+  setup.request_context.persist_conversation = false;
+  setup.request_context.payload = {
+      {"context_mode", "provided_only"}, {"store", false}, {"auto_skills", false},
+      {"web_lookup_disabled", true},
+      {"messages", json::array({{{"role", "user"}, {"content", "Synthetic task"}}})}};
+  setup.request_context.original_payload = setup.request_context.payload;
+  setup.resolved_policy.policy.max_continuations = 0;
+  int descriptors[2];
+  Expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) == 0,
+         "provided HTTP fixture must create downstream sockets");
+  naim::platform::PosixFileDescriptor reader(descriptors[0]), writer(descriptors[1]);
+  timeval timeout{3, 0};
+  Expect(::setsockopt(reader.Get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
+         "provided HTTP fixture must bound its observation");
+  int delivery = ::dup(writer.Get());
+  Expect(delivery >= 0, "provided HTTP fixture must transfer a socket");
+  try {
+    service.StreamPreparedInteractionSse(delivery, "/does-not-exist/provided.sqlite",
+                                         "provided-http-request", std::move(setup));
+    delivery = -1; // The HTTP owner closes its descriptor.
+  } catch (...) {
+    ::close(delivery);
+    throw;
+  }
+  ::shutdown(writer.Get(), SHUT_WR);
+  std::string response;
+  char buffer[4096];
+  for (;;) {
+    const auto count = ::read(reader.Get(), buffer, sizeof(buffer));
+    Expect(count >= 0, "provided HTTP error response must finish before its deadline");
+    if (!count) break;
+    response.append(buffer, count);
+  }
+  const auto split = response.find("\r\n\r\n");
+  Expect(split != std::string::npos && response.starts_with("HTTP/1.1 " + std::to_string(client_status)),
+         "pre-acknowledgement failure must remain an HTTP error");
+  auto headers = response.substr(0, split);
+  std::transform(headers.begin(), headers.end(), headers.begin(),
+                 [](unsigned char ch) { return std::tolower(ch); });
+  const auto payload = json::parse(response.substr(split + 4));
+  Expect(headers.find("x-naim-context-mode") == std::string::npos && calls == 1,
+         "failure cannot acknowledge provided mode or repeat inference");
+  Expect(payload.at("error").at("code") == code &&
+             payload.at("error").at("retryable") == false,
+         "HTTP owner hid the actual pre-acknowledgement failure");
+  if (client_status == 422)
+    Expect(payload.at("error").at("details").at("prompt_tokens") == 1200 &&
+               payload.at("error").at("details").at("max_prompt_tokens") == 1000,
+           "HTTP owner lost safe input-limit metadata");
+  else
+    Expect(!payload.at("error").contains("details"),
+           "Public 5xx handling must retain its detail redaction policy");
+  Expect(response.find(private_marker) == std::string::npos,
+         "HTTP owner exposed private upstream text");
+  std::cout << "ok: provided-http-pre-ack-error-without-context-confirmation\n";
+}
+#endif
 
 void TestKnowledgeContextBudget() {
   const nlohmann::json record = {{"title", "Source"},
@@ -215,16 +322,27 @@ void TestSessionPreservesToolCallResponse() {
   const naim::controller::InteractionUpstreamEventParser parser;
   const naim::controller::InteractionTextPostProcessor text_processor;
   int request_count = 0;
+  nlohmann::json upstream_policy;
   const naim::controller::InteractionSessionExecutor executor(
-      [](const auto&, auto, bool, const auto&, bool) { return std::string("{}"); },
+      [&](const auto&, auto, bool, const auto& policy, bool) {
+        upstream_policy = naim::controller::InteractionCompletionPolicySupport{}
+                              .DescribePolicy(policy);
+        return std::string("{}");
+      },
       [&](const auto&, const auto&, const auto&, const auto&) {
         ++request_count;
         return naim::controller::InteractionUpstreamResponse{
             200, ToolCallResponse().dump(), {}};
       },
-      [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
-      [&](const auto& payload) { return text_processor.ExtractInteractionText(payload); },
-      [&](const auto& payload) { return parser.ExtractInteractionFinishReason(payload); },
+      [&](const auto& payload) {
+        return parser.ExtractInteractionUsage(payload);
+      },
+      [&](const auto& payload) {
+        return text_processor.ExtractInteractionText(payload);
+      },
+      [&](const auto& payload) {
+        return parser.ExtractInteractionFinishReason(payload);
+      },
       [&](const std::string& input, const std::string& marker, bool* seen) {
         return text_processor.RemoveCompletionMarkers(input, marker, seen);
       },
@@ -236,22 +354,35 @@ void TestSessionPreservesToolCallResponse() {
   naim::controller::InteractionRequestContext context;
   context.request_id = "req-tool";
   context.payload = nlohmann::json{
-      {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "weather"}}})},
+      {"messages", nlohmann::json::array({nlohmann::json{
+                       {"role", "user"}, {"content", "weather"}}})},
+      {"max_tokens", 129},
   };
   const auto result = executor.Execute(BuildToolTestResolution(), context);
   Expect(request_count == 1, "tool call should not start a continuation");
-  Expect(result.completion_status == "completed", "tool call should complete the session segment");
-  Expect(result.stop_reason == "tool_calls", "tool call should expose its stop reason");
-  Expect(result.final_finish_reason == "tool_calls", "tool call should preserve finish_reason");
-  Expect(result.assistant_message.at("content").is_null(), "tool call content should stay null");
+  Expect(result.completion_status == "completed",
+         "tool call should complete the session segment");
+  Expect(result.stop_reason == "tool_calls",
+         "tool call should expose its stop reason");
+  Expect(result.final_finish_reason == "tool_calls",
+         "tool call should preserve finish_reason");
+  Expect(result.assistant_message.at("content").is_null(),
+         "tool call content should stay null");
+  Expect(result.effective_completion_policy == upstream_policy &&
+             upstream_policy.at("max_tokens") == 129,
+         "tool call session must retain the actual resolved completion policy");
 
-  const auto response = naim::controller::InteractionSessionPresenter{}.BuildResponseSpec(
-      BuildToolTestResolution(), context, result);
-  Expect(response.status_code == 200, "tool call response should return HTTP 200");
+  const auto response =
+      naim::controller::InteractionSessionPresenter{}.BuildResponseSpec(
+          BuildToolTestResolution(), context, result);
+  Expect(response.status_code == 200,
+         "tool call response should return HTTP 200");
+  Expect(response.payload.at("session").at("effective_completion_policy") ==
+             upstream_policy,
+         "JSON response must expose its actual resolved completion policy");
   const auto& choice = response.payload.at("choices").at(0);
-  Expect(
-      choice.at("finish_reason").get<std::string>() == "tool_calls",
-      "tool call response should preserve finish_reason");
+  Expect(choice.at("finish_reason").get<std::string>() == "tool_calls",
+         "tool call response should preserve finish_reason");
   Expect(
       choice.at("message").at("tool_calls").at(0).at("id").get<std::string>() ==
           "call-1",
@@ -380,15 +511,21 @@ void TestStreamSessionDoesNotCompareFirstSegmentWithItself() {
 void TestDefaultStreamRetainsFinalAnswer() {
   for (const bool streaming : {false, true}) {
     auto resolution = BuildToolTestResolution();
-    resolution.desired_state.interaction->response_streaming_enabled = streaming;
+    resolution.desired_state.interaction->response_streaming_enabled =
+        streaming;
     naim::controller::InteractionRequestContext context;
     context.payload = {{"messages", nlohmann::json::array()}};
     naim::controller::ResolvedInteractionPolicy policy;
+    policy.policy.max_tokens = 77;
+    policy.policy.max_total_completion_tokens = 333;
+    policy.policy.max_elapsed_time_ms = 4321;
+    policy.policy.max_continuations = 2;
     const naim::controller::InteractionSseFrameBuilder frames;
     std::string wire;
     nlohmann::json terminal;
     const auto send = InteractionHttpService::MakeDefaultStreamEventSender(
-        resolution, [&](const std::string& event, const nlohmann::json& payload) {
+        resolution,
+        [&](const std::string& event, const nlohmann::json& payload) {
           wire += frames.BuildEventFrame(event, payload);
           if (event == "complete") terminal = payload;
           return true;
@@ -402,19 +539,38 @@ void TestDefaultStreamRetainsFinalAnswer() {
     const auto result = executor.Execute(
         "req-final", "session-final", "tool-plane", resolution, context, policy,
         [&](const auto&, int) {
-          Expect(send("progress", {{"phase", "model"}}), "runtime stage delivery failed");
-          Expect(send("delta", {{"delta", "Final "}}), "suppressed text must not end execution");
-          Expect(send("delta", {{"delta", "answer"}}), "suppressed text must not end execution");
+          Expect(send("progress", {{"phase", "model"}}),
+                 "runtime stage delivery failed");
+          Expect(send("delta", {{"delta", "Final "}}),
+                 "suppressed text must not end execution");
+          Expect(send("delta", {{"delta", "answer"}}),
+                 "suppressed text must not end execution");
           naim::controller::StreamedInteractionSegmentResult segment;
           segment.cleaned_text = "Final answer";
           segment.summary.text = "Final answer";
           segment.summary.finish_reason = "stop";
-          segment.assistant_message = {{"role", "assistant"}, {"content", "Final answer"}};
+          segment.assistant_message = {{"role", "assistant"},
+                                       {"content", "Final answer"}};
           return segment;
-        }, send, [&]() { wire += frames.BuildDoneFrame(); return true; });
-    Expect(result.completion_status == "completed" &&
-               terminal.at("message").at("content") == "Final answer",
-           "default SSE must deliver the final answer when streaming is disabled");
+        },
+        send,
+        [&]() {
+          wire += frames.BuildDoneFrame();
+          return true;
+        });
+    Expect(
+        result.completion_status == "completed" &&
+            terminal.at("message").at("content") == "Final answer",
+        "default SSE must deliver the final answer when streaming is disabled");
+    const auto described =
+        naim::controller::InteractionCompletionPolicySupport{}.DescribePolicy(
+            policy);
+    Expect(
+        result.effective_completion_policy == described &&
+            terminal.at("effective_completion_policy") == described &&
+            terminal.at("session").at("effective_completion_policy") ==
+                described,
+        "terminal SSE and its session must retain the actual execution limits");
     Expect((wire.find("event: delta\n") != std::string::npos) == streaming,
            "default SSE text deltas must follow the plane setting");
     Expect(wire.find("event: progress\n") != std::string::npos &&
@@ -535,6 +691,10 @@ void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
 }  // namespace
 
 int interaction_http_support_tests() {
+#if !defined(_WIN32)
+  TestProvidedHttpFailureBeforeAcknowledgement();
+  TestProvidedHttpFailureBeforeAcknowledgement(401, 502);
+#endif
   TestKnowledgeContextBudget();
   TestHostdStreamArrivesBeforeCompletion();
   TestHostdStreamArrivesBeforeCompletion(true);

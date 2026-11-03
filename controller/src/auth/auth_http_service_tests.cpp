@@ -405,6 +405,93 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   std::cout << "ok: user-storage-secured-challenge-guards" << '\n';
 }
 
+void TestServiceAccountStatusIsOwnActiveMetadataOnly() {
+  auto temp = MakeTempDir("naim-service-account-status-tests");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin =
+      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+  AuthSupportService auth_support;
+  AuthHttpService service{AuthHttpSupport(auth_support)};
+  const auto insert = [&](const std::string &id, const std::string &token,
+                           const std::string &expires) {
+    naim::ServiceAccountRecord account;
+    account.id = id;
+    account.name = id;
+    account.token_hash = naim::ComputeSha256Hex(token);
+    account.owner_user_id = admin.id;
+    account.plane_name = "status-plane";
+    account.scopes_json = R"(["plane:access","subject:access"])";
+    account.expires_at = expires;
+    account.created_at = "2026-01-01 00:00:00";
+    store.InsertServiceAccount(account);
+  };
+  const std::string token = "naim_sa_synthetic_status_owner";
+  insert("status-owner", token, "2099-01-01 00:00:00");
+  insert("status-foreign", "naim_sa_synthetic_foreign", "2099-01-01 00:00:00");
+  insert("status-expired", "naim_sa_synthetic_expired", "2000-01-01 00:00:00");
+  insert("status-revoked", "naim_sa_synthetic_revoked", "2099-01-01 00:00:00");
+  store.RevokeServiceAccount("status-revoked", "2026-01-01 00:00:00");
+
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/auth/service-account/status";
+  request.headers["authorization"] = "bEaReR " + token;
+  const auto response = service.HandleRequest(db_path.string(), request);
+  Expect(response.has_value() && response->status_code == 200,
+         "own active service account status should be available");
+  const auto payload = json::parse(response->body);
+  const auto &account = payload.at("service_account");
+  Expect(payload.size() == 1 && account.size() == 4 &&
+             account.at("id") == "status-owner" &&
+             account.at("plane_name") == "status-plane" &&
+             account.at("scopes") == json::array({"plane:access", "subject:access"}) &&
+             account.at("expires_at").is_string(),
+         "service status must return only its own authority metadata");
+  Expect(response->headers.at("Cache-Control") == "no-store" &&
+             response->body.find(token) == std::string::npos &&
+             response->body.find(naim::ComputeSha256Hex(token)) == std::string::npos &&
+             response->body.find("status-foreign") == std::string::npos,
+         "service status must not disclose credentials or other accounts");
+  Expect(store.LoadServiceAccountById("status-owner")->last_used_at.empty(),
+         "service status must not mutate the account");
+  for (const auto &denied_token :
+       {"naim_sa_missing", "naim_sa_synthetic_expired", "naim_sa_synthetic_revoked"}) {
+    request.headers["authorization"] = std::string("Bearer ") + denied_token;
+    Expect(service.HandleRequest(db_path.string(), request)->status_code == 401,
+           "unknown, expired and revoked service accounts must fail");
+  }
+  const auto user_token = auth_support.CreateControllerSession(store, admin.id, "web");
+  request.headers["authorization"] = "Bearer " + user_token;
+  Expect(service.HandleRequest(db_path.string(), request)->status_code == 401,
+         "user sessions must not become service account introspection");
+  request.headers.clear();
+  request.headers["cookie"] = "naim.sid=" + user_token;
+  request.headers["x-naim-session-token"] = token;
+  Expect(service.HandleRequest(db_path.string(), request)->status_code == 401,
+         "service status must not fall back to cookies or legacy headers");
+  request.headers.clear();
+  request.headers["authorization"] = "Bearer " + token;
+  request.query_params["account_id"] = "status-foreign";
+  Expect(service.HandleRequest(db_path.string(), request)->status_code == 400,
+         "service status must not accept an account selector");
+  request.query_params.clear();
+  request.body = "{}";
+  Expect(service.HandleRequest(db_path.string(), request)->status_code == 400,
+         "service status must not accept a request body");
+  request.body.clear();
+  request.method = "POST";
+  Expect(service.HandleRequest(db_path.string(), request)->status_code == 405,
+         "service status must not accept a mutating method");
+  request.method = "GET";
+  request.path = "/api/v1/auth/me";
+  request.headers["authorization"] = "Bearer " + user_token;
+  Expect(service.HandleRequest(db_path.string(), request)->status_code == 200,
+         "ordinary user session status must still work");
+  std::cout << "ok: service-account-own-status" << '\n';
+}
+
 void TestPlaneServiceSessionIsScopedAndAccepted() {
   auto temp = MakeTempDir("naim-plane-service-session-tests");
   const auto db_path = temp.path / "controller.sqlite";
@@ -869,6 +956,7 @@ int auth_http_service_tests() {
   TestUserStorageAdminApiAndSecuredChallengeGuards();
   TestPlaneServiceSessionIsScopedAndAccepted();
   TestServiceAccountsAreHashedScopedAndRotatable();
+  TestServiceAccountStatusIsOwnActiveMetadataOnly();
   TestInstallationGrantExchangeIsBoundEncryptedAndAudited();
   TestPendingAuthFlowCapacityIsBounded();
   TestPersonalEmailSessionAndOriginGuards();

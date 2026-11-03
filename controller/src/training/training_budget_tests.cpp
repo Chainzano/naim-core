@@ -4,8 +4,11 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <sqlite3.h>
 #include <thread>
 
 int training_budget_tests() {
@@ -34,6 +37,33 @@ int training_budget_tests() {
     check(failed, message);
   };
   try {
+    {
+      const auto locked_path = (root / "initialization.sqlite").string();
+      sqlite3 *raw = nullptr;
+      const auto opened = sqlite3_open(locked_path.c_str(), &raw);
+      std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw,
+                                                                sqlite3_close);
+      check(opened == SQLITE_OK, "Cannot open the schema contention fixture");
+      check(sqlite3_exec(writer.get(), "BEGIN IMMEDIATE", nullptr, nullptr,
+                         nullptr) == SQLITE_OK,
+            "Cannot hold the schema writer in the contention fixture");
+      std::promise<void> entered;
+      auto ready = entered.get_future();
+      auto initialization = std::async(std::launch::async, [&] {
+        entered.set_value();
+        TrainingBudgetLedger contender(locked_path, clock);
+        return contender.List(3, true).empty();
+      });
+      ready.wait();
+      const auto waiting =
+          initialization.wait_for(std::chrono::milliseconds(100));
+      const auto committed =
+          sqlite3_exec(writer.get(), "COMMIT", nullptr, nullptr, nullptr);
+      check(committed == SQLITE_OK, "Cannot release the schema writer");
+      check(
+          initialization.get() && waiting == std::future_status::timeout,
+          "Budget initialization did not wait for the existing schema writer");
+    }
     TrainingBudgetLedger ledger(path, clock);
     const auto budget = ledger.Create("Complete workflow acceptance", 8, 3, 42);
     const std::string id = budget.at("id");

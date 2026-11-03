@@ -1,5 +1,7 @@
 #include "knowledge/knowledge_server.h"
 
+#include "naim/knowledge/client_sync_access_codec.h"
+
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include "http/controller_http_server_support.h"
 #include "infra/controller_network_manager.h"
 #include "knowledge/knowledge_server_signal_handler.h"
+#include "naim/security/operator_service_token_reader.h"
 
 namespace naim::knowledge_runtime {
 
@@ -17,7 +20,8 @@ KnowledgeServer::ApiError::ApiError(int status, std::string code, std::string me
 
 KnowledgeServer::KnowledgeServer(KnowledgeRuntimeConfig config)
     : config_(std::move(config)),
-      store_(config_.store_path, config_.protected_plane, config_.read_only) {}
+      store_(config_.store_path, config_.protected_plane, config_.read_only),
+      service_token_(naim::security::OperatorServiceTokenReader{}.Read(config_.service_token_file)) {}
 
 KnowledgeServer::~KnowledgeServer() {
   RequestStop();
@@ -138,6 +142,12 @@ void KnowledgeServer::HandleClient(naim::platform::SocketHandle client_fd) {
           BuildJsonResponse(
               error.status(),
               nlohmann::json{{"error", error.code()}, {"message", error.what()}}));
+    } catch (const naim::knowledge::ClientSyncAccessDenied&) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd, BuildJsonResponse(403, {{"error", "client_sync_access_denied"}}));
+    } catch (const std::invalid_argument&) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd, BuildJsonResponse(400, {{"error", "invalid_client_sync_request"}}));
     } catch (const std::exception& error) {
       naim::controller::ControllerNetworkManager::SendHttpResponse(
           client_fd,
@@ -160,6 +170,13 @@ void KnowledgeServer::HandleClient(naim::platform::SocketHandle client_fd) {
 }
 
 HttpResponse KnowledgeServer::HandleRequest(const HttpRequest& request) {
+  if (!(request.method == "GET" && request.path == "/health")) {
+    const auto token = request.headers.find("x-naim-knowledge-service-token");
+    if (token == request.headers.end() ||
+        !naim::security::OperatorServiceTokenReader{}.Matches(token->second, service_token_)) {
+      throw ApiError(401, "runtime_service_auth_required", "Runtime service authentication is required");
+    }
+  }
   if (config_.read_only && request.method != "GET") {
     const auto parts = SplitPath(request.path);
     const bool query = request.method == "POST" && parts.size() == 2 &&
@@ -337,12 +354,30 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.GraphNeighborhood(ParseJsonBody(request)));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "client-sync" &&
-      parts[2] == "export") {
-    return BuildJsonResponse(200, store_.ClientSyncExport(ParseJsonBody(request)));
-  }
-  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "client-sync" &&
-      parts[2] == "push") {
-    return BuildJsonResponse(200, store_.ClientSyncPush(ParseJsonBody(request)));
+      (parts[2] == "export" || parts[2] == "push")) {
+    const auto context = request.headers.find("x-naim-knowledge-client-sync-access");
+    const auto mode = request.headers.find("x-naim-knowledge-client-sync-mode");
+    const bool exporting = parts[2] == "export";
+    if (mode == request.headers.end()) {
+      throw ApiError(403, "client_sync_authority_required", "Explicit client sync authority is required");
+    }
+    if (mode->second == "operator" && context == request.headers.end()) {
+      const auto payload = ParseJsonBody(request);
+      return BuildJsonResponse(200, exporting ? store_.ClientSyncExport(payload)
+                                              : store_.ClientSyncPush(payload));
+    }
+    if (mode->second != "subject" || context == request.headers.end()) {
+      throw ApiError(403, "client_sync_authority_required", "Invalid client sync authority");
+    }
+    try {
+      const auto access = naim::knowledge::ClientSyncAccessCodec{}.FromAuthenticatedJson(
+          nlohmann::json::parse(context->second));
+      const auto payload = ParseJsonBody(request);
+      return BuildJsonResponse(200, exporting ? store_.ClientSyncExport(payload, access)
+                                              : store_.ClientSyncPush(payload, access));
+    } catch (const nlohmann::json::exception&) {
+      throw ApiError(400, "invalid_client_sync_context", "Invalid runtime client sync context");
+    }
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "catalog") {
     return BuildJsonResponse(200, store_.CatalogUpsert(ParseJsonBody(request)));

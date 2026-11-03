@@ -31,6 +31,9 @@ class HostdCliCommandDispatcher final {
       const HostdCommandLine& command_line,
       const NaimNodeConfig& node_config,
       const std::string& node_name) const;
+  bool DispatchRenderStateCompose(const HostdCommandLine &command_line,
+                                  const NaimNodeConfig &node_config,
+                                  const std::string &node_name) const;
   bool DispatchShowLocalState(
       const HostdCommandLine& command_line,
       const std::string& node_name) const;

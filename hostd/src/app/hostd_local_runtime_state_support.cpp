@@ -1,11 +1,24 @@
 #include "app/hostd_local_runtime_state_support.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <thread>
 
+#include "app/hostd_model_status_admission.h"
 #include "naim/state/state_json.h"
 
 namespace naim::hostd {
+
+namespace {
+
+const naim::InstanceSpec* ModelInstanceForNode(const naim::DesiredState& state, const std::string& node) {
+  const auto found = std::find_if(state.instances.begin(), state.instances.end(), [&](const auto& value) {
+    return value.role == naim::InstanceRole::Infer && value.node_name == node;
+  });
+  return found == state.instances.end() ? nullptr : &*found;
+}
+
+}  // namespace
 
 HostdLocalRuntimeStateSupport::HostdLocalRuntimeStateSupport(
     const HostdDesiredStatePathSupport& desired_state_path_support,
@@ -30,7 +43,13 @@ std::optional<naim::RuntimeStatus> HostdLocalRuntimeStateSupport::LoadLocalRunti
     if (!runtime_status_path.has_value()) {
       return std::nullopt;
     }
-    return naim::LoadRuntimeStatusJson(*runtime_status_path);
+    const auto* infer = ModelInstanceForNode(*local_state, node_name);
+    const auto status = infer == nullptr ? naim::LoadRuntimeStatusJson(*runtime_status_path) :
+        HostdModelStatusAdmission{}.Load(*runtime_status_path);
+    if (status.has_value() && infer != nullptr) {
+      return HostdModelStatusAdmission{}.Admit(*status, *local_state, *infer);
+    }
+    return status;
   }
 
   for (const auto& local_state :
@@ -40,9 +59,12 @@ std::optional<naim::RuntimeStatus> HostdLocalRuntimeStateSupport::LoadLocalRunti
     if (!runtime_status_path.has_value()) {
       continue;
     }
-    const auto runtime_status = naim::LoadRuntimeStatusJson(*runtime_status_path);
+    const auto* infer = ModelInstanceForNode(local_state, node_name);
+    const auto runtime_status = infer == nullptr ? naim::LoadRuntimeStatusJson(*runtime_status_path) :
+        HostdModelStatusAdmission{}.Load(*runtime_status_path);
     if (runtime_status.has_value()) {
-      return runtime_status;
+      return infer == nullptr ? runtime_status :
+          std::optional<naim::RuntimeStatus>(HostdModelStatusAdmission{}.Admit(*runtime_status, local_state, *infer));
     }
   }
   return std::nullopt;

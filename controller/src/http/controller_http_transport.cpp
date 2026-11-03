@@ -3,10 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 
+// The complete response is already buffered under its caller's existing policy.
+// Do not add the library's unrelated default trailer limits at this decode step.
+#define CPPHTTPLIB_HEADER_MAX_LENGTH (std::numeric_limits<std::size_t>::max())
+#define CPPHTTPLIB_HEADER_MAX_COUNT (std::numeric_limits<std::size_t>::max())
+#include <httplib.h>
+
+#include "http/scoped_interaction_client_cancellation.h"
 #include "infra/controller_network_manager.h"
 #include "naim/core/platform_compat.h"
 
@@ -59,8 +67,9 @@ SocketHandle ConnectHttpTarget(
   const int lookup =
       getaddrinfo(target.host.c_str(), port_text.c_str(), &hints, &results);
   if (lookup != 0) {
-    throw ControllerTransportError("failed to resolve controller target '" +
-                                   target.raw + "': " + gai_strerror(lookup));
+    throw ControllerTransportError(
+        "failed to resolve controller target '" + target.raw +
+        "': " + gai_strerror(lookup));
   }
 
   SocketHandle fd = naim::platform::kInvalidSocket;
@@ -102,8 +111,8 @@ SocketHandle ConnectHttpTarget(
   }
   freeaddrinfo(results);
   if (!naim::platform::IsSocketValid(fd)) {
-    throw ControllerTransportError("failed to connect to controller target '" +
-                                   target.raw + "'");
+    throw ControllerTransportError(
+        "failed to connect to controller target '" + target.raw + "'");
   }
   return fd;
 }
@@ -317,6 +326,8 @@ HttpResponse ParseHttpResponse(const std::string& response_text) {
     if (colon != std::string::npos) {
       const std::string key = LowercaseCopy(TrimCopy(line.substr(0, colon)));
       const std::string value = TrimCopy(line.substr(colon + 1));
+      if (key == "x-naim-context-mode" && response.headers.contains(key))
+        throw ControllerTransportError("duplicate inference context acknowledgement");
       response.headers[key] = value;
       if (key == "content-type") {
         response.content_type = value;
@@ -357,26 +368,24 @@ std::optional<std::string> FindHttpHeaderValue(
 }
 
 HttpResponse SendControllerHttpRequest(
-    const naim::controller::ControllerEndpointTarget &target,
-    const std::string &method, const std::string &path_and_query,
-    const std::string &body,
-    const std::vector<std::pair<std::string, std::string>> &headers,
+    const naim::controller::ControllerEndpointTarget& target,
+    const std::string& method,
+    const std::string& path_and_query,
+    const std::string& body,
+    const std::vector<std::pair<std::string, std::string>>& headers,
     int timeout_ms) {
   const SocketHandle fd = ConnectHttpTarget(target);
+
   if (timeout_ms > 0) {
-#if defined(_WIN32)
-    const DWORD timeout = static_cast<DWORD>(timeout_ms);
+#ifdef _WIN32
+    DWORD timeout = static_cast<DWORD>(timeout_ms);
 #else
-    const timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+    timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 #endif
-    for (const int option : {SO_RCVTIMEO, SO_SNDTIMEO}) {
-      if (setsockopt(fd, SOL_SOCKET, option,
-                     reinterpret_cast<const char *>(&timeout),
-                     sizeof(timeout)) != 0) {
-        ControllerNetworkManager::CloseSocket(fd);
-        throw ControllerTransportError(
-            "failed to set controller request timeout");
-      }
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0) {
+      ControllerNetworkManager::CloseSocket(fd);
+      throw ControllerTransportError("failed to set local HTTP request timeout");
     }
   }
 
@@ -431,10 +440,37 @@ HttpResponse SendControllerHttpRequest(
     response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
   }
   ControllerNetworkManager::CloseSocket(fd);
-  if (response_text.find("\r\n\r\n") == std::string::npos) {
+  if (response_text.find("\r\n\r\n") == std::string::npos)
     throw ControllerTransportError("controller response ended before headers");
+  auto response = ParseHttpResponse(response_text);
+  const auto transfer = response.headers.find("transfer-encoding");
+  if (transfer != response.headers.end() && LowercaseCopy(transfer->second).find("chunked") != std::string::npos) {
+    // This path has a complete buffered response. Streaming header admission below
+    // keeps its existing parser and receives no complete-body requirement.
+    httplib::detail::BufferStream chunk_stream;
+    chunk_stream.write(response.body.data(), response.body.size());
+    httplib::Response decoded;
+    for (const auto& [key, value] : response.headers) decoded.headers.emplace(key, value);
+    // Observe ACK trailers for duplicate rejection, even if not declared by the peer.
+    // Trailers never become response authority or supply a missing initial ACK.
+    decoded.headers.erase("Trailer");
+    decoded.headers.emplace("Trailer", "x-naim-context-mode");
+    std::string body;
+    const auto result = httplib::detail::read_content_chunked(chunk_stream, decoded, response.body.size(),
+        [&](const char* data, std::size_t size, std::size_t, std::size_t) {
+          body.append(data, size);
+          return true;
+        });
+    char extra;
+    if (result != httplib::detail::ReadContentResult::Success || chunk_stream.read(&extra, 1) != 0)
+      throw ControllerTransportError("invalid complete chunked HTTP response");
+    if (response.headers.contains("x-naim-context-mode") && decoded.trailers.count("x-naim-context-mode") != 0)
+      throw ControllerTransportError("duplicate inference context acknowledgement");
+    response.body = std::move(body);
+    for (const auto* name : {"transfer-encoding", "content-length", "trailer", "connection", "keep-alive"})
+      response.headers.erase(name);
   }
-  return ParseHttpResponse(response_text);
+  return response;
 }
 
 naim::controller::InteractionStreamingUpstreamConnection
@@ -473,28 +509,31 @@ OpenInteractionStreamRequest(
     upstream_request << "Content-Length: " << body.size() << "\r\n\r\n";
     upstream_request << body;
     if (!ControllerNetworkManager::SendAll(*fd, upstream_request.str())) {
-      throw ControllerTransportError(
-          "failed to write upstream interaction request");
+      throw ControllerTransportError("failed to write upstream interaction request");
     }
 
     std::string response_text;
     std::array<char, 8192> buffer{};
     std::size_t header_end = std::string::npos;
-    while (header_end == std::string::npos) {
-      const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
-      if (read_count <= 0) {
-        break;
-      }
-      response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
+    HttpResponse upstream;
+    for (;;) {
       header_end = response_text.find("\r\n\r\n");
+      while (header_end == std::string::npos) {
+        ScopedInteractionClientCancellation::WaitForRead(*fd);
+        const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
+        if (read_count <= 0)
+          throw ControllerTransportError("upstream interaction response ended before headers");
+        response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
+        header_end = response_text.find("\r\n\r\n");
+      }
+      upstream = ParseHttpResponse(response_text);
+      if (upstream.status_code < 100 || upstream.status_code >= 200) break;
+      if (upstream.status_code == 101)
+        throw std::runtime_error("upstream interaction protocol switching is unsupported");
+      // An interim response cannot acknowledge the final inference boundary.
+      response_text.erase(0, header_end + 4);
     }
-    if (header_end == std::string::npos) {
-      throw ControllerTransportError(
-          "upstream interaction response ended before headers");
-    }
-
     const std::string header_text = response_text.substr(0, header_end);
-    HttpResponse upstream = ParseHttpResponse(response_text);
     const bool chunked_transfer =
         FindHttpHeaderValue(header_text, "transfer-encoding").has_value() &&
         LowercaseCopy(*FindHttpHeaderValue(header_text, "transfer-encoding"))
@@ -502,6 +541,7 @@ OpenInteractionStreamRequest(
     if (upstream.status_code != 200 ||
         upstream.content_type.find("text/event-stream") == std::string::npos) {
       while (true) {
+        ScopedInteractionClientCancellation::WaitForRead(*fd);
         const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
         if (read_count <= 0) {
           break;
@@ -518,14 +558,21 @@ OpenInteractionStreamRequest(
         chunked_transfer,
         upstream.headers,
         std::move(upstream.body),
-        [fd]() -> std::string {
-          std::array<char, 8192> buffer{};
-          const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
-          if (read_count <= 0) {
-            return {};
+        [fd, close_transport]() -> std::string {
+          try {
+            std::array<char, 8192> buffer{};
+            ScopedInteractionClientCancellation::WaitForRead(*fd);
+            const ssize_t read_count =
+                naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
+            if (read_count <= 0) {
+              return {};
+            }
+            return std::string(buffer.data(),
+                               static_cast<std::size_t>(read_count));
+          } catch (...) {
+            close_transport();
+            throw;
           }
-          return std::string(
-              buffer.data(), static_cast<std::size_t>(read_count));
         },
         close_transport,
     };

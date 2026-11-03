@@ -18,6 +18,8 @@
 #include <unistd.h>
 #include <vector>
 #include <zstd.h>
+#include <sys/socket.h>
+#include "naim/security/crypto_utils.h"
 
 #define private public
 #include "browsing/browsing_server.h"
@@ -92,6 +94,173 @@ std::string ReadZstdText(const std::filesystem::path& path) {
   return result;
 }
 
+
+void TestReleasedPublicReadsAndNoDirectFallback() {
+  using nlohmann::json;
+  TempDir temp;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp.path();
+  config.egress_url = "http://outbound-broker:18160";
+  config.policy.browser_session_enabled = true;
+  naim::browsing::BrowsingServer server(config);
+  server.search_transport_ = [](const auto&) -> naim::browsing::CommandResult {
+    throw std::runtime_error("Direct search must not run");
+  };
+  const json authority{{"research", "synthetic-private-reference"}};
+  json expected, response;
+  int calls = 0, exit_code = 0;
+  std::string status = "200";
+  server.outbound_transport_ = [&](const naim::browsing::CommandRequest& request) {
+    ++calls;
+    Expect(request.args.front() == "/usr/bin/curl" && request.args[1] == "--disable" &&
+               request.args.back() == "http://outbound-broker:18160/v1/execute" &&
+               request.clear_environment && request.environment.empty() &&
+               !request.merge_stderr_into_stdout,
+           "Released reads must use only the fixed internal transport without ambient settings");
+    const auto argument = std::find(request.args.begin(), request.args.end(), "--data-binary");
+    Expect(argument != request.args.end() && argument + 1 != request.args.end(), "Missing outbound body");
+    const auto path = std::filesystem::path((argument + 1)->substr(1));
+    Expect((std::filesystem::status(path.parent_path()).permissions() &
+               (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) ==
+               std::filesystem::perms::none,
+           "A retained proof must not be visible outside its private request directory");
+    std::ifstream input(path);
+    Expect(json::parse(input) == json{{"authorization", authority}, {"operation", expected}},
+           "The broker must receive the exact approved bytes and operation");
+    return naim::browsing::CommandResult{exit_code, response.dump() + "\n" + status};
+  };
+  const auto refused = [](const auto& action) {
+    try { action(); } catch (const std::exception&) { return true; }
+    return false;
+  };
+  Expect(refused([&] { (void)server.HandleSearchPayload({{"query", "test"}}); }) && calls == 0,
+         "An unapproved query must not reach any transport");
+  const std::string query = "  public signs Slovakia  ";
+  expected = {{"kind", "public.search"}, {"query", query}, {"searchKind", "images"}, {"limit", 12}};
+  response = {{"results", json::array({
+      {{"url", "https://example.com/sign.png"}, {"source_url", "https://example.org/signs"},
+       {"title", "Signs"}, {"snippet", "Public signs"},
+       {"readAuthorization", {{"reference", "image-reference"}}},
+       {"sourceReadAuthorization", {{"reference", "source-reference"}}}},
+      {{"url", "http://127.0.0.1/sign.png"}, {"source_url", "https://example.org/signs"}}
+  })}};
+  const auto search = server.HandleSearchPayload({{"query", query}, {"kind", "images"},
+      {"limit", 12}, {"egress_authorization", authority}});
+  Expect(calls == 1 && search.at("query") == query && search.at("results").size() == 1 &&
+             search.at("egress_read_authorizations").size() == 2 &&
+             !search.at("results").front().contains("readAuthorization"),
+         "Image/source references must remain separate from public result text and unsafe rows");
+  Expect(refused([&] { (void)server.HandleSearchPayload({{"query", query}, {"limit", true},
+      {"egress_authorization", authority}}); }) && calls == 1,
+         "A boolean must not be converted to a numeric search limit");
+  exit_code = 22; status = "403"; response = {{"error", "invalid_signature"}};
+  Expect(refused([&] { (void)server.HandleSearchPayload({{"query", query}, {"kind", "images"},
+      {"limit", 12}, {"egress_authorization", authority}}); }) && calls == 2,
+         "A denied release must not retry through a public provider");
+  expected = {{"kind", "public.fetch"}, {"url", "https://example.org/signs"}};
+  exit_code = 0; status = "200";
+  const std::string html = "<html><title>Signs</title><p>Public signs.</p><script>hidden()</script></html>";
+  response = {{"url", "https://example.org/final"}, {"contentType", "text/html"},
+      {"bodyBase64", naim::EncodeBytesBase64(std::vector<std::uint8_t>(html.begin(), html.end()))},
+      {"sha256", naim::ComputeSha256Hex(html)}};
+  const auto fetched = server.HandleFetchPayload({{"url", "https://example.org/signs"},
+      {"egress_authorization", authority}});
+  Expect(fetched.at("backend") == "naim_egress" && fetched.at("final_url") == response.at("url") &&
+             fetched.at("visible_text").get<std::string>().find("hidden") == std::string::npos,
+         "Released HTML must use the existing sanitized document view");
+  const auto& document = fetched.at("sourceDocument");
+  Expect(document.at("bodySha256") == response.at("sha256") &&
+             document.at("bodyBytes") == html.size() &&
+             document.at("sha256") == naim::ComputeSha256Hex(document.at("text").get<std::string>()) &&
+             fetched.at("visibleTextComplete") == true && document.at("scope") == "document",
+         "The full normalized source must retain verified body and text identity");
+  response["sha256"] = "incorrect";
+  Expect(refused([&] { (void)server.HandleFetchPayload({{"url", "https://example.org/signs"},
+      {"egress_authorization", authority}}); }), "A changed public body must fail integrity checks");
+  response["sha256"] = naim::ComputeSha256Hex(html);
+  response["url"] = "http://127.0.0.1/private";
+  Expect(refused([&] { (void)server.HandleFetchPayload({{"url", "https://example.org/signs"},
+      {"egress_authorization", authority}}); }), "A final URL must also pass current public policy");
+  const auto before_sessions = calls;
+  Expect(refused([&] { (void)server.CreateSession({{"url", "https://example.org"}}); }) &&
+             refused([&] { (void)server.ApplySessionAction("old-session", {{"action", "navigate"}}); }) &&
+             !server.FetchUrl("https://example.org", nullptr, nullptr).has_value() && calls == before_sessions,
+         "Direct browser and fetch paths must remain closed under the outbound boundary");
+  Expect(!server.BuildStatusPayload().at("browser_session_enabled").get<bool>(),
+         "Status must not advertise an unavailable isolated browser session");
+  HttpRequest request;
+  request.method = "POST"; request.path = "/v1/webgateway/research";
+  request.body = json{{"seed", query}, {"searchKind", "images"}, {"egress_authorization", authority}}.dump();
+  expected = {{"kind", "public.research"}, {"seed", query}, {"searchKind", "images"}};
+  response = {{"researchAuthorization", authority}, {"seed", query}, {"searchKind", "images"}};
+  Expect(server.HandleRequest(request).status_code == 200, "Research creation must reach the controlled route");
+  request.method = "GET";
+  Expect(refused([&] { (void)server.HandleRequest(request); }), "GET must not create research state");
+  request.method = "POST"; request.path = "/v1/webgateway/revoke";
+  request.body = json{{"egress_authorization", authority}}.dump();
+  expected = {{"kind", "public.revoke"}}; response = {{"revoked", true}};
+  Expect(server.HandleRequest(request).status_code == 200, "Revocation must use the controlled route");
+  for (const auto& path : std::filesystem::directory_iterator(temp.path()))
+    Expect(!path.path().filename().string().starts_with("outbound-"),
+           "Temporary proof files must be removed after successful and failed calls");
+  for (const auto& row : ReadAuditLog(temp.path() / "audit.log"))
+    Expect(row.dump().find(query) == std::string::npos &&
+               row.dump().find("https://") == std::string::npos &&
+               row.dump().find("synthetic-private-reference") == std::string::npos,
+           "Public query bytes, URLs and private authorities must not enter the audit log");
+}
+
+void TestReleasedFailureKeepsExactCodeWithoutPrivateErrorText() {
+  TempDir temp;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp.path();
+  config.egress_url = "http://outbound-broker:18160";
+  naim::browsing::BrowsingServer server(config);
+  std::string error = "unknown_issuer";
+  server.outbound_transport_ = [&](const auto&) {
+    return naim::browsing::CommandResult{22, nlohmann::json{{"error", error}}.dump() + "\n403"};
+  };
+  const auto request = [&] {
+    int sockets[2];
+    Expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "Cannot create the local HTTP pair");
+    struct ClosePeer {
+      int fd;
+      ~ClosePeer() { ::close(fd); }
+    };
+    std::jthread worker([&server, fd = sockets[1]] { server.HandleClient(fd); });
+    // Close the peer before joining on a failed assertion, so the HTTP reader
+    // receives EOF instead of waiting for its request deadline.
+    ClosePeer peer{sockets[0]};
+    const auto body = nlohmann::json{{"query", "public signs"},
+        {"egress_authorization", {{"research", "synthetic-context"}}}}.dump();
+    const auto wire = "POST /v1/webgateway/search HTTP/1.1\r\nHost: fixture\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+    std::size_t sent = 0;
+    while (sent < wire.size()) {
+      const auto count = ::send(peer.fd, wire.data() + sent, wire.size() - sent, 0);
+      Expect(count > 0, "Cannot send the controlled HTTP request");
+      sent += static_cast<std::size_t>(count);
+    }
+    std::string response;
+    char buffer[4096];
+    while (const auto count = ::recv(peer.fd, buffer, sizeof(buffer), 0)) {
+      Expect(count > 0, "Cannot read the controlled HTTP response");
+      response.append(buffer, static_cast<std::size_t>(count));
+    }
+    Expect(response.starts_with("HTTP/1.1 403"), "The upstream HTTP failure status changed");
+    const auto start = response.find("\r\n\r\n");
+    Expect(start != std::string::npos, "The controlled HTTP response has no body");
+    return nlohmann::json::parse(response.substr(start + 4));
+  };
+  const auto denied = request();
+  Expect(denied.at("error").at("code") == "egress_unknown_issuer",
+         "A broker enrollment failure became a generic operation error");
+  error = "private/path secret must not become an error identifier";
+  const auto private_failure = request();
+  Expect(private_failure.at("error").at("code") == "egress_operation_failed" &&
+             private_failure.dump().find("private/path") == std::string::npos,
+         "Unexpected broker error prose entered a public failure response");
+}
 
 void TestPolicyParsing() {
   const auto policy = naim::browsing::BrowsingServer::ParsePolicyJson(
@@ -716,6 +885,19 @@ void TestFetchSanitizationKeepsTruncatedUtf8Valid() {
       policy);
   const nlohmann::json payload = {{"visible_text", fetched.visible_text}};
   Expect(!payload.dump().empty(), "truncated UTF-8 fetch text should remain JSON serializable");
+  const auto& document = fetched.source_document;
+  Expect(document.at("bytes").get<std::size_t>() > fetched.visible_text.size() &&
+             document.at("text").get<std::string>().ends_with("macOS.") &&
+             document.at("bodySha256") == naim::ComputeSha256Hex(html),
+         "A preview limit must not discard the complete normalized source");
+  const std::string section = "<p id=\"tail\">" + std::string(400, 'x') + " final-marker</p>";
+  const auto focused = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://example.org/page#tail", "https://example.org/page", "text/html",
+      "<p>Before section</p>" + section, policy);
+  Expect(focused.source_document.at("scope") == "fragment-to-document-end" &&
+             focused.source_document.at("text").get<std::string>().ends_with("final-marker") &&
+             focused.source_document.at("text").get<std::string>().find("Before section") == std::string::npos,
+         "A fragment view must state its scope and retain text beyond the old extraction limit");
 }
 
 void TestSessionCleanupAndAuditLog() {
@@ -1205,6 +1387,8 @@ void TestWebGatewayReviewRemovesUnverifiedStructuredSources() {
 }  // namespace
 
 int browsing_server_tests() {
+  TestReleasedFailureKeepsExactCodeWithoutPrivateErrorText();
+  TestReleasedPublicReadsAndNoDirectFallback();
   TestLargeSearchHtmlDoesNotExhaustStack();
   TestFreeSearchRecoveryAndCache();
   TestDdgsSearchKeepsSafeRelevantResults();

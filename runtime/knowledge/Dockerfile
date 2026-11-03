@@ -13,6 +13,7 @@ RUN apt-get update \
       bash \
     && rm -rf /var/lib/apt/lists/*
 
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-knowledged /runtime/bin/naim-knowledged
 
 RUN chmod +x /runtime/bin/naim-knowledged \

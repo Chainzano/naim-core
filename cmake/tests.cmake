@@ -17,6 +17,24 @@ if (NAIM_ENABLE_TESTS)
     target_link_libraries(naim-transfer-benchmark PRIVATE naim-common CURL::libcurl Threads::Threads)
   endif()
   enable_testing()
+  add_executable(naim-prompt-budget-tests
+    tests/prompt_token_budget_tests.cpp
+    common/src/runtime/prompt_token_budget.cpp
+    common/src/runtime/prompt_token_budget_error.cpp
+    common/src/runtime/prompt_tokenizer.cpp)
+  target_include_directories(naim-prompt-budget-tests PRIVATE common/include)
+  target_link_libraries(naim-prompt-budget-tests PRIVATE nlohmann_json::nlohmann_json)
+  naim_enable_strict_warnings(naim-prompt-budget-tests)
+  add_test(NAME prompt-token-budget-inspection COMMAND naim-prompt-budget-tests)
+  set_tests_properties(prompt-token-budget-inspection PROPERTIES TIMEOUT 30)
+  add_executable(naim-provided-context-tests
+    tests/provided_context_policy_tests.cpp
+    controller/src/interaction/provided_context_policy.cpp)
+  target_include_directories(naim-provided-context-tests PRIVATE controller/include)
+  target_link_libraries(naim-provided-context-tests PRIVATE nlohmann_json::nlohmann_json)
+  naim_enable_strict_warnings(naim-provided-context-tests)
+  add_test(NAME provided-context-policy COMMAND naim-provided-context-tests)
+  set_tests_properties(provided-context-policy PROPERTIES TIMEOUT 30)
   add_executable(naim-mcp-keys-tests
     tests/mcp_keys_tests.cpp
     controller/src/mcp/mcp_keys.cpp
@@ -123,6 +141,84 @@ if (NAIM_ENABLE_TESTS)
     set(NAIM_DELEGATION_TEST_SOURCES "")
   endif()
 
+  if(UNIX AND NOT APPLE)
+    add_executable(naim-model-device-admission-probe
+      tests/model_device_admission_probe.cpp
+      hostd/src/app/hostd_model_device_admission.cpp)
+    target_include_directories(naim-model-device-admission-probe PRIVATE hostd/include)
+    target_link_libraries(naim-model-device-admission-probe PRIVATE naim-common)
+    naim_enable_strict_warnings(naim-model-device-admission-probe)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME model-device-admission COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/model_device_admission_tests.py"
+        "$<TARGET_FILE:naim-model-device-admission-probe>")
+      set_tests_properties(model-device-admission PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    endif()
+  endif()
+
+  add_executable(naim-http-transport-probe
+    tests/controller_http_transport_probe.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
+    controller/src/voice/plane_voice_service.cpp
+    controller/src/skills/plane_skills_target_resolver.cpp
+    hostd/src/app/hostd_runtime_http_proxy.cpp
+    controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
+    controller/src/infra/controller_network_manager.cpp)
+  target_include_directories(naim-http-transport-probe PRIVATE common/include controller/include hostd/include runtime/interaction/include)
+  target_link_libraries(naim-http-transport-probe PRIVATE naim-common Threads::Threads)
+  if(WIN32)
+    target_link_libraries(naim-http-transport-probe PRIVATE ws2_32)
+  endif()
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    if(UNIX)
+      add_test(NAME runtime-security-installer COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/install-runtime-security-tests.py")
+      add_test(NAME runtime-parent-migration COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/migrate-runtime-parents-tests.py")
+      set_tests_properties(runtime-security-installer runtime-parent-migration PROPERTIES TIMEOUT 30)
+    endif()
+    if(TARGET naim-inferctl)
+      add_test(NAME model-runtime-boot-control COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/model_runtime_boot_control.py" "$<TARGET_FILE:naim-inferctl>")
+      set_tests_properties(model-runtime-boot-control PROPERTIES TIMEOUT 20)
+    endif()
+    if(TARGET naim-interactiond)
+      add_test(NAME interaction-required-auth-startup COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/interaction_required_auth_startup.py"
+        "$<TARGET_FILE:naim-interactiond>")
+      set_tests_properties(interaction-required-auth-startup PROPERTIES TIMEOUT 10)
+    endif()
+    if(UNIX AND NOT APPLE)
+      add_test(NAME unicode-runtime-artifacts COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unicode_runtime_artifact_tests.py")
+      set_tests_properties(unicode-runtime-artifacts PROPERTIES TIMEOUT 120)
+      add_test(NAME voice-model-gateway-auth COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/test_gateway_auth.py")
+      set_tests_properties(voice-model-gateway-auth PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+      add_test(NAME voice-key-identities COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/voice_key_identity_tests.py")
+      set_tests_properties(voice-key-identities PROPERTIES TIMEOUT 15 SKIP_RETURN_CODE 77)
+    endif()
+    add_test(NAME voice-runtime-boundary COMMAND "${Python3_EXECUTABLE}" -I
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/voice_runtime_boundary_tests.py")
+    set_tests_properties(voice-runtime-boundary PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    add_test(NAME prompt-token-budget-contract COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/prompt_token_budget_contract.py"
+      "$<TARGET_FILE:naim-http-transport-probe>")
+    set_tests_properties(prompt-token-budget-contract PROPERTIES TIMEOUT 60)
+    add_test(NAME controller-buffered-http-framing COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/controller_http_transport_contract.py"
+      "$<TARGET_FILE:naim-http-transport-probe>")
+    set_tests_properties(controller-buffered-http-framing PROPERTIES TIMEOUT 60)
+    add_test(NAME voice-service-private-routes COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/voice_service_route_contract.py"
+      "$<TARGET_FILE:naim-http-transport-probe>")
+    set_tests_properties(voice-service-private-routes PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+  endif()
+
   # Add a single executable for all tests
   add_executable(
     naim-tests
@@ -151,6 +247,9 @@ if (NAIM_ENABLE_TESTS)
     runtime/knowledge/src/knowledge_text_processor.cpp
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/knowledge_store.cpp
+    runtime/knowledge/src/knowledge_client_sync_access.cpp
+    runtime/knowledge/src/client_sync_record_policy.cpp
+    runtime/knowledge/src/knowledge_client_sync_access_tests.cpp
 
     # controller
     controller/src/notifications/email_http.cpp
@@ -219,6 +318,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/bundle/bundle_cli_service_tests.cpp
     controller/src/infra/controller_action.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_print_service.cpp
     controller/src/infra/controller_runtime_support_service.cpp
     controller/src/infra/controller_event_service.cpp
@@ -238,6 +338,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_contract_responder.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
@@ -360,6 +461,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/infra/controller_network_manager.cpp
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_remote_client.cpp
     controller/src/plane/desired_state_policy_service.cpp
     controller/src/browsing/interaction_browsing_service.cpp
@@ -385,6 +487,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_http_support.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
@@ -403,6 +506,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/auth/webauthn_service.cpp
     controller/src/browsing/plane_browsing_service.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/interaction/interaction_conversation_service.cpp
     controller/src/interaction/interaction_conversation_service_tests.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
@@ -416,7 +520,10 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_continuation_payload_builder_tests.cpp
     controller/src/app/controller_language_support.cpp
     controller/src/interaction/interaction_http_support.cpp
+    controller/src/interaction/interaction_http_service.cpp
+    controller/src/interaction/interaction_http_executor_factory.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_plane_resolver_tests.cpp
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
@@ -497,6 +604,7 @@ if (NAIM_ENABLE_TESTS)
     runtime/interaction/src/interaction_runtime_server_tests.cpp
 
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
     runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/interaction_runtime_server_tests.cpp
 
@@ -542,6 +650,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_command_support.cpp
     hostd/src/app/hostd_desired_state_path_support.cpp
     hostd/src/app/hostd_local_runtime_state_support.cpp
+    hostd/src/app/hostd_model_status_admission.cpp
     hostd/src/app/hostd_local_state_path_support.cpp
     hostd/src/app/hostd_local_state_repository.cpp
     hostd/src/app/hostd_runtime_telemetry_support.cpp
@@ -596,6 +705,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_bootstrap_model_support_factory_tests.cpp
     hostd/src/app/hostd_container_name_support.cpp
     hostd/src/app/hostd_desired_state_apply_support.cpp
+    hostd/src/app/hostd_model_device_admission.cpp
     hostd/src/app/hostd_model_artifact_request_support.cpp
     hostd/src/app/hostd_desired_state_apply_support_tests.cpp
     hostd/src/app/hostd_reporting_support_tests.cpp

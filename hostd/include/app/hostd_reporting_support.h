@@ -17,6 +17,7 @@
 #include "app/hostd_runtime_telemetry_support.h"
 #include "app/hostd_system_telemetry_collector.h"
 #include "naim/state/sqlite_store.h"
+#include "state_apply/hostd_service_process_snapshot.h"
 
 namespace naim::hostd {
 
@@ -52,14 +53,16 @@ class HostdReportingSupport final {
   std::vector<std::string> ParseTaggedCsv(
       const std::string& tagged_message,
       const std::string& tag) const;
-  std::map<std::string, int> CaptureServiceHostPids(
-      const std::vector<std::string>& service_names) const;
+  HostdServiceProcessSnapshot CaptureServiceHostPids(
+      const std::vector<std::string>& service_names,
+      const std::string& state_root, const std::string& node_name,
+      const std::string& plane_name) const;
   bool VerifyEvictionAssignment(
       const naim::DesiredState& desired_state,
       const std::string& node_name,
       const std::string& state_root,
       const std::string& tagged_message,
-      const std::map<std::string, int>& expected_victim_host_pids) const;
+      const HostdServiceProcessSnapshot& expected_victim_host_pids) const;
   naim::HostObservation BuildObservedStateSnapshot(
       const std::string& node_name,
       const std::string& storage_root,

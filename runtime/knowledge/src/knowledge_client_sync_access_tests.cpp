@@ -1,0 +1,568 @@
+#include "knowledge/knowledge_store.h"
+#include "naim/knowledge/client_sync_access.h"
+#include "naim/knowledge/client_sync_access_codec.h"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+
+#include <rocksdb/db.h>
+#include <rocksdb/transaction_log.h>
+#include <rocksdb/write_batch.h>
+
+#include "naim/security/crypto_utils.h"
+#include <set>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using nlohmann::json;
+using Access = naim::knowledge::ClientSyncAccessContext;
+using Store = naim::knowledge_runtime::KnowledgeStore;
+
+void Expect(bool condition, const char* message) {
+  if (!condition) throw std::runtime_error(message);
+}
+
+template <class Exception, class Function>
+void ExpectThrows(Function&& function, const char* message) {
+  try {
+    function();
+  } catch (const Exception&) {
+    return;
+  }
+  throw std::runtime_error(message);
+}
+
+class TemporaryDirectory final {
+ public:
+  TemporaryDirectory() : path_(std::filesystem::temp_directory_path() /
+      ("naim-client-sync-access-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()))) {}
+  ~TemporaryDirectory() {
+    std::error_code error;
+    std::filesystem::remove_all(path_, error);
+  }
+  const std::filesystem::path& path() const { return path_; }
+ private:
+  std::filesystem::path path_;
+};
+
+json Block(const std::string& id, const std::string& text = "public fixture") {
+  return {{"block_id", id}, {"knowledge_id", id}, {"title", id}, {"body", text}};
+}
+json Relation(const std::string& id, const std::string& from, const std::string& to) {
+  return {{"relation_id", id}, {"from_block_id", from}, {"to_block_id", to}, {"type", "related"}};
+}
+json Write(const std::string& type, const std::string& id, const json& payload,
+           const std::string& operation = "upsert", const std::string& hash = "") {
+  return {{"outbox_id", "outbox-" + id}, {"entity_type", type}, {"entity_id", id},
+          {"operation", operation}, {"base_hash", hash}, {"payload", payload}};
+}
+json Push(Store& store, const Access& access, const json& writes) {
+  return store.ClientSyncPush({{"writes", writes}, {"protocol_version", 2}},
+                              access);
+}
+json Read(Store& store, const std::string& id) { return store.ReadBlock(id).at("block"); }
+std::set<std::string> Ids(const json& page, const char* collection, const char* field) {
+  std::set<std::string> result;
+  for (const auto& row : page.at(collection)) result.insert(row.at(field).get<std::string>());
+  return result;
+}
+
+void TwoTenantIsolationTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  Access alice{"plane-one", "external_subject:stable-service:alice", {"shared-1", "shared-2"}, true, true, true};
+  auto bob = alice;
+  bob.owner_scope = "external_subject:stable-service:bob";
+  auto other_plane = alice;
+  other_plane.plane_id = "plane-two";
+
+  for (const auto &unsupported : json::array(
+           {json{{"writes", json::array()}},
+            json{{"writes", json::array()}, {"protocol_version", 1}}})) {
+    ExpectThrows<std::invalid_argument>(
+        [&] { store.ClientSyncPush(unsupported, alice); },
+        "an unsupported receipt protocol must fail before a scoped write");
+  }
+  store.WriteBlock(Block("shared-1"));
+  store.WriteBlock(Block("shared-2"));
+  store.WriteBlock(Block("legacy-unknown", "LEGACY_PRIVATE_CANARY"));
+  store.WriteRelation(Relation("shared-edge", "shared-1", "shared-2"));
+  auto bob_block = Block("bob-1", "BOB_PRIVATE_CANARY");
+  bob_block["principal_id"] = "bob";
+  Push(store, bob, json::array({Write("kv_block", "bob-1", bob_block)}));
+  auto alice_block = Block("alice-1", "ALICE_PRIVATE_CANARY");
+  alice_block["principal_id"] = "untrusted-client-label";
+  alice_block["owner_plane_id"] = "plane-two";
+  alice_block["scope_ids"] = json::array({bob.owner_scope});
+  alice_block["working_state"] = {{"stage", "active"}};
+  const auto created = Push(store, alice, json::array({
+      Write("kv_relation", "alice-edge", Relation("alice-edge", "alice-1", "alice-2")),
+      Write("kv_block", "alice-2", Block("alice-2")),
+      Write("kv_block", "alice-1", alice_block)}));
+  Expect(created.at("accepted_outbox_ids").size() == 3,
+         "a relation before its new block endpoints must succeed");
+  Expect(created.at("accepted_versions").size() == 3,
+         "each acknowledged write must return its exact stored version");
+  for (const auto &version : created.at("accepted_versions")) {
+    if (version.at("entity_type") == "kv_block") {
+      const auto current =
+          Read(store, version.at("entity_id").get<std::string>());
+      Expect(version.at("hash") == naim::ComputeSha256Hex(current.dump()),
+             "block acknowledgement must use the actual canonical server hash");
+    } else {
+      const auto exported = store.ClientSyncExport(json::object(), alice);
+      const auto found = std::find_if(
+          exported.at("relations").begin(), exported.at("relations").end(),
+          [&](const json &row) {
+            return row.at("relation_id") == version.at("entity_id");
+          });
+      Expect(found != exported.at("relations").end() &&
+                 version.at("hash") == found->at("_sync_hash"),
+             "relation acknowledgement must use the exported metadata version");
+    }
+  }
+  const auto canonical = Read(store, "alice-1");
+  Expect(canonical.at("owner_plane_id") == alice.plane_id &&
+      canonical.at("scope_ids") == json::array({alice.owner_scope}),
+      "trusted subject context must replace payload ownership claims");
+  Expect(canonical.at("payload").at("_maglev_client_record").at("working_state") ==
+      alice_block.at("working_state"), "client memory metadata must survive the canonical codec");
+  const auto page = store.ClientSyncExport(json::object(), alice);
+  Expect(Ids(page, "blocks", "block_id") == std::set<std::string>{"alice-1", "alice-2", "shared-1", "shared-2"},
+         "Alice must receive only her records and selected shared records");
+  Expect(Ids(page, "relations", "relation_id") == std::set<std::string>{"alice-edge", "shared-edge"},
+         "Alice must receive only relations with two visible endpoints");
+  Expect(page.dump().find("BOB_PRIVATE_CANARY") == std::string::npos &&
+      page.dump().find("LEGACY_PRIVATE_CANARY") == std::string::npos,
+      "private and uncertain legacy data must not escape in export metadata");
+  Expect(Ids(store.ClientSyncExport(json::object(), bob), "blocks", "block_id") ==
+      std::set<std::string>{"bob-1", "shared-1", "shared-2"}, "Bob must have a separate namespace");
+  Expect(Ids(store.ClientSyncExport(json::object(), other_plane), "blocks", "block_id") ==
+      std::set<std::string>{"shared-1", "shared-2"}, "the owner scope must not bypass the plane boundary");
+
+  using Denied = naim::knowledge::ClientSyncAccessDenied;
+  for (const auto& write : json::array({
+      Write("kv_block", "bob-1", Block("bob-1"), "upsert", "stale"),
+      Write("kv_block", "bob-1", json::object(), "delete"),
+      Write("kv_block", "shared-1", Block("shared-1")),
+      Write("kv_relation", "foreign-edge", Relation("foreign-edge", "alice-1", "bob-1"))})) {
+    ExpectThrows<Denied>([&] { Push(store, alice, json::array({write})); },
+                         "foreign ownership must fail before mutation or conflict disclosure");
+  }
+  auto alias = Block("alias-block");
+  alias["knowledge_id"] = "bob-1";
+  ExpectThrows<Denied>([&] {
+    Push(store, alice, json::array({Write("kv_block", "must-not-exist", Block("must-not-exist")),
+        Write("kv_block", "alias-block", alias)}));
+  }, "a foreign knowledge head alias must reject the complete batch before writes");
+  Expect(store.ReadBlock("must-not-exist").value("error", "") == "not_found",
+         "preflight failure must not persist an earlier batch write");
+  const auto conflict = Push(store, alice, json::array({
+      Write("kv_block", "alice-1", Block("alice-1", "replacement"), "upsert", "stale")}));
+  Expect(conflict.at("conflicts").size() == 1 &&
+      conflict.at("conflicts")[0].at("remote_payload").at("body") == "ALICE_PRIVATE_CANARY",
+      "a subject can inspect its own conflict");
+  auto write_only = alice;
+  write_only.may_read = false;
+  const auto hidden_conflict = Push(store, write_only, json::array({
+      Write("kv_block", "alice-1", Block("alice-1"), "upsert", "stale")}));
+  Expect(hidden_conflict.at("conflicts")[0].at("remote_payload").empty(),
+         "write authority alone must not disclose a conflict record");
+  ExpectThrows<Denied>([&] { store.ClientSyncExport(json::object(), write_only); },
+                       "write authority alone must not grant export");
+  const auto before = store.ClientSyncExport(json::object(), alice);
+  store.WriteRelation(Relation("hidden-selected-edge", "shared-1", "bob-1"));
+  const auto after = store.ClientSyncExport(json::object(), alice);
+  Expect(before.at("blocks") == after.at("blocks") && before.at("relations") == after.at("relations") &&
+      before.at("revision") == after.at("revision"),
+      "a selected shared origin must not reveal its private destination or alter the visible revision");
+  Expect(store.ReadBlock("legacy-unknown").contains("block"),
+         "uncertain legacy data must remain stored");
+
+  auto private_selection = alice;
+  private_selection.selected_knowledge_ids.push_back("bob-1");
+  Expect(!Ids(store.ClientSyncExport(json::object(), private_selection), "blocks", "block_id").contains("bob-1"),
+         "an operator selection must not override an explicit foreign private scope");
+  auto marked_shared = Block("marked-shared");
+  marked_shared["payload"] = {{"principal_id", "legacy-bob"}};
+  store.WriteBlock(marked_shared);
+  private_selection.selected_knowledge_ids.push_back("marked-shared");
+  Expect(!Ids(store.ClientSyncExport(json::object(), private_selection), "blocks", "block_id").contains("marked-shared"),
+         "a selected record with a private marker must remain private");
+}
+
+void CursorAndConflictTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  auto bob = alice;
+  bob.owner_scope = "external_subject:stable-service:bob";
+  Push(store, alice, json::array({Write("kv_block", "a-1", Block("a-1")),
+      Write("kv_block", "a-2", Block("a-2")), Write("kv_block", "a-3", Block("a-3"))}));
+  auto first = store.ClientSyncExport({{"limit", 1}, {"include_relations", false}}, alice);
+  const auto cursor = first.at("block_next_cursor").get<std::string>();
+  Expect(!cursor.empty(), "a partial subject page must return a cursor");
+  std::set<std::string> ids = Ids(first, "blocks", "block_id");
+  unsigned pages = 1;
+  while (!first.at("blocks_complete").get<bool>()) {
+    Expect(++pages <= 5, "subject pagination must finish without a cursor loop");
+    first = store.ClientSyncExport({{"limit", 1}, {"include_relations", false},
+        {"block_start_after", first.at("block_next_cursor")}}, alice);
+    for (const auto& id : Ids(first, "blocks", "block_id")) {
+      Expect(ids.insert(id).second, "subject pagination must not repeat a record");
+    }
+  }
+  Expect(ids == std::set<std::string>{"a-1", "a-2", "a-3"}, "subject pagination must retain every record");
+  for (const auto& context : {bob, Access{"other-plane", alice.owner_scope, {}, true, true, true},
+                             Access{alice.plane_id, alice.owner_scope, {"new-selection"}, true, true, true}}) {
+    ExpectThrows<std::invalid_argument>([&] {
+      store.ClientSyncExport({{"block_start_after", cursor}}, context);
+    }, "a cursor must be bound to owner, plane and operator selection");
+  }
+  ExpectThrows<std::invalid_argument>([&] {
+    store.ClientSyncExport({{"relation_start_after", cursor}}, alice);
+  }, "a block cursor must not become a relation cursor");
+  ExpectThrows<std::invalid_argument>([&] {
+    store.ClientSyncExport({{"block_start_after", cursor + "!"}}, alice);
+  }, "a modified cursor must fail");
+  Push(store, alice, json::array({Write("kv_block", "a-3", json::object(), "delete")}));
+  const auto reply = Push(store, alice, json::array({
+      Write("kv_relation", "must-not-dangle", Relation("must-not-dangle", "a-1", "a-3")),
+      Write("kv_block", "a-3", Block("a-3"), "upsert", "stale-tombstone")}));
+  Expect(Ids(store.ClientSyncExport(json::object(), alice), "relations", "relation_id").empty() &&
+      std::find(reply.at("accepted_outbox_ids").begin(), reply.at("accepted_outbox_ids").end(),
+                "outbox-must-not-dangle") == reply.at("accepted_outbox_ids").end(),
+      "a conflicted deleted endpoint must not accept a dangling relation");
+  Expect(!Ids(store.ClientSyncExport(json::object()), "relations", "relation_id").contains("must-not-dangle"),
+         "a conflicted endpoint must not create a hidden persistent relation");
+  const auto deleted = Push(store, alice, json::array({Write("kv_block", "a-2", json::object(), "delete")}));
+  const auto repeated = Push(store, alice, json::array({Write("kv_block", "a-2", json::object(), "delete")}));
+  Expect(deleted.at("accepted_outbox_ids") == repeated.at("accepted_outbox_ids"),
+         "an owned block deletion must be idempotent");
+  Expect(
+      deleted.at("accepted_versions") == repeated.at("accepted_versions") &&
+          deleted.at("accepted_versions").size() == 1,
+      "a repeated deletion must return the same exact stored version receipt");
+}
+const json& FindRow(const json& page, const char* collection, const char* field,
+                    const std::string& id) {
+  for (const auto& row : page.at(collection)) {
+    if (row.at(field) == id) return row;
+  }
+  throw std::runtime_error("Expected subject sync record is missing");
+}
+
+void RelationMetadataVersionTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  auto bob = alice;
+  bob.owner_scope = "external_subject:stable-service:bob";
+  Push(store, alice, json::array({Write("kv_block", "version-a", Block("version-a")),
+      Write("kv_block", "version-b", Block("version-b"))}));
+  auto relation = Relation("version-edge", "version-a", "version-b");
+  relation["created_at"] = "2026-10-28T10:00:00Z";
+  relation["updated_at"] = "2026-10-28T10:01:00Z";
+  relation["provenance"] = {{"device", "device-a"}};
+  Push(store, alice, json::array({Write("kv_relation", "version-edge", relation)}));
+  const auto device_a = FindRow(store.ClientSyncExport(json::object(), alice),
+      "relations", "relation_id", "version-edge");
+  relation["updated_at"] = "2026-10-28T10:02:00Z";
+  relation["provenance"] = {{"device", "device-b"}};
+  const auto update = Push(store, alice, json::array({Write("kv_relation", "version-edge", relation,
+      "upsert", device_a.at("_sync_hash").get<std::string>())}));
+  Expect(update.at("conflicts").empty(), "a current same-subject device version must permit a metadata update");
+  const auto device_b = FindRow(store.ClientSyncExport(json::object(), alice),
+      "relations", "relation_id", "version-edge");
+  Expect(device_b.at("_sync_hash") != device_a.at("_sync_hash"),
+         "relation versions must change when only retained client metadata changes");
+  const auto conflict = Push(store, alice, json::array({Write("kv_relation", "version-edge", relation,
+      "upsert", device_a.at("_sync_hash").get<std::string>())}));
+  Expect(conflict.at("accepted_outbox_ids").empty() && conflict.at("conflicts").size() == 1 &&
+      conflict.at("conflicts")[0].at("remote_payload") == device_b,
+      "a stale device must receive the complete current relation wire record without an overwrite");
+  auto write_only = alice;
+  write_only.may_read = false;
+  const auto hidden = Push(store, write_only, json::array({Write("kv_relation", "version-edge", relation,
+      "upsert", device_a.at("_sync_hash").get<std::string>())}));
+  Expect(hidden.at("accepted_outbox_ids").empty() && hidden.at("conflicts")[0].at("remote_payload").empty(),
+         "metadata version conflicts must not grant read authority to a write-only device");
+  relation["owner_scope"] = bob.owner_scope;
+  relation["principal_id"] = "bob";
+  relation["provenance"] = {{"device", "untrusted-label"}};
+  Expect(Push(store, alice, json::array({Write("kv_relation", "version-edge", relation, "upsert",
+      device_b.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
+      "the current wire version must remain usable for the authenticated owner");
+  Expect(Ids(store.ClientSyncExport(json::object(), bob), "relations", "relation_id").empty(),
+         "retained client metadata must not transfer relation ownership");
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>([&] {
+    Push(store, bob, json::array({Write("kv_relation", "version-edge", relation, "upsert", "stale")}));
+  }, "a foreign device must fail before a metadata conflict can disclose the record");
+  const auto current = FindRow(store.ClientSyncExport(json::object(), alice),
+      "relations", "relation_id", "version-edge");
+  const auto first_delete = store.DeleteRelation("version-edge", {{"reason", "synthetic operator deletion"}});
+  const auto tombstone = FindRow(store.ClientSyncExport(json::object(), alice),
+      "relations", "relation_id", "version-edge");
+  const auto deleted_conflict = Push(store, alice, json::array({Write("kv_relation", "version-edge", relation,
+      "upsert", current.at("_sync_hash").get<std::string>())}));
+  Expect(deleted_conflict.at("accepted_outbox_ids").empty() &&
+      deleted_conflict.at("conflicts")[0].at("remote_payload") == tombstone && tombstone.size() == 4,
+      "a deleted relation conflict must use the same minimal wire record and version as export");
+  Expect(Push(store, alice, json::array({Write("kv_relation", "version-edge", relation, "upsert",
+      tombstone.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
+      "an exported deletion version must permit an authorized resurrection");
+  const auto second_delete = store.DeleteRelation("version-edge", {{"reason", "synthetic operator deletion"}});
+  const auto second_tombstone = FindRow(store.ClientSyncExport(json::object(), alice),
+      "relations", "relation_id", "version-edge");
+  const auto check_stale_deletion = [&](const json& stale, const json& latest) {
+    const auto stale_write = Write("kv_relation", "version-edge", relation, "upsert",
+        stale.at("_sync_hash").get<std::string>());
+    const auto rejected = Push(store, alice, json::array({stale_write}));
+    Expect(rejected.at("accepted_outbox_ids").empty() && rejected.at("conflicts").size() == 1 &&
+        rejected.at("conflicts")[0].at("remote_payload") == latest &&
+        stale.at("_sync_hash") != latest.at("_sync_hash") && latest.size() == 4,
+        "a stale deletion generation must not resurrect a relation after another deletion");
+    const auto hidden = Push(store, write_only, json::array({stale_write}));
+    Expect(hidden.at("accepted_outbox_ids").empty() && hidden.at("conflicts")[0].at("remote_payload").empty(),
+        "a write-only stale deletion conflict must not disclose a record");
+    Expect(Push(store, alice, json::array({Write("kv_relation", "version-edge", relation, "upsert",
+        latest.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
+        "the current deletion generation must permit an authorized resurrection");
+  };
+  check_stale_deletion(tombstone, second_tombstone);
+  Expect(first_delete.at("relations")[0].at("delete_event_id") !=
+      second_delete.at("relations")[0].at("delete_event_id"),
+      "canonical direct deletions must store distinct trusted generation IDs");
+  const auto cascade = [&] {
+    store.DeleteBlock("version-b", {{"reason", "synthetic endpoint deletion"}});
+    const auto page = store.ClientSyncExport(json::object(), alice);
+    const auto deleted_relation = FindRow(page, "relations", "relation_id", "version-edge");
+    const auto deleted_block = FindRow(page, "blocks", "block_id", "version-b");
+    Expect(Push(store, alice, json::array({Write("kv_block", "version-b", Block("version-b"), "upsert",
+        deleted_block.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
+        "the current endpoint deletion version must permit endpoint restoration");
+    return deleted_relation;
+  };
+  const auto first_cascade = cascade();
+  Expect(Push(store, alice, json::array({Write("kv_relation", "version-edge", relation, "upsert",
+      first_cascade.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
+      "the first cascaded deletion version must permit relation restoration");
+  const auto second_cascade = cascade();
+  check_stale_deletion(first_cascade, second_cascade);
+}
+
+void DeletionPropagationTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  auto bob = alice;
+  bob.owner_scope = "external_subject:stable-service:bob";
+  auto other_plane = alice;
+  other_plane.plane_id = "plane-two";
+  using Denied = naim::knowledge::ClientSyncAccessDenied;
+  for (const auto& subject : {alice, bob}) {
+    const std::string prefix = subject.owner_scope == alice.owner_scope ? "a" : "b";
+    Push(store, subject, json::array({Write("kv_block", prefix + "1", Block(prefix + "1", "PRIVATE_DELETE_CANARY")),
+        Write("kv_block", prefix + "2", Block(prefix + "2")),
+        Write("kv_relation", prefix + "-edge", Relation(prefix + "-edge", prefix + "1", prefix + "2"))}));
+  }
+  const auto device_b_before = store.ClientSyncExport(json::object(), alice);
+  Expect(Ids(device_b_before, "blocks", "block_id") == std::set<std::string>{"a1", "a2"} &&
+      Ids(device_b_before, "relations", "relation_id").contains("a-edge"),
+      "a second device for the same subject must receive active records");
+  Push(store, alice, json::array({Write("kv_relation", "a-edge", json::object(), "delete")}));
+  const auto deleted_edge = FindRow(store.ClientSyncExport(json::object(), alice),
+      "relations", "relation_id", "a-edge");
+  Expect(deleted_edge.at("deleted") == true && deleted_edge.size() == 4 &&
+      !deleted_edge.contains("from_block_id") && !deleted_edge.contains("payload"),
+      "a second device must receive a minimal private relation deletion");
+  for (const auto& foreign : {bob, other_plane}) {
+    Expect(!Ids(store.ClientSyncExport(json::object(), foreign), "relations", "relation_id").contains("a-edge"),
+           "foreign users and planes must not receive private relation deletions");
+    ExpectThrows<Denied>([&] {
+      Push(store, foreign, json::array({Write("kv_relation", "a-edge", Relation("a-edge", "b1", "b2"), "upsert", "stale")}));
+    }, "a deleted foreign relation ID must remain owned before conflicts");
+  }
+  const auto stale_edge = Push(store, alice, json::array({
+      Write("kv_relation", "a-edge", Relation("a-edge", "a1", "a2"), "upsert", "stale")}));
+  Expect(stale_edge.at("conflicts").size() == 1 && stale_edge.at("accepted_outbox_ids").empty(),
+         "same-owner relation resurrection must retain version checks");
+  Expect(Push(store, alice, json::array({Write("kv_relation", "a-edge", Relation("a-edge", "a1", "a2"),
+      "upsert", deleted_edge.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
+      "same-owner relation resurrection must accept the exported tombstone hash");
+
+  // An admitted operator deletion must use the same canonical propagation path.
+  store.DeleteBlock("a1", {{"reason", "synthetic operator delete"}});
+  const auto device_b_after = store.ClientSyncExport(json::object(), alice);
+  const auto deleted_block = FindRow(device_b_after, "blocks", "block_id", "a1");
+  Expect(deleted_block.at("deleted") == true && deleted_block.size() == 4 &&
+      deleted_block.dump().find("PRIVATE_DELETE_CANARY") == std::string::npos &&
+      FindRow(device_b_after, "relations", "relation_id", "a-edge").at("deleted") == true,
+      "canonical block deletion must propagate both block and cascaded private edge deletions");
+  for (const auto& foreign : {bob, other_plane}) {
+    const auto exported = store.ClientSyncExport(json::object(), foreign);
+    Expect(!Ids(exported, "blocks", "block_id").contains("a1") &&
+        !Ids(exported, "relations", "relation_id").contains("a-edge"),
+        "foreign users and planes must not receive a block or cascaded edge tombstone");
+    ExpectThrows<Denied>([&] {
+      Push(store, foreign, json::array({Write("kv_block", "a1", Block("a1"), "upsert", "stale")}));
+    }, "a deleted foreign block ID must remain owned before conflicts");
+  }
+  Expect(Push(store, alice, json::array({Write("kv_block", "a1", Block("a1"), "upsert", "stale")}))
+      .at("accepted_outbox_ids").empty(), "same-owner block resurrection must retain version checks");
+  Push(store, alice, json::array({Write("kv_block", "a1", Block("a1"), "upsert",
+      deleted_block.at("_sync_hash").get<std::string>())}));
+  Expect(!FindRow(store.ClientSyncExport(json::object(), alice), "blocks", "block_id", "a1")
+      .value("deleted", false), "a restored block must not appear as a deletion");
+
+  store.DeleteBlock("b1", {{"reason", "synthetic operator delete"}});
+  auto foreign_alias = Block("new-alice-alias");
+  foreign_alias["knowledge_id"] = "b1";
+  ExpectThrows<Denied>([&] {
+    Push(store, alice, json::array({Write("kv_block", "new-alice-alias", foreign_alias)}));
+  }, "deleting a foreign head must not free its knowledge ID for another subject");
+  auto malformed_edge = Relation("foreign-old-edge", "a2", "b1");
+  malformed_edge["scope_ids"] = json::array({bob.owner_scope});
+  store.WriteRelation(malformed_edge);
+  ExpectThrows<Denied>([&] {
+    Push(store, alice, json::array({Write("kv_block", "a2", json::object(), "delete")}));
+  }, "block-delete admission must inspect stored edges hidden by the Neighbors view");
+  Expect(!Read(store, "a2").value("deleted", false),
+         "a rejected block deletion must not mutate its admitted owner record");
+
+  store.WriteBlock(Block("unknown-legacy"));
+  store.DeleteBlock("unknown-legacy", {{"reason", "synthetic operator delete"}});
+  Expect(!Ids(store.ClientSyncExport(json::object(), alice), "blocks", "block_id").contains("unknown-legacy"),
+         "operator deletion must not assign uncertain legacy data to a subject");
+  store.DeleteRelation("foreign-old-edge", {{"reason", "synthetic operator delete"}});
+  Expect(!Ids(store.ClientSyncExport(json::object(), bob), "relations", "relation_id").contains("foreign-old-edge"),
+         "a legacy relation without trusted plane ownership must not be auto-indexed");
+}
+class RelationBatchKeys final : public rocksdb::WriteBatch::Handler {
+ public:
+  rocksdb::Status PutCF(uint32_t column, const rocksdb::Slice& key,
+                       const rocksdb::Slice&) override {
+    if (column == 0) puts.insert(key.ToString());
+    return rocksdb::Status::OK();
+  }
+  rocksdb::Status DeleteCF(uint32_t column, const rocksdb::Slice& key) override {
+    if (column == 0) deletes.insert(key.ToString());
+    return rocksdb::Status::OK();
+  }
+  std::set<std::string> puts;
+  std::set<std::string> deletes;
+};
+
+void CheckRelationCommitBatches(const std::filesystem::path& path, const Access& access) {
+  // Inspect the real write-ahead log with the maintained RocksDB API. This
+  // detects separate durable writes without a test-only storage hook.
+  std::unique_ptr<rocksdb::DB> database;
+  Expect(rocksdb::DB::OpenForReadOnly(rocksdb::Options{}, path.string(), &database).ok(),
+         "the relation persistence test must open its own WAL read-only");
+  std::unique_ptr<rocksdb::TransactionLogIterator> iterator;
+  Expect(database->GetUpdatesSince(0, &iterator).ok(),
+         "the relation persistence test must read its retained WAL");
+  const auto index = "client-sync-relations:" +
+      naim::ComputeSha256Hex(access.plane_id + ":" + access.owner_scope) + ":txn-edge";
+  unsigned commits = 0;
+  for (; iterator->Valid(); iterator->Next()) {
+    auto batch = iterator->GetBatch();
+    RelationBatchKeys keys;
+    Expect(batch.writeBatchPtr->Iterate(&keys).ok(), "the relation WAL batch must be readable");
+    Expect(!keys.puts.contains("tombstones:relations:txn-edge"),
+           "a typed relation replacement must not commit an intermediate deletion");
+    if (!keys.puts.contains("relations:txn-edge")) continue;
+    ++commits;
+    Expect(keys.puts.contains(index) &&
+        keys.puts.contains("client-sync-relation-ownership:txn-edge") &&
+        keys.puts.contains("meta:latest_event_sequence"),
+        "canonical relation, sync index, trusted owner and event must share one WAL batch");
+    if (commits == 2) {
+      Expect(keys.deletes.contains("edges_out:txn-a:related:txn-b:txn-edge") &&
+          keys.deletes.contains("edges_in:txn-b:related:txn-a:txn-edge") &&
+          keys.puts.contains("edges_out:txn-a:related:txn-c:txn-edge") &&
+          keys.puts.contains("edges_in:txn-c:related:txn-a:txn-edge"),
+          "relation replacement must remove old endpoints and store new endpoints in the same batch");
+    }
+  }
+  Expect(iterator->status().ok() && commits == 2,
+         "the real WAL must contain exactly the created and replaced relation commits");
+}
+
+void RelationCommitPersistenceTest() {
+  TemporaryDirectory directory;
+  Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  {
+    Store store(directory.path());
+    store.Open();
+    Push(store, alice, json::array({Write("kv_block", "txn-a", Block("txn-a")),
+        Write("kv_block", "txn-b", Block("txn-b")), Write("kv_block", "txn-c", Block("txn-c")),
+        Write("kv_relation", "txn-edge", Relation("txn-edge", "txn-a", "txn-b"))}));
+    const auto edge = FindRow(store.ClientSyncExport(json::object(), alice),
+        "relations", "relation_id", "txn-edge");
+    Push(store, alice, json::array({Write("kv_relation", "txn-edge", Relation("txn-edge", "txn-a", "txn-c"),
+        "upsert", edge.at("_sync_hash").get<std::string>())}));
+    CheckRelationCommitBatches(directory.path(), alice);
+  }
+  {
+    Store reopened(directory.path());
+    reopened.Open();
+    const auto page = reopened.ClientSyncExport(json::object(), alice);
+    Expect(FindRow(page, "relations", "relation_id", "txn-edge").at("to_block_id") == "txn-c",
+           "a reopened store must retain the updated relation and export index");
+    Expect(reopened.Neighbors("txn-b").at("neighbors").empty(),
+           "a reopened store must not retain the old endpoint index");
+    reopened.DeleteRelation("txn-edge", {{"reason", "synthetic operator delete after reopen"}});
+  }
+  {
+    Store reopened(directory.path());
+    reopened.Open();
+    const auto tombstone = FindRow(reopened.ClientSyncExport(json::object(), alice),
+        "relations", "relation_id", "txn-edge");
+    Expect(tombstone.value("deleted", false) && tombstone.size() == 4,
+           "a reopened operator deletion must retain trusted ownership and reach a second device");
+    auto bob = alice;
+    bob.owner_scope = "external_subject:stable-service:bob";
+    Expect(!Ids(reopened.ClientSyncExport(json::object(), bob), "relations", "relation_id").contains("txn-edge"),
+           "recovery must not expose the private relation deletion to another subject");
+  }
+}
+}  // namespace
+
+int knowledge_client_sync_access_tests() {
+  const naim::knowledge::ClientSyncAccessCodec codec;
+  const Access wire_context{"plane-a", "external_subject:account:alice", {"kb-2", "kb-1"},
+                            true, true, false};
+  const std::string expected_wire =
+      R"({"may_delete":false,"may_read":true,"may_write":true,"owner_scope":"external_subject:account:alice","plane_id":"plane-a","selected_knowledge_ids":["kb-2","kb-1"]})";
+  Expect(codec.Serialize(wire_context).dump() == expected_wire,
+         "authenticated context bytes must retain cursor and header identity");
+  Expect(codec.Serialize(codec.FromAuthenticatedJson(json::parse(expected_wire))).dump() == expected_wire,
+         "authenticated context roundtrip must preserve field and selected-ID order");
+  auto invalid_wire = json::parse(expected_wire);
+  invalid_wire["caller_role"] = "admin";
+  ExpectThrows<std::invalid_argument>([&] { codec.FromAuthenticatedJson(invalid_wire); },
+                                     "an extra context field must remain rejected");
+  invalid_wire = json::parse(expected_wire);
+  invalid_wire["selected_knowledge_ids"] = json::array({3});
+  ExpectThrows<nlohmann::json::exception>([&] { codec.FromAuthenticatedJson(invalid_wire); },
+                                         "typed array failure must retain its exception contract");
+  TwoTenantIsolationTest();
+  CursorAndConflictTest();
+  DeletionPropagationTest();
+  RelationCommitPersistenceTest();
+  return 0;
+}
+
+int knowledge_client_sync_version_tests() {
+  RelationMetadataVersionTest();
+  return 0;
+}

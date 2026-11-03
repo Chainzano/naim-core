@@ -20,6 +20,7 @@ bool HostdCliCommandDispatcher::Dispatch(
     const std::string& node_name) const {
   return DispatchShowDemoOps(command_line, node_config, node_name) ||
          DispatchShowStateOps(command_line, node_config, node_name) ||
+         DispatchRenderStateCompose(command_line, node_config, node_name) ||
          DispatchShowLocalState(command_line, node_name) ||
          DispatchShowRuntimeStatus(command_line, node_name) ||
          DispatchReportObservedState(command_line, node_config, node_name) ||
@@ -28,6 +29,19 @@ bool HostdCliCommandDispatcher::Dispatch(
          DispatchApplyStateOps(command_line, node_config, node_name) ||
          DispatchAdoptStateOps(command_line, node_config, node_name) ||
          DispatchApplyNextAssignment(command_line, node_config, node_name);
+}
+
+bool HostdCliCommandDispatcher::DispatchRenderStateCompose(
+    const HostdCommandLine &command_line, const NaimNodeConfig &node_config,
+    const std::string &node_name) const {
+  if (command_line.command() != "render-state-compose")
+    return false;
+  const auto request = resolution_support_.ResolveStateOpsRequest(
+      command_line, node_config, node_name);
+  std::cout << assignment_service_.RenderStateCompose(
+      request.db_path, request.common.node_name, request.common.storage_root,
+      request.common.runtime_root);
+  return true;
 }
 
 bool HostdCliCommandDispatcher::DispatchTrimManagedDisks(

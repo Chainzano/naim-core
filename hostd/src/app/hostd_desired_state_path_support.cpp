@@ -1,5 +1,7 @@
 #include "app/hostd_desired_state_path_support.h"
 
+#include "naim/runtime/model_runtime_paths.h"
+
 #include <filesystem>
 
 #include "naim/runtime/infer_runtime_config.h"
@@ -91,6 +93,29 @@ naim::DesiredState HostdDesiredStatePathSupport::RebaseStateForRuntimeRoot(
     }
   }
   return state;
+}
+
+naim::DesiredState HostdDesiredStatePathSupport::ReconcileAppliedDiskPaths(
+    naim::DesiredState applied, const naim::DesiredState& desired) const {
+  // Only the host that owns these mounts can establish filesystem identity.
+  // Keep the shared planner independent of the Controller's filesystem.
+  for (auto& disk : applied.disks) {
+    for (const auto& target : desired.disks) {
+      if (disk.name != target.name || disk.node_name != target.node_name ||
+          disk.host_path == target.host_path) {
+        continue;
+      }
+      std::error_code error;
+      if (std::filesystem::is_directory(disk.host_path, error) && !error &&
+          std::filesystem::equivalent(disk.host_path, target.host_path,
+                                      error) &&
+          !error) {
+        disk.host_path = target.host_path;
+      }
+      break;
+    }
+  }
+  return applied;
 }
 
 std::optional<std::string> HostdDesiredStatePathSupport::LiveManagedPathForRuntimePath(
@@ -198,10 +223,10 @@ std::optional<std::string> HostdDesiredStatePathSupport::InferRuntimeStatusPathF
   if (infer_instance.role != naim::InstanceRole::Infer || infer_instance.name.empty()) {
     return std::nullopt;
   }
-  return ControlFilePathForNode(
-      state,
-      infer_instance.node_name,
-      naim::InferRuntimeStatusRelativePath(infer_instance.name));
+  const auto* shared = FindSharedDiskForNode(state, infer_instance.node_name);
+  if (shared == nullptr) return std::nullopt;
+  return (std::filesystem::path(naim::ModelRuntimePaths{}.ControlRoot(state.plane_name)) /
+          naim::InferRuntimeStatusRelativePath(infer_instance.name)).string();
 }
 
 std::optional<std::string> HostdDesiredStatePathSupport::RuntimeStatusPathForNode(

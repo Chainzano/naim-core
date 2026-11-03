@@ -1,10 +1,84 @@
 #include "app/hostd_compose_runtime_support.h"
 
 #include <stdexcept>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#if defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 #include "app/hostd_repo_root_support.h"
+#include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
+
+void HostdComposeRuntimeSupport::RequireTrustedRuntimeProgram(
+    const std::filesystem::path& path) const {
+#if defined(__linux__)
+  if (!path.is_absolute()) throw std::runtime_error("runtime security program path is invalid");
+  std::filesystem::path current = "/";
+  for (const auto& part : path.relative_path()) {
+    current /= part;
+    struct stat state{};
+    if (::lstat(current.c_str(), &state) != 0 || state.st_uid != 0 ||
+        (state.st_mode & 0022) != 0 || S_ISLNK(state.st_mode) ||
+        (current == path ? !S_ISREG(state.st_mode) : !S_ISDIR(state.st_mode))) {
+      throw std::runtime_error("runtime security program is not operator controlled");
+    }
+  }
+#else
+  (void)path;
+  throw std::runtime_error("isolated voice networks require the Linux host runtime");
+#endif
+}
+
+std::string HostdComposeRuntimeSupport::RuntimeNetworkCommand() const {
+  const auto& commands = command_support_;
+  const auto interpreter = std::filesystem::canonical("/usr/bin/python3");
+  RequireTrustedRuntimeProgram(interpreter);
+  RequireTrustedRuntimeProgram(kRuntimeNetworkProgram);
+  return commands.ShellQuote(interpreter.string()) + " -I " +
+         commands.ShellQuote(kRuntimeNetworkProgram);
+}
+
+std::vector<std::string> HostdComposeRuntimeSupport::ModelBoundaryCommands(
+    const NodeComposePlan& compose_plan, const std::string& operation) const {
+  const auto& commands = command_support_;
+  std::vector<std::string> result;
+  auto seeds = nlohmann::json::array();
+  for (const auto& seed : compose_plan.model_control_seeds)
+    seeds.push_back({{"target_root", seed.target_root}, {"active_model_json", seed.active_model_json},
+                     {"runtime_configs", seed.runtime_configs}});
+  for (const auto* purpose : {"voice-model", "inference-model"}) {
+    auto mounts = nlohmann::json::array();
+    bool needed = false;
+    for (const auto& service : compose_plan.services) {
+      const bool voice = service.voice_maker_component != naim::VoiceMakerComponent::None;
+      const bool inference = service.inference_component != naim::InferenceComponent::None;
+      if ((std::string_view(purpose) == "voice-model" && !voice) ||
+          (std::string_view(purpose) == "inference-model" && !inference)) continue;
+      needed = true;
+      if (service.inference_component == naim::InferenceComponent::Interaction) continue;
+      const auto component = service.voice_maker_component == naim::VoiceMakerComponent::Gateway
+          ? "gateway" : "model";
+      for (const auto& volume : service.volumes)
+        mounts.push_back({{"component", component}, {"path", volume.source},
+                          {"read_only", volume.read_only}});
+    }
+    if (!needed) continue;
+    const auto name = "naim-" + compose_plan.plane_name + "-" + purpose + "-private-mesh-v1";
+    const auto command = RuntimeNetworkCommand() + " " +
+        commands.ShellQuote(name) + " --purpose " + purpose + " " + operation + " --plane " +
+        commands.ShellQuote(compose_plan.plane_name) + " --mounts-json " +
+        commands.ShellQuote(mounts.dump()) + " --control-seeds-json " +
+        commands.ShellQuote(std::string_view(purpose) == "inference-model" ? seeds.dump() : "[]");
+    result.push_back(command);
+  }
+  return result;
+}
 
 HostdComposeRuntimeSupport::HostdComposeRuntimeSupport(
     const HostdCommandSupport& command_support)
@@ -41,14 +115,24 @@ void HostdComposeRuntimeSupport::EnsureComposeMeshNetworkAvailable(
   const std::string inspect_command =
       command_support_.ResolvedDockerCommand() + " network inspect " +
       command_support_.ShellQuote(network_name) + " >/dev/null 2>&1";
-  if (command_support_.RunCommandOk(inspect_command)) {
-    return;
+  if (!command_support_.RunCommandOk(inspect_command)) {
+    const auto create_command = command_support_.ResolvedDockerCommand() + " network create " +
+        command_support_.ShellQuote(network_name) + " >/dev/null";
+    if (!command_support_.RunCommandOk(create_command))
+      throw std::runtime_error("failed to create compose mesh network: " + network_name);
   }
-  const std::string create_command =
-      command_support_.ResolvedDockerCommand() + " network create " +
-      command_support_.ShellQuote(network_name) + " >/dev/null";
-  if (!command_support_.RunCommandOk(create_command)) {
-    throw std::runtime_error("failed to create compose mesh network: " + network_name);
+  for (const auto& command : ModelBoundaryCommands(compose_plan, "--ensure")) {
+    if (!command_support_.RunCommandOk(command))
+      throw std::runtime_error("model network admission failed; runtime was not started");
+  }
+}
+
+void HostdComposeRuntimeSupport::PrepareModelState(
+    const NodeComposePlan& compose_plan, ComposeMode compose_mode) const {
+  if (compose_mode != ComposeMode::Exec) return;
+  for (const auto& command : ModelBoundaryCommands(compose_plan, "--prepare-model-state")) {
+    if (!command_support_.RunCommandOk(command))
+      throw std::runtime_error("private model state admission failed; runtime was not started");
   }
 }
 
@@ -57,6 +141,21 @@ void HostdComposeRuntimeSupport::RemoveComposeMeshNetworkIfUnused(
     ComposeMode compose_mode) const {
   if (compose_mode != ComposeMode::Exec) {
     return;
+  }
+  // The helper binds cleanup to its root-owned admission and immutable Docker
+  // network ID. It removes that network first and retains the guard on failure.
+  for (const auto* purpose : {"voice-model", "inference-model"}) {
+    const auto model_name = "naim-" + plane_name + "-" + purpose + "-private-mesh-v1";
+    const auto inspect_model = command_support_.ResolvedDockerCommand() + " network inspect " +
+        command_support_.ShellQuote(model_name) + " >/dev/null 2>&1";
+    const auto admission = std::filesystem::path("/run/naim/runtime-networks") /
+        (naim::ComputeSha256Hex(model_name) + ".json");
+    if (command_support_.RunCommandOk(inspect_model) || std::filesystem::exists(admission)) {
+      const auto cleanup = RuntimeNetworkCommand() + " " +
+          command_support_.ShellQuote(model_name) + " --purpose " + purpose + " --remove";
+      if (!command_support_.RunCommandOk(cleanup))
+        throw std::runtime_error("model network cleanup failed; its guard was retained");
+    }
   }
   const std::string network_name = PlaneMeshNetworkName(plane_name);
   const std::string inspect_command =
@@ -157,7 +256,6 @@ void HostdComposeRuntimeSupport::EnsureLocalRuntimeBinary(
   env.push_back({"NAIM_ENABLE_VULKAN", "OFF"});
   env.push_back({"NAIM_ENABLE_CUDA", "OFF"});
   env.push_back({"NAIM_ENABLE_ROCM", "OFF"});
-
 
   const std::filesystem::path build_script = repo_root / "scripts" / "build-target.sh";
   if (!std::filesystem::exists(build_script)) {

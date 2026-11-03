@@ -20,6 +20,79 @@ def load_entrypoint():
 
 
 class VoiceMakerEntrypointTests(unittest.TestCase):
+    def test_model_service_rejects_a_public_key_mount_before_startup(self):
+        module = load_entrypoint()
+        with (
+            mock.patch.dict(module.os.environ, {
+                "NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE": "/private/service-key"
+            }, clear=True),
+            mock.patch.object(module, "_run_services") as run,
+        ):
+            with self.assertRaisesRegex(ValueError, "key path"):
+                module.main()
+            run.assert_not_called()
+
+    def test_missing_qwen_dependency_does_not_change_the_selected_engine(self):
+        module = load_entrypoint()
+        with (
+            mock.patch.dict(module.os.environ, {}, clear=True),
+            mock.patch.object(module, "ENGINE", "qwen3-tts"),
+            mock.patch.object(module.importlib.util, "find_spec", return_value=None),
+            mock.patch.object(module, "_run_services") as run,
+            mock.patch.object(module.os, "execv") as execute,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "configured Qwen3-TTS"):
+                module.main()
+            run.assert_not_called()
+            execute.assert_not_called()
+
+    def test_qwen_keeps_the_isolated_service_owner_when_dependencies_exist(self):
+        module = load_entrypoint()
+        with (
+            mock.patch.dict(module.os.environ, {}, clear=True),
+            mock.patch.object(module, "ENGINE", "qwen3-tts"),
+            mock.patch.object(module.importlib.util, "find_spec", return_value=object()),
+            mock.patch.object(module, "_run_services", return_value=17) as run,
+        ):
+            self.assertEqual(module.main(), 17)
+            run.assert_called_once_with()
+
+    def test_omnivoice_does_not_need_qwen_dependencies(self):
+        module = load_entrypoint()
+        with (
+            mock.patch.dict(module.os.environ, {}, clear=True),
+            mock.patch.object(module, "ENGINE", "omnivoice"),
+            mock.patch.object(module.importlib.util, "find_spec") as find,
+            mock.patch.object(module, "_run_services", return_value=23) as run,
+        ):
+            self.assertEqual(module.main(), 23)
+            run.assert_called_once_with()
+            find.assert_not_called()
+
+    def test_omnivoice_keeps_inference_on_loopback_behind_the_model_edge(self):
+        module = load_entrypoint()
+        server, edge = mock.Mock(), mock.Mock()
+        edge.poll.return_value = 0
+        edge.returncode = 0
+        with (
+            mock.patch.dict(module.os.environ, {}, clear=True),
+            mock.patch.object(module, "ENGINE", "omnivoice"),
+            mock.patch.object(module.signal, "signal"),
+            mock.patch.object(module.subprocess, "Popen", side_effect=[server, edge]) as launch,
+        ):
+            self.assertEqual(module._run_services(), 0)
+        self.assertEqual(launch.call_count, 2)
+        first, second = launch.call_args_list
+        self.assertEqual(first.args[0], [module.sys.executable, module.SERVER])
+        self.assertEqual(first.kwargs["env"]["HOST"], "127.0.0.1")
+        self.assertEqual(first.kwargs["env"]["PORT"], "18153")
+        self.assertNotIn("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE", first.kwargs["env"])
+        self.assertEqual(second.args[0], [module.sys.executable, module.MODEL_EDGE])
+        self.assertEqual(
+            second.kwargs["env"]["NAIM_VOICE_MAKER_INTERNAL_URL"],
+            "http://127.0.0.1:18153",
+        )
+
     def test_deploy_config_finds_package_without_importing_it(self):
         module = load_entrypoint()
         with tempfile.TemporaryDirectory() as directory:
@@ -50,10 +123,34 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
             ), mock.patch.dict(module.os.environ, environment, clear=True), mock.patch.dict(
                 module.sys.modules, {"vllm_omni": None, "yaml": yaml_module}
             ):
-                output = module._deploy_config()
+                output = module._deploy_config(pathlib.Path(directory) / "resolved.yaml")
+                self.assertTrue(output.is_file())
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(output.read_text(), "rendered: true\n")
+                with self.assertRaises(FileExistsError):
+                    module._deploy_config(output)
 
-            self.assertTrue(output.is_file())
             self.assertIsNone(module.sys.modules.get("vllm_omni"))
+
+    def test_failed_backend_start_removes_its_private_deploy_folder(self):
+        module = load_entrypoint()
+        paths = []
+
+        def prepared(path):
+            path.write_text("synthetic deployment\n")
+            paths.append(path)
+            return path
+
+        with (
+            mock.patch.dict(module.os.environ, {}, clear=True),
+            mock.patch.object(module, "ENGINE", "qwen3-tts"),
+            mock.patch.object(module, "_deploy_config", side_effect=prepared),
+            mock.patch.object(module.subprocess, "Popen", side_effect=OSError("synthetic failure")),
+        ):
+            with self.assertRaisesRegex(OSError, "synthetic failure"):
+                module._run_services()
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].parent.exists())
 
     def test_total_gpu_budget_is_shared_between_stages(self):
         module = load_entrypoint()

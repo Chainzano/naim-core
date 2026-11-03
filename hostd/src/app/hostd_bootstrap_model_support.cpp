@@ -833,7 +833,7 @@ bool HostdBootstrapModelSupport::TryUseReferenceBootstrapModel(
       state,
       node_name,
       *bootstrap_model.local_path);
-  active_model_support_.WriteBootstrapActiveModel(
+  active_model_support_.PrepareBootstrapActiveModel(
       state,
       node_name,
       *bootstrap_model.local_path,
@@ -1232,7 +1232,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
         state.plane_name,
         node_name);
     if (write_active_model) {
-      active_model_support_.WriteBootstrapActiveModel(
+      active_model_support_.PrepareBootstrapActiveModel(
           state,
           node_name,
           directory_transfer ? target_path : target_paths.front());
@@ -1462,7 +1462,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     active_target_path = target_path;
   }
   if (write_active_model) {
-    active_model_support_.WriteBootstrapActiveModel(state, node_name, active_target_path);
+    active_model_support_.PrepareBootstrapActiveModel(state, node_name, active_target_path);
   }
   return true;
 }
@@ -1555,7 +1555,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           82,
           state.plane_name,
           node_name);
-      active_model_support_.WriteBootstrapActiveModel(state, node_name, prepared_path.string());
+      active_model_support_.PrepareBootstrapActiveModel(state, node_name, prepared_path.string());
       TryWriteBackPreparedModel(
           state,
           node_name,
@@ -1747,7 +1747,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
       node_name,
       prepared_size,
       prepared_size);
-  active_model_support_.WriteBootstrapActiveModel(state, node_name, prepared_path.string());
+  active_model_support_.PrepareBootstrapActiveModel(state, node_name, prepared_path.string());
   TryWriteBackPreparedModel(
       state,
       node_name,
@@ -2547,7 +2547,7 @@ bool HostdBootstrapModelSupport::TryUseSharedBootstrapFromOtherNode(
   for (int attempt = 0; attempt < 300; ++attempt) {
     if (HostdBootstrapModelArtifactSupport::LooksLikeRecognizedModelDirectory(target_path) ||
         fs::exists(target_path)) {
-      active_model_support_.WriteBootstrapActiveModel(state, node_name, target_path);
+      active_model_support_.PrepareBootstrapActiveModel(state, node_name, target_path);
       return true;
     }
     PublishAssignmentProgress(
@@ -2718,11 +2718,17 @@ bool HostdBootstrapModelSupport::HasBootstrapSource(
          !bootstrap_model.source_urls.empty();
 }
 
+std::optional<std::string> HostdBootstrapModelSupport::PreparedModelSeed(
+    const DesiredState& state, const std::string& node_name) const {
+  return active_model_support_.PreparedModelSeed(state, node_name);
+}
+
 void HostdBootstrapModelSupport::BootstrapPlaneModelIfNeeded(
     const naim::DesiredState& state,
     const std::string& node_name,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
+  active_model_support_.ClearPreparedModelSeed(state, node_name);
   const bool needs_model = std::any_of(
       state.instances.begin(), state.instances.end(), [&](const auto& instance) {
         return instance.node_name == node_name &&
@@ -2749,10 +2755,7 @@ void HostdBootstrapModelSupport::BootstrapPlaneModelIfNeeded(
       state.plane_name,
       node_name);
 
-  const std::string active_model_path =
-      active_model_support_.ActiveModelPathForNode(state, node_name);
   if (!state.bootstrap_model.has_value()) {
-    file_support_.RemoveFileIfExists(active_model_path);
     return;
   }
 
@@ -2829,7 +2832,6 @@ void HostdBootstrapModelSupport::BootstrapPlaneModelIfNeeded(
       assignment_id);
 
   if (!HasBootstrapSource(bootstrap_model) && !fs::exists(target_path)) {
-    file_support_.RemoveFileIfExists(active_model_path);
     return;
   }
 
@@ -2842,7 +2844,7 @@ void HostdBootstrapModelSupport::BootstrapPlaneModelIfNeeded(
       80,
       state.plane_name,
       node_name);
-  active_model_support_.WriteBootstrapActiveModel(state, node_name, target_path);
+  active_model_support_.PrepareBootstrapActiveModel(state, node_name, target_path);
 }
 
 }  // namespace naim::hostd

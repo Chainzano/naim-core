@@ -1,6 +1,7 @@
 #include "runtime/vllm_launch_argument_builder.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
@@ -25,6 +26,9 @@ bool IsVllmTurboQuantKvCacheDtype(const std::string &value) {
 }
 
 std::string ResolveVllmFlashInferWorkspaceBase(const RuntimeConfig &config) {
+  if (const char* cache = std::getenv("NAIM_MODEL_RUNTIME_CACHE"); cache != nullptr && *cache != '\0') {
+    return (std::filesystem::path(cache) / "flashinfer-workspace").string();
+  }
   if (!config.model_cache_dir.empty()) {
     return (std::filesystem::path(config.model_cache_dir) /
             "flashinfer-workspace")
@@ -140,7 +144,8 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     add_option("--gdn-prefill-backend", config.gdn_prefill_backend);
   }
   add_flag("--no-enable-flashinfer-autotune", !config.flashinfer_autotune);
-  add_flag("--trust-remote-code", config.trust_remote_code);
+  if (config.trust_remote_code)
+    throw std::runtime_error("Serving executable remote model code requires operator review");
   add_flag("--enforce-eager", config.enforce_eager);
   if (served_model_name.has_value()) {
     add_option("--served-model-name", *served_model_name);

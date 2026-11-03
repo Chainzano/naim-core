@@ -1,4 +1,5 @@
 #include "interaction/interaction_payload_builder.h"
+#include "interaction/provided_context_policy.h"
 
 #include <map>
 #include <string>
@@ -32,118 +33,134 @@ std::string BuildInteractionUpstreamBodyPayload(
     const ResolvedInteractionPolicy& resolved_policy,
     bool structured_output_json) {
   const auto& policy = resolved_policy.policy;
-  if (!payload.contains("messages") || !payload.at("messages").is_array()) {
-    payload["messages"] = nlohmann::json::array();
-  }
-  const auto preferred_language =
-      ControllerLanguageSupport::ResolveInteractionPreferredLanguage(
-          resolution.desired_state,
-          payload);
-  const InteractionCompletionPolicySupport completion_policy_support;
-
-  std::vector<std::string> system_instruction_parts;
   const bool thinking_enabled =
       InteractionThinkingEnabled(resolution.desired_state);
-  if (resolution.desired_state.interaction.has_value() &&
-      resolution.desired_state.interaction->system_prompt.has_value() &&
-      !resolution.desired_state.interaction->system_prompt->empty()) {
-    system_instruction_parts.push_back(*resolution.desired_state.interaction->system_prompt);
-  }
-  if (payload.contains(PlaneSkillsService::kSystemInstructionPayloadKey) &&
-      payload.at(PlaneSkillsService::kSystemInstructionPayloadKey).is_string()) {
-    const std::string skills_instruction =
-        payload.at(PlaneSkillsService::kSystemInstructionPayloadKey).get<std::string>();
-    if (!skills_instruction.empty()) {
-      system_instruction_parts.push_back(skills_instruction);
+  const bool provided_only = ProvidedContextPolicy{}.IsProvidedOnly(payload);
+  if (provided_only)
+    ProvidedContextPolicy{}.Validate(payload);
+  if (!provided_only) {
+    if (!payload.contains("messages") || !payload.at("messages").is_array()) {
+      payload["messages"] = nlohmann::json::array();
     }
-  }
-  if (payload.contains(InteractionBrowsingService::kSystemInstructionPayloadKey) &&
-      payload.at(InteractionBrowsingService::kSystemInstructionPayloadKey).is_string()) {
-    const std::string browsing_instruction =
-        payload.at(InteractionBrowsingService::kSystemInstructionPayloadKey)
-            .get<std::string>();
-    if (!browsing_instruction.empty()) {
-      system_instruction_parts.push_back(browsing_instruction);
-    }
-  }
-  if (payload.contains(kKnowledgeSystemInstructionPayloadKey) &&
-      payload.at(kKnowledgeSystemInstructionPayloadKey).is_string()) {
-    const std::string knowledge_instruction =
-        payload.at(kKnowledgeSystemInstructionPayloadKey).get<std::string>();
-    if (!knowledge_instruction.empty()) {
-      system_instruction_parts.push_back(knowledge_instruction);
-    }
-  }
-  if (resolved_policy.repository_analysis &&
-      resolution.desired_state.interaction.has_value() &&
-      resolution.desired_state.interaction->analysis_system_prompt.has_value() &&
-      !resolution.desired_state.interaction->analysis_system_prompt->empty()) {
-    system_instruction_parts.push_back(
-        *resolution.desired_state.interaction->analysis_system_prompt);
-  }
-  system_instruction_parts.push_back(
-      ControllerLanguageSupport::BuildLanguageContext(
-          resolution.desired_state,
-          preferred_language));
-  if (policy.require_completion_marker) {
-    system_instruction_parts.push_back(
-        completion_policy_support.BuildSemanticCompletionInstruction(policy));
-  }
-  if (structured_output_json) {
-    system_instruction_parts.push_back(
-        "Structured output requirement: return one valid JSON object only. "
-        "Do not wrap it in markdown fences. "
-        "Do not add commentary before or after the JSON object.");
-  }
+    const auto preferred_language =
+        ControllerLanguageSupport::ResolveInteractionPreferredLanguage(
+            resolution.desired_state, payload);
+    const InteractionCompletionPolicySupport completion_policy_support;
 
-  nlohmann::json merged_messages = nlohmann::json::array();
-  std::string combined_system_instruction;
-  for (const auto& part : system_instruction_parts) {
-    if (part.empty()) {
-      continue;
+    std::vector<std::string> system_instruction_parts;
+    if (resolution.desired_state.interaction.has_value() &&
+        resolution.desired_state.interaction->system_prompt.has_value() &&
+        !resolution.desired_state.interaction->system_prompt->empty()) {
+      system_instruction_parts.push_back(
+          *resolution.desired_state.interaction->system_prompt);
     }
-    if (!combined_system_instruction.empty()) {
-      combined_system_instruction += "\n\n";
-    }
-    combined_system_instruction += part;
-  }
-
-  for (const auto& message : payload.at("messages")) {
-    if (!message.is_object() || message.value("role", std::string{}) != "system") {
-      continue;
-    }
-    std::string system_content;
-    if (message.contains("content")) {
-      if (message.at("content").is_string()) {
-        system_content = message.at("content").get<std::string>();
-      } else {
-        system_content = message.at("content").dump();
+    if (payload.contains(PlaneSkillsService::kSystemInstructionPayloadKey) &&
+        payload.at(PlaneSkillsService::kSystemInstructionPayloadKey)
+            .is_string()) {
+      const std::string skills_instruction =
+          payload.at(PlaneSkillsService::kSystemInstructionPayloadKey)
+              .get<std::string>();
+      if (!skills_instruction.empty()) {
+        system_instruction_parts.push_back(skills_instruction);
       }
     }
-    if (system_content.empty()) {
-      continue;
+    if (payload.contains(
+            InteractionBrowsingService::kSystemInstructionPayloadKey) &&
+        payload.at(InteractionBrowsingService::kSystemInstructionPayloadKey)
+            .is_string()) {
+      const std::string browsing_instruction =
+          payload.at(InteractionBrowsingService::kSystemInstructionPayloadKey)
+              .get<std::string>();
+      if (!browsing_instruction.empty()) {
+        system_instruction_parts.push_back(browsing_instruction);
+      }
     }
+    if (payload.contains(kKnowledgeSystemInstructionPayloadKey) &&
+        payload.at(kKnowledgeSystemInstructionPayloadKey).is_string()) {
+      const std::string knowledge_instruction =
+          payload.at(kKnowledgeSystemInstructionPayloadKey).get<std::string>();
+      if (!knowledge_instruction.empty()) {
+        system_instruction_parts.push_back(knowledge_instruction);
+      }
+    }
+    if (resolved_policy.repository_analysis &&
+        resolution.desired_state.interaction.has_value() &&
+        resolution.desired_state.interaction->analysis_system_prompt
+            .has_value() &&
+        !resolution.desired_state.interaction->analysis_system_prompt
+             ->empty()) {
+      system_instruction_parts.push_back(
+          *resolution.desired_state.interaction->analysis_system_prompt);
+    }
+    system_instruction_parts.push_back(
+        ControllerLanguageSupport::BuildLanguageContext(
+            resolution.desired_state, preferred_language));
+    if (policy.require_completion_marker) {
+      system_instruction_parts.push_back(
+          completion_policy_support.BuildSemanticCompletionInstruction(policy));
+    }
+    if (structured_output_json) {
+      system_instruction_parts.push_back(
+          "Structured output requirement: return one valid JSON object only. "
+          "Do not wrap it in markdown fences. "
+          "Do not add commentary before or after the JSON object.");
+    }
+
+    nlohmann::json merged_messages = nlohmann::json::array();
+    std::string combined_system_instruction;
+    for (const auto &part : system_instruction_parts) {
+      if (part.empty()) {
+        continue;
+      }
+      if (!combined_system_instruction.empty()) {
+        combined_system_instruction += "\n\n";
+      }
+      combined_system_instruction += part;
+    }
+
+    for (const auto &message : payload.at("messages")) {
+      if (!message.is_object() ||
+          message.value("role", std::string{}) != "system") {
+        continue;
+      }
+      std::string system_content;
+      if (message.contains("content")) {
+        if (message.at("content").is_string()) {
+          system_content = message.at("content").get<std::string>();
+        } else {
+          system_content = message.at("content").dump();
+        }
+      }
+      if (system_content.empty()) {
+        continue;
+      }
+      if (!combined_system_instruction.empty()) {
+        combined_system_instruction += "\n\n";
+      }
+      combined_system_instruction += system_content;
+    }
+
     if (!combined_system_instruction.empty()) {
-      combined_system_instruction += "\n\n";
+      merged_messages.push_back(nlohmann::json{
+          {"role", "system"}, {"content", combined_system_instruction}});
     }
-    combined_system_instruction += system_content;
-  }
-
-  if (!combined_system_instruction.empty()) {
-    merged_messages.push_back(
-        nlohmann::json{{"role", "system"}, {"content", combined_system_instruction}});
-  }
-  for (const auto& message : payload.at("messages")) {
-    if (message.is_object() && message.value("role", std::string{}) == "system") {
-      continue;
+    for (const auto &message : payload.at("messages")) {
+      if (message.is_object() &&
+          message.value("role", std::string{}) == "system") {
+        continue;
+      }
+      merged_messages.push_back(message);
     }
-    merged_messages.push_back(message);
-  }
-  payload["messages"] = merged_messages;
+    payload["messages"] = merged_messages;
 
-  if (preferred_language.has_value()) {
-    payload["preferred_language"] = *preferred_language;
+    if (preferred_language.has_value()) {
+      payload["preferred_language"] = *preferred_language;
+    }
   }
+  payload.erase("context_mode");
+  payload.erase("store");
+  payload.erase("auto_skills");
+  payload.erase("web_lookup_disabled");
   payload.erase("max_completion_tokens");
   payload.erase("target_completion_tokens");
   payload.erase("max_continuations");
@@ -227,7 +244,9 @@ std::string BuildInteractionUpstreamBodyPayload(
             : 0.8;
   }
   payload["response_mode"] = policy.response_mode;
-  return InteractionUtf8PayloadSanitizer{}.SanitizeJson(payload).dump();
+  return provided_only
+             ? payload.dump()
+             : InteractionUtf8PayloadSanitizer{}.SanitizeJson(payload).dump();
 }
 
 }  // namespace naim::controller

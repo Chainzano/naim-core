@@ -29,6 +29,7 @@ RUN python3 -c "import pathlib,zipfile; root=pathlib.Path('/runtime/mcp/skills')
 
 COPY runtime/common/hugging_face_auth.py /runtime/common/hugging_face_auth.py
 
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-controller /runtime/bin/naim-controller
 
 RUN chmod +x /runtime/bin/naim-controller \

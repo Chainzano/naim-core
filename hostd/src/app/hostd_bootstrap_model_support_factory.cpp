@@ -12,7 +12,7 @@ HostdBootstrapModelSupportFactory::HostdBootstrapModelSupportFactory(
       file_support_(file_support),
       reporting_support_(reporting_support),
       artifact_support_(path_support_),
-      active_model_support_(path_support_, file_support_, artifact_support_),
+      active_model_support_(artifact_support_),
       transfer_support_(command_support_, file_support_, reporting_support_) {}
 
 HostdBootstrapModelSupport HostdBootstrapModelSupportFactory::Create() const {

@@ -1,11 +1,14 @@
 #include "interaction/interaction_http_service.h"
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_knowledge_context.h"
 #include "interaction/interaction_public_response.h"
 #include "interaction/interaction_request_payload_support.h"
+#include "interaction/provided_context_policy.h"
 
 #include <chrono>
 #include <utility>
+#include <vector>
 
 #include "auth/auth_support_service.h"
 #include "browsing/interaction_browsing_service.h"
@@ -97,7 +100,9 @@ naim::controller::PlaneInteractionResolution InteractionHttpService::ResolvePlan
 naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSession(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context) const {
-  if (naim::controller::PublicResponseEnabled(resolution)) {
+  if (naim::controller::PublicResponseEnabled(resolution) &&
+      !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context.payload)) {
     const auto factory = naim::controller::InteractionHttpExecutorFactory(support_);
     const auto executor = factory.MakeStreamSegmentExecutor();
     return naim::controller::ExecutePublicResponse(resolution, request_context,
@@ -195,6 +200,12 @@ std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestContext(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context->payload)) {
+    naim::controller::ProvidedContextPolicy{}.Validate(
+        request_context->payload);
+    return std::nullopt;
+  }
   if (const auto error = naim::controller::PreparePublicResponse(resolution, request_context)) return error;
   const auto skills_started_at = std::chrono::steady_clock::now();
   const auto skills_error = ResolveRequestSkills(resolution, request_context);
@@ -212,7 +223,9 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context,
     const naim::controller::InteractionSessionResult& result) const {
-  if (naim::controller::PublicResponseEnabled(resolution)) {
+  if (naim::controller::PublicResponseEnabled(resolution) &&
+      !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context.payload)) {
     auto headers =
         naim::controller::InteractionRequestContractSupport{}
             .BuildInteractionResponseHeaders(request_context.request_id);
@@ -226,8 +239,11 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
         result.public_response, headers);
   }
   const naim::controller::InteractionSessionPresenter presenter;
-  const auto response_spec =
+  auto response_spec =
       presenter.BuildResponseSpec(resolution, request_context, result);
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context.payload))
+    response_spec.payload["context_mode"] = "provided_only";
   auto headers =
       naim::controller::InteractionRequestContractSupport{}
           .BuildInteractionResponseHeaders(request_context.request_id);
@@ -239,6 +255,9 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
   }
   headers["x-naim-skills-resolve-ms"] =
       std::to_string(request_context.skills_resolve_ms);
+  if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context.payload))
+    headers["x-naim-context-mode"] = "provided_only";
   return support_.BuildJsonResponse(
       response_spec.status_code,
       response_spec.payload,
@@ -279,6 +298,7 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     const std::string& db_path,
     const HttpRequest& request,
     AuthSupportService& auth_support) const {
+  const ScopedInteractionClientCancellation cancellation(client_fd);
   const std::string request_id =
       naim::controller::InteractionRequestIdentitySupport{}.GenerateRequestId();
   const auto executor_factory =
@@ -297,12 +317,20 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     return;
   }
 
-  const std::string plane_name = setup_result.setup->plane_name;
-  PlaneInteractionResolution resolution = std::move(setup_result.setup->resolution);
+  StreamPreparedInteractionSse(client_fd, db_path, request_id, std::move(*setup_result.setup));
+}
+
+void InteractionHttpService::StreamPreparedInteractionSse(
+    naim::platform::SocketHandle client_fd, const std::string& db_path,
+    const std::string& request_id, naim::controller::InteractionStreamSetup setup) const {
+  const ScopedInteractionClientCancellation cancellation(client_fd);
+  const auto executor_factory = naim::controller::InteractionHttpExecutorFactory(support_);
+  const std::string plane_name = setup.plane_name;
+  PlaneInteractionResolution resolution = std::move(setup.resolution);
   InteractionRequestContext request_context =
-      std::move(setup_result.setup->request_context);
+      std::move(setup.request_context);
   ResolvedInteractionPolicy resolved_policy =
-      std::move(setup_result.setup->resolved_policy);
+      std::move(setup.resolved_policy);
 
   const std::string stream_session_id =
       request_context.conversation_session_id.empty()
@@ -318,12 +346,41 @@ void InteractionHttpService::StreamPlaneInteractionSse(
   }
   stream_headers["x-naim-skills-resolve-ms"] =
       std::to_string(request_context.skills_resolve_ms);
-  if (!support_.SendSseHeaders(client_fd, stream_headers)) {
+  const bool provided_context =
+      naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context.payload);
+  bool headers_sent = !provided_context;
+  json unconfirmed_error;
+  std::vector<std::string> pending_frames;
+  const auto send_frame = [&](const std::string &frame) {
+    if (!headers_sent) {
+      pending_frames.push_back(frame);
+      return true;
+    }
+    return support_.SendAll(client_fd, frame);
+  };
+  const auto acknowledge_context = [&]() {
+    if (headers_sent)
+      return true;
+    stream_headers["x-naim-context-mode"] = "provided_only";
+    if (!support_.SendSseHeaders(client_fd, stream_headers))
+      return false;
+    headers_sent = true;
+    for (const auto &frame : pending_frames)
+      if (!support_.SendAll(client_fd, frame))
+        return false;
+    pending_frames.clear();
+    return true;
+  };
+  if (!provided_context &&
+      !support_.SendSseHeaders(client_fd, stream_headers)) {
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }
 
-  if (naim::controller::PublicResponseEnabled(resolution)) {
+  if (naim::controller::PublicResponseEnabled(resolution) &&
+      !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
+          request_context.payload)) {
     const naim::controller::InteractionSseFrameBuilder frames;
     try {
       const auto executor = executor_factory.MakeStreamSegmentExecutor();
@@ -341,11 +398,10 @@ void InteractionHttpService::StreamPlaneInteractionSse(
   }
 
   const naim::controller::InteractionSseFrameBuilder public_frames;
-  if (!support_.SendAll(client_fd,
-                        public_frames.BuildEventFrame(
-                            "progress", json{{"request_id", request_id},
-                                             {"phase", "context_ready"},
-                                             {"source", "runtime"}}))) {
+  if (!send_frame(public_frames.BuildEventFrame("progress",
+                                                json{{"request_id", request_id},
+                                                     {"phase", "context_ready"},
+                                                     {"source", "runtime"}}))) {
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }
@@ -355,27 +411,24 @@ void InteractionHttpService::StreamPlaneInteractionSse(
       executor_factory.MakeStreamSegmentExecutor();
   const naim::controller::InteractionSseFrameBuilder sse_frame_builder;
   const auto send_event = MakeDefaultStreamEventSender(
-      resolution, [&](const std::string& event, const json& payload) {
-        return support_.SendAll(
-            client_fd, sse_frame_builder.BuildEventFrame(event, payload));
+      resolution, [&](const std::string &event, const json &payload) {
+        // The session presenter has already removed unsafe upstream fields.
+        // Keep its first failure even when the runtime cannot acknowledge the
+        // context mode. An error never supplies that acknowledgement.
+        if (provided_context && !headers_sent && event == "error" &&
+            unconfirmed_error.is_null() && payload.is_object() &&
+            payload.value("error", json{}).is_object())
+          unconfirmed_error = payload;
+        return send_frame(sse_frame_builder.BuildEventFrame(event, payload));
       });
   const auto result = stream_session_executor.Execute(
-      request_id,
-      stream_session_id,
-      plane_name,
-      resolution,
-      request_context,
+      request_id, stream_session_id, plane_name, resolution, request_context,
       resolved_policy,
-      [&](const json& payload, int segment_index) {
+      [&](const json &payload, int segment_index) {
         return stream_segment_executor.Execute(
-            resolution,
-            request_context,
-            resolved_policy,
-            stream_session_id,
-            request_id,
-            payload,
-            segment_index,
-            [&](const std::string& model, const std::string& delta) {
+            resolution, request_context, resolved_policy, stream_session_id,
+            request_id, payload, segment_index,
+            [&](const std::string &model, const std::string &delta) {
               return send_event(
                   "delta",
                   json{
@@ -387,10 +440,28 @@ void InteractionHttpService::StreamPlaneInteractionSse(
                       {"delta", delta},
                   });
             },
-            send_event);
+            send_event,
+            provided_context ? std::function<bool()>(acknowledge_context)
+                             : std::function<bool()>{});
       },
       send_event,
-      [&]() { return support_.SendAll(client_fd, sse_frame_builder.BuildDoneFrame()); });
+      [&]() { return send_frame(sse_frame_builder.BuildDoneFrame()); });
+  if (provided_context && !headers_sent) {
+    const auto failure = unconfirmed_error.is_object()
+        ? std::move(unconfirmed_error)
+        : json{{"error", {{"code", "provided_context_unconfirmed"},
+                          {"message", "The inference stream did not confirm provided context"},
+                          {"retryable", false}}}};
+    auto status = failure.at("error").value("http_status", 502);
+    // A runtime credential failure cannot request a new Controller login.
+    if (status < 400 || status >= 600 || status == 401 || status == 407)
+      status = 502;
+    support_.SendHttpResponse(
+        client_fd,
+        support_.BuildJsonResponse(status, failure, {}));
+    support_.ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   (void)InteractionConversationService().PersistResponse(
       db_path, resolution, &request_context, result);
 

@@ -41,6 +41,8 @@ class HostdDesiredStateApplyPlanSupport final {
       HostdBackend* backend,
       const ProgressPublisher& publish_progress) const;
 
+  void PrepareModelState(const NodeComposePlan& compose_plan, ComposeMode compose_mode) const;
+
   std::size_t ExpectedRuntimeStatusCountForComposePlan(
       const naim::NodeComposePlan& compose_plan) const;
 

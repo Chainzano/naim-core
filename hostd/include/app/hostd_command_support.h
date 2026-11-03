@@ -15,6 +15,8 @@ class HostdCommandSupport final {
   std::string ShellQuote(const std::string& value) const;
   bool RunCommandOk(const std::string& command,
                     const EnvPack &additionalEnviromentVariables = {}) const;
+  bool EnsureDockerImage(const std::string &docker,
+                         const std::string &image) const;
   std::string ResolvedDockerCommand() const;
   std::string ResolvedDockerComposeCommand() const;
 

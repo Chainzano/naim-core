@@ -75,8 +75,10 @@ TrainingBudgetLedger::TrainingBudgetLedger(const std::string &path, Clock clock)
     throw std::runtime_error("Training budget storage is unavailable.");
   }
   db_.reset(raw);
+  if (sqlite3_busy_timeout(raw, 5000) != SQLITE_OK)
+    throw std::runtime_error(
+        "Cannot configure the training budget storage wait.");
   EnsureMcpSchema(raw);
-  sqlite3_busy_timeout(raw, 5000);
   Exec(
       raw,
       "CREATE TABLE IF NOT EXISTS training_budgets("

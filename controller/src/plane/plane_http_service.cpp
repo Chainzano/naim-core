@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "browsing/plane_browsing_service.h"
+#include "http/controller_http_server_support.h"
 #include "infra/controller_local_node.h"
 #include "plane/plane_desired_state_update_handler.h"
 #include "naim/security/crypto_utils.h"
@@ -38,6 +40,30 @@ bool IsControllerLocalNode(const std::string &node_name) {
 
 bool IsLoopbackTargetHost(const std::string &host) {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
+}
+
+std::optional<std::string> VoiceListenerPathAndQuery(
+    const std::string& path, const HttpRequest& request) {
+  if (request.query_params.empty()) return path;
+  static const std::set<std::string> paths{
+      "/transcribe", "/v1/transcribe", "/api/asr/transcribe",
+      "/transcribe/pcm", "/v1/transcribe/pcm"};
+  static const std::set<std::string> fields{
+      "sample_rate", "channels", "language", "preferred_language", "initial_prompt", "asr_prompt",
+      "temperature", "beam_size", "best_of", "condition_on_previous_text", "no_context",
+      "no_speech_threshold", "log_prob_threshold", "entropy_threshold", "suppress_blank",
+      "max_len", "split_on_word", "speech_hints"};
+  if (!paths.contains(path)) return std::nullopt;
+  std::string target = path;
+  bool first = true;
+  for (const auto& [key, value] : request.query_params) {
+    if (!fields.contains(key)) return std::nullopt;
+    target += first ? "?" : "&";
+    first = false;
+    target += naim::controller::ControllerHttpServerSupport::UrlEncode(key) + "=" +
+              naim::controller::ControllerHttpServerSupport::UrlEncode(value);
+  }
+  return target;
 }
 
 std::string NormalizeAppPathSuffix(const std::string &path_suffix) {
@@ -689,21 +715,29 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
               {});
         }
 
+        const auto upstream_path = VoiceListenerPathAndQuery(path_suffix, request);
+        const auto encoding = naim::controller::ControllerHttpServerSupport::FindHeaderString(
+            request, "X-Maglev-Pcm-Encoding");
+        if (!upstream_path.has_value() || (encoding.has_value() &&
+            *encoding != "pcm_s16le" && *encoding != "pcm-s16le" && *encoding != "s16le")) {
+          return support_.build_json_response(
+              400, json{{"status", "invalid_voice_request"}}, {});
+        }
         std::vector<std::pair<std::string, std::string>> upstream_headers;
-        for (const auto &[key, value] : request.headers) {
-          if (key == "content-type" || key == "Content-Type") {
-            upstream_headers.emplace_back("Content-Type", value);
-          }
+        if (const auto content_type = naim::controller::ControllerHttpServerSupport::FindHeaderString(
+                request, "Content-Type"); content_type.has_value()) {
+          upstream_headers.emplace_back("Content-Type", *content_type);
         }
         if (upstream_headers.empty()) {
           upstream_headers.emplace_back("Content-Type",
                                         "application/octet-stream");
         }
+        if (encoding.has_value()) upstream_headers.emplace_back("X-Maglev-Pcm-Encoding", *encoding);
 
         std::string error_code;
         std::string error_message;
         const auto proxied = voice_service.ProxyPlaneVoiceRequest(
-            db_path, *desired_state, request.method, path_suffix, request.body,
+            db_path, *desired_state, request.method, *upstream_path, request.body,
             upstream_headers, &error_code, &error_message);
         if (!proxied.has_value()) {
           const int status_code =

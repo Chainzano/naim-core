@@ -501,12 +501,18 @@ int BundleCliService::ApplyDesiredState(
   store.UpdatePlaneArtifactsRoot(effective_desired_state.plane_name, artifacts_root);
   store.ClearSchedulerPlaneRuntime(effective_desired_state.plane_name);
   store.ReplaceRolloutActions(effective_desired_state.plane_name, desired_generation, {});
-  RequestSkillsRuntimeRefresh(db_path, effective_desired_state, source_label);
-  const auto knowledge_ensure =
-      KnowledgeVaultService{}.EnsureServiceForDesiredState(
-          db_path,
-          effective_desired_state,
-          source_label);
+  // A managed rollout can stage state while hostd is stopped. Do not enqueue
+  // runtime requests that require that same hostd to complete. StartPlane owns
+  // service admission when the runtime is available again.
+  nlohmann::json knowledge_ensure{
+      {"status", "deferred"},
+      {"reason", "managed rollout waits for explicit start-plane"},
+  };
+  if (materialize_artifacts) {
+    RequestSkillsRuntimeRefresh(db_path, effective_desired_state, source_label);
+    knowledge_ensure = KnowledgeVaultService{}.EnsureServiceForDesiredState(
+        db_path, effective_desired_state, source_label);
+  }
 
   const bool existed = current_state.has_value();
   AppendEvent(
