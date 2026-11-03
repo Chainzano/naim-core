@@ -774,6 +774,7 @@ def train(job, progress=None, recovery=None):
             "initial_reader_sha256": digest(Path(config["initial_reader_path"]) / "reader.safetensors") if config.get("initial_reader_path") else None,
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
             "dataset_version": config.get("dataset_version"),
+            "word_dictionary_sha256": config.get("word_dictionary_sha256"),
             "source_sampling_weights": config.get("source_sampling_weights"),
             "word_sampling": sampling_summary(rows, sample_weights, config),
             "reference_retention": retention.summary if retention else None,

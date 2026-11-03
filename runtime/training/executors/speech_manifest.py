@@ -59,6 +59,9 @@ def build(image, catalogue):
         category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     train["inputs"].append(port("vocabulary_model", "model", "Word-vector encoder",
         "The full base text encoder. Connect it when extending a saved reader dictionary. New vectors run on CUDA; existing vectors and word IDs stay fixed.", required=False))
+    train["inputs"].append(port("word_dictionary", "dataset", "New word dictionary",
+        "Optional training-only extension for this exact reader and dataset. Choose dictionary extension and connect the full Word-vector encoder. Audio data and feature caches stay unchanged.",
+        formats=["speech-word-dictionary-v1"], required=False))
     train["resources"]["distributed"] = True
     train["inputs"].append(port("retention_reference", "model", "Frozen reference reader",
         "Retain this reader's behavior on selected training languages. Word IDs and vectors must remain an unchanged prefix, or the subword tokenizer must match exactly. Cached features require the same frozen encoder.", formats=["gemma-audio-reader-v1"], required=False))
@@ -106,7 +109,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "51", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "52", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -335,6 +338,15 @@ def build(image, catalogue):
                 "array", items={"type": "string", "maxLength": 65536}, maxItems=32, default=[])},
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
+    manifest["operations"].append(operation("word_dictionary", "Extend reader dictionary",
+        "Add missing words from training text. Keep existing word IDs and the original speech dataset. No audio or model tensor is read.",
+        [{**model, "formats": ["gemma-audio-reader-v1"]}, {**dataset, "splits": ["train"]}],
+        [port("dictionary", "dataset", "New word dictionary", "Checked words for the exact reader and training dataset.", formats=["speech-word-dictionary-v1"]),
+         port("report", "report", "Word coverage", "Training word counts before and after the extension. This is not a recognition quality check.")],
+        {"max_new_words": field("Maximum new words", "Add the most frequent missing training words first. A smaller limit can leave unknown targets. Development and test words are not read.",
+                                "integer", minimum=1, maximum=1000000, default=50000)},
+        category="prepare", entrypoint=["python3", "-m", "speech_word_dictionary"]))
+    manifest["operations"][-1]["resources"]["disk_usage"].update(input_multiplier=0, model_multiplier=0)
     manifest["operations"].append(operation("teacher_features", "Extract acoustic teacher features",
         "Save frozen GigaAM encoder representations for complete selected training languages. No text decoding, label replacement or held-out data is used.",
         [port("model", "model", "Local GigaAM teacher", "A complete checked local GigaAM CTC or RNNT checkpoint."),

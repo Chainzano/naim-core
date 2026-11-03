@@ -176,6 +176,9 @@ def prepare(value):
         if "vocabulary_model" not in value["inputs"]:
             raise ValueError("connect the full base text encoder to extend the saved word dictionary")
         job["training_config"]["prototype_model_path"] = checked_input(value, "vocabulary_model")["path"]
+    if value["operation"] == "train" and "word_dictionary" in value["inputs"]:
+        from speech_word_dictionary import bind
+        bind(value, job)
     return job
 
 
