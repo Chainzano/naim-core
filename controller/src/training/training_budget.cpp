@@ -203,6 +203,13 @@ Json TrainingBudgetLedger::List(int user, bool admin) {
   return values;
 }
 
+std::int64_t TrainingBudgetLedger::AvailableForRun(
+    const std::string &budget, const std::string &run, double limit_hours) {
+  return std::min(Read(budget).at("remaining_gpu_ms").get<std::int64_t>(),
+                  RunUsage(run, limit_hours)
+                      .at("remaining_gpu_ms").get<std::int64_t>());
+}
+
 Json TrainingBudgetLedger::Read(const std::string &id) {
   Statement q(db_.get(),
               "SELECT "
