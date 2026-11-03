@@ -157,6 +157,19 @@ def prepare(value):
                 raise ValueError("connect checked training teacher targets before enabling their loss")
             targets = checked_input(value, "teacher_targets")
             job["training_config"].update(teacher_targets_path=targets["path"], teacher_targets_sha256=targets["sha256"])
+        from speech_feature_transfer import options as feature_options
+        if feature_options(value["parameters"])[0]:
+            if "teacher_features" not in value["inputs"]:
+                raise ValueError("connect checked acoustic teacher features before enabling their loss")
+            features = checked_input(value, "teacher_features")
+            if features.get("dataset_id") != data["sha256"]:
+                raise ValueError("acoustic teacher features belong to a different training dataset")
+            from input_verification import verify_files
+            path = Path(features["path"])
+            meta_path = path / "teacher-features.json"
+            verify_files(path, json.loads(meta_path.read_text())["files"], checksum(meta_path),
+                         FrameworkProgress(value), verified_version=features["sha256"])
+            job["training_config"].update(teacher_feature_path=features["path"], teacher_feature_sha256=features["sha256"])
     if value["operation"] == "train" and value["parameters"].get("vocabulary_policy") == "extend":
         if "vocabulary_model" not in value["inputs"]:
             raise ValueError("connect the full base text encoder to extend the saved word dictionary")
