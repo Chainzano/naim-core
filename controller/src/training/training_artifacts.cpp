@@ -152,12 +152,23 @@ std::string ReceiptStatus(const Json &report) {
     return compute;
   return status;
 }
-bool DisposableExecutorWork(const ModelTrainingJobRecord &job,
+bool DisposableExecutorWork(ControllerStore &store,
+                            const ModelTrainingJobRecord &job,
                             const Json &report) {
-  return report.value("status", Json()) == job.status &&
-         naim::MayDiscardUnpublishedExecutorWork(
-             Json::parse(job.training_config_json), report);
+  if (report.value("status", Json()) != job.status)
+    return false;
+  const auto kind = naim::ClassifyUnpublishedExecutorWork(
+      Json::parse(job.training_config_json), report);
+  if (kind == naim::UnpublishedExecutorWork::keep)
+    return false;
+  if (kind == naim::UnpublishedExecutorWork::materialization)
+    return true;
+  const auto host = store.LoadRegisteredHost(job.node_name);
+  return host && Json::parse(host->capabilities_json)
+                         .value("runtime_capabilities", Json::object())
+                         .value("training_unpublished_work_release", 0) == 1;
 }
+
 bool PathReferences(const Json &value, const std::filesystem::path &root) {
   if (value.is_string()) {
     const std::filesystem::path path(value.get<std::string>());
@@ -625,7 +636,7 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
       !progress.value("report", Json::object()).is_object())
     return false;
   const auto report = progress.value("report", Json::object());
-  if (DisposableExecutorWork(*job, report))
+  if (DisposableExecutorWork(store_, *job, report))
     return report.value("job_id", std::string{}) == job_id &&
            report.value("assignment_id", 0) == latest->id &&
            ReceiptStatus(report) == job->status;
@@ -699,7 +710,7 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
   const auto disposable =
       receipt &&
       DisposableExecutorWork(
-          *job,
+          store_, *job,
           Json::parse(receipt->progress_json).value("report", Json::object()));
   if (!preview && !disposable)
     RegisterJob(job_id, job->output_name);
@@ -849,7 +860,7 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
           "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
     if (disposable &&
-        (original->id != receipt->id || !DisposableExecutorWork(*job, report)))
+        (original->id != receipt->id || !DisposableExecutorWork(store_, *job, report)))
       throw std::invalid_argument(
           "Reload the changed worker receipt before release.");
     const auto publication =

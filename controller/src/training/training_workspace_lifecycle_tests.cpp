@@ -902,6 +902,12 @@ int training_workspace_lifecycle_tests() {
                                        naim::HostAssignmentStatus::Failed);
     };
     save_evaluation_report();
+    check(!artifacts.CanRetireWorkspace(evaluation.id),
+          "a worker without unpublished-work support received a release");
+    auto upgraded_capabilities = Json::parse(compute.capabilities_json);
+    upgraded_capabilities["runtime_capabilities"]["training_unpublished_work_release"] = 1;
+    compute.capabilities_json = upgraded_capabilities.dump();
+    store.UpsertRegisteredHost(compute);
     check(artifacts.CanRetireWorkspace(evaluation.id),
           "a failed check without learned state could not be retired");
     const auto evaluation_plan =
