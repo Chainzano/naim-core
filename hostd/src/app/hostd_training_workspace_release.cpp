@@ -249,8 +249,9 @@ Json TrainingWorkspacePublicationReport(const Json &job, const Json &plan,
                                         const Json &report) {
   if (report.contains("outputs"))
     return report;
-  if (!plan.at("copies").empty() || naim::ClassifyUnpublishedExecutorWork(job.at("training_config"), report) ==
-          naim::UnpublishedExecutorWork::keep)
+  const auto kind = naim::ClassifyUnpublishedExecutorWork(
+      job.at("training_config"), report);
+  if (!plan.at("copies").empty() || kind == naim::UnpublishedExecutorWork::keep)
     throw std::runtime_error(
         "Keep the original outputs before workspace release.");
   auto publication = report;
