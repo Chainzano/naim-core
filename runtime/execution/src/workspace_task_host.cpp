@@ -131,7 +131,7 @@ struct WorkspaceTaskHost::Impl {
     private_directory(config.private_state);
     private_directory(config.runtime_root);
 #if defined(_WIN32)
-    if (config.runtime_root.native().size() + 40 >= 248)
+    if (config.runtime_root.native().size() + 64 >= 248)
       throw std::invalid_argument(
           "Select a shorter private Windows task runtime folder");
 #endif
@@ -864,7 +864,8 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   const auto previews = control / "previews";
   private_directory(previews);
 #if defined(_WIN32)
-  const auto created = previews / ("capture-" + detail::windows::nonce());
+  const auto created =
+      host.config.runtime_root / ("preview-" + detail::windows::nonce());
   detail::windows::PrivateSecurity security;
   if (!CreateDirectoryW(created.c_str(), security.attributes()))
     throw std::runtime_error("Cannot allocate private preview storage");

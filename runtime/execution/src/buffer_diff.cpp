@@ -122,6 +122,7 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
   launch.resource_access = ProcessResourceAccess::Observe;
   launch.environment = {{"LC_ALL", "C"},
                         {"HOME", folder.string()},
+                        {"GIT_CEILING_DIRECTORIES", detail::path_bytes(folder)},
                         {"GIT_CONFIG_NOSYSTEM", "1"},
 #if defined(_WIN32)
                         {"GIT_CONFIG_SYSTEM", "NUL"},
@@ -192,9 +193,15 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
     return fail("error", "diff_time_limit",
                 "The diff exceeded its exposed execution time policy");
   if (!state.output_error.empty() || !state.observer_error.empty() ||
-      !state.exit_code || (*state.exit_code != 0 && *state.exit_code != 1))
+      !state.exit_code || (*state.exit_code != 0 && *state.exit_code != 1)) {
+    if (state.exit_code)
+      result["exitCode"] = *state.exit_code;
+    result["diagnosticBase64"] = encode_binary_base64(patch.substr(0, 4096));
+    result["outputError"] = state.output_error;
+    result["observerError"] = state.observer_error;
     return fail("error", "diff_failed",
                 "The trusted Git utility did not produce a complete diff");
+  }
   result["patchBase64"] = encode_binary_base64(patch);
   result["patchBytes"] = patch.size();
   return result;

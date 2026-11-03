@@ -86,9 +86,11 @@ struct WindowsSandbox::Impl {
   std::string sid_text, version = "Windows AppContainer v1";
   PSID sid = nullptr;
   std::unique_ptr<win::FileLock> lease;
+  std::filesystem::path acl_lock;
   struct Resource {
     std::filesystem::path path;
     std::string identity;
+    bool propagate;
   };
   std::vector<Resource> resources;
   std::mutex mutex;
@@ -138,7 +140,10 @@ struct WindowsSandbox::Impl {
         win::fail("The task user profile is unavailable",
                   static_cast<DWORD>(local_status));
       scope.environment["LOCALAPPDATA"] = win::utf8(local_data);
+      acl_lock = std::filesystem::path(local_data) / "NAIM" / "Execution" /
+                 "runtime-acl.lock";
       CoTaskMemFree(local_data);
+      win::private_directory(acl_lock.parent_path());
       std::wstring system(32768, L'\0');
       const auto system_size =
           GetWindowsDirectoryW(system.data(), static_cast<UINT>(system.size()));
@@ -163,6 +168,9 @@ struct WindowsSandbox::Impl {
       scope.environment["TEMP"] = win::utf8(temporary.native());
       scope.environment["TMP"] = scope.environment["TEMP"];
       scope.environment["USERPROFILE"] = win::utf8(profile_folder.native());
+      // Independent task owners share runtime ACLs. Serialize their complete
+      // read/modify/write sequences so one owner cannot discard another SID.
+      win::FileLock permissions(acl_lock);
       grant_tree(scope.workspace,
                  scope.access == ProcessResourceAccess::Change);
       for (const auto &runtime : scope.runtime) {
@@ -195,15 +203,22 @@ struct WindowsSandbox::Impl {
     DeleteAppContainerProfile(profile.c_str());
   }
   void grant(const std::filesystem::path &path, DWORD access, bool inherit,
-             bool low) {
+             bool low, bool ancestor = false) {
+    // SetSecurityInfo does not propagate ACEs when the handle was opened with
+    // MAXIMUM_ALLOWED. Traversal-only ancestor grants must never walk unrelated
+    // repositories or user data below those ancestors.
     win::Handle file(CreateFileW(
         path.c_str(),
-        READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES,
+        ancestor ? MAXIMUM_ALLOWED
+                 : READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES |
+                       (low ? WRITE_OWNER : 0),
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (!file)
-      win::fail("The task runtime resource is unavailable");
+      win::fail(("The task runtime resource is unavailable: " +
+                 win::utf8(path.native()))
+                    .c_str());
     const auto state = win::information(file.get());
     if (!(state.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
         state.nNumberOfLinks != 1)
@@ -213,14 +228,49 @@ struct WindowsSandbox::Impl {
             resources.begin(), resources.end(),
             [&](const auto &resource) { return resource.identity == id; }))
       return;
+    // The root grant propagates through ordinary runtime files. Avoid adding
+    // another explicit ACE, and another recursive ACL update, at every level.
+    // Protected task-copy entries still need an explicit package grant.
+    PSECURITY_DESCRIPTOR inherited_descriptor = nullptr;
+    PACL inherited_acl = nullptr;
+    const auto queried = GetSecurityInfo(
+        file.get(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+        &inherited_acl, nullptr, &inherited_descriptor);
+    if (queried != ERROR_SUCCESS)
+      win::fail("The inherited runtime ACL is unavailable", queried);
+    bool inherited_access = false;
+    if (inherited_acl)
+      for (DWORD index = 0; index < inherited_acl->AceCount; ++index) {
+        void *raw = nullptr;
+        if (!GetAce(inherited_acl, index, &raw)) {
+          LocalFree(inherited_descriptor);
+          win::fail("The inherited runtime ACL entry is unavailable");
+        }
+        const auto *header = static_cast<ACE_HEADER *>(raw);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
+          continue;
+        const auto *entry = static_cast<ACCESS_ALLOWED_ACE *>(raw);
+        auto entry_sid = const_cast<DWORD *>(&entry->SidStart);
+        if (EqualSid(entry_sid, sid) && (header->AceFlags & INHERITED_ACE) &&
+            !(header->AceFlags & INHERIT_ONLY_ACE) &&
+            (entry->Mask & access) == access &&
+            (!inherit || (header->AceFlags &
+                          (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) ==
+                             (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)))
+          inherited_access = true;
+      }
+    LocalFree(inherited_descriptor);
+    if (inherited_access && !low)
+      return;
     capability(file.get(), sid, access, inherit);
-    resources.push_back({path, id});
+    resources.push_back({path, id, !ancestor});
     if (low)
       low_integrity(file.get());
   }
   void grant_tree(const std::filesystem::path &root, bool changing) {
-    // Only traversal is added to ancestors. No task can list or read control
-    // state through these entries. Every task data file has its own ACL.
+    // Git for Windows reads ancestor attributes to resolve its working path.
+    // These entries permit traversal and metadata, never directory listing or
+    // file contents. Every task data file has its own ACL.
     for (auto parent = root.parent_path(); parent != parent.parent_path();
          parent = parent.parent_path()) {
       win::Handle directory(CreateFileW(
@@ -250,7 +300,7 @@ struct WindowsSandbox::Impl {
         LocalFree(text);
       LocalFree(descriptor);
       if (own)
-        grant(parent, FILE_TRAVERSE, false, false);
+        grant(parent, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, false, false, true);
     }
     const auto read = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
     const auto access =
@@ -268,22 +318,30 @@ struct WindowsSandbox::Impl {
     });
   }
   void revoke() noexcept {
-    for (auto resource = resources.rbegin(); resource != resources.rend();
-         ++resource) {
-      try {
-        win::Handle file(CreateFileW(
-            resource->path.c_str(),
-            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-            OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-            nullptr));
-        if (file && win::identity(file.get()) == resource->identity)
-          capability(file.get(), sid, 0, false, true);
-      } catch (...) {
+    try {
+      if (resources.empty())
+        return;
+      win::FileLock permissions(acl_lock);
+      for (auto resource = resources.rbegin(); resource != resources.rend();
+           ++resource) {
+        try {
+          win::Handle file(CreateFileW(
+              resource->path.c_str(),
+              resource->propagate
+                  ? READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES
+                  : MAXIMUM_ALLOWED,
+              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+              OPEN_EXISTING,
+              FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+              nullptr));
+          if (file && win::identity(file.get()) == resource->identity)
+            capability(file.get(), sid, 0, false, true);
+        } catch (...) {
+        }
       }
+      resources.clear();
+    } catch (...) {
     }
-    resources.clear();
   }
 };
 WindowsSandbox::WindowsSandbox(WindowsSandboxScope scope)

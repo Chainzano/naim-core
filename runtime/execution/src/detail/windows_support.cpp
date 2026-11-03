@@ -261,10 +261,11 @@ void require_private(HANDLE file) {
         SECURITY_APP_PACKAGE_AUTHORITY;
     const bool traversal_only =
         (metadata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-        ace->Mask == FILE_TRAVERSE &&
+        (ace->Mask == FILE_TRAVERSE ||
+         ace->Mask == (FILE_TRAVERSE | FILE_READ_ATTRIBUTES)) &&
         !(header->AceFlags &
           (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | INHERIT_ONLY_ACE)) &&
-        IsValidSid(sid) && *GetSidSubAuthorityCount(sid) >= 1 &&
+        IsValidSid(sid) && *GetSidSubAuthorityCount(sid) == 8 &&
         memcmp(GetSidIdentifierAuthority(sid), &application_authority,
                sizeof(application_authority)) == 0 &&
         *GetSidSubAuthority(sid, 0) == SECURITY_APP_PACKAGE_BASE_RID;

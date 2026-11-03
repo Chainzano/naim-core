@@ -275,40 +275,61 @@ std::string BaselineStore::read(const std::string &sha, std::uintmax_t size,
     throw std::runtime_error(
         "The retained baseline exceeds its storage policy");
   detail::TaskFileDescriptor input(compressed.duplicate_descriptor());
-  Zip zip{::gzdopen(input.value, "rb")};
-  if (!zip.file)
-    throw std::runtime_error("The retained baseline cannot be opened");
-  input.value = -1; // The compression stream now owns the descriptor.
+  struct Inflate {
+    z_stream stream{};
+    Inflate() {
+      if (::inflateInit2(&stream, 15 + 16) != Z_OK)
+        throw std::runtime_error("Baseline decompression cannot start");
+    }
+    ~Inflate() { ::inflateEnd(&stream); }
+  } zip;
   Digest digest;
-  std::array<char, 65536> buffer{};
+  std::array<unsigned char, 65536> source{}, buffer{};
   std::uintmax_t count = 0;
   std::string result;
   if (retain)
     result.reserve(size);
   for (;;) {
     active(policy_);
-    const auto bytes = ::gzread(zip.file, buffer.data(), buffer.size());
-    if (bytes < 0)
+    if (!zip.stream.avail_in) {
+#if defined(_WIN32)
+      const auto bytes = ::_read(input.value, source.data(),
+                                 static_cast<unsigned>(source.size()));
+#else
+      const auto bytes = ::read(input.value, source.data(), source.size());
+      if (bytes < 0 && errno == EINTR)
+        continue;
+#endif
+      if (bytes <= 0)
+        throw std::runtime_error(
+            "The retained baseline is incomplete or damaged");
+      zip.stream.next_in = source.data();
+      zip.stream.avail_in = static_cast<uInt>(bytes);
+    }
+    zip.stream.next_out = buffer.data();
+    zip.stream.avail_out = static_cast<uInt>(buffer.size());
+    const auto status = ::inflate(&zip.stream, Z_NO_FLUSH);
+    if (status != Z_OK && status != Z_STREAM_END)
       throw std::runtime_error(
           "The retained baseline is incomplete or damaged");
-    if (!bytes)
-      break;
-    if (static_cast<std::uintmax_t>(bytes) > size - std::min(count, size))
+    const auto bytes = buffer.size() - zip.stream.avail_out;
+    if (bytes > size - std::min(count, size))
       throw std::runtime_error("The retained baseline exceeds its source size");
     digest.Add(buffer.data(), bytes);
     count += bytes;
     if (retain)
-      result.append(buffer.data(), bytes);
+      result.append(reinterpret_cast<const char *>(buffer.data()), bytes);
+    if (status == Z_STREAM_END) {
+      // Require one complete gzip member, including its trailer. The gzread
+      // convenience API can return all source bytes before a truncated trailer.
+      if (zip.stream.avail_in || zip.stream.total_in != compressed.size())
+        throw std::runtime_error("The retained baseline has trailing bytes");
+      break;
+    }
   }
-  int zip_error = Z_OK;
-  (void)::gzerror(zip.file, &zip_error);
-  if (zip_error != Z_OK && zip_error != Z_STREAM_END)
-    throw std::runtime_error(
-        "The retained baseline compression stream is incomplete");
   if (count != size || digest.Finish() != sha)
     throw std::runtime_error(
         "The retained baseline does not match its source manifest");
-  zip.Close();
   return result;
 }
 std::string BaselineStore::Read(const std::string &sha, std::uintmax_t size,

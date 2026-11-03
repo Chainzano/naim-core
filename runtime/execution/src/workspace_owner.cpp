@@ -104,8 +104,15 @@ struct WorkspaceOwnerServer::Impl {
     if (operation == "owner_health") {
       if (!request.empty())
         throw std::invalid_argument("Owner health has no request fields");
-      return {
-          {"status", "ok"}, {"role", "workspace-owner"}, {"protocol", channel}};
+      return {{"status", "ok"},
+              {"role", "workspace-owner"},
+              {"protocol", channel},
+#if defined(_WIN32)
+              {"processId", GetCurrentProcessId()}
+#else
+              {"processId", ::getpid()}
+#endif
+      };
     }
     if (!request.is_object() || request.size() != 6)
       throw std::invalid_argument("Invalid workspace owner envelope");

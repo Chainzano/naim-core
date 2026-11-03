@@ -111,6 +111,9 @@ int main() {
                     compressed.substr(0, compressed.size() - 8), {});
     rejects([&] { restored.Read(sha, initial.size(), initial.size()); },
             "An incomplete gzip stream was accepted as a full baseline");
+    TaskFile::write(scratch.root / "blobs", zip, compressed + "trailing", {});
+    rejects([&] { restored.Read(sha, initial.size(), initial.size()); },
+            "Trailing bytes were accepted as a complete baseline");
     TaskFile::write(scratch.root / "blobs", zip, "damaged", {});
     rejects([&] { restored.Read(sha, initial.size(), initial.size()); },
             "A damaged baseline was returned under the original checksum");

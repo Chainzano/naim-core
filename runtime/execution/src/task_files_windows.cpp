@@ -1,7 +1,9 @@
 #include "naim/execution/detail/windows_support.h"
 #include "naim/execution/task_files.h"
+#include <aclapi.h>
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fcntl.h>
 #include <io.h>
 #include <limits>
@@ -12,6 +14,83 @@
 namespace naim::execution {
 namespace {
 namespace win = detail::windows;
+// Private Head files keep their protected owner ACL. A file written inside an
+// admitted task must also retain that task's inheritable package grants.
+void inherit_task_access(HANDLE parent, HANDLE child, bool directory) {
+  PSECURITY_DESCRIPTOR parent_descriptor = nullptr, child_descriptor = nullptr;
+  PACL parent_acl = nullptr, child_acl = nullptr, combined = nullptr;
+  struct Cleanup {
+    PSECURITY_DESCRIPTOR &parent, &child;
+    PACL &combined;
+    ~Cleanup() {
+      if (parent)
+        LocalFree(parent);
+      if (child)
+        LocalFree(child);
+      if (combined)
+        LocalFree(combined);
+    }
+  } cleanup{parent_descriptor, child_descriptor, combined};
+  auto status = GetSecurityInfo(parent, SE_FILE_OBJECT,
+                                DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                &parent_acl, nullptr, &parent_descriptor);
+  if (status != ERROR_SUCCESS)
+    win::fail("The task parent ACL is unavailable", status);
+  if (!parent_acl)
+    throw std::runtime_error("The task parent has no ACL");
+  std::vector<EXPLICIT_ACCESSW> grants;
+  SID_IDENTIFIER_AUTHORITY authority = SECURITY_APP_PACKAGE_AUTHORITY;
+  for (DWORD index = 0; index < parent_acl->AceCount; ++index) {
+    void *raw = nullptr;
+    if (!GetAce(parent_acl, index, &raw))
+      win::fail("The task parent ACL entry is unavailable");
+    const auto *header = static_cast<ACE_HEADER *>(raw);
+    if ((header->AceType != ACCESS_ALLOWED_ACE_TYPE &&
+         header->AceType != ACCESS_DENIED_ACE_TYPE) ||
+        !(header->AceFlags &
+          (directory ? OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                     : OBJECT_INHERIT_ACE)))
+      continue;
+    const auto *entry = static_cast<ACCESS_ALLOWED_ACE *>(raw);
+    auto sid = const_cast<DWORD *>(&entry->SidStart);
+    if (!IsValidSid(sid) || *GetSidSubAuthorityCount(sid) != 8 ||
+        memcmp(GetSidIdentifierAuthority(sid), &authority, sizeof(authority)) ||
+        *GetSidSubAuthority(sid, 0) != SECURITY_APP_PACKAGE_BASE_RID)
+      continue;
+    EXPLICIT_ACCESSW grant{};
+    grant.grfAccessPermissions = entry->Mask;
+    grant.grfAccessMode =
+        header->AceType == ACCESS_ALLOWED_ACE_TYPE ? GRANT_ACCESS : DENY_ACCESS;
+    if (directory) {
+      grant.grfInheritance =
+          header->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE |
+                              NO_PROPAGATE_INHERIT_ACE);
+      if (!(header->AceFlags & CONTAINER_INHERIT_ACE))
+        grant.grfInheritance |= INHERIT_ONLY_ACE;
+      if (header->AceFlags & NO_PROPAGATE_INHERIT_ACE)
+        grant.grfInheritance &= ~(OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+    }
+    grant.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    grant.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+    grant.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid);
+    grants.push_back(grant);
+  }
+  if (grants.empty())
+    return;
+  status =
+      GetSecurityInfo(child, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+                      nullptr, &child_acl, nullptr, &child_descriptor);
+  if (status != ERROR_SUCCESS || !child_acl)
+    win::fail("The new task entry ACL is unavailable",
+              status ? status : ERROR_INVALID_ACL);
+  status = SetEntriesInAclW(static_cast<ULONG>(grants.size()), grants.data(),
+                            child_acl, &combined);
+  if (status == ERROR_SUCCESS)
+    status = SetSecurityInfo(child, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                             nullptr, nullptr, combined, nullptr);
+  if (status != ERROR_SUCCESS)
+    win::fail("The new task entry access could not be retained", status);
+}
 bool equal(const std::filesystem::path &left,
            const std::filesystem::path &right) {
   const auto a = left.native(), b = right.native();
@@ -109,14 +188,15 @@ Parent parent_directory(const std::filesystem::path &root,
     throw std::runtime_error("The selected source folder was replaced");
   protect(parent.directory(), policy, false);
   for (std::size_t index = 0; index + 1 < parts.size(); ++index) {
-    const auto access =
-        FILE_LIST_DIRECTORY | (index + 2 == parts.size() ? write_access : 0);
+    const auto access = FILE_LIST_DIRECTORY | READ_CONTROL |
+                        (index + 2 == parts.size() ? write_access : 0);
     auto next = win::open_relative(parent.directory(), parts[index], access,
                                    true, false, false, true);
     if (!next && create) {
       effect(policy);
-      next = win::open_relative(parent.directory(), parts[index], access, true,
-                                true);
+      next = win::open_relative(parent.directory(), parts[index],
+                                access | WRITE_DAC, true, true);
+      inherit_task_access(parent.directory(), next.get(), true);
     }
     if (!next && missing_ok)
       return {};
@@ -301,9 +381,11 @@ void TaskFile::copy_to_private(const std::filesystem::path &destination,
   auto parent =
       parent_directory(destination.parent_path(), destination.filename(), {},
                        false, false, true);
-  auto file = win::open_relative(parent.directory(), parent.name,
-                                 GENERIC_WRITE | DELETE, false, true, true);
+  auto file = win::open_relative(
+      parent.directory(), parent.name,
+      GENERIC_WRITE | DELETE | WRITE_DAC | READ_CONTROL, false, true, true);
   try {
+    inherit_task_access(parent.directory(), file.get(), false);
     read(native(descriptor_), max_bytes, cancellation_, cancellation_probe_,
          [&](const char *bytes, DWORD count) {
            win::write_all(file.get(), bytes, count);
@@ -341,9 +423,11 @@ void TaskFile::write(const std::filesystem::path &root,
   if (previous)
     protect(previous.get(), policy, true);
   const auto temporary = L".maglev-write-" + win::wide(win::nonce());
-  auto file = win::open_relative(parent.directory(), temporary,
-                                 GENERIC_WRITE | DELETE, false, true, true);
+  auto file = win::open_relative(
+      parent.directory(), temporary,
+      GENERIC_WRITE | DELETE | WRITE_DAC | READ_CONTROL, false, true, true);
   try {
+    inherit_task_access(parent.directory(), file.get(), false);
     for (std::size_t offset = 0; offset < content.size();) {
       active(policy);
       const auto count = std::min<std::size_t>(65536, content.size() - offset);
@@ -477,8 +561,10 @@ void TaskFile::create_directory(const std::filesystem::path &root,
                                 const TaskFilePolicy &policy) {
   auto parent = parent_directory(root, target, policy, true);
   effect(policy);
-  auto directory = win::open_relative(parent.directory(), parent.name,
-                                      FILE_LIST_DIRECTORY, true, true);
+  auto directory = win::open_relative(
+      parent.directory(), parent.name,
+      FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC, true, true);
+  inherit_task_access(parent.directory(), directory.get(), true);
   protect(directory.get(), policy, false);
 }
 void TaskFile::rename(const std::filesystem::path &root,

@@ -72,6 +72,21 @@ void check(const std::filesystem::path &root,
   expect(write.first.exit_code == 0 &&
              write.second.find("WRITTEN") != std::string::npos,
          "An AppContainer cannot change its private working copy");
+  TaskFile::write(change.Workspace(), "head-created/nested.txt", "head save",
+                  {});
+  TaskFile::write(change.Workspace(), "source.txt", "head replacement", {});
+  const auto head_created = run(
+      change, root, "change-task",
+      {"read",
+       win::utf8((change.Workspace() / "head-created/nested.txt").native())});
+  const auto head_replaced =
+      run(change, root, "change-task",
+          {"read", win::utf8((change.Workspace() / "source.txt").native())});
+  expect(head_created.first.exit_code == 0 &&
+             head_created.second.find("head save") != std::string::npos &&
+             head_replaced.first.exit_code == 0 &&
+             head_replaced.second.find("head replacement") != std::string::npos,
+         "A Head save removed the task's file access");
   const auto secret = run(change, root, "change-task",
                           {"read", win::utf8((root / "secret").native())});
   expect(secret.first.exit_code == 5 &&
