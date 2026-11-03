@@ -128,6 +128,7 @@ int hostd_desired_state_apply_plan_support_tests() {
     app.name = "app-test";
     app.image = "registry.invalid/app@sha256:new";
     plan.services = {model, app};
+    file_support.WriteTextFile((root / "docker-compose.yml").string(), naim::RenderComposeYaml(plan));
     file_support.WriteTextFile(status.string(), "");
     Expect(!support.ApplyAppImageUpdates(plan, (root / "docker-compose.yml").string(), {app.name},
         naim::hostd::ComposeMode::Exec), "a stopped model must retain the full guarded startup path");
