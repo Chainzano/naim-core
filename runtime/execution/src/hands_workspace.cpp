@@ -1,23 +1,32 @@
 #include "naim/execution/hands_workspace.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/detail/task_file_descriptor.h"
 #include "naim/execution/task_files.h"
 #include "naim/execution/workspace_file_protocol.h"
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <fcntl.h>
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace naim::execution {
 namespace {
 std::filesystem::path checked_root(const std::filesystem::path &root) {
-  if (root.native().find('\0') != std::string::npos)
+  if (root.native().find(std::filesystem::path::value_type{}) !=
+      std::string::npos)
     throw std::invalid_argument("A source path cannot contain a null byte");
   return std::filesystem::weakly_canonical(root);
 }
 std::string source_identity(const std::string &principal,
                             const std::filesystem::path &root) {
-#if defined(__linux__)
+#if defined(_WIN32)
+  const auto identity = Json::array(
+      {principal, detail::path_bytes(root), TaskFile::RootIdentity(root)});
+#elif defined(__linux__)
   struct statx metadata{};
   if (::statx(AT_FDCWD, root.c_str(), AT_SYMLINK_NOFOLLOW,
               STATX_TYPE | STATX_INO | STATX_BTIME, &metadata) != 0 ||
@@ -46,6 +55,9 @@ std::string source_identity(const std::string &principal,
 #endif
   return workspace_file_content_sha256(identity.dump());
 }
+#if defined(_WIN32)
+using PublicationLock = detail::windows::FileLock;
+#else
 class PublicationLock final {
 public:
   explicit PublicationLock(const std::filesystem::path &path)
@@ -62,6 +74,7 @@ public:
 private:
   detail::TaskFileDescriptor file_;
 };
+#endif
 std::string record_name(const std::string &binding) {
   if (binding.empty() || binding.size() > 128 ||
       binding.find('\0') != std::string::npos)
@@ -69,18 +82,21 @@ std::string record_name(const std::string &binding) {
   return workspace_file_content_sha256(binding) + ".json";
 }
 Json serialized(const HandsWorkspaceBinding &binding) {
-  return {
-      {"bindingId", binding.binding_id},       {"taskId", binding.task_id},
-      {"grantId", binding.grant_id},           {"sourceId", binding.source_id},
-      {"endpoint", binding.endpoint.string()}, {"handsUid", binding.hands_uid}};
+  return {{"bindingId", binding.binding_id},
+          {"taskId", binding.task_id},
+          {"grantId", binding.grant_id},
+          {"sourceId", binding.source_id},
+          {"endpoint", detail::path_bytes(binding.endpoint)},
+          {"handsUid", binding.hands_uid}};
 }
 HandsWorkspaceBinding parsed(const Json &value) {
-  HandsWorkspaceBinding binding{value.at("bindingId").get<std::string>(),
-                                value.at("taskId").get<std::string>(),
-                                value.at("grantId").get<std::string>(),
-                                value.at("sourceId").get<std::string>(),
-                                value.at("endpoint").get<std::string>(),
-                                value.at("handsUid").get<std::uint64_t>()};
+  HandsWorkspaceBinding binding{
+      value.at("bindingId").get<std::string>(),
+      value.at("taskId").get<std::string>(),
+      value.at("grantId").get<std::string>(),
+      value.at("sourceId").get<std::string>(),
+      detail::path_from_bytes(value.at("endpoint").get<std::string>()),
+      value.at("handsUid").get<std::uint64_t>()};
   record_name(binding.binding_id);
   if (binding.task_id.empty() || binding.grant_id.empty() ||
       binding.source_id.empty())
@@ -96,7 +112,8 @@ HandsWorkspace::HandsWorkspace(std::filesystem::path private_bindings,
       source_root_(checked_root(source_root)) {
   if (principal_.empty() || principal_.find('\0') != std::string::npos ||
       !private_bindings.is_absolute() ||
-      private_bindings.native().find('\0') != std::string::npos ||
+      private_bindings.native().find(std::filesystem::path::value_type{}) !=
+          std::string::npos ||
       std::filesystem::is_symlink(
           std::filesystem::symlink_status(private_bindings)))
     throw std::invalid_argument(
@@ -105,6 +122,10 @@ HandsWorkspace::HandsWorkspace(std::filesystem::path private_bindings,
           std::filesystem::symlink_status(source_root_)))
     source_id_ = source_identity(principal_, source_root_);
   directory_ = private_bindings / workspace_file_content_sha256(principal_);
+#if defined(_WIN32)
+  detail::windows::private_directory(private_bindings);
+  detail::windows::private_directory(directory_);
+#else
   if (std::filesystem::create_directories(private_bindings))
     std::filesystem::permissions(private_bindings,
                                  std::filesystem::perms::owner_all);
@@ -117,6 +138,7 @@ HandsWorkspace::HandsWorkspace(std::filesystem::path private_bindings,
       throw std::runtime_error(
           "Workspace routing state must use private owner folders");
   }
+#endif
 }
 const std::string &HandsWorkspace::SourceId() const noexcept {
   return source_id_;
@@ -132,7 +154,7 @@ HandsWorkspace::Find(const std::string &binding_id) const {
   const auto record = Json::parse(
       TaskFile(directory_, record_name(binding_id), {}).read_bytes(16384));
   if (record.at("version") != 1 || record.at("principal") != principal_ ||
-      record.at("sourceRoot") != source_root_.generic_string())
+      record.at("sourceRoot") != detail::path_bytes(source_root_))
     throw std::runtime_error(
         "The workspace task belongs to another source or principal");
   const auto binding = parsed(record.at("binding"));
@@ -179,7 +201,7 @@ void HandsWorkspace::Publish(const HandsWorkspaceBinding &binding) {
         "The Hands scope does not match this active Head task grant");
   const Json value{{"version", 1},
                    {"principal", principal_},
-                   {"sourceRoot", source_root_.generic_string()},
+                   {"sourceRoot", detail::path_bytes(source_root_)},
                    {"binding", serialized(checked)}};
   const auto name = record_name(checked.binding_id);
   const PublicationLock publication(directory_ / (name + ".lock"));

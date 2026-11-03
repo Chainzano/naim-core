@@ -1,5 +1,6 @@
 #include "naim/execution/buffer_diff.h"
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/process_session.h"
 #include "naim/execution/task_files.h"
 #include "naim/execution/workspace_file_protocol.h"
@@ -7,7 +8,9 @@
 #include <atomic>
 #include <mutex>
 #include <stdexcept>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -61,22 +64,28 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
     result["patchBase64"] = "";
     return result;
   }
-#if defined(_WIN32)
-  (void)folder;
-  (void)git_executable;
-  (void)admission;
-  return fail("unavailable", "diff_owner_unavailable",
-              "Native private diff storage is unavailable on this owner");
-#else
   if (!admission)
     return fail("unavailable", "diff_admission_unavailable",
                 "This owner has no authorized read-only diff execution scope");
   if (!folder.is_absolute() || folder != folder.lexically_normal() ||
-      folder.native().find('\0') != std::string::npos ||
+      folder.native().find(std::filesystem::path::value_type{}) !=
+          std::string::npos ||
       !git_executable.is_absolute() ||
-      git_executable.native().find('\0') != std::string::npos)
+      git_executable.native().find(std::filesystem::path::value_type{}) !=
+          std::string::npos)
     throw std::invalid_argument(
         "Diff storage and executable paths must be literal absolute paths");
+#if defined(_WIN32)
+  auto parent = detail::windows::open_directory(folder.parent_path());
+  detail::windows::require_private(parent.get());
+  if (!std::filesystem::is_regular_file(git_executable))
+    return fail("unavailable", "diff_executable_unavailable",
+                "The trusted Git diff utility is unavailable on this owner");
+  detail::windows::PrivateSecurity security;
+  if (!CreateDirectoryW(folder.c_str(), security.attributes()))
+    throw std::runtime_error(
+        "The new diff folder already exists or cannot be created");
+#else
   struct stat parent{};
   if (::lstat(folder.parent_path().c_str(), &parent) != 0 ||
       !S_ISDIR(parent.st_mode) || parent.st_uid != ::geteuid() ||
@@ -90,6 +99,7 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
   if (::mkdir(folder.c_str(), 0700) != 0)
     throw std::runtime_error(
         "The new diff folder already exists or cannot be created");
+#endif
   struct Cleanup {
     std::filesystem::path path;
     ~Cleanup() {
@@ -112,9 +122,15 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
   launch.resource_access = ProcessResourceAccess::Observe;
   launch.environment = {{"LC_ALL", "C"},
                         {"HOME", folder.string()},
+                        {"GIT_CEILING_DIRECTORIES", detail::path_bytes(folder)},
                         {"GIT_CONFIG_NOSYSTEM", "1"},
+#if defined(_WIN32)
+                        {"GIT_CONFIG_SYSTEM", "NUL"},
+                        {"GIT_CONFIG_GLOBAL", "NUL"},
+#else
                         {"GIT_CONFIG_SYSTEM", "/dev/null"},
                         {"GIT_CONFIG_GLOBAL", "/dev/null"},
+#endif
                         {"GIT_ATTR_NOSYSTEM", "1"}};
   auto admitted = admission(launch);
   if (admitted.resource_access != ProcessResourceAccess::Observe)
@@ -177,12 +193,17 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
     return fail("error", "diff_time_limit",
                 "The diff exceeded its exposed execution time policy");
   if (!state.output_error.empty() || !state.observer_error.empty() ||
-      !state.exit_code || (*state.exit_code != 0 && *state.exit_code != 1))
+      !state.exit_code || (*state.exit_code != 0 && *state.exit_code != 1)) {
+    if (state.exit_code)
+      result["exitCode"] = *state.exit_code;
+    result["diagnosticBase64"] = encode_binary_base64(patch.substr(0, 4096));
+    result["outputError"] = state.output_error;
+    result["observerError"] = state.observer_error;
     return fail("error", "diff_failed",
                 "The trusted Git utility did not produce a complete diff");
+  }
   result["patchBase64"] = encode_binary_base64(patch);
   result["patchBytes"] = patch.size();
   return result;
-#endif
 }
 } // namespace naim::execution

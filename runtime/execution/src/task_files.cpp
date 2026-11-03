@@ -239,7 +239,8 @@ std::string TaskFile::RootIdentity(const std::filesystem::path &root) {
 TaskFile::TaskFile(const std::filesystem::path &root,
                    const std::filesystem::path &target,
                    const TaskFilePolicy &policy)
-    : cancellation_(policy.cancellation) {
+    : cancellation_(policy.cancellation),
+      cancellation_probe_(policy.cancellation_probe) {
 #if !defined(_WIN32)
   const auto parent = parent_directory(root, target, policy, false);
   TaskFileDescriptor file(
@@ -264,6 +265,15 @@ TaskFile::~TaskFile() {
   if (descriptor_ >= 0)
     ::close(descriptor_);
 #endif
+}
+int TaskFile::duplicate_descriptor() const {
+  const auto descriptor = ::fcntl(descriptor_, F_DUPFD_CLOEXEC, 0);
+  if (descriptor < 0 || ::lseek(descriptor, 0, SEEK_SET) < 0) {
+    if (descriptor >= 0)
+      ::close(descriptor);
+    throw std::runtime_error("The pinned file descriptor could not be copied");
+  }
+  return descriptor;
 }
 std::filesystem::path TaskFile::descriptor_path() const {
 #if !defined(_WIN32)
@@ -291,7 +301,8 @@ std::uintmax_t TaskFile::size() const {
 }
 std::string TaskFile::read_bytes(std::uintmax_t max_bytes) const {
 #if !defined(_WIN32)
-  if (cancellation_.stop_requested())
+  if ((cancellation_.stop_requested() ||
+       (cancellation_probe_ && cancellation_probe_())))
     throw std::runtime_error("The file action was stopped");
   struct stat before{};
   if (::fstat(descriptor_, &before) != 0 || before.st_size < 0)
@@ -303,7 +314,8 @@ std::string TaskFile::read_bytes(std::uintmax_t max_bytes) const {
   std::string bytes(static_cast<std::size_t>(expected), '\0');
   std::size_t offset = 0;
   while (offset < bytes.size()) {
-    if (cancellation_.stop_requested())
+    if ((cancellation_.stop_requested() ||
+         (cancellation_probe_ && cancellation_probe_())))
       throw std::runtime_error("The file action was stopped");
     const auto count =
         ::pread(descriptor_, bytes.data() + offset,
@@ -363,7 +375,8 @@ std::string TaskFile::content_sha256(std::uintmax_t max_bytes) const {
   std::uintmax_t offset = 0;
   char bytes[65536];
   while (offset < static_cast<std::uintmax_t>(before.st_size)) {
-    if (cancellation_.stop_requested())
+    if ((cancellation_.stop_requested() ||
+         (cancellation_probe_ && cancellation_probe_())))
       throw std::runtime_error("The file action was stopped");
     const auto count = ::pread(
         descriptor_, bytes,
@@ -399,7 +412,8 @@ std::string TaskFile::content_sha256(std::uintmax_t max_bytes) const {
 void TaskFile::copy_to_private(const std::filesystem::path &destination,
                                std::uintmax_t max_bytes) const {
 #if !defined(_WIN32)
-  if (cancellation_.stop_requested())
+  if ((cancellation_.stop_requested() ||
+       (cancellation_probe_ && cancellation_probe_())))
     throw std::runtime_error("The file action was stopped");
   struct stat before{};
   if (::fstat(descriptor_, &before) != 0 || before.st_size < 0)
@@ -419,7 +433,8 @@ void TaskFile::copy_to_private(const std::filesystem::path &destination,
     char bytes[65536];
     std::uintmax_t copied = 0;
     while (source.read(bytes, sizeof(bytes)) || source.gcount() > 0) {
-      if (cancellation_.stop_requested())
+      if ((cancellation_.stop_requested() ||
+           (cancellation_probe_ && cancellation_probe_())))
         throw std::runtime_error("The file action was stopped");
       const auto count = static_cast<std::size_t>(source.gcount());
       if (count > expected - copied)
@@ -438,7 +453,8 @@ void TaskFile::copy_to_private(const std::filesystem::path &destination,
       }
       copied += count;
     }
-    if (cancellation_.stop_requested())
+    if ((cancellation_.stop_requested() ||
+         (cancellation_probe_ && cancellation_probe_())))
       throw std::runtime_error("The file action was stopped");
     struct stat metadata{};
     if (!source.eof() || copied != expected ||
@@ -506,7 +522,8 @@ void TaskFile::write(const std::filesystem::path &root,
   try {
     std::size_t offset = 0;
     while (offset < content.size()) {
-      if (policy.cancellation.stop_requested())
+      if ((policy.cancellation.stop_requested() ||
+           (policy.cancellation_probe && policy.cancellation_probe())))
         throw std::runtime_error("The file action was stopped");
       const auto count =
           ::write(file.value, content.data() + offset, content.size() - offset);
@@ -516,7 +533,8 @@ void TaskFile::write(const std::filesystem::path &root,
         throw std::runtime_error("The task file could not be written");
       offset += static_cast<std::size_t>(count);
     }
-    if (policy.cancellation.stop_requested())
+    if ((policy.cancellation.stop_requested() ||
+         (policy.cancellation_probe && policy.cancellation_probe())))
       throw std::runtime_error("The file action was stopped");
     // Recheck the current leaf inode. Atomic replacement never follows it.
     protect_target(parent, policy);
@@ -576,7 +594,8 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
     char bytes[65536];
     std::uintmax_t copied = 0;
     for (;;) {
-      if (policy.cancellation.stop_requested())
+      if ((policy.cancellation.stop_requested() ||
+           (policy.cancellation_probe && policy.cancellation_probe())))
         throw std::runtime_error("The file action was stopped");
       const auto count = ::read(input.value, bytes, sizeof(bytes));
       if (count < 0 && errno == EINTR)
@@ -604,7 +623,8 @@ void TaskFile::copy_from_private(const std::filesystem::path &root,
     if (copied != static_cast<std::uintmax_t>(metadata.st_size) ||
         ::fstat(input.value, &after) != 0 || !same_file_state(metadata, after))
       throw std::runtime_error("The private checkpoint changed");
-    if (policy.cancellation.stop_requested())
+    if ((policy.cancellation.stop_requested() ||
+         (policy.cancellation_probe && policy.cancellation_probe())))
       throw std::runtime_error("The file action was stopped");
     protect_target(parent, policy);
     if (::fchmod(output.value, permissions.value_or(mode)) != 0 ||
@@ -699,7 +719,8 @@ void visit_entries_impl(const std::filesystem::path &root,
     directory.value = -1;
     std::unique_ptr<DIR, DirectoryCloser> entries(handle);
     for (;;) {
-      if (policy.cancellation.stop_requested())
+      if ((policy.cancellation.stop_requested() ||
+           (policy.cancellation_probe && policy.cancellation_probe())))
         throw std::runtime_error("The file action was stopped");
       errno = 0;
       const auto entry = ::readdir(entries.get());
@@ -797,7 +818,9 @@ void TaskFile::create_directory(const std::filesystem::path &root,
     protect_identity(current, policy);
     return;
   }
-  if (errno != ENOENT || policy.cancellation.stop_requested())
+  if (errno != ENOENT ||
+      (policy.cancellation.stop_requested() ||
+       (policy.cancellation_probe && policy.cancellation_probe())))
     throw std::runtime_error("The folder action cannot proceed");
   if (policy.before_effect)
     policy.before_effect();
@@ -830,7 +853,8 @@ void TaskFile::rename(const std::filesystem::path &root,
     protect_identity(current, policy); // Move the entry, never its target.
   else
     protect_inode(current, policy);
-  if (policy.cancellation.stop_requested())
+  if ((policy.cancellation.stop_requested() ||
+       (policy.cancellation_probe && policy.cancellation_probe())))
     throw std::runtime_error("The file action was stopped");
   if (policy.before_effect)
     policy.before_effect();
@@ -874,7 +898,8 @@ void TaskFile::remove(const std::filesystem::path &root,
                      policy); // Unlinking a link never follows its target.
   else
     protect_inode(current, policy);
-  if (policy.cancellation.stop_requested())
+  if ((policy.cancellation.stop_requested() ||
+       (policy.cancellation_probe && policy.cancellation_probe())))
     throw std::runtime_error("The file action was stopped");
   if (policy.before_effect)
     policy.before_effect();

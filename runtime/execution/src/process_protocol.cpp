@@ -1,5 +1,6 @@
 #include "naim/execution/process_protocol.h"
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/detail/path_codec.h"
 
 #include <algorithm>
 #include <array>
@@ -212,9 +213,11 @@ Json ProcessProtocol::Call(const std::string &principal,
     start.operation_id = identifier(request, "operationId");
     start.task_id = request.at("taskId").get<std::string>();
     start.owner_scope = request.value("ownerScope", std::string{});
-    start.executable = request.at("executable").get<std::string>();
+    start.executable =
+        detail::path_from_bytes(request.at("executable").get<std::string>());
     start.arguments = request.at("arguments").get<std::vector<std::string>>();
-    start.working_directory = request.at("directory").get<std::string>();
+    start.working_directory =
+        detail::path_from_bytes(request.at("directory").get<std::string>());
     start.mode = request.at("terminal").get<bool>() ? ProcessMode::Terminal
                                                     : ProcessMode::Pipe;
     start.rows = number(request, "rows", 1000);

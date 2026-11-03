@@ -2,6 +2,7 @@
 #include "naim/execution/baseline_store.h"
 #include "naim/execution/binary_codec.h"
 #include "naim/execution/buffer_diff.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/hands_workspace.h"
 #include "naim/execution/reviewed_file_changes.h"
 #include "naim/execution/workspace_file_protocol.h"
@@ -12,7 +13,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
-#if defined(__linux__)
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#include "naim/execution/windows_sandbox.h"
+#elif defined(__linux__)
 #include "naim/execution/detail/task_file_descriptor.h"
 #include "naim/execution/linux_sandbox.h"
 #include <fcntl.h>
@@ -24,7 +28,7 @@
 
 namespace naim::execution {
 namespace {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 using namespace std::chrono_literals;
 void identifier(const std::string &id) {
   if (id.size() < 16 || id.size() > 128 ||
@@ -33,15 +37,33 @@ void identifier(const std::string &id) {
           std::string::npos)
     throw std::invalid_argument("Task creation needs an exact operation ID");
 }
+std::uint64_t host_uid() {
+#if defined(_WIN32)
+  return 0;
+#else
+  return ::geteuid();
+#endif
+}
+#if defined(_WIN32)
+void private_directory(const std::filesystem::path &path) {
+  detail::windows::private_directory(path);
+}
+using RecordLock = detail::windows::FileLock;
+using NativeSandbox = WindowsSandbox;
+using NativeSandboxScope = WindowsSandboxScope;
+#else
+using NativeSandbox = LinuxSandbox;
+using NativeSandboxScope = LinuxSandboxScope;
 void private_directory(const std::filesystem::path &path) {
   if (!path.is_absolute() || path != path.lexically_normal() ||
-      path.native().find('\0') != std::string::npos)
+      path.native().find(std::filesystem::path::value_type{}) !=
+          std::string::npos)
     throw std::invalid_argument("Task storage needs real absolute folders");
   if (std::filesystem::create_directories(path))
     std::filesystem::permissions(path, std::filesystem::perms::owner_all);
   struct stat state{};
   if (::lstat(path.c_str(), &state) != 0 || !S_ISDIR(state.st_mode) ||
-      state.st_uid != ::geteuid() || (state.st_mode & 0077) != 0 ||
+      state.st_uid != host_uid() || (state.st_mode & 0077) != 0 ||
       std::filesystem::canonical(path) != path)
     throw std::runtime_error("Task storage must use private owner folders");
 }
@@ -52,7 +74,7 @@ public:
                      0600)) {
     struct stat metadata{};
     if (file_.value < 0 || ::fstat(file_.value, &metadata) != 0 ||
-        !S_ISREG(metadata.st_mode) || metadata.st_uid != ::geteuid() ||
+        !S_ISREG(metadata.st_mode) || metadata.st_uid != host_uid() ||
         metadata.st_nlink != 1 || (metadata.st_mode & 0077) != 0)
       throw std::runtime_error(
           "The task creation record is locked or unavailable");
@@ -69,6 +91,7 @@ private:
   detail::TaskFileDescriptor file_;
   bool owned_ = false;
 };
+#endif
 const char *access_name(ProcessResourceAccess access) {
   if (access == ProcessResourceAccess::Observe)
     return "observe";
@@ -88,7 +111,7 @@ Json closed_creation(const std::string &id) {
 } // namespace
 struct WorkspaceTaskHost::Impl {
   WorkspaceTaskHostConfig config;
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   std::filesystem::path root;
   std::mutex workers_mutex;
   std::map<std::string, std::jthread> workers;
@@ -107,10 +130,17 @@ struct WorkspaceTaskHost::Impl {
           "Task creation requires trusted Head settings");
     private_directory(config.private_state);
     private_directory(config.runtime_root);
+#if defined(_WIN32)
+    if (config.runtime_root.native().size() + 64 >= 248)
+      throw std::invalid_argument(
+          "Select a shorter private Windows task runtime folder");
+#endif
+#if defined(__linux__)
     if (config.runtime_root.native().size() + 36 >
         sizeof(sockaddr_un::sun_path))
       throw std::invalid_argument(
           "Select a shorter private execution socket folder");
+#endif
     root =
         config.private_state / workspace_file_content_sha256(config.principal);
     private_directory(root);
@@ -142,6 +172,15 @@ struct WorkspaceTaskHost::Impl {
   std::filesystem::path directory(const std::string &id) const {
     identifier(id);
     return root / workspace_file_content_sha256(id);
+  }
+  std::filesystem::path workspace(const std::filesystem::path &folder) const {
+#if defined(_WIN32)
+    return config.runtime_root /
+           ("task-" +
+            read(folder).at("bindingId").get<std::string>().substr(0, 32));
+#else
+    return folder / "work";
+#endif
   }
   Json read(const std::filesystem::path &folder) const {
     auto record =
@@ -212,9 +251,15 @@ struct WorkspaceTaskHost::Impl {
       std::stop_callback caller_stop(source_policy.cancellation,
                                      [&] { combined.request_stop(); });
       source_policy.cancellation = combined.get_token();
-      auto copy = create_task_copy(record.at("sourceRoot").get<std::string>(),
-                                   folder / "work", "/workspace", source_policy,
-                                   config.copy_limits);
+      auto copy = create_task_copy(
+          detail::path_from_bytes(record.at("sourceRoot").get<std::string>()),
+          workspace(folder),
+#if defined(_WIN32)
+          workspace(folder),
+#else
+          "/workspace",
+#endif
+          source_policy, config.copy_limits);
       {
         const RecordLock lock(folder / "record.lock");
         cancelled(folder, combined.get_token());
@@ -233,17 +278,18 @@ struct WorkspaceTaskHost::Impl {
         cancelled(folder, combined.get_token());
         if (entry.at("kind") != "file")
           continue;
-        const auto path = std::filesystem::path(
+        const auto path = detail::path_from_bytes(
             decode_binary_base64(entry.at("pathBase64").get<std::string>()));
-        baseline.Capture(TaskFile(folder / "work", path, {}),
+        baseline.Capture(TaskFile(workspace(folder), path, {}),
                          entry.at("sha256").get<std::string>(),
                          entry.at("size").get<std::uintmax_t>());
       }
       record["baselineStoredBytes"] = baseline.StoredBytes();
       TaskFile::write(control, "manifest.json", copy.entries.dump(), {});
       cancelled(folder, combined.get_token());
-      HandsWorkspace bindings(config.bindings_directory, config.principal,
-                              record.at("sourceRoot").get<std::string>());
+      HandsWorkspace bindings(
+          config.bindings_directory, config.principal,
+          detail::path_from_bytes(record.at("sourceRoot").get<std::string>()));
       if (bindings.SourceId() != record.at("sourceId").get<std::string>())
         throw std::runtime_error(
             "The source folder changed before task admission");
@@ -254,44 +300,76 @@ struct WorkspaceTaskHost::Impl {
       const auto endpoint = socket_folder / "rpc";
       Json runtime = Json::array();
       for (const auto &path : config.public_runtime)
-        runtime.push_back(
-            {{"source", path.string()}, {"destination", path.string()}});
-      Json service{{"version", 1},
-                   {"principal", config.principal},
-                   {"grantId", record.at("grantId")},
-                   {"taskId", record.at("taskId")},
-                   {"sourceId", record.at("sourceId")},
-                   {"bindingId", record.at("bindingId")},
-                   {"privateState", (folder / "hands").string()},
-                   {"workspace", (folder / "work").string()},
-                   {"endpoint", endpoint.string()},
-                   {"headUid", ::geteuid()},
-                   {"authorizationFile", (control / "grant.json").string()},
-                   {"launcher", config.sandbox_launcher.string()},
-                   {"access", record.at("access")},
-                   {"runtimeLimitMs", 0},
-                   {"runtime", runtime},
-                   {"environment",
-                    {{"PATH", "/usr/bin:/bin"},
-                     {"HOME", "/home/task"},
-                     {"TMPDIR", "/tmp"},
-                     {"TERM", "xterm-256color"},
-                     {"LC_ALL", "C.UTF-8"}}}};
+        runtime.push_back({{"source", detail::path_bytes(path)},
+                           {"destination", detail::path_bytes(path)}});
+      Json service{
+          {"version", 1},
+          {"principal", config.principal},
+          {"grantId", record.at("grantId")},
+          {"taskId", record.at("taskId")},
+          {"sourceId", record.at("sourceId")},
+          {"bindingId", record.at("bindingId")},
+          {"privateState", detail::path_bytes((folder / "hands"))},
+          {"workspace", detail::path_bytes((workspace(folder)))},
+          {"endpoint", detail::path_bytes(endpoint)},
+          {"headUid", host_uid()},
+          {"authorizationFile", detail::path_bytes((control / "grant.json"))},
+          {"launcher", detail::path_bytes(config.sandbox_launcher)},
+          {"access", record.at("access")},
+          {"runtimeLimitMs", 0},
+          {"runtime", runtime},
+          {"environment",
+           {{"PATH", "/usr/bin:/bin"},
+            {"HOME", "/home/task"},
+            {"TMPDIR", "/tmp"},
+            {"TERM", "xterm-256color"},
+            {"LC_ALL", "C.UTF-8"}}}};
       TaskFile::write(control, "config.json", service.dump(), {});
       {
         const RecordLock lock(folder / "record.lock");
         cancelled(folder, combined.get_token());
         record["phase"] = "starting";
-        record["endpoint"] = endpoint.string();
+        record["endpoint"] = detail::path_bytes(endpoint);
         record["bytes"] = copy.bytes;
         record["unavailableEntries"] = copy.unavailable_entries;
         TaskFile::write(control, "grant.json", grant(record, true).dump(), {});
         save(folder, record);
       }
       // This is a fixed trusted bootstrap, never a model-selected process.
+#if defined(_WIN32)
+      std::wstring system(32768, L'\0');
+      const auto size =
+          GetWindowsDirectoryW(system.data(), static_cast<UINT>(system.size()));
+      if (!size || size >= system.size())
+        detail::windows::fail("The Windows runtime root is unavailable");
+      system.resize(size);
+      service["headSid"] = detail::windows::current_user_sid();
+      auto runtime_path =
+          detail::path_bytes(config.git_executable.parent_path());
+      for (const auto &path : config.public_runtime)
+        runtime_path += ";" + detail::path_bytes(path);
+
+      service["environment"] = {
+          {"SystemRoot", detail::windows::utf8(system)},
+          {"PATH",
+           runtime_path + ";" + detail::windows::utf8(system) + "\\System32"},
+          {"TERM", "xterm-256color"},
+          {"PYTHONUTF8", "1"}};
+      TaskFile::write(control, "config.json", service.dump(), {});
+      owner_attempted = true;
+      detail::windows::spawn_detached(
+          config.service_executable,
+          {"serve", detail::path_bytes(control / "config.json")},
+          detail::windows::system_directory(),
+          {{"SystemRoot", detail::windows::utf8(system)},
+           {"PATH",
+            detail::path_bytes(config.service_executable.parent_path()) + ";" +
+                detail::windows::utf8(system) + "\\System32"}});
+#else
       ProcessLaunch launch;
       launch.executable = config.service_executable;
-      launch.arguments = {"daemon", (control / "config.json").string()};
+      launch.arguments = {"daemon",
+                          detail::path_bytes((control / "config.json"))};
       launch.working_directory = control;
       launch.output_path = control / "bootstrap.output";
       launch.output_capacity = 65536;
@@ -301,7 +379,13 @@ struct WorkspaceTaskHost::Impl {
       ProcessSession bootstrap(launch);
       if (bootstrap.Wait(4s).exit_code != 0)
         throw std::runtime_error("The execution owner bootstrap failed");
-      const auto until = std::chrono::steady_clock::now() + 6s;
+#endif
+      const auto until = std::chrono::steady_clock::now() +
+#if defined(_WIN32)
+                         30s;
+#else
+                         6s;
+#endif
       Json scope;
       for (;;) {
         cancelled(folder, combined.get_token());
@@ -316,9 +400,8 @@ struct WorkspaceTaskHost::Impl {
             throw std::runtime_error(startup.at("message").get<std::string>());
         }
         try {
-          scope =
-              LocalHandsClient(endpoint, ::geteuid(), record.at("bindingId"))
-                  .Call("scope_state", Json::object(), 500ms);
+          scope = LocalHandsClient(endpoint, host_uid(), record.at("bindingId"))
+                      .Call("scope_state", Json::object(), 500ms);
           break;
         } catch (const std::exception &) {
           if (std::chrono::steady_clock::now() >= until)
@@ -338,7 +421,7 @@ struct WorkspaceTaskHost::Impl {
         cancelled(folder, combined.get_token());
         bindings.Publish({record.at("bindingId"), record.at("taskId"),
                           record.at("grantId"), record.at("sourceId"), endpoint,
-                          static_cast<std::uint64_t>(::geteuid())});
+                          static_cast<std::uint64_t>(host_uid())});
         record["status"] = "ok";
         record["phase"] = "ready";
         record["message"] = "The private coding task is ready";
@@ -348,7 +431,7 @@ struct WorkspaceTaskHost::Impl {
       bool cleanup_pending = owner_attempted;
       if (!owner_attempted) {
         // No owner or process can hold an unpublished preparation copy.
-        for (const auto &path : {folder / "work", control / "baselines"}) {
+        for (const auto &path : {workspace(folder), control / "baselines"}) {
           std::error_code cleanup;
           std::filesystem::remove_all(path, cleanup);
           cleanup_pending |= static_cast<bool>(cleanup);
@@ -380,7 +463,7 @@ WorkspaceTaskHost::WorkspaceTaskHost(WorkspaceTaskHostConfig config)
 WorkspaceTaskHost::~WorkspaceTaskHost() = default;
 Json WorkspaceTaskHost::Prepare(const std::filesystem::path &source,
                                 ProcessResourceAccess access) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   HandsWorkspace bindings(host.config.bindings_directory, host.config.principal,
                           source);
@@ -388,18 +471,19 @@ Json WorkspaceTaskHost::Prepare(const std::filesystem::path &source,
       !std::filesystem::is_regular_file(host.config.sandbox_launcher))
     return {{"status", "unavailable"},
             {"message", "Install the native execution owner on this device"}};
-  return {{"status", "ok"},
-          {"sourceId", bindings.SourceId()},
-          {"sourceRoot", std::filesystem::canonical(source).string()},
-          {"scopeAccess", access_name(access)},
-          {"policy",
-           {{"copyFileBytes", host.config.copy_limits.file_bytes},
-            {"copyTotalBytes", host.config.copy_limits.total_bytes},
-            {"baselineStorageBytes",
-             host.config.copy_limits.total_bytes + 64ULL * 1024 * 1024},
-            {"freeDiskReserveBytes", host.config.copy_limits.reserve_bytes},
-            {"activeTasks", host.config.active_tasks},
-            {"network", "broker_required"}}}};
+  return {
+      {"status", "ok"},
+      {"sourceId", bindings.SourceId()},
+      {"sourceRoot", detail::path_bytes(std::filesystem::canonical(source))},
+      {"scopeAccess", access_name(access)},
+      {"policy",
+       {{"copyFileBytes", host.config.copy_limits.file_bytes},
+        {"copyTotalBytes", host.config.copy_limits.total_bytes},
+        {"baselineStorageBytes",
+         host.config.copy_limits.total_bytes + 64ULL * 1024 * 1024},
+        {"freeDiskReserveBytes", host.config.copy_limits.reserve_bytes},
+        {"activeTasks", host.config.active_tasks},
+        {"network", "broker_required"}}}};
 #else
   (void)source;
   (void)access;
@@ -412,7 +496,7 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
                                const std::string &operation_id,
                                ProcessResourceAccess access,
                                TaskFilePolicy source_policy) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   host.reap_workers();
   const auto prepared = Prepare(source, access);
@@ -505,7 +589,7 @@ Json WorkspaceTaskHost::Create(const std::filesystem::path &source,
 #endif
 }
 Json WorkspaceTaskHost::State(const std::string &operation_id) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   host.reap_workers();
   identifier(operation_id);
@@ -539,8 +623,9 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
               "The task preparation was interrupted. Create a new task after "
               "reviewing its source.");
         const auto scope =
-            LocalHandsClient(record.at("endpoint"), ::geteuid(),
-                             record.at("bindingId"))
+            LocalHandsClient(detail::path_from_bytes(
+                                 record.at("endpoint").get<std::string>()),
+                             host_uid(), record.at("bindingId"))
                 .Call("scope_state", Json::object(), std::chrono::seconds(3));
         if (scope.at("principal") != host.config.principal ||
             scope.at("taskId") != record.at("taskId") ||
@@ -549,13 +634,15 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
             scope.at("stopped") != false)
           throw std::runtime_error(
               "The retained task owner does not match this creation");
-        HandsWorkspace bindings(host.config.bindings_directory,
-                                host.config.principal,
-                                record.at("sourceRoot").get<std::string>());
-        bindings.Publish({record.at("bindingId"), record.at("taskId"),
-                          record.at("grantId"), record.at("sourceId"),
-                          record.at("endpoint").get<std::string>(),
-                          static_cast<std::uint64_t>(::geteuid())});
+        HandsWorkspace bindings(
+            host.config.bindings_directory, host.config.principal,
+            detail::path_from_bytes(
+                record.at("sourceRoot").get<std::string>()));
+        bindings.Publish(
+            {record.at("bindingId"), record.at("taskId"), record.at("grantId"),
+             record.at("sourceId"),
+             detail::path_from_bytes(record.at("endpoint").get<std::string>()),
+             static_cast<std::uint64_t>(host_uid())});
         record["status"] = "ok";
         record["phase"] = "ready";
         record["message"] = "Recovered the existing private task owner. No "
@@ -576,8 +663,9 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
   auto result = host.public_state(record);
   if (record.at("status") == "ok") {
     const auto scope =
-        LocalHandsClient(record.at("endpoint"), ::geteuid(),
-                         record.at("bindingId"))
+        LocalHandsClient(
+            detail::path_from_bytes(record.at("endpoint").get<std::string>()),
+            host_uid(), record.at("bindingId"))
             .Call("scope_state", Json::object(), std::chrono::seconds(3));
     for (const auto &[key, value] : scope.items())
       result[key] = value;
@@ -591,7 +679,7 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
 #endif
 }
 Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   const auto folder = host.directory(operation_id);
   const RecordLock admission(host.root / "admission.lock");
@@ -634,7 +722,7 @@ Json WorkspaceTaskHost::Cancel(const std::string &operation_id) {
 }
 Json WorkspaceTaskHost::Stop(const std::string &operation_id,
                              const std::string &binding_id) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   const auto folder = host.directory(operation_id);
   const RecordLock lock(folder / "record.lock");
@@ -643,7 +731,9 @@ Json WorkspaceTaskHost::Stop(const std::string &operation_id,
     throw std::runtime_error(
         "Select the retained ready task before stopping it");
   const auto stopped =
-      LocalHandsClient(record.at("endpoint"), ::geteuid(), binding_id)
+      LocalHandsClient(
+          detail::path_from_bytes(record.at("endpoint").get<std::string>()),
+          host_uid(), binding_id)
           .Call("scope_stop", Json::object(), std::chrono::seconds(30));
   bool confirmed = stopped.value("status", std::string{}) == "ok" &&
                    stopped.value("admissionClosed", false) &&
@@ -681,11 +771,12 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
                                 const std::filesystem::path &path,
                                 TaskFilePolicy source_policy,
                                 bool compare_original) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   if (path.empty() || path.is_absolute() || path != path.lexically_normal() ||
-      path.native().find('\0') != std::string::npos || *path.begin() == ".." ||
-      path == ".")
+      path.native().find(std::filesystem::path::value_type{}) !=
+          std::string::npos ||
+      *path.begin() == ".." || path == ".")
     throw std::invalid_argument("Select an exact relative task file path");
   const auto folder = host.directory(operation_id);
   const auto record = host.read(folder);
@@ -704,7 +795,7 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   unsigned before_mode = 0;
   for (const auto &entry : manifest) {
     if (decode_binary_base64(entry.at("pathBase64").get<std::string>()) !=
-        path.native())
+        detail::native_path_bytes(path))
       continue;
     if (entry.at("kind") != "file")
       return {{"status", "unavailable"},
@@ -724,8 +815,8 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   }
   FileVersion after{"absent", "", false};
   unsigned after_mode = 0;
-  if (TaskFile::exists(folder / "work", path, {})) {
-    const TaskFile file(folder / "work", path, {});
+  if (TaskFile::exists(host.workspace(folder), path, {})) {
+    const TaskFile file(host.workspace(folder), path, {});
     after.bytes = file.read_bytes(policy.input_bytes);
     after.revision = workspace_file_content_sha256(after.bytes);
     after.exists = true;
@@ -738,12 +829,14 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   source_policy.protected_paths.push_back(host.config.private_state);
   source_policy.protected_paths.push_back(host.config.runtime_root);
   try {
-    HandsWorkspace source(host.config.bindings_directory, host.config.principal,
-                          record.at("sourceRoot").get<std::string>());
+    HandsWorkspace source(
+        host.config.bindings_directory, host.config.principal,
+        detail::path_from_bytes(record.at("sourceRoot").get<std::string>()));
     if (source.SourceId() == record.at("sourceId").get<std::string>()) {
       changes = std::make_unique<ReviewedFileChanges>(
-          record.at("sourceRoot").get<std::string>(), control / "source-apply",
-          host.config.principal, binding_id, source_policy);
+          detail::path_from_bytes(record.at("sourceRoot").get<std::string>()),
+          control / "source-apply", host.config.principal, binding_id,
+          source_policy);
       original_version = changes->Read(path);
       const bool matches =
           original_version->exists == before.exists &&
@@ -770,10 +863,18 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   }
   const auto previews = control / "previews";
   private_directory(previews);
+#if defined(_WIN32)
+  const auto created =
+      host.config.runtime_root / ("preview-" + detail::windows::nonce());
+  detail::windows::PrivateSecurity security;
+  if (!CreateDirectoryW(created.c_str(), security.attributes()))
+    throw std::runtime_error("Cannot allocate private preview storage");
+#else
   std::string pattern = (previews / "capture-XXXXXX").string();
   const auto created = ::mkdtemp(pattern.data());
   if (!created)
     throw std::runtime_error("Cannot allocate private preview storage");
+#endif
   struct Cleanup {
     std::filesystem::path path;
     ~Cleanup() {
@@ -783,7 +884,7 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
   } cleanup{created};
   const auto admit = [&](const ProcessLaunch &proposed) {
     require_read();
-    LinuxSandboxScope scope;
+    NativeSandboxScope scope;
     scope.task_id = operation_id;
     scope.launcher = host.config.sandbox_launcher;
     scope.workspace = proposed.working_directory;
@@ -797,15 +898,26 @@ Json WorkspaceTaskHost::Preview(const std::string &operation_id,
     request.operation_id = "task-buffer-preview-0001";
     request.executable = proposed.executable;
     request.arguments = proposed.arguments;
+#if defined(_WIN32)
+    request.working_directory = proposed.working_directory;
+    std::wstring windows(32768, L'\0');
+    const auto count =
+        GetWindowsDirectoryW(windows.data(), static_cast<UINT>(windows.size()));
+    windows.resize(count);
+    scope.environment["PATH"] =
+        detail::path_bytes(host.config.git_executable.parent_path()) + ";" +
+        detail::windows::utf8(windows) + "\\System32";
+#else
     request.working_directory = ".";
-    return LinuxSandbox(std::move(scope)).Admit(request);
+#endif
+    return NativeSandbox(std::move(scope)).Admit(request);
   };
   auto result = compare_buffer_versions(cleanup.path / "buffers",
                                         host.config.git_executable, before,
                                         after, admit, policy);
   require_read();
   result["taskBindingId"] = binding_id;
-  result["pathBase64"] = encode_binary_base64(path.native());
+  result["pathBase64"] = encode_binary_base64(detail::native_path_bytes(path));
   result["beforeMode"] = before_mode;
   result["afterMode"] = after_mode;
   result["modeChanged"] = before_mode != after_mode;
@@ -834,21 +946,22 @@ Json WorkspaceTaskHost::ApplyFile(const std::string &operation_id,
                                   const std::string &binding_id,
                                   const std::string &review_id, bool check,
                                   TaskFilePolicy source_policy) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   auto &host = *impl_;
   const auto folder = host.directory(operation_id);
   const auto record = host.read(folder);
   host.require_read(record, binding_id);
-  HandsWorkspace source(host.config.bindings_directory, host.config.principal,
-                        record.at("sourceRoot").get<std::string>());
+  HandsWorkspace source(
+      host.config.bindings_directory, host.config.principal,
+      detail::path_from_bytes(record.at("sourceRoot").get<std::string>()));
   if (source.SourceId() != record.at("sourceId").get<std::string>())
     throw std::runtime_error("The original source was replaced");
   source_policy.protected_paths.push_back(host.config.private_state);
   source_policy.protected_paths.push_back(host.config.runtime_root);
-  ReviewedFileChanges changes(record.at("sourceRoot").get<std::string>(),
-                              folder / "control/source-apply",
-                              host.config.principal, binding_id,
-                              std::move(source_policy));
+  ReviewedFileChanges changes(
+      detail::path_from_bytes(record.at("sourceRoot").get<std::string>()),
+      folder / "control/source-apply", host.config.principal, binding_id,
+      std::move(source_policy));
   return check ? changes.Check(review_id) : changes.Apply(review_id);
 #else
   (void)operation_id;

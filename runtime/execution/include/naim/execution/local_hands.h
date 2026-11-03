@@ -27,6 +27,11 @@ public:
   LocalHandsServer(std::filesystem::path endpoint, std::uint64_t head_uid,
                    std::string binding_id, Dispatch dispatch,
                    LocalHandsLimits limits = {});
+#if defined(_WIN32)
+  LocalHandsServer(std::filesystem::path endpoint, std::string head_sid,
+                   std::string binding_id, Dispatch dispatch,
+                   LocalHandsLimits limits = {});
+#endif
   ~LocalHandsServer();
   LocalHandsServer(const LocalHandsServer &) = delete;
   LocalHandsServer &operator=(const LocalHandsServer &) = delete;
@@ -44,6 +49,11 @@ public:
   LocalHandsClient(std::filesystem::path endpoint, std::uint64_t hands_uid,
                    std::string binding_id,
                    std::size_t frame_bytes = 1024 * 1024);
+#if defined(_WIN32)
+  LocalHandsClient(std::filesystem::path endpoint, std::string hands_sid,
+                   std::string binding_id,
+                   std::size_t frame_bytes = 1024 * 1024);
+#endif
   Json Call(const std::string &operation, const Json &request,
             std::chrono::milliseconds timeout, std::stop_token stop = {}) const;
 
@@ -52,5 +62,8 @@ private:
   std::uint64_t hands_uid_;
   std::string binding_id_;
   std::size_t frame_bytes_;
+#if defined(_WIN32)
+  std::string hands_sid_;
+#endif
 };
 } // namespace naim::execution

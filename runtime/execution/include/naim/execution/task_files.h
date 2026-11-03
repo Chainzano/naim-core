@@ -27,6 +27,10 @@ struct TaskFilePolicy {
   // Trusted native broker checks current lease/grant immediately before an
   // original entry changes. Throwing aborts the effect and removes temp data.
   std::function<void()> before_effect{};
+  std::function<bool()> cancellation_probe{};
+  // Private owner logs can keep a write handle after collection ends. The
+  // caller must establish completion; reads still check size and write time.
+  bool allow_concurrent_writes = false;
 };
 // The opened inode stays pinned while a parser or stream reads its fd path.
 class TaskFile {
@@ -38,6 +42,9 @@ public:
   TaskFile &operator=(const TaskFile &) = delete;
   static std::string RootIdentity(const std::filesystem::path &root);
   std::filesystem::path descriptor_path() const;
+  // The caller owns this binary descriptor. It refers to the pinned file,
+  // including on systems without /proc/self/fd or /dev/fd.
+  int duplicate_descriptor() const;
   std::uintmax_t size() const;
   unsigned mode() const;
   std::string content_sha256(std::uintmax_t max_bytes) const;
@@ -86,5 +93,10 @@ public:
 private:
   int descriptor_ = -1;
   std::stop_token cancellation_;
+  std::function<bool()> cancellation_probe_;
+#if defined(_WIN32)
+  std::vector<void *> directory_handles_;
+  mutable std::filesystem::path snapshot_directory_;
+#endif
 };
 } // namespace naim::execution

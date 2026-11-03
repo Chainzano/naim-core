@@ -1,17 +1,24 @@
 #include "naim/execution/workspace_import.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <fcntl.h>
+#endif
 #include <limits>
 #include <map>
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#if !defined(_WIN32)
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace naim::execution {
@@ -19,6 +26,9 @@ namespace {
 std::mutex imports_mutex;
 constexpr char reserved[] = ".maglev-device-imports";
 void private_directory(const std::filesystem::path &path) {
+#if defined(_WIN32)
+  detail::windows::private_directory(path);
+#else
   if (!std::filesystem::exists(path) && ::mkdir(path.c_str(), 0700) != 0)
     throw std::runtime_error("Cannot create the private import directory");
   struct stat metadata{};
@@ -26,6 +36,7 @@ void private_directory(const std::filesystem::path &path) {
       metadata.st_uid != ::geteuid() || (metadata.st_mode & 0077) != 0 ||
       std::filesystem::canonical(path) != path)
     throw std::runtime_error("Imports require private real owner directories");
+#endif
 }
 std::string string(const Json &object, const char *field,
                    std::size_t max = 512) {
@@ -66,7 +77,7 @@ std::string id(const Json &object, const char *field) {
   return value;
 }
 std::filesystem::path relative(const std::string &value) {
-  const std::filesystem::path path(value);
+  const auto path = detail::path_from_bytes(value);
   if (value.empty() || value.size() > 8192 ||
       value.find('\0') != std::string::npos || path.is_absolute() ||
       path != path.lexically_normal() || path == ".")
@@ -85,6 +96,16 @@ Json transfer(const FileTransferInfo &info, const WorkspaceFileLimits &limits) {
           {"closed", info.closed},
           {"chunkBytes", limits.transfer_chunk_bytes}};
 }
+#if defined(_WIN32)
+class ImportLock {
+public:
+  explicit ImportLock(const std::filesystem::path &state)
+      : lock_(state / "import.lock") {}
+
+private:
+  detail::windows::FileLock lock_;
+};
+#else
 class ImportLock {
 public:
   explicit ImportLock(const std::filesystem::path &state) {
@@ -113,6 +134,7 @@ public:
 private:
   int fd;
 };
+#endif
 void complete(const FileSaveReceipt &receipt) {
   if (!receipt.execution_finished || receipt.effect != FileSaveEffect::Applied)
     throw std::runtime_error(
@@ -299,6 +321,48 @@ struct WorkspaceImports::Impl {
         throw std::invalid_argument(
             "An import chunk exceeds its admitted file range");
       const auto file_path = staging / upload_name;
+#if defined(_WIN32)
+      namespace win = detail::windows;
+      auto directory = win::open_directory(staging);
+      auto file = win::open_relative(directory.get(), win::wide(upload_name),
+                                     GENERIC_READ | GENERIC_WRITE, false);
+      const auto metadata = win::information(file.get());
+      if (metadata.nNumberOfLinks != 1)
+        throw std::runtime_error(
+            "The private import upload cannot be a hard link");
+      const auto actual =
+          (std::uint64_t(metadata.nFileSizeHigh) << 32) | metadata.nFileSizeLow;
+      const auto recorded = transfer_row.at("received").get<std::uint64_t>();
+      if (actual > size || actual < recorded || offset > recorded ||
+          (offset < recorded && bytes.size() > recorded - offset))
+        throw std::invalid_argument("The import chunk is out of order");
+      const auto previous_size =
+          std::min<std::uint64_t>(bytes.size(), actual - offset);
+      LARGE_INTEGER position{};
+      position.QuadPart = static_cast<LONGLONG>(offset);
+      if (!SetFilePointerEx(file.get(), position, nullptr, FILE_BEGIN))
+        win::fail("The private import offset is unavailable");
+      std::string previous(static_cast<std::size_t>(previous_size), '\0');
+      DWORD read = 0;
+      if (previous_size &&
+          (!ReadFile(file.get(), previous.data(),
+                     static_cast<DWORD>(previous.size()), &read, nullptr) ||
+           read != previous.size() ||
+           previous != bytes.substr(0, previous_size)))
+        throw std::invalid_argument(
+            "An import chunk retry has different exact bytes");
+      if (offset == recorded) {
+        if (actual > offset + bytes.size())
+          throw std::invalid_argument(
+              "The private import tail belongs to another chunk");
+        win::write_all(file.get(), bytes.data() + previous_size,
+                       bytes.size() - previous_size);
+      }
+      if (!FlushFileBuffers(file.get()))
+        win::fail("The private import chunk could not be retained");
+      transfer_row["received"] = std::max(recorded, offset + bytes.size());
+      persist();
+#else
       const auto descriptor =
           ::open(file_path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
       struct stat metadata{};
@@ -354,6 +418,7 @@ struct WorkspaceImports::Impl {
         ::close(descriptor);
         throw;
       }
+#endif
       return {{"transfer",
                {{"received", transfer_row.at("received")},
                 {"size", size},
@@ -414,6 +479,10 @@ struct WorkspaceImports::Impl {
         total += size;
         (void)hash(entry, "sha256");
       } else if (kind == "symlink") {
+#if defined(_WIN32)
+        throw std::invalid_argument("A Windows import with symbolic links "
+                                    "needs a separate resource grant");
+#endif
         const auto target =
             std::filesystem::path(string(entry, "target", 8192));
         if (target.is_absolute())
@@ -673,6 +742,7 @@ Json WorkspaceImports::Call(const std::string &operation, const Json &argument,
         });
     if (observed != expected.size())
       throw std::runtime_error("The imported source omits a manifest entry");
+#if !defined(_WIN32)
     for (auto it = document.at("entries").rbegin();
          it != document.at("entries").rend(); ++it)
       if (it->at("kind") == "directory" && it->contains("permissions") &&
@@ -682,6 +752,7 @@ Json WorkspaceImports::Call(const std::string &operation, const Json &argument,
                   it->at("permissions").get<unsigned>()) != 0)
         throw std::runtime_error(
             "Cannot retain the imported directory permissions");
+#endif
     row["status"] = "committed";
     owner.save(row);
     return owner.view(row);

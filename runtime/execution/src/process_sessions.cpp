@@ -1,6 +1,7 @@
 #include "naim/execution/process_sessions.h"
 
 #include "naim/execution/binary_codec.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/detail/task_file_descriptor.h"
 #include "naim/execution/detail/terminal_snapshot.h"
 #include "naim/execution/json.h"
@@ -15,7 +16,9 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -55,9 +58,9 @@ Json request_json(const ProcessStartRequest &request) {
   return Json{{"operationId", request.operation_id},
               {"taskId", request.task_id},
               {"ownerScope", request.owner_scope},
-              {"executable", request.executable.generic_string()},
+              {"executable", detail::path_bytes(request.executable)},
               {"arguments", request.arguments},
-              {"directory", request.working_directory.generic_string()},
+              {"directory", detail::path_bytes(request.working_directory)},
               {"terminal", request.mode == ProcessMode::Terminal},
               {"rows", request.rows},
               {"columns", request.columns}};
@@ -69,9 +72,11 @@ ProcessStartRequest parse_request(const Json &json) {
   result.owner_scope = json.at("ownerScope").get<std::string>();
   if (!result.owner_scope.empty())
     identifier(result.owner_scope);
-  result.executable = json.at("executable").get<std::string>();
+  result.executable =
+      detail::path_from_bytes(json.at("executable").get<std::string>());
   result.arguments = json.at("arguments").get<std::vector<std::string>>();
-  result.working_directory = json.at("directory").get<std::string>();
+  result.working_directory =
+      detail::path_from_bytes(json.at("directory").get<std::string>());
   result.mode = json.at("terminal").get<bool>() ? ProcessMode::Terminal
                                                 : ProcessMode::Pipe;
   for (const auto *field : {"rows", "columns"})
@@ -176,6 +181,8 @@ struct ProcessSessions::Impl {
   std::set<std::string> retained_closed_scopes;
 #if !defined(_WIN32)
   detail::TaskFileDescriptor lock;
+#else
+  detail::windows::Handle lock;
 #endif
 
   void authenticate(const std::string &caller) const {
@@ -231,8 +238,10 @@ struct ProcessSessions::Impl {
         }
         if (!record.data.contains("archive") && state.output_error.empty()) {
           const auto end = record.process->Read(0, 0).end_offset;
+          TaskFilePolicy output_policy;
+          output_policy.allow_concurrent_writes = true;
           const auto bytes =
-              TaskFile(directory, output_path(record).filename(), {})
+              TaskFile(directory, output_path(record).filename(), output_policy)
                   .read_bytes(
                       record.data.at("outputCapacity").get<std::uint64_t>());
           record.data["archive"] =
@@ -317,9 +326,13 @@ ProcessSessions::ProcessSessions(std::filesystem::path private_state,
   if (std::filesystem::is_symlink(
           std::filesystem::symlink_status(private_state)))
     throw std::runtime_error("Process state cannot be a symbolic link");
+#if defined(_WIN32)
+  detail::windows::private_directory(private_state);
+#else
   if (std::filesystem::create_directories(private_state))
     std::filesystem::permissions(private_state,
                                  std::filesystem::perms::owner_all);
+#endif
   owner.directory = std::filesystem::canonical(private_state);
 #if !defined(_WIN32)
   struct stat metadata{};
@@ -335,8 +348,18 @@ ProcessSessions::ProcessSessions(std::filesystem::path private_state,
       ::flock(owner.lock.value, LOCK_EX | LOCK_NB) != 0)
     throw std::runtime_error("Process state already has an owner or is unsafe");
 #else
-  throw std::runtime_error(
-      "Native Windows process-owner locking is not available");
+  auto parent = detail::windows::open_directory(owner.directory);
+  owner.lock = detail::windows::open_relative(
+      parent.get(), L"owner.lock", GENERIC_READ | GENERIC_WRITE | WRITE_DAC,
+      false, true);
+  if (detail::windows::information(owner.lock.get()).nNumberOfLinks != 1)
+    throw std::runtime_error("Process state lock cannot be a hard link");
+  detail::windows::secure(owner.lock.get());
+  OVERLAPPED position{};
+  if (!LockFileEx(owner.lock.get(),
+                  LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
+                  MAXDWORD, MAXDWORD, &position))
+    throw std::runtime_error("Process state already has an owner");
 #endif
   for (const auto &file :
        std::filesystem::directory_iterator(owner.directory)) {

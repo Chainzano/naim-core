@@ -1,5 +1,6 @@
 #include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/detail/file_transfer_store.h"
+#include "naim/execution/detail/path_codec.h"
 #include <algorithm>
 #include <array>
 #include <openssl/rand.h>
@@ -137,13 +138,14 @@ Json workspace_file_operation(WorkspaceFiles &owner,
     result["policy"] = owner.StoragePolicy();
   } else if (operation == "file_checkpoint_list") {
     result.update(owner.Checkpoints(
-        request.at("path").get<std::string>(),
+        detail::path_from_bytes(request.at("path").get<std::string>()),
         request.value("cursor", std::string{}),
         request.contains("count") ? number(request, "count", 200) : 32));
   } else if (operation == "file_read") {
     const auto path = request.at("path").get<std::string>();
-    result["file"] = file_version(owner, owner.Read(path),
-                                  FileTransferSource::Current, path);
+    result["file"] =
+        file_version(owner, owner.Read(detail::path_from_bytes(path)),
+                     FileTransferSource::Current, path);
   } else if (operation == "file_checkpoint") {
     const auto id = request.at("operationId").get<std::string>();
     result["file"] = file_version(owner, owner.Checkpoint(id),
@@ -160,8 +162,9 @@ Json workspace_file_operation(WorkspaceFiles &owner,
           decode_binary_base64(request.at("contentBase64").get<std::string>()),
           request.at("exists").get<bool>(), permissions(request)};
       const auto path = request.at("path").get<std::string>();
-      receipt = operation == "file_save" ? owner.Save(path, save)
-                                         : owner.Abandon(path, save);
+      receipt = operation == "file_save"
+                    ? owner.Save(detail::path_from_bytes(path), save)
+                    : owner.Abandon(detail::path_from_bytes(path), save);
     }
     receipt_json(owner, result, receipt);
   } else if (operation == "file_download_begin") {
@@ -180,10 +183,11 @@ Json workspace_file_operation(WorkspaceFiles &owner,
   } else if (operation == "file_download_release") {
     owner.ReleaseDownload(request.at("transferId").get<std::string>());
   } else if (operation == "file_upload_begin") {
-    result["transfer"] =
-        transfer_json(owner.BeginUpload(request.at("path").get<std::string>(),
-                                        upload_request(owner, request)),
-                      owner.Limits());
+    result["transfer"] = transfer_json(
+        owner.BeginUpload(
+            detail::path_from_bytes(request.at("path").get<std::string>()),
+            upload_request(owner, request)),
+        owner.Limits());
   } else if (operation == "file_upload_part") {
     result["transfer"] = transfer_json(
         owner.Upload(request.at("operationId").get<std::string>(),
@@ -197,7 +201,8 @@ Json workspace_file_operation(WorkspaceFiles &owner,
         owner.CommitUpload(request.at("operationId").get<std::string>()));
   } else if (operation == "file_upload_abort") {
     receipt_json(owner, result,
-                 owner.AbortUpload(request.at("path").get<std::string>(),
+                 owner.AbortUpload(detail::path_from_bytes(
+                                       request.at("path").get<std::string>()),
                                    upload_request(owner, request)));
   } else {
     throw std::runtime_error("Unsupported native file operation");

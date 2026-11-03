@@ -10,6 +10,9 @@ struct WorkspaceOwnerConfig {
   WorkspaceTaskHostConfig tasks;
   std::filesystem::path endpoint;
   std::uint64_t head_uid = 0;
+#if defined(_WIN32)
+  std::string head_sid;
+#endif
   std::vector<WorkspaceSourceMapping> sources;
   TaskFilePolicy source_policy;
   std::size_t source_owners = 128;
@@ -36,6 +39,9 @@ private:
 class WorkspaceOwnerClient final {
 public:
   WorkspaceOwnerClient(std::filesystem::path endpoint, std::uint64_t owner_uid);
+#if defined(_WIN32)
+  WorkspaceOwnerClient(std::filesystem::path endpoint, std::string owner_sid);
+#endif
   Json Call(const std::string &principal, const std::filesystem::path &source,
             const std::string &operation, const Json &argument,
             const std::string &binding, bool approved,

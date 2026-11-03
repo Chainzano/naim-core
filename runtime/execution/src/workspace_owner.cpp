@@ -1,18 +1,26 @@
 #include "naim/execution/workspace_owner.h"
+#include "naim/execution/detail/path_codec.h"
 #include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/workspace_import.h"
 #include "naim/execution/workspace_task_router.h"
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#if defined(_WIN32)
+#include "naim/execution/detail/windows_support.h"
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace naim::execution {
 namespace {
 constexpr char channel[] = "naim-workspace-owner-v1";
 bool within(const std::filesystem::path &path,
             const std::filesystem::path &root) {
+#if defined(_WIN32)
+  return detail::windows::path_within(path, root);
+#else
   const auto relative = path.lexically_relative(root);
   if (relative.empty() || relative.is_absolute())
     return false;
@@ -20,10 +28,12 @@ bool within(const std::filesystem::path &path,
     if (part == "..")
       return false;
   return true;
+#endif
 }
 void absolute_path(const std::filesystem::path &path) {
   if (!path.is_absolute() || path != path.lexically_normal() ||
-      path.native().find('\0') != std::string::npos)
+      path.native().find(std::filesystem::path::value_type{}) !=
+          std::string::npos)
     throw std::invalid_argument(
         "Workspace owner paths must be absolute and normalized");
 }
@@ -77,19 +87,39 @@ struct WorkspaceOwnerServer::Impl {
     limits.frame_bytes = 2 * 1024 * 1024;
     limits.frame_timeout = std::chrono::seconds(35);
     server = std::make_unique<LocalHandsServer>(
-        config.endpoint, config.head_uid, channel,
+        config.endpoint,
+#if defined(_WIN32)
+        config.head_sid.empty() ? detail::windows::current_user_sid()
+                                : config.head_sid,
+#else
+        config.head_uid,
+#endif
+        channel,
         [this](const auto &operation, const auto &request) {
           return Call(operation, request);
         },
         limits);
   }
   Json Call(const std::string &operation, const Json &request) {
+    if (operation == "owner_health") {
+      if (!request.empty())
+        throw std::invalid_argument("Owner health has no request fields");
+      return {{"status", "ok"},
+              {"role", "workspace-owner"},
+              {"protocol", channel},
+#if defined(_WIN32)
+              {"processId", GetCurrentProcessId()}
+#else
+              {"processId", ::getpid()}
+#endif
+      };
+    }
     if (!request.is_object() || request.size() != 6)
       throw std::invalid_argument("Invalid workspace owner envelope");
     const auto principal = request.at("principal").get<std::string>();
     principal_name(principal);
     const std::filesystem::path head_source =
-        request.at("sourceRoot").get<std::string>();
+        detail::path_from_bytes(request.at("sourceRoot").get<std::string>());
     absolute_path(head_source);
     std::filesystem::path source;
     const WorkspaceSourceMapping *selected_mapping = nullptr;
@@ -112,7 +142,8 @@ struct WorkspaceOwnerServer::Impl {
     if (is_workspace_import_operation(operation) ||
         within(source, import_base)) {
       const auto import_key = workspace_file_content_sha256(
-          Json::array({principal, selected_mapping->owner_root.string()})
+          Json::array(
+              {principal, detail::path_bytes(selected_mapping->owner_root)})
               .dump());
       std::shared_ptr<WorkspaceImports> importer;
       {
@@ -123,6 +154,9 @@ struct WorkspaceOwnerServer::Impl {
               config.tasks.private_state / "device-source-imports";
           for (const auto &directory :
                {config.tasks.private_state, parent, parent / import_key}) {
+#if defined(_WIN32)
+            detail::windows::private_directory(directory);
+#else
             if (!std::filesystem::exists(directory) &&
                 ::mkdir(directory.c_str(), 0700) != 0)
               throw std::runtime_error(
@@ -134,6 +168,7 @@ struct WorkspaceOwnerServer::Impl {
                 std::filesystem::canonical(directory) != directory)
               throw std::runtime_error(
                   "Source imports need private real state directories");
+#endif
           }
           selected = std::make_shared<WorkspaceImports>(
               parent / import_key, selected_mapping->owner_root,
@@ -164,7 +199,7 @@ struct WorkspaceOwnerServer::Impl {
       throw std::invalid_argument(
           "The owner observation timeout must be from 1 to 30000 ms");
     const auto key = workspace_file_content_sha256(
-        Json::array({principal, source.string()}).dump());
+        Json::array({principal, detail::path_bytes(source)}).dump());
     std::shared_ptr<WorkspaceTaskRouter> owner;
     {
       std::lock_guard lock(mutex);
@@ -202,6 +237,12 @@ WorkspaceOwnerServer::~WorkspaceOwnerServer() = default;
 WorkspaceOwnerClient::WorkspaceOwnerClient(std::filesystem::path endpoint,
                                            std::uint64_t owner_uid)
     : client_(std::move(endpoint), owner_uid, channel, 2 * 1024 * 1024) {}
+#if defined(_WIN32)
+WorkspaceOwnerClient::WorkspaceOwnerClient(std::filesystem::path endpoint,
+                                           std::string owner_sid)
+    : client_(std::move(endpoint), std::move(owner_sid), channel,
+              2 * 1024 * 1024) {}
+#endif
 
 Json WorkspaceOwnerClient::Call(const std::string &principal,
                                 const std::filesystem::path &source,
@@ -219,7 +260,7 @@ Json WorkspaceOwnerClient::Call(const std::string &principal,
   // One attempt. A disconnect cancels observation, never an unknown effect.
   return client_.Call(operation,
                       {{"principal", principal},
-                       {"sourceRoot", source.string()},
+                       {"sourceRoot", detail::path_bytes(source)},
                        {"argument", argument},
                        {"bindingId", binding},
                        {"approved", approved},
