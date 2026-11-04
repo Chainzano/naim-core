@@ -1,0 +1,12 @@
+{
+  "model": "Qwen/Qwen3-VL-2B-Instruct",
+  "revision": "89644892e4d85e24eaac8bacfd4f463576704203",
+  "license": "apache-2.0",
+  "trust_remote_code": false,
+  "format": "safetensors",
+  "precision": "bfloat16",
+  "attention": "sdpa",
+  "cuda_memory_budget_bytes": 8589934592,
+  "host_memory_reserve_bytes": 4294967296,
+  "concurrency": 1
+}

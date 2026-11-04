@@ -120,14 +120,19 @@ Json compare_buffer_versions(const std::filesystem::path &folder,
   launch.output_capacity = 65536;
   launch.runtime_limit = policy.runtime;
   launch.resource_access = ProcessResourceAccess::Observe;
+  // The capture path is canonical. An empty first ceiling entry tells Git
+  // not to resolve it through ancestors outside this observational scope.
   launch.environment = {{"LC_ALL", "C"},
-                        {"HOME", folder.string()},
-                        {"GIT_CEILING_DIRECTORIES", detail::path_bytes(folder)},
+                        {"HOME", detail::path_bytes(folder)},
                         {"GIT_CONFIG_NOSYSTEM", "1"},
 #if defined(_WIN32)
+                        {"GIT_CEILING_DIRECTORIES",
+                         ";" + detail::path_bytes(folder.parent_path())},
                         {"GIT_CONFIG_SYSTEM", "NUL"},
                         {"GIT_CONFIG_GLOBAL", "NUL"},
 #else
+                        {"GIT_CEILING_DIRECTORIES",
+                         ":" + detail::path_bytes(folder.parent_path())},
                         {"GIT_CONFIG_SYSTEM", "/dev/null"},
                         {"GIT_CONFIG_GLOBAL", "/dev/null"},
 #endif
