@@ -21,6 +21,7 @@ ARG VLLM_VERSION=0.26.0
 ARG VOICE_MAKER_VLLM_OMNI_REVISION=v0.26.0
 ARG VOICE_MAKER_PIP_FIND_LINKS=/runtime/voice-maker-deps/wheelhouse
 ARG VOICE_MAKER_PIP_NO_INDEX=0
+ARG VOICE_MAKER_TORCH_NO_INDEX=
 # PyTorch pins: the same single source of truth as the vLLM image tree.
 ARG NAIM_TORCH_PACKAGES=
 ARG NAIM_TORCH_CUDA_PACKAGES="torch==2.11.0+cu130 torchaudio==2.11.0+cu130"
@@ -51,18 +52,17 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         rocm) naim_torch_packages="${NAIM_TORCH_ROCM_PACKAGES}" ;; \
         cpu|vulkan) naim_torch_packages="${NAIM_TORCH_CPU_PACKAGES}" ;; \
         *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
-    esac \
-    && if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi \
-    && NAIM_TORCH_FIND_LINKS="${VOICE_MAKER_PIP_FIND_LINKS}" \
-       NAIM_TORCH_NO_INDEX="${VOICE_MAKER_PIP_NO_INDEX}" \
-       bash /runtime/validation/install-torch-backend.sh \
-    && pip_args=(--break-system-packages --prefer-binary --retries 20 --timeout 180); \
+    esac; \
+    if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi; \
+    NAIM_TORCH_FIND_LINKS="${VOICE_MAKER_PIP_FIND_LINKS}" \
+       NAIM_TORCH_NO_INDEX="${VOICE_MAKER_TORCH_NO_INDEX:-${VOICE_MAKER_PIP_NO_INDEX}}" \
+       bash /runtime/validation/install-torch-backend.sh; \
+    python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/voice-maker-torch-constraints.txt").write_text("".join(f"{name}=={m.version(name)}\n" for name in ("torch", "torchaudio")))'; \
+    export PIP_CONSTRAINT=/tmp/voice-maker-torch-constraints.txt; \
+    pip_args=(--break-system-packages --prefer-binary --retries 20 --timeout 180); \
     if [[ -n "${VOICE_MAKER_PIP_FIND_LINKS}" && -d "${VOICE_MAKER_PIP_FIND_LINKS}" ]] \
        && compgen -G "${VOICE_MAKER_PIP_FIND_LINKS}/*.whl" >/dev/null; then \
       pip_args+=(--find-links "${VOICE_MAKER_PIP_FIND_LINKS}"); \
-      if [[ "${VOICE_MAKER_PIP_NO_INDEX}" = "1" ]]; then \
-        pip_args+=(--no-index); \
-      fi; \
     fi; \
     if [[ "${VOICE_MAKER_PIP_NO_INDEX}" = "1" ]]; then \
       pip_args+=(--no-index); \
@@ -91,6 +91,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         numpy soundfile pyyaml \
         "git+https://github.com/k2-fsa/OmniVoice.git"; \
       echo "vLLM is not bundled for backend '${NAIM_RUNTIME_BACKEND}' (no local wheel); Voice Maker will use the omnivoice engine."; \
-    fi \
-    && NAIM_VOICE_MAKER_VLLM_BUNDLED="${vllm_bundled}" \
+    fi; \
+    NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh; \
+    NAIM_VOICE_MAKER_VLLM_BUNDLED="${vllm_bundled}" \
        python3 /runtime/voice-maker-deps/voice_maker_deps_contract.py
