@@ -13,7 +13,8 @@ COPY runtime/training /runtime/training
 # flashlight build would otherwise fetch pybind11 v2.10.3 from source, whose
 # CMakeLists is rejected by CMake 4 (the ubuntu 26.04 base) and whose age
 # makes it unreliable on Python 3.14.
-RUN apt-get update \
+RUN python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/naim-training-torch-constraints.txt").write_text("".join(f"{name}=={m.version(name)}\n" for name in ("torch", "torchaudio")))' \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
       build-essential \
       cmake \
@@ -21,9 +22,14 @@ RUN apt-get update \
     && python3 -m pip install --break-system-packages --no-cache-dir pybind11==2.13.6 \
     && export pybind11_DIR="$(python3 -m pybind11 --cmakedir)" \
     && test -f "${pybind11_DIR}/pybind11Config.cmake" \
-    && USE_KENLM=0 python3 -m pip install --break-system-packages --no-cache-dir -r /runtime/training/requirements-speech.txt \
+    && PIP_CONSTRAINT=/tmp/naim-training-torch-constraints.txt \
+       python3 -m pip install --break-system-packages --no-cache-dir --no-deps \
+         https://github.com/kpu/kenlm/archive/4cb443e60b7bf2c0ddf3c745378f76cb59e254e5.tar.gz \
+    && PIP_CONSTRAINT=/tmp/naim-training-torch-constraints.txt USE_KENLM=0 \
+       python3 -m pip install --break-system-packages --no-cache-dir -r /runtime/training/requirements-speech.txt \
     && apt-get purge -y --autoremove --no-install-recommends build-essential cmake python3-dev \
     && python3 -m pip uninstall --break-system-packages -y pybind11 \
+    && python3 -m pip check \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /runtime

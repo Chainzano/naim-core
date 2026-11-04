@@ -55,7 +55,9 @@ RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
     && NAIM_TORCH_FIND_LINKS="${TRAINING_PIP_FIND_LINKS}" \
        NAIM_TORCH_NO_INDEX="${TRAINING_PIP_NO_INDEX}" \
        bash /runtime/validation/install-torch-backend.sh \
-    && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} ${TRAINING_PIP_PACKAGES} \
+    && python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/naim-training-torch-constraints.txt").write_text("".join(f"{name}=={m.version(name)}\n" for name in ("torch", "torchaudio")))' \
+    && PIP_CONSTRAINT=/tmp/naim-training-torch-constraints.txt \
+       python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} ${TRAINING_PIP_PACKAGES} \
     && NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh \
     && rm -rf /var/lib/apt/lists/*
 
