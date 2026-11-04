@@ -121,13 +121,6 @@ else
   build_dir="${repo_root}/build/${runtime_target_os}/${runtime_target_arch}"
 fi
 
-# The connector server is part of the (experimental) NAIM_FEATURE_DELEGATION.
-# When the feature is disabled in the configured build, the image is not built.
-if grep -q '^NAIM_FEATURE_DELEGATION:BOOL=OFF' "${build_dir}/CMakeCache.txt" 2>/dev/null; then
-  echo "NAIM_FEATURE_DELEGATION is disabled in ${build_dir}; skipping connector-server image."
-  exit 0
-fi
-
 artifact_root="build/${runtime_target_os}/${runtime_target_arch}"
 image_work_root="${NAIM_RUNTIME_IMAGE_CONTEXT_ROOT:-${build_dir}/image-contexts}"
 

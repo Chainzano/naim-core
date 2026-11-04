@@ -44,10 +44,6 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service) {
-#ifndef NAIM_FEATURE_DELEGATION
-  (void)communication_service;
-  (void)connector_service;
-#endif
   std::jthread training_worker;
   const auto start_training_worker = [&] {
     training_worker = std::jthread(
@@ -81,16 +77,12 @@ int ServeControllerHttp(
   pre_auth_handlers.push_back(std::make_unique<HostdHttpRouteHandler>(hostd_http_service));
   pre_auth_handlers.push_back(std::make_unique<TrainingControllerExchangeRouteHandler>());
 
-#ifdef NAIM_FEATURE_DELEGATION
   pre_auth_handlers.push_back(std::make_unique<CommunicationServiceHandlerPreAuth>(
     *communication_service));
-#endif  // NAIM_FEATURE_DELEGATION
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers;
-#ifdef NAIM_FEATURE_DELEGATION
   post_auth_handlers.push_back(std::make_unique<CommunicationServiceHandler>(
     *communication_service));
-#endif  // NAIM_FEATURE_DELEGATION
 
   post_auth_handlers.push_back(std::make_unique<BundleHttpRouteHandler>(bundle_http_service));
   post_auth_handlers.push_back(
@@ -142,7 +134,6 @@ int ServeControllerHttp(
           },
       });
 
-#ifdef NAIM_FEATURE_DELEGATION
   if (connector_service != nullptr) {
     connector_service->SetLocalRequest(
         [&router](const HttpRequest &request) { return router.HandleRequest(request); });
@@ -155,7 +146,6 @@ int ServeControllerHttp(
         if (service != nullptr)
           service->Shutdown();
       });
-#endif
   ControllerHttpServer server({
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);

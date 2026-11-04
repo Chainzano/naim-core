@@ -20,7 +20,6 @@ HostdHttpService ControllerHttpComponentFactory::CreateHostdHttpService() const 
   return http_service_support::CreateHostdHttpService();
 }
 
-#ifdef NAIM_FEATURE_DELEGATION
 ControllerConnectorService ControllerHttpComponentFactory::CreateConnectorService(
   const std::string &db_path) const {
   return http_service_support::CreateConnectorService(db_path);
@@ -31,7 +30,6 @@ CommunicationHttpService ControllerHttpComponentFactory::CreateCommunicationServ
   ControllerConnectorService& conenctor) const {
   return http_service_support::CreateCommunicationService(conenctor);
 }
-#endif  // NAIM_FEATURE_DELEGATION
 
 ModelLibraryService ControllerHttpComponentFactory::CreateModelLibraryService() const {
   return http_service_support::CreateModelLibraryService(RequestSupport());

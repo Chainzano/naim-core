@@ -10,11 +10,9 @@ class ControllerHttpComponentFactory final {
   InteractionHttpService CreateInteractionHttpService() const;
   AuthHttpService CreateAuthHttpService(AuthSupportService& auth_support) const;
   HostdHttpService CreateHostdHttpService() const;
-#ifdef NAIM_FEATURE_DELEGATION
   ControllerConnectorService CreateConnectorService(  const std::string &db_path) const;
 
   CommunicationHttpService CreateCommunicationService(ControllerConnectorService &conenctor) const;
-#endif  // NAIM_FEATURE_DELEGATION
 
   ModelLibraryService CreateModelLibraryService() const;
   ModelLibraryHttpService CreateModelLibraryHttpService(

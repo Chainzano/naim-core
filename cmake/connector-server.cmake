@@ -1,5 +1,5 @@
-# naim-server-connector target (delegation feature, experimental).
-# Included from the root CMakeLists.txt only when NAIM_FEATURE_DELEGATION is ON.
+# naim-server-connector target (task delegation).
+# Included unconditionally from the root CMakeLists.txt.
 # Requires: naim-common target to be defined.
 
 add_executable(

@@ -30,10 +30,8 @@ ReadModelHttpService CreateReadModelHttpService(
     const ReadModelService& read_model_service);
 SchedulerHttpService CreateSchedulerHttpService(
     const ReadModelService& read_model_service);
-#ifdef NAIM_FEATURE_DELEGATION
 ControllerConnectorService CreateConnectorService(
   const std::string &db_path);
 CommunicationHttpService CreateCommunicationService(
   ControllerConnectorService& conenctor);
-#endif  // NAIM_FEATURE_DELEGATION  // namespace naim::controller::component_factory_support
 }

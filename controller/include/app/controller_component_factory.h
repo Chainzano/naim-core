@@ -33,13 +33,11 @@ public:
     const ReadModelService& read_model_service) const;
   SchedulerHttpService CreateSchedulerHttpService(
     const ReadModelService& read_model_service) const;
-#ifdef NAIM_FEATURE_DELEGATION
   ControllerConnectorService CreateConnectorService(
     const std::string &db_path) const;
 
   CommunicationHttpService CreateCommunicationService(
     ControllerConnectorService& conenctor) const;
-#endif  // NAIM_FEATURE_DELEGATION
 };
 
 }  // namespace naim::controller

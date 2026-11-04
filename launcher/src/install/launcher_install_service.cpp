@@ -123,9 +123,7 @@ void LauncherInstallService::InstallController(
       command_line.FindFlagValue("--compose-mode").value_or(options.compose_mode);
   options.node_name = command_line.FindFlagValue("--node").value_or(options.node_name);
   options.with_hostd = command_line.HasFlag("--with-hostd");
-#ifdef NAIM_FEATURE_DELEGATION
   options.with_connector = command_line.HasFlag("--with-connector");
-#endif
 
   options.with_web_ui = command_line.HasFlag("--with-web-ui");
   const std::string storage_root =
@@ -374,12 +372,6 @@ void LauncherInstallService::InstallHostd(
 
 void LauncherInstallService::InstallConnector(const std::filesystem::path &self_path,
                                               const LauncherCommandLine &command_line) const {
-#ifndef NAIM_FEATURE_DELEGATION
-  (void)self_path;
-  (void)command_line;
-  std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
-  return;
-#endif
   ConnectorInstallOptions options;
   options.binary_path = self_path;
   options.listen_host = command_line.FindFlagValue("--listen-host").

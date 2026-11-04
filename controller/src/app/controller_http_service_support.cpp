@@ -70,7 +70,6 @@ ModelLibraryHttpService CreateModelLibraryHttpService(
   return ModelLibraryHttpService(ModelLibraryHttpSupport(model_library_service));
 }
 
-#ifdef NAIM_FEATURE_DELEGATION
 ControllerConnectorService CreateConnectorService(const std::string &db_path) {
   return ControllerConnectorService(db_path);
 
@@ -81,6 +80,5 @@ CommunicationHttpService CreateCommunicationService(ControllerConnectorService& 
                                   conenctor);
 
 }
-#endif  // NAIM_FEATURE_DELEGATION
 
 }  // namespace naim::controller::http_service_support

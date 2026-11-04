@@ -120,7 +120,6 @@ SchedulerHttpService CreateSchedulerHttpService(
       read_model_service);
 }
 
-#ifdef NAIM_FEATURE_DELEGATION
 ControllerConnectorService CreateConnectorService(
   const std::string &db_path) {
   return ControllerHttpComponentFactory().CreateConnectorService(db_path);
@@ -130,6 +129,5 @@ CommunicationHttpService CreateCommunicationService(ControllerConnectorService& 
 
   return ControllerHttpComponentFactory().CreateCommunicationService(conenctor);
 }
-#endif  // NAIM_FEATURE_DELEGATION
 
 }  // namespace naim::controller::component_factory_support

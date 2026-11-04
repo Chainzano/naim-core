@@ -12,9 +12,6 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        "Configure llama.cpp and inference runtime targets"
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
-option(NAIM_FEATURE_DELEGATION
-       "Enable authenticated task delegation between approved nodes"
-       OFF)
 
 option(NAIM_BACKEND_AUTO_DETECT
        "Auto-detect a GPU backend when no backend was explicitly selected"
@@ -376,9 +373,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/worker/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
-  if(NAIM_FEATURE_DELEGATION)
-    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/connector-server/Dockerfile")
-  endif()
+  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/connector-server/Dockerfile")
 
   if(NAIM_LLAMA_CPP_SOURCE_DIR AND EXISTS "${NAIM_LLAMA_CPP_SOURCE_DIR}/CMakeLists.txt")
     FetchContent_Declare(
@@ -796,17 +791,14 @@ add_executable(
   controller/src/app/controller_composition_root.cpp
   controller/src/main.cpp
 )
-if(NAIM_FEATURE_DELEGATION)
-  target_sources(
-    naim-controller
-    PRIVATE
-      controller/src/communication/communication_http_service.cpp
-      controller/src/app/controller_connector_service.cpp
-      controller/src/delegation/task_delegation.cpp
-      controller/src/delegation/task_delegation_http.cpp
-  )
-  target_compile_definitions(naim-controller PRIVATE NAIM_FEATURE_DELEGATION=1)
-endif()
+target_sources(
+  naim-controller
+  PRIVATE
+    controller/src/communication/communication_http_service.cpp
+    controller/src/app/controller_connector_service.cpp
+    controller/src/delegation/task_delegation.cpp
+    controller/src/delegation/task_delegation_http.cpp
+)
 target_include_directories(naim-controller PRIVATE controller/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(naim-controller PRIVATE naim-common CURL::libcurl OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
 if(TARGET zstd::libzstd_shared)
@@ -934,9 +926,6 @@ add_executable(
 )
 target_include_directories(naim-node PRIVATE launcher/include hostd/include)
 target_link_libraries(naim-node PRIVATE naim-common)
-if(NAIM_FEATURE_DELEGATION)
-  target_compile_definitions(naim-node PRIVATE NAIM_FEATURE_DELEGATION=1)
-endif()
 if(UNIX AND NOT APPLE)
   target_link_libraries(naim-node PRIVATE Threads::Threads)
 endif()
@@ -1234,8 +1223,6 @@ if(NOT WIN32)
 
 endif()
 
-if(NAIM_FEATURE_DELEGATION)
-  include(cmake/connector-server.cmake)
-endif()
+include(cmake/connector-server.cmake)
 
 include(cmake/tests.cmake)

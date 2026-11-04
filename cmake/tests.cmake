@@ -99,9 +99,7 @@ if (NAIM_ENABLE_TESTS)
     endif()
   endif()
 
-  # Delegation (experimental) test/implementation sources: only compiled when
-  # the NAIM_FEATURE_DELEGATION option is enabled.
-  if(NAIM_FEATURE_DELEGATION)
+  # Delegation test/implementation sources.
     add_executable(naim-task-delegation-tests
       tests/task_delegation_tests.cpp
       controller/src/delegation/task_delegation.cpp
@@ -137,9 +135,6 @@ if (NAIM_ENABLE_TESTS)
       server-connector/src/connector_store.cpp
       server-connector/src/connector_store_tests.cpp
     )
-  else()
-    set(NAIM_DELEGATION_TEST_SOURCES "")
-  endif()
 
   if(UNIX AND NOT APPLE)
     add_executable(naim-model-device-admission-probe
@@ -721,7 +716,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/cli/hostd_command_line.cpp
     hostd/src/cli/hostd_cli_request_resolution_support.cpp
 
-    # delegation (experimental): NAIM_FEATURE_DELEGATION only
+    # delegation
     ${NAIM_DELEGATION_TEST_SOURCES}
 
   )
@@ -782,10 +777,6 @@ target_compile_definitions(
   NAIM_HOSTD_PEER_SERVICE_TESTING
   NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING
 )
-
-if(NAIM_FEATURE_DELEGATION)
-  target_compile_definitions(naim-tests PRIVATE NAIM_FEATURE_DELEGATION=1)
-endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME file-batch-small-stack

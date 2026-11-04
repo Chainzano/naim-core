@@ -475,12 +475,10 @@ int LauncherRunService::RunController(
       command_line.HasFlag("--with-web-ui") ||
       (!command_line.HasFlag("--without-web-ui") && loaded_config &&
        loaded_config->controller.web_ui_enabled.value_or(false));
-#ifdef NAIM_FEATURE_DELEGATION
   options.with_connector =
     command_line.HasFlag("--with-connector") ||
     (!command_line.HasFlag("--without-connector") &&
      loaded_config && loaded_config->controller.connector_enabled.value_or(false));
-#endif
 
   options.hostd_poll_interval_sec = LauncherCommandLine::ParseIntValue(
       command_line.FindFlagValue("--poll-interval-sec"),
@@ -565,15 +563,6 @@ int LauncherRunService::RunConnectorServer(SignalManager &signal_manager,
                                            const std::filesystem::path &hostd_binary,
                                            const std::filesystem::path &self_path,
                                            const LauncherCommandLine &command_line) const {
-
-#ifndef NAIM_FEATURE_DELEGATION
-  (void)signal_manager;
-  (void)hostd_binary;
-  (void)self_path;
-  (void)command_line;
-  std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
-  return 0;
-#endif
 
   ConnectorRunOptions options;
 
