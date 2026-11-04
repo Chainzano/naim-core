@@ -5,9 +5,11 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace naim::controller {
@@ -93,6 +95,98 @@ void Enqueue(sqlite3 *db, int owner, const Json &settings,
   q.BindText(5, event.dump());
   q.BindInt64(6, Now());
   q.StepDone();
+}
+std::string ProblemGroup(const Json &event) {
+  const auto severity = event.value("severity", std::string{});
+  if (severity != "warning" && severity != "error" && severity != "critical")
+    return {};
+  auto plane = event.value("plane", std::string{});
+  // Proxy scopes end in a unique request ID, not another deployed service.
+  if (event.value("type", std::string{}) == "runtime-request.failed" &&
+      plane.starts_with("runtime-http-proxy:")) {
+    const auto end = plane.rfind(':');
+    if (end > std::string_view("runtime-http-proxy:").size())
+      plane.resize(end);
+  }
+  return Json::array({event.value("type", std::string{}), severity, plane,
+                      event.value("node", std::string{}),
+                      event.value("worker", std::string{}),
+                      event.value("summary", std::string{})})
+      .dump();
+}
+struct ProblemDelivery {
+  std::string id, status;
+};
+void CountProblem(sqlite3 *db, const ProblemDelivery &target, int owner,
+                  std::int64_t count = 1) {
+  if (target.status != "pending")
+    return;
+  Statement update(
+      db, "UPDATE notification_email_delivery SET payload="
+          "json_set(payload,'$.occurrence_count',MIN(2147483647,"
+          "COALESCE(json_extract(payload,'$.occurrence_count'),1)+?3)) "
+          "WHERE id=?1 AND user_id=?2 AND status='pending'");
+  update.BindText(1, target.id);
+  update.BindInt(2, owner);
+  update.BindInt64(3, count);
+  update.StepDone();
+}
+std::map<std::string, ProblemDelivery> PendingProblems(sqlite3 *db, int owner,
+                                                       int revision) {
+  std::map<std::string, ProblemDelivery> groups;
+  std::vector<std::pair<ProblemDelivery, Json>> items;
+  {
+    Statement rows(db,
+                   "SELECT id,payload,status FROM notification_email_delivery "
+                   "WHERE user_id=?1 AND revision=?2 AND "
+                   "(status IN('pending','sending') OR "
+                   "(status='delivered' AND created_at>=?3)) "
+                   "ORDER BY CASE status WHEN 'delivered' THEN 0 WHEN "
+                   "'sending' THEN 1 ELSE 2 END,"
+                   "created_at,id");
+    rows.BindInt(1, owner);
+    rows.BindInt(2, revision);
+    rows.BindInt64(3, Now() - 3600);
+    while (rows.StepRow()) {
+      items.push_back({{Text(rows.raw(), 0), Text(rows.raw(), 2)},
+                       Json::parse(Text(rows.raw(), 1))});
+    }
+  }
+  for (const auto &[item, event] : items) {
+    const auto group = ProblemGroup(event);
+    if (group.empty())
+      continue;
+    const auto [prior, inserted] = groups.try_emplace(group, item);
+    if (inserted || item.status != "pending")
+      continue;
+    Statement cancel(db, "UPDATE notification_email_delivery SET "
+                         "status='cancelled',last_error='repeated_problem' "
+                         "WHERE id=?1 AND user_id=?2 AND status='pending'");
+    cancel.BindText(1, item.id);
+    cancel.BindInt(2, owner);
+    cancel.StepDone();
+    if (sqlite3_changes(db) != 1)
+      continue;
+    CountProblem(db, prior->second, owner,
+                 event.value("occurrence_count", std::int64_t{1}));
+    Statement redirect(db,
+                       "UPDATE notification_email_problem SET delivery_id=?3 "
+                       "WHERE user_id=?1 AND delivery_id=?2");
+    redirect.BindInt(1, owner);
+    redirect.BindText(2, item.id);
+    redirect.BindText(3, prior->second.id);
+    redirect.StepDone();
+    Statement recovery(db,
+                       "UPDATE notification_email_delivery SET payload="
+                       "json_set(payload,'$.recovery_of',?3) WHERE user_id=?1 "
+                       "AND status='pending' AND "
+                       "json_extract(payload,'$.recovery_of')=?2");
+    recovery.BindInt(1, owner);
+    recovery.BindText(2, item.id);
+    recovery.BindText(3, prior->second.id);
+    recovery.StepDone();
+  }
+  return groups;
 }
 } // namespace
 std::filesystem::path EmailService::CredentialsFile() {
@@ -247,6 +341,8 @@ void EmailService::Collect() {
     const auto settings = Json::parse(Text(users.raw(), 1));
     if (!settings.value("enabled", false))
       continue;
+    auto problems =
+        PendingProblems(db_.get(), owner, settings.value("revision", 0));
     int cursor = sqlite3_column_int(users.raw(), 2);
     Statement events(
         db_.get(),
@@ -339,6 +435,14 @@ void EmailService::Collect() {
                                std::to_string(settings.value("revision", 0));
       if (!recovery_of.empty())
         event["recovery_of"] = recovery_of;
+      const auto group = ProblemGroup(event);
+      if (!group.empty()) {
+        if (const auto prior = problems.find(group); prior != problems.end()) {
+          CountProblem(db_.get(), prior->second, owner);
+          continue;
+        }
+        problems.emplace(group, ProblemDelivery{delivery_id, "pending"});
+      }
       Enqueue(db_.get(), owner, settings, delivery_id, event);
       if (problem) {
         Statement mark(
@@ -394,6 +498,24 @@ void EmailService::Bootstrap() {
 void EmailService::Pump(const Sender &send) {
   Bootstrap();
   Collect();
+  // The sender is shared. A stream of new events must not bypass an active
+  // transport retry delay and keep a throttled SMTP account blocked.
+  {
+    Statement cooldown(
+        db_.get(),
+        "SELECT 1 FROM notification_email_delivery d JOIN "
+        "notification_email_settings s ON s.user_id=d.user_id "
+        "JOIN users u ON u.id=d.user_id WHERE u.role "
+        "IN('admin','user','training_operator') AND "
+        "d.revision=json_extract(s.document,'$.revision') AND "
+        "(json_extract(s.document,'$.enabled')=1 OR d.id LIKE 'naim-test-%') "
+        "AND d.status IN('pending','sending','needs_attention') AND "
+        "d.last_error='email_delivery_unavailable' AND d.next_attempt>?1 LIMIT "
+        "1");
+    cooldown.BindInt64(1, Now());
+    if (cooldown.StepRow())
+      return;
+  }
   struct Item {
     std::string id, recipient, payload;
     int owner, revision, attempts;
@@ -404,7 +526,10 @@ void EmailService::Pump(const Sender &send) {
         db_.get(),
         "SELECT d.id,d.recipient,d.payload,d.user_id,d.revision,d.attempts "
         "FROM notification_email_delivery d WHERE d.status "
-        "IN('pending','sending') AND d.next_attempt<=?1 ORDER BY created_at,id "
+        "IN('pending','sending') AND d.next_attempt<=?1 ORDER BY "
+        "CASE WHEN json_extract(d.payload,'$.severity')='critical' THEN 0 "
+        "WHEN json_extract(d.payload,'$.run') IS NOT NULL THEN 1 ELSE 2 END,"
+        "created_at,id "
         "LIMIT 1");
     q.BindInt64(1, Now());
     while (q.StepRow())

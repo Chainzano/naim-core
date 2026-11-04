@@ -159,6 +159,115 @@ int main(int argc, char **argv) {
       service.Pump(deliver);
       Expect(run_messages == 1, "disabled run subscription sent an error");
     }
+    {
+      sql("INSERT INTO users VALUES(3,'admin')");
+      naim::controller::EmailService service(path.string());
+      service.Configure(3, {{"email", "three@example.com"}});
+      sql("INSERT INTO "
+          "notification_email_delivery(id,user_id,revision,recipient,"
+          "payload,status,attempts,next_attempt,created_at,last_error) VALUES"
+          "('deleted-owner-backoff',1,1,'one@example.com','{}','pending',1,"
+          "strftime('%s','now')+3600,strftime('%s','now'),'email_delivery_"
+          "unavailable')");
+      service.Pump([](const auto &, const auto &, const auto &) {
+        throw std::runtime_error("A deleted owner received email");
+      });
+      bool cancelled = false;
+      const auto obsolete = service.Deliveries(1);
+      for (const auto &item : obsolete.at("items"))
+        if (item.at("id") == "deleted-owner-backoff")
+          cancelled = item.at("status") == "cancelled";
+      Expect(cancelled, "a deleted owner kept the shared transport blocked");
+
+      const auto runtime_error = [&](int request, const char *summary,
+                                     const char *service_name = "vault") {
+        const std::string query =
+            "INSERT INTO event_log(category,event_type,severity,message,"
+            "created_at,plane_name,node_name,worker_name) VALUES"
+            "('runtime-request','failed','error','" +
+            std::string(summary) +
+            "','now','runtime-http-proxy:knowledge-vault:" + service_name +
+            ":" + std::to_string(request) + "','compute','')";
+        sql(query.c_str());
+      };
+      // Reconcile a queue created before grouping, rather than only new events.
+      for (int index = 1; index <= 3; ++index) {
+        const auto payload =
+            json{{"type", "runtime-request.failed"},
+                 {"severity", "error"},
+                 {"summary", "Backend is unavailable"},
+                 {"plane", "runtime-http-proxy:knowledge-vault:vault:" +
+                               std::to_string(index)},
+                 {"node", "compute"},
+                 {"worker", ""}};
+        const std::string insert =
+            "INSERT INTO notification_email_delivery(id,user_id,revision,"
+            "recipient,payload,status,attempts,next_attempt,created_at) VALUES"
+            "('old-failure-" +
+            std::to_string(index) +
+            "',3,1,"
+            "'three@example.com','" +
+            payload.dump() + "','pending',0,0,strftime('%s','now'))";
+        sql(insert.c_str());
+      }
+      runtime_error(4, "Backend is unavailable");
+      runtime_error(5, "Backend is unavailable");
+      int delivered = 0;
+      json last;
+      auto deliver = [&](const auto &recipient, const auto &,
+                         const auto &payload) {
+        Expect(recipient == "three@example.com",
+               "problem digest crossed users");
+        last = payload;
+        ++delivered;
+      };
+      service.Pump(deliver);
+      Expect(delivered == 1 && last.value("occurrence_count", 0) == 5,
+             "pending request failures were not merged with new occurrences");
+      service.Pump(deliver);
+      runtime_error(6, "Backend is unavailable");
+      service.Pump(deliver);
+      Expect(delivered == 1, "a new request ID bypassed problem grouping");
+      runtime_error(7, "A different backend error");
+      service.Pump(deliver);
+      runtime_error(8, "Backend is unavailable", "other-vault");
+      service.Pump(deliver);
+      Expect(delivered == 3, "different errors or services were grouped");
+      sql("UPDATE notification_email_delivery SET created_at=0 "
+          "WHERE id='old-failure-1'");
+      runtime_error(9, "Backend is unavailable");
+      service.Pump(deliver);
+      Expect(delivered == 4,
+             "an old delivered problem suppressed a later reminder");
+
+      runtime_error(10, "Transport retry check");
+      int failures = 0;
+      service.Pump([&](const auto &, const auto &, const auto &) {
+        ++failures;
+        throw service_notifications::DeliveryError("email_delivery_unavailable",
+                                                   false);
+      });
+      Expect(failures == 1, "transport retry fixture did not run");
+      sql("UPDATE notification_email_delivery SET "
+          "next_attempt=strftime('%s','now')+3600 "
+          "WHERE status='pending' AND last_error='email_delivery_unavailable'");
+      sql(R"(INSERT INTO model_training_runs VALUES('digest-run','{"notifications":{"enabled":true,"user_id":3,"events":["completed"]}}'))");
+      sql("INSERT INTO "
+          "event_log(category,event_type,severity,message,plane_name) "
+          "VALUES('training','completed','info','Finished','digest-run')");
+      naim::controller::EmailService restarted(path.string());
+      restarted.Pump(deliver);
+      Expect(delivered == 4,
+             "a new message or restart bypassed transport backoff");
+      sql("UPDATE notification_email_delivery SET next_attempt=0 WHERE "
+          "status='pending'");
+      restarted.Pump(deliver);
+      Expect(delivered == 5 && last.at("type") == "training.completed",
+             "an owned run notification waited behind the error queue");
+      restarted.Pump(deliver);
+      Expect(delivered == 6 && last.at("summary") == "Transport retry check",
+             "transport backoff lost the original queued notification");
+    }
     sqlite3_close(db);
     {
       const auto invalid_config = path.string() + ".json";
