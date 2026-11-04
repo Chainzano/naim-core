@@ -42,6 +42,7 @@ RUN python3 -m venv /runtime/webgateway-venv \
     && /runtime/webgateway-venv/bin/pip install --no-cache-dir ddgs==9.16.0
 
 COPY runtime/browsing /runtime/browsing
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-webgatewayd /runtime/bin/naim-webgatewayd
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/cef/ /runtime/bin/

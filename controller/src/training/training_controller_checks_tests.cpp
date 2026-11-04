@@ -260,6 +260,11 @@ int training_controller_checks_tests() {
               {"spec", changed}});
       },
       "a repeated request changed its immutable limits");
+  const auto previous = ledger.Reserve(budget.at("id"), "previous-check",
+                                       "other-run", "other-check", "other-node",
+                                       1, 330001);
+  ledger.Activate(previous.at("id"), 800, "other-node");
+  ledger.Settle(previous.at("id"), 800, 330001, "previous-check-final");
   const auto dispatched = sending.Dispatch(spec);
   check(dispatched.at("assignment_id") == assignment_id,
         "source budget binding changed the actual target assignment identity");
@@ -269,6 +274,8 @@ int training_controller_checks_tests() {
   const auto config =
       Json::parse(claimed->desired_state_json).at("training_config");
   const auto lease_id = config.at("gpu_lease_id");
+  check(ledger.Lease(lease_id).at("maximum_gpu_ms") == 29999,
+        "a remote check ignored cost already charged by another shared run");
   const auto active = receiving
                           .WorkerBudget(host.node_name, assignment_id,
                                         {{"action", "activate"},
@@ -301,7 +308,7 @@ int training_controller_checks_tests() {
                             {"receipt_id", "actual-target-receipt"}};
   receiving.WorkerBudget(host.node_name, assignment_id, receipt);
   receiving.WorkerBudget(host.node_name, assignment_id, receipt);
-  check(ledger.Read(budget.at("id")).at("used_gpu_ms") == 500 &&
+  check(ledger.Read(budget.at("id")).at("used_gpu_ms") == 330501 &&
             ledger.Read(budget.at("id")).at("reserved_gpu_ms") == 0,
         "remote settlement double charged or lost source budget use");
   target.UpdateHostAssignmentProgress(

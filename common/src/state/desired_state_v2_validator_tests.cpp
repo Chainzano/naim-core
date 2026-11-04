@@ -1,3 +1,4 @@
+#include "naim/runtime/model_runtime_paths.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -1799,12 +1800,20 @@ int desired_state_v2_validator_tests() {
           [&](const naim::ComposeService& service) { return service.name == infer_it->name; });
       Expect(service_it != compose_plans.front().services.end(),
              "llm-no-infer-private: infer service missing from compose plan");
-      Expect(
-          std::none_of(
-              service_it->volumes.begin(),
-              service_it->volumes.end(),
-              [](const naim::ComposeVolume& volume) { return volume.target == "/naim/private"; }),
-          "llm-no-infer-private: infer compose service should not mount /naim/private by default");
+      const auto private_volume = std::find_if(
+          service_it->volumes.begin(), service_it->volumes.end(),
+          [](const naim::ComposeVolume& volume) {
+            return volume.target == "/naim/private";
+          });
+      Expect(private_volume != service_it->volumes.end() &&
+                 private_volume->source == naim::ModelRuntimePaths{}.DataRoot(
+                     state.plane_name, infer_it->name) &&
+                 !private_volume->read_only &&
+                 std::count_if(service_it->volumes.begin(), service_it->volumes.end(),
+                     [](const naim::ComposeVolume& volume) {
+                       return volume.target == "/naim/private";
+                     }) == 1,
+          "llm-no-infer-private: model cache must use only its isolated instance directory");
       std::cout << "ok: llm-no-infer-private" << '\n';
     }
 

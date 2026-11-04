@@ -39,6 +39,13 @@ def build(image, catalogue):
     props["reference_retention_temperature"] = field("Reference temperature", "Smooth reference and candidate probabilities before comparing them. Training scales this loss by temperature squared.", "number", minimum=.1, maximum=20, default=2)
     props["reference_retention_languages"] = field("Retained languages", "Apply reference loss only to training rows with these language codes. Validation and final tests do not supply training targets.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["teacher_loss_weight"] = field("Text teacher loss weight", "Add CTC loss from checked training-only teacher text. Human transcripts remain the supervised target. Zero disables transfer. Unknown teacher words are reported and excluded from this extra loss.", "number", minimum=0, maximum=10, default=0)
+    props["teacher_feature_weight"] = field("Acoustic teacher weight", "Compare temporal similarities in the reader and a frozen teacher. Human transcripts remain unchanged. Zero disables this experimental loss; no teacher is needed at inference.", "number", minimum=0, maximum=10, default=0)
+    props["teacher_feature_points"] = field("Teacher comparison points", "Maximum evenly spaced frames per recording used for the similarity matrix. More points increase training compute. Valid frames only; teacher and reader widths can differ.", "integer", minimum=2, maximum=256, default=64)
+    props["teacher_feature_languages"] = field("Acoustic transfer languages", "Apply acoustic transfer only to these training languages. Choose explicit languages when the weight is positive. Other languages keep their existing losses.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
+    props["word_correction_rank"] = field("Learned word correction", "Zero keeps the selected reader unchanged. A positive rank adds a small learned correction to word scores, initially zero. Existing corrections retain their saved rank. Word dictionary only; larger ranks add memory and compute.", "integer", minimum=0, maximum=64, default=0)
+    props["word_sampling_exponent"] = field("Rare word sampling", "Prefer training clips with less frequent words inside each source and language. Zero keeps the existing sampling. Counts use training text only.", "number", minimum=0, maximum=1, default=0)
+    props["word_sampling_max_boost"] = field("Maximum sampling change", "Bound each clip's sampling change relative to its existing probability. Source and language totals stay fixed. One disables the change.", "number", minimum=1, maximum=10, default=4)
+    props["word_sampling_languages"] = field("Sampling languages", "Apply rare word sampling only to these training languages. Empty selects all languages. Other languages keep their existing clip probabilities.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
@@ -52,11 +59,17 @@ def build(image, catalogue):
         category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     train["inputs"].append(port("vocabulary_model", "model", "Word-vector encoder",
         "The full base text encoder. Connect it when extending a saved reader dictionary. New vectors run on CUDA; existing vectors and word IDs stay fixed.", required=False))
+    train["inputs"].append(port("word_dictionary", "dataset", "New word dictionary",
+        "Optional training-only extension for this exact reader and dataset. Choose dictionary extension and connect the full Word-vector encoder. Audio data and feature caches stay unchanged.",
+        formats=["speech-word-dictionary-v1"], required=False))
     train["resources"]["distributed"] = True
     train["inputs"].append(port("retention_reference", "model", "Frozen reference reader",
         "Retain this reader's behavior on selected training languages. Word IDs and vectors must remain an unchanged prefix, or the subword tokenizer must match exactly. Cached features require the same frozen encoder.", formats=["gemma-audio-reader-v1"], required=False))
     train["inputs"].append(port("teacher_targets", "dataset", "Teacher text targets",
         "Complete train-only targets for this exact dataset, with checked source PCM and file identities.", formats=["speech-teacher-targets-v1"], required=False))
+    train["inputs"].append(port("teacher_features", "cache", "Acoustic teacher features",
+        "Complete training-only acoustic features bound to this exact dataset and teacher. No text labels are replaced.",
+        formats=["speech-teacher-features-v1"], required=False))
     from speech_training_checkpoint import FORMAT
     train["inputs"].append(port("checkpoint", "checkpoint", "Resume speech training",
         "Continue from the last saved step. Keep the same model, data and settings. The checkpoint retains the optimizer, vocabulary, selection rules and saved readers used for comparison.",
@@ -96,7 +109,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "45", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "54", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -230,8 +243,27 @@ def build(image, catalogue):
             "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
         category="calibrate", entrypoint=["python3", "-m", "speech_decoder"]))
     manifest["operations"].extend([
+        operation("decoder_audit", "Inspect decoder alternatives",
+            "Compare the normal transcript with bounded alternatives on development audio. The reference selects a diagnostic best match only; this result cannot accept a model for production.",
+            [{**model, "formats": ["gemma-audio-reader-v1"]}, {**dataset, "splits": ["validation"]}],
+            [port("report", "report", "Decoder diagnosis", "Word-weighted normal, beam and retained-oracle error rates. Missing alternatives do not prove an acoustic failure."),
+             port("hypotheses", "dataset", "Retained alternatives", "Per-record text, decoder scores and exact diagnostic choices.", formats=["speech-decoder-hypotheses-v1"])], {
+                "languages": field("Languages", "Inspect every development record in these languages. Empty selects all available languages; a missing requested language stops the check.", "array", maxItems=16, uniqueItems=True,
+                    items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[]),
+                "n_best": field("Retained alternatives", "Maximum paths retained for a recording. At most the beam width. Long recordings use bounded scored combinations of audio chunks.", "integer", minimum=1, maximum=32, default=8),
+                "ctc_beam_size": field("Beam width", "Maximum paths kept during each chunk search. Must be at least the retained alternative count.", "integer", minimum=1, maximum=128, default=8),
+                "ctc_beam_tokens": field("Tokens per frame", "Maximum nonblank tokens kept per frame before the CPU beam search. The audio model still runs on CUDA.", "integer", minimum=1, maximum=128, default=32),
+                "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
+            category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_decoder_audit"]),
+        operation("teacher_audit", "Inspect teacher targets", "Compare training-only teacher text with human labels. Report exact agreement, conflicts and whole phrases excluded by the reader dictionary. This CPU check does not change labels or training weights.",
+            [{**dataset, "splits": ["train"]},
+             port("teacher_targets", "dataset", "Teacher text targets", "Complete train-only targets for this exact dataset.", formats=["speech-teacher-targets-v1"]),
+             {**model, "formats": ["gemma-audio-reader-v1"]}],
+            [port("report", "report", "Teacher coverage", "Coverage and agreement by language and source. Agreement is not proof of transcript correctness.")],
+            category="evaluate", entrypoint=["python3", "-m", "speech_teacher_audit"]),
         operation("error_audit", "Inspect speech errors", "Group complete development predictions by language, source and duration. Keep scoring and transcripts unchanged; show word confusions and missing speaker identities.",
-            [port("predictions", "dataset", "Development predictions", "Checked per-record development results.", formats=["speech-predictions-v1"])],
+            [port("predictions", "dataset", "Development predictions", "Checked per-record development results.", formats=["speech-predictions-v1"]),
+             port("training_dataset", "dataset", "Training word coverage", "Optional training-source text. Group development reference errors by word frequency without model inference or a scoring change.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"], splits=["train"], required=False)],
             [port("report", "report", "Error analysis", "Measured edits, unknown words and grouped WER.")], category="evaluate", entrypoint=["python3", "-m", "speech_error_audit"]),
         operation("teacher", "Run a speech teacher", "Measure a local teacher on complete development audio, or produce text targets from training audio. Source downloads are separate graph actions.",
             [port("model", "model", "Local teacher", "Checked upstream checkpoint; no model download during inference."), dataset],
@@ -249,6 +281,8 @@ def build(image, catalogue):
                 "order": field("N-gram order", "Maximum number of words in each sequence context.", "integer", minimum=2, maximum=4, default=3)},
             entrypoint=["python3", "-m", "speech_language_model"])
     ])
+    next(item for item in manifest["operations"] if item["id"] == "decoder_audit")["resources"].update(
+        min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=4096)
     manifest["operations"].append(operation("benchmark", "Compare speech speed",
         "Run alternating warmed baseline/candidate pairs on one GPU. Time the full PCM path without cached features. This report can be connected to model acceptance.",
         [{**model, "formats": ["gemma-audio-reader-v1"]},
@@ -304,7 +338,33 @@ def build(image, catalogue):
                 "array", items={"type": "string", "maxLength": 65536}, maxItems=32, default=[])},
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
+    manifest["operations"].append(operation("word_dictionary", "Extend reader dictionary",
+        "Add missing words from training text. Keep existing word IDs and the original speech dataset. No audio or model tensor is read.",
+        [{**model, "formats": ["gemma-audio-reader-v1"]}, {**dataset, "splits": ["train"]}],
+        [port("dictionary", "dataset", "New word dictionary", "Checked words for the exact reader and training dataset.", formats=["speech-word-dictionary-v1"]),
+         port("report", "report", "Word coverage", "Training word counts before and after the extension. This is not a recognition quality check.")],
+        {"max_new_words": field("Maximum new words", "Add the most frequent missing training words first. A smaller limit can leave unknown targets. Development and test words are not read.",
+                                "integer", minimum=1, maximum=1000000, default=50000)},
+        category="prepare", entrypoint=["python3", "-m", "speech_word_dictionary"]))
+    manifest["operations"][-1]["resources"]["disk_usage"].update(input_multiplier=0, model_multiplier=0)
+    manifest["operations"].append(operation("teacher_features", "Extract acoustic teacher features",
+        "Save frozen GigaAM encoder representations within the allocated Peak workspace space. Increase that space for a larger cache. No text decoding, label replacement or held-out data is used.",
+        [port("model", "model", "Local GigaAM teacher", "A complete checked local GigaAM CTC or RNNT checkpoint."),
+         {**dataset, "splits": ["train"]}],
+        [port("features", "cache", "Acoustic teacher features", "Indexed frame shards with exact training audio and teacher identities.", formats=["speech-teacher-features-v1"]),
+         port("report", "report", "Feature coverage", "Completed training coverage only; not a recognition quality result.")],
+        {"teacher_model_name": field("GigaAM model name", "Name of the connected local checkpoint. The operation never downloads teacher weights.", pattern="^v[123]_(ctc|rnnt)$", default="v3_rnnt"),
+         "languages": field("Training languages", "Extract every training recording in these languages. A missing language stops the action. Development and final-test records are not read.",
+                            "array", minItems=1, uniqueItems=True, items={"type": "string", "pattern": "^[a-z]{2,3}$"})},
+        ["languages"], category="prepare", gpu=True, entrypoint=["python3", "-m", "speech_teacher_features"]))
+    next(item for item in manifest["operations"] if item["id"] == "teacher_features")["resources"].update(
+        min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=65536,
+        disk_usage={"temporary_bytes": 64 * 1024 ** 3, "input_multiplier": 0, "model_multiplier": 0,
+                    "checkpoint_copies": 0, "complete": False})
     next(item for item in manifest["operations"] if item["id"] == "confirmation")["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
+    for item in manifest["operations"]:
+        if item["id"] in {"teacher_audit", "error_audit"}:
+            item["resources"]["min_host_memory_mb"] = 4096
     # Binding writes one small feature-set document. Cache and dataset payloads
     # stay in their checked dependencies; missing input space is planned apart.
     next(item for item in manifest["operations"] if item["id"] == "bind_features")["resources"]["disk_usage"].update(

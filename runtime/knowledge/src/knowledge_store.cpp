@@ -1,5 +1,7 @@
 #include "knowledge/knowledge_store.h"
 
+#include "naim/knowledge/client_sync_access_codec.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -130,6 +132,12 @@ void KnowledgeStore::Open() {
     return;
   }
   EnsureLineageMetadata();
+  if (!repository_->GetRaw("meta:client_sync_cursor_key").has_value()) {
+    repository_->PutRaw("meta:client_sync_cursor_key", naim::RandomTokenBase64(32));
+    const bool legacy = !repository_->ScanKeys("blocks:", 1).empty() ||
+                        !repository_->ScanKeys("edges_out:", 1).empty();
+    repository_->PutRaw("meta:client_sync_legacy_admission_pending", legacy ? "1" : "0");
+  }
   if (repository_->GetRaw("meta:retrieval_index_version").value_or("") != "3") {
     repository_->PutRaw("meta:retrieval_index_state", "building");
     std::string cursor;
@@ -670,6 +678,13 @@ naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::K
 }
 
 nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
+  return WriteRelationWithAccess(payload, nullptr);
+}
+
+nlohmann::json KnowledgeStore::WriteRelationWithAccess(const nlohmann::json& payload,
+    const naim::knowledge::ClientSyncAccessContext* access) {
+  std::lock_guard lock(mutation_mutex_);
+  if (access != nullptr) naim::knowledge::ClientSyncAccessCodec{}.Validate(*access);
   auto relation = naim::knowledge::KnowledgeJsonCodec::RelationFromJson(payload);
   if (relation.relation_id.empty()) {
     relation.relation_id = NewId("rel");
@@ -684,32 +699,52 @@ nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
     relation.created_by = "naim-knowledged";
   }
   const std::string primary_key = "relations:" + relation.relation_id;
-  if (repository_->GetRaw(primary_key).has_value()) {
+  const auto previous_key = repository_->GetRaw(primary_key);
+  if (previous_key.has_value() && access == nullptr) {
     throw std::runtime_error("relation_id already exists");
   }
+  if (access != nullptr) relation.scope_ids = {access->owner_scope};
   const auto relation_json = naim::knowledge::KnowledgeJsonCodec::ToJson(relation);
+  if (access != nullptr && !ClientSyncRelationVisible(relation_json, *access)) {
+    throw naim::knowledge::ClientSyncAccessDenied();
+  }
   const std::string outgoing_key =
     "edges_out:" + relation.from_block_id + ":" + relation.type + ":" +
     relation.to_block_id + ":" + relation.relation_id;
   rocksdb::WriteBatch batch;
+  if (previous_key.has_value()) {
+    const auto previous = repository_->GetJson(*previous_key);
+    if (!previous.has_value() ||
+        previous->value("scope_ids", nlohmann::json::array()) !=
+            nlohmann::json::array({access->owner_scope})) {
+      throw naim::knowledge::ClientSyncAccessDenied();
+    }
+    batch.Delete(*previous_key);
+    batch.Delete("edges_in:" + previous->at("to_block_id").get<std::string>() + ":" +
+        previous->at("type").get<std::string>() + ":" +
+        previous->at("from_block_id").get<std::string>() + ":" + relation.relation_id);
+  }
   batch.Put(outgoing_key, relation_json.dump());
   batch.Put(
     "edges_in:" + relation.to_block_id + ":" + relation.type + ":" + relation.from_block_id +
       ":" + relation.relation_id,
     relation_json.dump());
   batch.Put(primary_key, outgoing_key);
-  repository_->Write(batch, "write relation");
-  const auto sequence = AppendEvent(
-    "relation.created",
-    {},
+  if (access != nullptr) IndexClientSyncRelationWrite(batch, relation_json, payload, *access);
+  const auto sequence = LatestEventSequence() + 1;
+  auto previous_hash = EventChainHash(sequence - 1);
+  AppendEventToBatch(batch, sequence, previous_hash,
+    previous_key.has_value() ? "relation.updated" : "relation.created", {},
     {relation.from_block_id, relation.to_block_id},
     nlohmann::json{{"relation_id", relation.relation_id}});
+  repository_->Write(batch, "write relation");
   return nlohmann::json{{"relation", relation_json}, {"event_sequence", sequence}};
 }
 
 nlohmann::json KnowledgeStore::DeleteRelation(
   const std::string& relation_id,
   const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
   if (relation_id.empty()) {
     throw std::runtime_error("relation_id is required");
   }
@@ -734,9 +769,11 @@ nlohmann::json KnowledgeStore::DeleteRelation(
   auto tombstone = *relation;
   tombstone["deleted"] = true;
   tombstone["deleted_at"] = UtcNow();
+  tombstone["delete_event_id"] = NewId("evt");
   tombstone["deleted_by"] = payload.value("deleted_by", std::string("naim-knowledged"));
   tombstone["delete_reason"] = payload.value("reason", std::string{});
   batch.Put("tombstones:relations:" + relation_id, tombstone.dump());
+  IndexClientSyncRelationDeletion(batch, tombstone);
 
   repository_->Write(batch, "delete knowledge relation");
   const auto sequence = AppendEvent(
@@ -755,6 +792,7 @@ nlohmann::json KnowledgeStore::DeleteRelation(
 nlohmann::json KnowledgeStore::DeleteBlock(
   const std::string& block_id,
   const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
   const auto current = repository_->GetJson("blocks:" + block_id);
   if (!current.has_value()) {
     return nlohmann::json{{"error", "not_found"}, {"message", "block not found"}};
@@ -772,6 +810,7 @@ nlohmann::json KnowledgeStore::DeleteBlock(
   RemoveInteractionBlockIndex(batch, block);
   batch.Put("blocks:" + block_id, block.dump());
   batch.Put("tombstones:blocks:" + block_id, block.dump());
+  IndexClientSyncBlockDeletion(batch, block);
   for (const auto& term : KnowledgeTextProcessor::TermsForBlock(block)) {
     batch.Delete("terms:" + term + ":" + block_id);
   }
@@ -792,9 +831,11 @@ nlohmann::json KnowledgeStore::DeleteBlock(
     auto tombstone = relation;
     tombstone["deleted"] = true;
     tombstone["deleted_at"] = block["deleted_at"];
+    tombstone["delete_event_id"] = NewId("evt");
     tombstone["deleted_by"] = block["deleted_by"];
     tombstone["delete_reason"] = "endpoint block deleted";
     batch.Put("tombstones:relations:" + relation_id, tombstone.dump());
+    IndexClientSyncRelationDeletion(batch, tombstone);
   };
   for (const auto& [key, relation] : repository_->ScanJson("edges_out:" + block_id + ":")) {
     tombstone_relation(key, relation);

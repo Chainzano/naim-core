@@ -46,6 +46,26 @@ esac
 
 rm -f "${package_file}"
 
+if [[ "${TARGET_OS}" == linux ]]; then
+  stage_root="$(mktemp -d "${dist_dir}/runtime-libs.XXXXXX")"
+  trap 'rm -rf "${stage_root}"' EXIT
+  native_binaries=()
+  for artifact in "${artifacts[@]}"; do
+    if [[ "${artifact}" != *.a && "${artifact}" != *.lib ]]; then
+      native_binaries+=("${BUILD_DIR}/${artifact}")
+      bash "${script_dir}/stage-native-executable.sh" \
+        "${BUILD_DIR}/${artifact}" "${stage_root}/${artifact}"
+    else
+      cp -p -- "${BUILD_DIR}/${artifact}" "${stage_root}/${artifact}"
+    fi
+  done
+  bash "${script_dir}/stage-unicode-runtime.sh" \
+    "${stage_root}/runtime-libs" "${native_binaries[@]}"
+  tar -czf "${package_file}" -C "${stage_root}" "${artifacts[@]}" runtime-libs
+  echo "${package_file}"
+  exit 0
+fi
+
 (
   cd "${BUILD_DIR}"
   cmake -E tar "cf" "${package_file}" --format="${package_format}" -- "${artifacts[@]}"

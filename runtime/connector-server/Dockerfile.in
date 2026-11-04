@@ -14,6 +14,7 @@ RUN apt-get update \
       tini \
     && rm -rf /var/lib/apt/lists/*
 
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-server-connector /runtime/bin/naim-server-connector
 
 ENV LANG=C.UTF-8

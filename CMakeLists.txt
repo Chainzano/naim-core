@@ -92,6 +92,7 @@ project(
   VERSION 0.1.${GIT_COMMIT_COUNT}
   LANGUAGES CXX
 )
+include(cmake/runtime-library-paths.cmake)
 
 find_package(Threads REQUIRED)
 
@@ -445,6 +446,26 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/naim-runtime-backend.txt" "${NAIM_RUNTIM
 find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
+    "Pinned cpp-httplib release used by NAIM HTTP transports and voice runtime")
+set(NAIM_CPP_HTTPLIB_SOURCE_DIR "" CACHE PATH
+    "Optional prepared cpp-httplib source directory for mirrored CI builds")
+include(FetchContent)
+if(NAIM_CPP_HTTPLIB_SOURCE_DIR)
+  if(NOT EXISTS "${NAIM_CPP_HTTPLIB_SOURCE_DIR}/httplib.h")
+    message(FATAL_ERROR "Prepared cpp-httplib source has no httplib.h")
+  endif()
+  FetchContent_Declare(naim_http_decoder SOURCE_DIR "${NAIM_CPP_HTTPLIB_SOURCE_DIR}"
+    SOURCE_SUBDIR naim-header-only)
+else()
+  FetchContent_Declare(naim_http_decoder
+    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+    GIT_TAG ${NAIM_CPP_HTTPLIB_GIT_TAG} GIT_SHALLOW TRUE
+    SOURCE_SUBDIR naim-header-only)
+endif()
+FetchContent_MakeAvailable(naim_http_decoder)
+add_library(naim-http-decoder-headers INTERFACE)
+target_include_directories(naim-http-decoder-headers INTERFACE "${naim_http_decoder_SOURCE_DIR}")
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(CURL REQUIRED)
@@ -472,7 +493,9 @@ naim_configure_cef_support()
 add_library(
   naim-common
   common/src/planning/compose_renderer.cpp
+  common/src/platform/posix_file_descriptor.cpp
   common/src/security/crypto_utils.cpp
+  common/src/security/operator_service_token_reader.cpp
   common/src/storage/file_batch.cpp
   common/src/runtime/hugging_face_auth.cpp
   common/src/state/demo_state.cpp
@@ -480,7 +503,12 @@ add_library(
   common/src/importing/import_bundle.cpp
   common/src/knowledge/knowledge_interfaces.cpp
   common/src/knowledge/knowledge_types.cpp
+  common/src/knowledge/client_sync_access_codec.cpp
   common/src/runtime/infer_runtime_config.cpp
+  common/src/runtime/model_runtime_paths.cpp
+  common/src/runtime/prompt_token_budget.cpp
+  common/src/runtime/prompt_token_budget_error.cpp
+  common/src/runtime/prompt_tokenizer.cpp
   common/src/runtime/model_adapter.cpp
   common/src/planning/planner.cpp
   common/src/planning/reconcile.cpp
@@ -524,6 +552,7 @@ target_include_directories(naim-common PUBLIC common/include)
 target_link_libraries(
   naim-common
   PUBLIC
+    naim-http-decoder-headers
     nlohmann_json::nlohmann_json
     OpenSSL::Crypto
     unofficial-sodium::sodium
@@ -657,6 +686,7 @@ add_executable(
   controller/src/infra/controller_network_manager.cpp
   controller/src/http/controller_http_server_support.cpp
   controller/src/http/controller_http_transport.cpp
+  controller/src/http/scoped_interaction_client_cancellation.cpp
   controller/src/infra/controller_remote_client.cpp
   controller/src/plane/desired_state_policy_service.cpp
   controller/src/browsing/interaction_browsing_service.cpp
@@ -684,6 +714,7 @@ add_executable(
   controller/src/interaction/interaction_http_support.cpp
   controller/src/interaction/interaction_model_identity_builder.cpp
   controller/src/interaction/interaction_payload_builder.cpp
+  controller/src/interaction/provided_context_policy.cpp
   controller/src/interaction/interaction_request_contract_support.cpp
   controller/src/interaction/interaction_request_identity_support.cpp
   controller/src/interaction/interaction_request_payload_support.cpp
@@ -818,12 +849,14 @@ add_executable(
   hostd/src/app/hostd_controller_transport_support.cpp
   hostd/src/app/hostd_desired_state_apply_plan_support.cpp
   hostd/src/app/hostd_desired_state_apply_support.cpp
+  hostd/src/app/hostd_model_device_admission.cpp
   hostd/src/app/hostd_desired_state_display_support.cpp
   hostd/src/app/hostd_desired_state_path_support.cpp
   hostd/src/app/hostd_disk_runtime_support.cpp
   hostd/src/app/hostd_file_support.cpp
   hostd/src/app/hostd_install_layout_support.cpp
   hostd/src/app/hostd_local_runtime_state_support.cpp
+  hostd/src/app/hostd_model_status_admission.cpp
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_model_artifact_request_support.cpp
@@ -885,6 +918,7 @@ add_executable(
   hostd/src/app/hostd_controller_transport_support.cpp
   hostd/src/app/hostd_desired_state_path_support.cpp
   hostd/src/app/hostd_local_runtime_state_support.cpp
+  hostd/src/app/hostd_model_status_admission.cpp
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_observed_state_snapshot_builder.cpp
@@ -941,8 +975,8 @@ if(NOT WIN32)
     set_target_properties(
       naim-webgatewayd
       PROPERTIES
-        BUILD_RPATH "$ORIGIN"
-        INSTALL_RPATH "$ORIGIN"
+        BUILD_RPATH "$ORIGIN;$ORIGIN/runtime-libs"
+        INSTALL_RPATH "$ORIGIN;$ORIGIN/runtime-libs"
     )
     naim_stage_cef_runtime(naim-webgatewayd)
   endif()
@@ -952,6 +986,7 @@ if(NOT WIN32)
     naim-skillsd
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_network_manager.cpp
     runtime/skills/src/skills_server.cpp
     runtime/skills/src/skills_store.cpp
@@ -964,6 +999,7 @@ if(NOT WIN32)
   target_link_libraries(
     naim-skillsd
     PRIVATE
+      naim-http-decoder-headers
       nlohmann_json::nlohmann_json
       unofficial::sqlite3::sqlite3
   )
@@ -974,20 +1010,25 @@ if(NOT WIN32)
     controller/src/app/controller_language_support.cpp
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_network_manager.cpp
     controller/src/interaction/interaction_completion_policy_support.cpp
     controller/src/interaction/interaction_context_compression_service.cpp
     controller/src/interaction/interaction_conversation_payload_builder.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/provided_context_policy.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_text_post_processor.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
+    controller/src/interaction/interaction_upstream_event_parser.cpp
     controller/src/skills/plane_skill_contextual_resolver_service.cpp
     controller/src/skills/plane_skills_target_resolver.cpp
+    controller/src/interaction/interaction_upstream_event_parser.cpp
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/interaction_prompt_budget.cpp
     runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/main.cpp
   )
@@ -1008,12 +1049,15 @@ if(NOT WIN32)
     naim-knowledged
     controller/src/http/controller_http_server_support.cpp
     controller/src/http/controller_http_transport.cpp
+    controller/src/http/scoped_interaction_client_cancellation.cpp
     controller/src/infra/controller_network_manager.cpp
     runtime/knowledge/src/knowledge_runtime_config_loader.cpp
     runtime/knowledge/src/knowledge_server.cpp
     runtime/knowledge/src/knowledge_server_signal_handler.cpp
     runtime/knowledge/src/knowledge_store_keys.cpp
     runtime/knowledge/src/knowledge_store.cpp
+    runtime/knowledge/src/knowledge_client_sync_access.cpp
+    runtime/knowledge/src/client_sync_record_policy.cpp
     runtime/knowledge/src/knowledge_text_processor.cpp
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/main.cpp
@@ -1032,74 +1076,76 @@ if(NOT WIN32)
   endif()
   naim_enable_strict_warnings(naim-knowledged)
 
-  add_executable(
-    naim-inferctl
-    runtime/infer/src/app/infer_command_line.cpp
-    runtime/infer/src/app/infer_cli_output_support.cpp
-    runtime/infer/src/app/infer_model_cache_support.cpp
-    runtime/infer/src/app/infer_status_support.cpp
-    runtime/infer/src/http/local_http_server.cpp
-    runtime/infer/src/platform/infer_signal_service.cpp
-    runtime/infer/src/runtime/infer_control_support.cpp
-    runtime/infer/src/runtime/infer_prewarm_support.cpp
-    runtime/infer/src/runtime/infer_prewarm_profile.cpp
-    runtime/infer/src/runtime/infer_replica_support.cpp
-    runtime/infer/src/runtime/llama_library_engine.cpp
-    runtime/infer/src/runtime/llama_rpc_runtime.cpp
-    runtime/infer/src/runtime/local_runtime.cpp
-    runtime/infer/src/runtime/vllm_runtime.cpp
-    runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
-    runtime/infer/src/infer_app.cpp
-    runtime/infer/src/main.cpp
-    common/src/runtime/runtime_status.cpp
-  )
-  target_include_directories(naim-inferctl PRIVATE common/include runtime/infer/include)
-  target_include_directories(
-    naim-inferctl
-    BEFORE PRIVATE
-      "${llama_cpp_SOURCE_DIR}/include"
-      "${llama_cpp_SOURCE_DIR}/ggml/include"
-  )
-  target_link_libraries(
-    naim-inferctl
-    PRIVATE
-      naim-common
-      llama
-  )
-  naim_enable_strict_warnings(naim-inferctl)
+  if(NAIM_ENABLE_LLAMA_RUNTIME)
+    add_executable(
+      naim-inferctl
+      runtime/infer/src/app/infer_command_line.cpp
+      runtime/infer/src/app/infer_cli_output_support.cpp
+      runtime/infer/src/app/infer_model_cache_support.cpp
+      runtime/infer/src/app/infer_status_support.cpp
+      runtime/infer/src/http/local_http_server.cpp
+      runtime/infer/src/platform/infer_signal_service.cpp
+      runtime/infer/src/runtime/infer_control_support.cpp
+      runtime/infer/src/runtime/infer_prewarm_support.cpp
+      runtime/infer/src/runtime/infer_prewarm_profile.cpp
+      runtime/infer/src/runtime/infer_replica_support.cpp
+      runtime/infer/src/runtime/llama_library_engine.cpp
+      runtime/infer/src/runtime/llama_rpc_runtime.cpp
+      runtime/infer/src/runtime/local_runtime.cpp
+      runtime/infer/src/runtime/vllm_runtime.cpp
+      runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
+      runtime/infer/src/infer_app.cpp
+      runtime/infer/src/main.cpp
+      common/src/runtime/runtime_status.cpp
+    )
+    target_include_directories(naim-inferctl PRIVATE common/include runtime/infer/include)
+    target_include_directories(
+      naim-inferctl
+      BEFORE PRIVATE
+        "${llama_cpp_SOURCE_DIR}/include"
+        "${llama_cpp_SOURCE_DIR}/ggml/include"
+    )
+    target_link_libraries(
+      naim-inferctl
+      PRIVATE
+        naim-common
+        llama
+    )
+    naim_enable_strict_warnings(naim-inferctl)
 
-  add_executable(
-    naim-workerd
-    runtime/worker/src/worker_app.cpp
-    runtime/worker/src/worker_config_loader.cpp
-    runtime/worker/src/worker_engine_host.cpp
-    runtime/worker/src/worker_model_resolver.cpp
-    runtime/worker/src/worker_signal_service.cpp
-    runtime/worker/src/worker_status_service.cpp
-    # runtime/worker/src/llama_library_engine.cpp
-    runtime/worker/src/main.cpp
-    common/src/runtime/runtime_status.cpp
-  )
-  target_include_directories(naim-workerd PRIVATE common/include runtime/worker/include)
-  # target_include_directories(
-  #   naim-workerd
-  #   BEFORE PRIVATE
-  #     "${llama_cpp_SOURCE_DIR}/include"
-  #     "${llama_cpp_SOURCE_DIR}/ggml/include"
-  # )
-  target_link_libraries(
-    naim-workerd
-    PRIVATE
-      nlohmann_json::nlohmann_json
-  )
+    add_executable(
+      naim-workerd
+      runtime/worker/src/worker_app.cpp
+      runtime/worker/src/worker_config_loader.cpp
+      runtime/worker/src/worker_engine_host.cpp
+      runtime/worker/src/worker_model_resolver.cpp
+      runtime/worker/src/worker_signal_service.cpp
+      runtime/worker/src/worker_status_service.cpp
+      # runtime/worker/src/llama_library_engine.cpp
+      runtime/worker/src/main.cpp
+      common/src/runtime/runtime_status.cpp
+    )
+    target_include_directories(naim-workerd PRIVATE common/include runtime/worker/include)
+    # target_include_directories(
+    #   naim-workerd
+    #   BEFORE PRIVATE
+    #     "${llama_cpp_SOURCE_DIR}/include"
+    #     "${llama_cpp_SOURCE_DIR}/ggml/include"
+    # )
+    target_link_libraries(
+      naim-workerd
+      PRIVATE
+        nlohmann_json::nlohmann_json
+    )
 
-  target_link_libraries(
-    naim-workerd
-    PRIVATE
-      llama-common # llama common library
-  )
+    target_link_libraries(
+      naim-workerd
+      PRIVATE
+        llama-common # llama common library
+    )
 
-  naim_enable_strict_warnings(naim-workerd)
+    naim_enable_strict_warnings(naim-workerd)
+  endif()
 
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
@@ -1113,12 +1159,8 @@ if(NOT WIN32)
 
     set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING
         "Pinned whisper.cpp release used for the NAIM voice-module runtime")
-    set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
-        "Pinned cpp-httplib release used for the NAIM voice-module runtime")
     set(NAIM_WHISPER_CPP_SOURCE_DIR "" CACHE PATH
         "Optional prepared whisper.cpp source directory for mirrored CI builds")
-    set(NAIM_CPP_HTTPLIB_SOURCE_DIR "" CACHE PATH
-        "Optional prepared cpp-httplib source directory for mirrored CI builds")
     include(ExternalProject)
 
     set(_naim_voice_module_build_dir "${CMAKE_BINARY_DIR}/runtime/voice-module-build")

@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_compose_runtime_support.h"
@@ -40,6 +41,17 @@ class HostdDesiredStateApplyPlanSupport final {
       ComposeMode compose_mode,
       HostdBackend* backend,
       const ProgressPublisher& publish_progress) const;
+
+  static std::vector<std::string> AppImageUpdateTargets(
+      const DesiredState& current, const DesiredState& desired);
+
+  bool ApplyAppImageUpdates(
+      const NodeComposePlan& compose_plan,
+      const std::string& compose_file_path,
+      const std::vector<std::string>& targets,
+      ComposeMode compose_mode) const;
+
+  void PrepareModelState(const NodeComposePlan& compose_plan, ComposeMode compose_mode) const;
 
   std::size_t ExpectedRuntimeStatusCountForComposePlan(
       const naim::NodeComposePlan& compose_plan) const;

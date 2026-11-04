@@ -28,6 +28,8 @@ public:
                               int owner_user_id, int creator_user_id,
                               const std::string &run_id);
   nlohmann::json RunUsage(const std::string &run_id, double limit_hours);
+  std::int64_t AvailableForRun(const std::string &budget_id,
+                              const std::string &run_id, double limit_hours);
   nlohmann::json List(int user_id, bool administrator);
   nlohmann::json Read(const std::string &id);
   nlohmann::json Increase(const std::string &id, double limit_hours,

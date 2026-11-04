@@ -14,6 +14,7 @@ RUN apt-get update \
     && mkdir -p /runtime/bin/turboquant
 
 COPY runtime/worker /runtime/worker
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-workerd /runtime/bin/naim-workerd
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/bin/rpc-server /runtime/bin/rpc-server
 COPY build-turboquant/${NAIM_TURBOQUANT_ARTIFACT_OS}/${NAIM_TURBOQUANT_ARTIFACT_ARCH}/bin/rpc-server /runtime/bin/turboquant/rpc-server

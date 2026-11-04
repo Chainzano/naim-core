@@ -96,9 +96,11 @@ std::vector<std::string> HostdReportingSupport::ParseTaggedCsv(
   return runtime_telemetry_support_.ParseTaggedCsv(tagged_message, tag);
 }
 
-std::map<std::string, int> HostdReportingSupport::CaptureServiceHostPids(
-    const std::vector<std::string>& service_names) const {
-  return runtime_telemetry_support_.CaptureServiceHostPids(service_names);
+HostdServiceProcessSnapshot HostdReportingSupport::CaptureServiceHostPids(
+    const std::vector<std::string>& service_names,
+    const std::string& state_root, const std::string& node_name,
+    const std::string& plane_name) const {
+  return runtime_telemetry_support_.CaptureServiceHostPids(service_names, state_root, node_name, plane_name);
 }
 
 bool HostdReportingSupport::VerifyEvictionAssignment(
@@ -106,7 +108,7 @@ bool HostdReportingSupport::VerifyEvictionAssignment(
     const std::string& node_name,
     const std::string& state_root,
     const std::string& tagged_message,
-    const std::map<std::string, int>& expected_victim_host_pids) const {
+    const HostdServiceProcessSnapshot& expected_victim_host_pids) const {
   return runtime_telemetry_support_.VerifyEvictionAssignment(
       desired_state,
       node_name,

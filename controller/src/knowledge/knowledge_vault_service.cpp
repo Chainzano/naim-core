@@ -1,5 +1,9 @@
 #include "knowledge/knowledge_vault_service.h"
 
+#include "naim/security/operator_service_token_reader.h"
+
+#include "naim/knowledge/client_sync_access_codec.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -1167,6 +1171,21 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
     const HttpRequest& request,
     const std::string& upstream_path,
     int timeout_ms) const {
+  return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr);
+}
+
+HttpResponse KnowledgeVaultService::ProxyServiceRequest(
+    const std::string& db_path, const HttpRequest& request,
+    const std::string& upstream_path, int timeout_ms,
+    const naim::knowledge::ClientSyncAccessContext& access) const {
+  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
+  return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, &access);
+}
+
+HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
+    const std::string& db_path, const HttpRequest& request,
+    const std::string& upstream_path, int timeout_ms,
+    const naim::knowledge::ClientSyncAccessContext* access) const {
   const int effective_timeout_ms =
       timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
   auto service_id = std::string("kv_default");
@@ -1186,6 +1205,16 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
   const std::string content_type = HeaderValue(request, "Content-Type");
   if (!content_type.empty()) {
     headers["Content-Type"] = content_type;
+  }
+  // Public request auth/context headers are not forwarded. Only this typed parameter
+  // can add a context on the authenticated controller-to-runtime channel.
+  if (access != nullptr) {
+    headers["x-naim-knowledge-client-sync-access"] = naim::knowledge::ClientSyncAccessCodec{}.Serialize(*access).dump();
+    headers["x-naim-knowledge-client-sync-mode"] = "subject";
+  } else if (upstream_path == "/v1/client-sync/export" || upstream_path == "/v1/client-sync/push") {
+    // This overload is reached only after the controller admits an operator
+    // request. Missing subject context alone must not select global access.
+    headers["x-naim-knowledge-client-sync-mode"] = "operator";
   }
   std::string path = upstream_path;
   bool first_query_param = true;
@@ -1314,8 +1343,11 @@ HttpResponse KnowledgeVaultService::SendDirectRuntime(
     const std::map<std::string, std::string>& headers) const {
   std::vector<std::pair<std::string, std::string>> header_pairs;
   for (const auto& [key, value] : headers) {
-    header_pairs.emplace_back(key, value);
+    // The service credential is never inherited from a public request.
+    if (key != "x-naim-knowledge-service-token") header_pairs.emplace_back(key, value);
   }
+  header_pairs.emplace_back("x-naim-knowledge-service-token",
+                           naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment());
   return SendControllerHttpRequest(
       ParseControllerEndpointTarget(
           record.endpoint_host + ":" + std::to_string(record.endpoint_port)),

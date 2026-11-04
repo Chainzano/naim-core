@@ -75,8 +75,10 @@ TrainingBudgetLedger::TrainingBudgetLedger(const std::string &path, Clock clock)
     throw std::runtime_error("Training budget storage is unavailable.");
   }
   db_.reset(raw);
+  if (sqlite3_busy_timeout(raw, 5000) != SQLITE_OK)
+    throw std::runtime_error(
+        "Cannot configure the training budget storage wait.");
   EnsureMcpSchema(raw);
-  sqlite3_busy_timeout(raw, 5000);
   Exec(
       raw,
       "CREATE TABLE IF NOT EXISTS training_budgets("
@@ -199,6 +201,13 @@ Json TrainingBudgetLedger::List(int user, bool admin) {
   while (q.StepRow())
     values.push_back(Read(ToColumnText(q.raw(), 0)));
   return values;
+}
+
+std::int64_t TrainingBudgetLedger::AvailableForRun(
+    const std::string &budget, const std::string &run, double limit_hours) {
+  return std::min(Read(budget).at("remaining_gpu_ms").get<std::int64_t>(),
+                  RunUsage(run, limit_hours)
+                      .at("remaining_gpu_ms").get<std::int64_t>());
 }
 
 Json TrainingBudgetLedger::Read(const std::string &id) {

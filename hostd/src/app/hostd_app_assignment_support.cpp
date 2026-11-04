@@ -1,13 +1,4 @@
 #include "app/hostd_app_assignment_support.h"
-#include "app/hostd_training_artifact_publication.h"
-#include "app/hostd_training_file_cache.h"
-#include "app/hostd_training_gpu_lease.h"
-#include "app/hostd_training_progress_support.h"
-#include "app/hostd_training_work_support.h"
-#include "app/hostd_training_workspace_release.h"
-#include "naim/runtime/training_publication_control.h"
-
-#include "naim/planning/compose_renderer.h"
 
 #include <algorithm>
 #include <chrono>
@@ -25,9 +16,18 @@
 #include <thread>
 #include <vector>
 
+#include "app/hostd_training_artifact_publication.h"
+#include "app/hostd_training_file_cache.h"
+#include "app/hostd_training_gpu_lease.h"
+#include "app/hostd_training_progress_support.h"
 #include "app/hostd_training_runtime_command_support.h"
+#include "app/hostd_training_work_support.h"
+#include "app/hostd_training_workspace_release.h"
+#include "naim/planning/compose_renderer.h"
 #include "naim/runtime/hugging_face_download.h"
+#include "naim/runtime/training_publication_control.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/security/operator_service_token_reader.h"
 #include "state_apply/hostd_training_paths.h"
 #include "state_apply/hostd_training_storage.h"
 
@@ -190,9 +190,11 @@ naim::HostObservation HostdAppAssignmentSupport::BuildObservedStateSnapshot(
       assignment_id);
 }
 
-std::map<std::string, int> HostdAppAssignmentSupport::CaptureServiceHostPids(
-    const std::vector<std::string>& service_names) const {
-  return reporting_support_.CaptureServiceHostPids(service_names);
+HostdServiceProcessSnapshot HostdAppAssignmentSupport::CaptureServiceHostPids(
+    const std::vector<std::string>& service_names,
+    const std::string& state_root, const std::string& node_name,
+    const std::string& plane_name) const {
+  return reporting_support_.CaptureServiceHostPids(service_names, state_root, node_name, plane_name);
 }
 
 bool HostdAppAssignmentSupport::VerifyEvictionAssignment(
@@ -200,7 +202,7 @@ bool HostdAppAssignmentSupport::VerifyEvictionAssignment(
     const std::string& node_name,
     const std::string& state_root,
     const std::string& tagged_message,
-    const std::map<std::string, int>& expected_victim_host_pids) const {
+    const HostdServiceProcessSnapshot& expected_victim_host_pids) const {
   return reporting_support_.VerifyEvictionAssignment(
       desired_state,
       node_name,
@@ -626,11 +628,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     if (image.find("@sha256:") == std::string::npos)
       throw std::runtime_error(
           "GPU leases require an immutable Training image.");
-    if (!command_support_.RunCommandOk(docker + " image inspect " +
-                                       command_support_.ShellQuote(image) +
-                                       " >/dev/null 2>&1") &&
-        !command_support_.RunCommandOk(docker + " pull " +
-                                       command_support_.ShellQuote(image)))
+    if (!command_support_.EnsureDockerImage(docker, image))
       throw std::runtime_error(
           "Cannot acquire the pinned Training image before GPU allocation.");
     if (!command_support_.RunCommandOk(
@@ -1975,34 +1973,27 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
           {"storage_root", service_root.string()}});
 
   const std::string docker = command_support_.ResolvedDockerCommand();
-  command_support_.RunCommandOk(
-      docker + " rm -f " + command_support_.ShellQuote(container_name) +
-      " >/dev/null 2>&1 || true");
-  if (!command_support_.RunCommandOk(
-          docker + " pull " + command_support_.ShellQuote(image))) {
+  const naim::security::OperatorServiceTokenReader token_reader;
+  const auto service_token_file = token_reader.KnowledgeFileFromEnvironment();
+  (void)token_reader.Read(service_token_file);
+  const auto container_logging = naim::ResolveContainerLoggingConfig();
+  const std::string run_command =
+      knowledge_vault_command_support_.BuildRunCommand(
+          command_support_, docker, container_name, endpoint_host, port,
+          service_root.string(), service_id, node_name,
+          service_token_file.string(), image,
+          payload.value("rocksdb_max_open_files", std::string("256")),
+          container_logging.driver, container_logging.max_size,
+          container_logging.max_file, container_logging.compress,
+          payload.value("malloc_arena_max", std::string("4")),
+          payload.value("malloc_trim_threshold_bytes", std::string("131072")),
+          read_only, additional_endpoint_hosts);
+  if (!command_support_.EnsureDockerImage(docker, image)) {
     throw std::runtime_error("failed to pull knowledge vault image: " + image);
   }
-
-  const auto container_logging = naim::ResolveContainerLoggingConfig();
-  const std::string run_command = knowledge_vault_command_support_.BuildRunCommand(
-      command_support_,
-      docker,
-      container_name,
-      endpoint_host,
-      port,
-      service_root.string(),
-      service_id,
-      node_name,
-      image,
-      payload.value("rocksdb_max_open_files", std::string("256")),
-      container_logging.driver,
-      container_logging.max_size,
-      container_logging.max_file,
-      container_logging.compress,
-      payload.value("malloc_arena_max", std::string("4")),
-      payload.value("malloc_trim_threshold_bytes", std::string("131072")),
-      read_only,
-      additional_endpoint_hosts);
+  command_support_.RunCommandOk(docker + " rm -f " +
+                                command_support_.ShellQuote(container_name) +
+                                " >/dev/null 2>&1 || true");
   if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }
@@ -2270,7 +2261,10 @@ void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
         publish_stream(false);
     };
   const HostdRuntimeHttpResponse response = runtime_http_proxy_.Send(
-      host, port, method, path, body, headers, policy, receive);
+      host, port, method, path, body, headers, policy, receive,
+      // This payload comes from the authenticated controller assignment, not
+      // caller headers. The controller resolves the plane before queueing it.
+      payload.value("plane_name", std::string{}));
   if (streaming) {
     publish_stream(true);
     return;

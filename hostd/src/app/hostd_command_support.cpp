@@ -77,6 +77,13 @@ bool HostdCommandSupport::RunCommandOk(const std::string& command,
   return std::system(command.c_str()) == 0;
 }
 
+bool HostdCommandSupport::EnsureDockerImage(const std::string &docker,
+                                            const std::string &image) const {
+  return RunCommandOk(docker + " image inspect " + ShellQuote(image) +
+                      " >/dev/null 2>&1") ||
+         RunCommandOk(docker + " pull " + ShellQuote(image));
+}
+
 std::string HostdCommandSupport::ResolvedDockerCommand() const {
   static const std::string resolved = []() -> std::string {
     if (std::system("docker version >/dev/null 2>&1") == 0) {

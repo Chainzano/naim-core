@@ -1,13 +1,18 @@
 #include "app/hostd_desired_state_apply_plan_support.h"
 
+#include "app/hostd_model_device_admission.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "naim/core/platform_compat.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/runtime/infer_runtime_config.h"
+#include "naim/state/state_json.h"
 
 namespace naim::hostd {
 
@@ -20,6 +25,80 @@ HostdDesiredStateApplyPlanSupport::HostdDesiredStateApplyPlanSupport(
       compose_runtime_support_(compose_runtime_support),
       disk_runtime_support_(disk_runtime_support),
       file_support_(file_support) {}
+
+std::vector<std::string> HostdDesiredStateApplyPlanSupport::AppImageUpdateTargets(
+    const DesiredState& current, const DesiredState& desired) {
+  if (current.instances.size() != desired.instances.size() || desired.post_deploy_script.has_value())
+    return {};
+  auto normalized = desired;
+  std::vector<std::string> targets;
+  for (std::size_t i = 0; i < normalized.instances.size(); ++i) {
+    auto& next = normalized.instances[i];
+    const auto& previous = current.instances[i];
+    if (next.role != InstanceRole::App || next.image == previous.image) continue;
+    if (previous.role != InstanceRole::App || next.name != previous.name ||
+        next.image.empty() || next.gpu_device.has_value() || !next.app_model_mounts.empty())
+      return {};
+    targets.push_back(next.name);
+    next.image = previous.image;
+  }
+  // Any other change, including model, disk, permission, command or environment
+  // changes, must use the full guarded runtime deployment.
+  if (targets.empty() || SerializeDesiredStateJson(normalized) != SerializeDesiredStateJson(current))
+    return {};
+  return targets;
+}
+
+bool HostdDesiredStateApplyPlanSupport::ApplyAppImageUpdates(
+    const NodeComposePlan& compose_plan,
+    const std::string& compose_file_path,
+    const std::vector<std::string>& targets,
+    ComposeMode compose_mode) const {
+  if (targets.empty()) throw std::invalid_argument("app image update needs exact targets");
+  const std::set<std::string> selected(targets.begin(), targets.end());
+  if (selected.size() != targets.size()) throw std::invalid_argument("duplicate app image update target");
+  auto app_plan = compose_plan;
+  std::erase_if(app_plan.services, [&](const auto& service) { return !selected.contains(service.name); });
+  if (app_plan.services.size() != selected.size())
+    throw std::invalid_argument("app image update target is absent from its compose plan");
+  for (const auto& service : app_plan.services) {
+    if (service.inference_component != InferenceComponent::None ||
+        service.voice_maker_component != VoiceMakerComponent::None || service.gpu_device.has_value())
+      throw std::invalid_argument("app image update cannot start a model service");
+  }
+  const auto app_file = std::filesystem::path(compose_file_path).parent_path() / "docker-compose.app-images.yml";
+  if (compose_mode == ComposeMode::Exec) {
+    // A cold or partly stopped plane must use the full startup and model guards.
+    if (!std::filesystem::is_regular_file(compose_file_path)) return false;
+    const auto output = command_support_.RunCommandCapture(
+        command_support_.ResolvedDockerComposeCommand() + " -f " +
+        command_support_.ShellQuote(compose_file_path) + " ps --status running --services");
+    std::istringstream lines(output);
+    std::set<std::string> running;
+    for (std::string name; std::getline(lines, name);) running.insert(command_support_.Trim(name));
+    for (const auto& service : compose_plan.services) {
+      if (!selected.contains(service.name) && !running.contains(service.name)) return false;
+    }
+  }
+  // The dependencies are already running. Keep them out of this Compose file so
+  // unused model networks are not created or required during application updates.
+  for (auto& service : app_plan.services) service.depends_on.clear();
+  app_plan.model_control_seeds.clear();
+  file_support_.WriteTextFile(app_file.string(), RenderComposeYaml(app_plan));
+  compose_runtime_support_.EnsureComposeImagesAvailable(app_plan, compose_mode);
+  std::string command = "up -d --wait --wait-timeout 120 --no-deps";
+  for (const auto& target : targets) command += " " + command_support_.ShellQuote(target);
+  // No model service is selected, no dependency is started, and no orphan is removed.
+  compose_runtime_support_.RunComposeCommand(app_file.string(), command, compose_mode);
+  // Keep the canonical artifact in step with the applied state after readiness.
+  file_support_.WriteTextFile(compose_file_path, RenderComposeYaml(compose_plan));
+  return true;
+}
+
+void HostdDesiredStateApplyPlanSupport::PrepareModelState(
+    const NodeComposePlan& compose_plan, ComposeMode compose_mode) const {
+  compose_runtime_support_.PrepareModelState(compose_plan, compose_mode);
+}
 
 void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
     const naim::NodeExecutionPlan& plan,
@@ -146,6 +225,12 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
         PrintOperationApplied(operation, "planned");
         break;
       case naim::HostOperationKind::WriteInferRuntimeConfig:
+        if (compose_mode == ComposeMode::Exec) {
+          // The private helper writes the trusted config at ComposeUp. Never
+          // follow a legacy user-owned shared metadata path as host root.
+          PrintOperationApplied(operation, "staged-private-runtime");
+          break;
+        }
         maybe_publish_progress(
             "rendering-runtime",
             "Rendering runtime",
@@ -161,6 +246,10 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
         PrintOperationApplied(operation, "applied");
         break;
       case naim::HostOperationKind::RemoveInferRuntimeConfig:
+        if (compose_mode == ComposeMode::Exec) {
+          PrintOperationApplied(operation, "private-runtime-retained");
+          break;
+        }
         file_support_.RemoveFileIfExists(operation.target);
         PrintOperationApplied(operation, "applied");
         break;
@@ -170,7 +259,8 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
             "Rendering runtime",
             "Writing docker compose plan for the node.",
             88);
-        file_support_.WriteTextFile(operation.target, naim::RenderComposeYaml(compose_plan));
+        file_support_.WriteTextFile(operation.target, naim::RenderComposeYaml(compose_mode == ComposeMode::Exec
+            ? HostdModelDeviceAdmission{}.Admit(compose_plan) : compose_plan));
         PrintOperationApplied(operation, "applied");
         break;
       case naim::HostOperationKind::RemoveComposeFile:

@@ -39,6 +39,20 @@ void TestNormalizesConfiguredPolicy() {
   Expect(policy.semantic_goal == "finish task", "policy semantic goal should be trimmed");
   Expect(policy.require_completion_marker,
          "semantic goal should require completion marker");
+  naim::controller::ResolvedInteractionPolicy resolved;
+  resolved.policy = policy;
+  const auto described = support.DescribePolicy(resolved);
+  Expect(described.at("scope") == "resolved_session" &&
+             described.at("max_tokens") == 16384 &&
+             described.at("max_total_completion_tokens") == 32768 &&
+             described.at("max_elapsed_time_ms") == 600000 &&
+             described.at("max_continuations") == 8 &&
+             described.at("completion_marker_required") == true &&
+             described.at("thinking_token_budget").is_null() &&
+             !described.contains("semantic_goal") &&
+             !described.contains("completion_marker"),
+         "policy metadata must use actual normalized limits without private "
+         "instruction text");
   std::cout << "ok: interaction-completion-policy-normalizes-config" << '\n';
 }
 
@@ -543,9 +557,75 @@ void TestNaturalStopRules() {
   std::cout << "ok: interaction-completion-policy-natural-stop-rules" << '\n';
 }
 
+void TestProvidedTranscriptKeepsRolesAndOneInference() {
+  using nlohmann::json;
+  naim::controller::PlaneInteractionResolution resolution;
+  auto &settings = resolution.desired_state.interaction.emplace();
+  settings.system_prompt = "UNREQUESTED_PLANE_CONTEXT";
+  settings.default_response_language = "en";
+  settings.thinking_enabled = true;
+  auto &configured = settings.completion_policy.emplace();
+  configured.max_tokens = 4096;
+  configured.max_total_completion_tokens = 16000;
+  configured.max_continuations = 4;
+  configured.semantic_goal = "UNREQUESTED_COMPLETION_GOAL";
+  const json messages = json::array(
+      {{{"role", "system"}, {"content", "Rule one"}},
+       {{"role", "user"}, {"content", "First input"}},
+       {{"role", "system"}, {"content", "Later correction"}},
+       {{"role", "assistant"},
+        {"content", nullptr},
+        {"tool_calls", json::array({{{"id", "call_1"},
+                                     {"type", "function"},
+                                     {"function",
+                                      {{"name", "read"},
+                                       {"arguments", "{ \"n\": 1.00 }"}}}}})}},
+       {{"role", "tool"},
+        {"tool_call_id", "call_1"},
+        {"content", "Exact observation"}},
+       {{"role", "user"},
+        {"content",
+         json::array({{{"type", "image_url"},
+                       {"image_url",
+                        {{"url", "data:image/png;base64,aW1hZ2U="}}}}})}}});
+  const json payload{{"context_mode", "provided_only"},
+                     {"messages", messages},
+                     {"store", false},
+                     {"auto_skills", false},
+                     {"web_lookup_disabled", true},
+                     {"tools", json::array()},
+                     {"max_tokens", 2048}};
+  const auto policy =
+      naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+          resolution.desired_state, payload);
+  Expect(policy.policy.max_continuations == 0 &&
+             !policy.policy.require_completion_marker &&
+             policy.policy.semantic_goal.empty() &&
+             policy.policy.thinking_enabled,
+         "provided context must keep plane thinking without hidden completion "
+         "turns");
+  const auto body =
+      json::parse(naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, payload, true, policy));
+  Expect(body.at("messages") == messages &&
+             body.at("tools") == payload.at("tools"),
+         "upstream must preserve ordered roles, call IDs, literal arguments "
+         "and inline image");
+  Expect(body.dump().find("UNREQUESTED_") == std::string::npos &&
+             !body.contains("context_mode") && !body.contains("store") &&
+             !body.contains("auto_skills") &&
+             !body.contains("web_lookup_disabled") &&
+             !body.contains("preferred_language") && body.at("stream") == true,
+         "provided-only body must contain no added context or backend control "
+         "fields");
+  std::cout << "ok: provided-context-keeps-exact-transcript-and-one-inference"
+            << '\n';
+}
+
 }  // namespace
 
 int interaction_completion_policy_support_tests() {
+  TestProvidedTranscriptKeepsRolesAndOneInference();
   TestNormalizesConfiguredPolicy();
   TestLargeThinkingBudget();
   TestResolvesExplicitAnalysisLongPolicy();

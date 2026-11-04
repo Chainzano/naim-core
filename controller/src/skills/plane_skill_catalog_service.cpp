@@ -177,7 +177,7 @@ PlaneSkillCatalogService::ParsePlaneSkillInput(const json &payload,
   input.tool_groups = UniqueNonEmptyStringArray(payload, "tool_groups", 32, 128);
   input.allowed_tools = UniqueNonEmptyStringArray(payload, "allowed_tools", 128, 128);
   for (const char *key : {"output_contract", "execution_mode"}) {
-    if (payload.contains(key)) {
+    if (payload.contains(key) && !payload.at(key).is_null()) {
       if (!payload.at(key).is_string()) {
         throw std::invalid_argument(std::string(key) + " must be a string");
       }

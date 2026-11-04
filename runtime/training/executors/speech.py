@@ -29,7 +29,7 @@ def export_reader_snapshots(root, candidates, model_id, job_id):
                     source_model_id=model_id, source_job_id=job_id)
 
 
-def native_job(value, data, model):
+def native_job(value, data, model, *, selected_splits=None):
     """Create small local record views; audio remains in the checked dataset."""
     root = Path(value["output_root"]); views = root / "record-views"; views.mkdir(parents=True, exist_ok=True)
     source_root = Path(data["path"])
@@ -48,7 +48,8 @@ def native_job(value, data, model):
         source_specs[name] = {**{key: source[key] for key in ["name", "dataset_artifact", "sampling_weight", "vocabulary", "splits"] if key in source},
                               "dataset_root": selected["path"]}
     groups, training_groups, subsets = set(), Counter(), set()
-    names = list(dict.fromkeys(["train", "validation", "test", *data.get("splits", {})]))
+    names = list(dict.fromkeys(selected_splits if selected_splits is not None else
+                               ["train", "validation", "test", *data.get("splits", {})]))
     for split in names:
         from artifact_transfer import safe_relative
         if len(safe_relative(split + ".jsonl").parts) != 1:
@@ -87,6 +88,8 @@ def native_job(value, data, model):
                 raise ValueError("saved decoder selection requires full reader initialization")
             config["decoder"] = saved["decoder"]
         body_only = config.get("reader_initialization", "full") == "body"
+        from speech_word_correction import continue_rank
+        continue_rank(config, saved)
         for key in ["decoder", "reader_hidden_size", "reader_layers", "reader_attention_heads", "reader_intermediate_size", "reader_position_kernel", "audio_feature_layer"]:
             if key == "decoder" and body_only and config.get("decoder") == "subword":
                 continue
@@ -156,10 +159,26 @@ def prepare(value):
                 raise ValueError("connect checked training teacher targets before enabling their loss")
             targets = checked_input(value, "teacher_targets")
             job["training_config"].update(teacher_targets_path=targets["path"], teacher_targets_sha256=targets["sha256"])
+        from speech_feature_transfer import options as feature_options
+        if feature_options(value["parameters"])[0]:
+            if "teacher_features" not in value["inputs"]:
+                raise ValueError("connect checked acoustic teacher features before enabling their loss")
+            features = checked_input(value, "teacher_features")
+            if features.get("dataset_id") != data["sha256"]:
+                raise ValueError("acoustic teacher features belong to a different training dataset")
+            from input_verification import verify_files
+            path = Path(features["path"])
+            meta_path = path / "teacher-features.json"
+            verify_files(path, json.loads(meta_path.read_text())["files"], checksum(meta_path),
+                         FrameworkProgress(value), verified_version=features["sha256"])
+            job["training_config"].update(teacher_feature_path=features["path"], teacher_feature_sha256=features["sha256"])
     if value["operation"] == "train" and value["parameters"].get("vocabulary_policy") == "extend":
         if "vocabulary_model" not in value["inputs"]:
             raise ValueError("connect the full base text encoder to extend the saved word dictionary")
         job["training_config"]["prototype_model_path"] = checked_input(value, "vocabulary_model")["path"]
+    if value["operation"] == "train" and "word_dictionary" in value["inputs"]:
+        from speech_word_dictionary import bind
+        bind(value, job)
     return job
 
 

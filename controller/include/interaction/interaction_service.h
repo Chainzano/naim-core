@@ -325,18 +325,16 @@ class InteractionStreamSegmentExecutor {
       ExtractInteractionTextFn extract_interaction_text,
       ExtractInteractionFinishReasonFn extract_interaction_finish_reason);
 
-  StreamedInteractionSegmentResult Execute(
-      const PlaneInteractionResolution& resolution,
-      const InteractionRequestContext& request_context,
-      const ResolvedInteractionPolicy& resolved_policy,
-      const std::string& session_id,
-      const std::string& request_id,
-      const nlohmann::json& payload,
-      int segment_index,
-      SendDeltaFn send_delta,
-      SendEventFn send_event) const;
+  StreamedInteractionSegmentResult
+  Execute(const PlaneInteractionResolution &resolution,
+          const InteractionRequestContext &request_context,
+          const ResolvedInteractionPolicy &resolved_policy,
+          const std::string &session_id, const std::string &request_id,
+          const nlohmann::json &payload, int segment_index,
+          SendDeltaFn send_delta, SendEventFn send_event,
+          std::function<bool()> context_acknowledged = {}) const;
 
- private:
+private:
   BuildInteractionUpstreamBodyFn build_interaction_upstream_body_;
   OpenStreamingRequestFn open_streaming_request_;
   SendFallbackRequestFn send_fallback_request_;

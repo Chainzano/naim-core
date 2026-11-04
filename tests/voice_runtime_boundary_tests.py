@@ -1,0 +1,324 @@
+"""Private-network lifecycle and actual host alias admission controls.
+
+Run only after source review. No model, GPU or production operation is needed.
+Network lifecycle uses controlled command results; real bind tests are explicit.
+"""
+import ast
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+if sys.platform != "linux":
+    print("The voice host boundary requires the Linux runtime")
+    raise SystemExit(77)
+
+SOURCE = Path(__file__).resolve().parents[1] / "scripts/naim-runtime-network.py"
+spec = importlib.util.spec_from_file_location("runtime_network", SOURCE)
+boundary = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(boundary)
+
+
+def network(identifier="a" * 64):
+    return {"Name": "naim-synthetic-voice-model-private-mesh-v1", "Id": identifier,
+            "Driver": "bridge", "Internal": True, "EnableIPv6": False,
+            "Containers": {}, "Labels": {"io.naim.model-boundary-purpose": "voice-model"}}
+
+
+class RuntimeImageDependencyTests(unittest.TestCase):
+    def test_alignment_runtime_packages_are_declared(self):
+        root = Path(__file__).resolve().parents[1]
+        worker = ast.parse((root / "runtime/voice-maker/alignment.py").read_text())
+        imports = set()
+        for node in ast.walk(worker):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module.split(".")[0])
+        recipe = (root / "runtime/voice-maker/Dockerfile.in").read_text()
+        for module, requirement in {
+                "ctc_segmentation": "ctc-segmentation==1.7.5",
+                "phonemizer": "phonemizer==3.3.0",
+                "silero_vad": "silero-vad==6.2.3"}.items():
+            with self.subTest(module=module):
+                self.assertIn(module, imports)
+                self.assertIn(requirement, recipe)
+        self.assertIn("onnxruntime==1.30.0", recipe)
+        self.assertIn("runtime/voice-maker/alignment.py", recipe)
+
+
+class LifecycleTests(unittest.TestCase):
+    def test_recreated_name_has_distinct_guard(self):
+        first, _ = boundary.network_guard(network(), purpose="voice-model")
+        second, _ = boundary.network_guard(network("b" * 64), purpose="voice-model")
+        self.assertNotEqual(first, second)
+
+    def test_failed_or_raced_delete_retains_guard(self):
+        for reason in ("new endpoint attached", "daemon unavailable"):
+            with self.subTest(reason=reason), mock.patch.object(boundary, "run") as run, \
+                    mock.patch.object(boundary, "remove_deleted_guard") as cleanup:
+                run.side_effect = subprocess.CalledProcessError(1, "docker", stderr=reason)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    boundary.remove_network(network(), "voice-model", "a" * 64)
+                cleanup.assert_not_called()
+                self.assertEqual(run.call_args.args[0][-1], "a" * 64)
+
+    def test_foreign_identity_cannot_remove_guard(self):
+        with mock.patch.object(boundary, "run") as run:
+            with self.assertRaises(ValueError):
+                boundary.remove_network(network("b" * 64), "voice-model", "a" * 64)
+            run.assert_not_called()
+
+    def test_active_network_cannot_be_removed(self):
+        active = network()
+        active["Containers"] = {"synthetic": {}}
+        with mock.patch.object(boundary, "run") as run:
+            with self.assertRaises(ValueError):
+                boundary.remove_network(active, "voice-model", "a" * 64)
+            run.assert_not_called()
+
+    def test_successful_delete_precedes_exact_guard_cleanup(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(boundary, "STATE", Path(directory)), \
+                mock.patch.object(boundary, "run", side_effect=lambda args: calls.append(args)), \
+                mock.patch.object(boundary, "remove_deleted_guard", side_effect=lambda value: calls.append(value)):
+            boundary.remove_network(network(), "voice-model", "a" * 64)
+        self.assertEqual(calls, [boundary.DOCKER + ["network", "rm", "a" * 64], "a" * 64])
+
+    def test_crash_recovery_does_not_touch_recreated_network(self):
+        args = SimpleNamespace(network=network()["Name"], remove=True, ensure=False,
+                               network_id=None, purpose="voice-model")
+        previous = {"id": "a" * 64, "name": args.network, "purpose": args.purpose}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(boundary, "STATE", Path(directory)), \
+                mock.patch.object(boundary, "read_record", return_value=previous), \
+                mock.patch.object(boundary, "network_exists", return_value=False), \
+                mock.patch.object(boundary, "remove_deleted_guard") as cleanup, \
+                mock.patch.object(boundary, "inspect_network") as inspect:
+            boundary.execute(args)
+            cleanup.assert_called_once_with("a" * 64)
+            inspect.assert_not_called()
+
+    def test_surviving_network_prevents_nft_delete(self):
+        with mock.patch.object(boundary, "network_exists", return_value=True), \
+                mock.patch.object(boundary, "run") as run:
+            with self.assertRaises(ValueError):
+                boundary.remove_deleted_guard("a" * 64)
+            run.assert_not_called()
+
+    def test_control_exception_does_not_enter_model_guard(self):
+        _, rules = boundary.network_guard(network(), "127.0.0.1", 18080, "voice-model")
+        self.assertNotIn("dport", rules)
+        self.assertIn("ct direction reply", rules)
+
+
+class MountMappingTests(unittest.TestCase):
+    def test_bind_alias_maps_to_original_host_tree(self):
+        mounts = [{"target": "/", "fsroot": "/", "maj:min": "8:1"},
+                  {"target": "/run", "fsroot": "/", "maj:min": "0:41"},
+                  {"target": "/data/innocent", "fsroot": "/secrets", "maj:min": "0:41"}]
+        self.assertEqual(boundary.physical_path(Path("/data/innocent/key"), mounts),
+                         boundary.physical_path(Path("/run/secrets/key"), mounts))
+
+    def test_ambiguous_mount_mapping_fails_closed(self):
+        mounts = [{"target": "/safe", "fsroot": "/model", "maj:min": "8:1"},
+                  {"target": "/safe", "fsroot": "/run", "maj:min": "8:1"}]
+        with self.assertRaises(ValueError):
+            boundary.physical_path(Path("/safe/child"), mounts)
+
+    @unittest.skipUnless(getattr(os, "geteuid", lambda: -1)() == 0 and os.name == "posix",
+                         "Linux root filesystem fixture required")
+    def test_real_sources_and_symlink_alias(self):
+        directory = Path(tempfile.mkdtemp(prefix="naim-voice-boundary-", dir="/var/lib"))
+        try:
+            model = directory / "model"
+            model.mkdir()
+            alias = directory / "alias"
+            alias.symlink_to("/proc", target_is_directory=True)
+            mounts = json.loads(boundary.run([boundary.FINDMNT, "--json", "--list", "--output",
+                                             "TARGET,FSROOT,MAJ:MIN"]).stdout)["filesystems"]
+            boundary.admit_mount(str(model), "model", "synthetic", mounts)
+            with self.assertRaises((ValueError, OSError)):
+                boundary.admit_mount(str(alias), "model", "synthetic", mounts)
+            with self.assertRaises(ValueError):
+                boundary.admit_mount("/proc/1/root", "model", "synthetic", mounts)
+        finally:
+            shutil.rmtree(directory)
+
+    @unittest.skipUnless(getattr(os, "geteuid", lambda: -1)() == 0,
+                         "Linux root filesystem fixture required")
+    def test_regular_model_file_and_fifo_admission(self):
+        with tempfile.TemporaryDirectory(prefix="naim-voice-file-", dir="/var/lib") as directory:
+            root = Path(directory)
+            model = root / "model.gguf"
+            model.write_bytes(b"synthetic-model")
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            mounts = json.loads(boundary.run([boundary.FINDMNT, "--json", "--list", "--output",
+                                             "TARGET,FSROOT,MAJ:MIN"]).stdout)["filesystems"]
+            boundary.admit_mount(str(model), "model", "synthetic", mounts, 10004)
+            with self.assertRaises(ValueError):
+                boundary.admit_mount(str(fifo), "model", "synthetic", mounts, 10004)
+
+    @unittest.skipUnless(getattr(os, "geteuid", lambda: -1)() == 0,
+                         "Linux root filesystem fixture required")
+    def test_private_cache_preserves_data_and_rejects_external_hardlink(self):
+        with tempfile.TemporaryDirectory(prefix="naim-voice-cache-", dir="/var/lib") as directory:
+            root = Path(directory)
+            cache = root / "private"
+            cache.mkdir()
+            secret = root / "synthetic-unrelated-key"
+            secret.write_bytes(b"synthetic-private-canary")
+            alias = cache / "alias"
+            os.link(secret, alias)
+            with self.assertRaisesRegex(ValueError, "hardlink"):
+                boundary.prepare_private_data_mount(str(cache), 10004)
+            self.assertEqual(secret.stat().st_uid, 0)
+            alias.unlink()
+            (cache / "nested").mkdir()
+            payload = cache / "nested/state.json"
+            payload.write_bytes(b'{"synthetic":true}')
+            (cache / "outside").symlink_to(secret)
+            boundary.prepare_private_data_mount(str(cache), 10004)
+            self.assertEqual(payload.read_bytes(), b'{"synthetic":true}')
+            self.assertEqual(payload.stat().st_uid, 10004)
+            self.assertEqual(cache.stat().st_uid, 10004)
+            self.assertEqual(secret.stat().st_uid, 0)
+            self.assertEqual((cache / "outside").lstat().st_uid, 0)
+            boundary.prepare_private_data_mount(str(cache), 10004)
+            self.assertEqual(payload.read_bytes(), b'{"synthetic":true}')
+
+    @unittest.skipUnless(getattr(os, "geteuid", lambda: -1)() == 0,
+                         "Linux root filesystem fixture required")
+    def test_root_group_artifacts_and_foreign_group_admission(self):
+        with tempfile.TemporaryDirectory(prefix="naim-artifacts-", dir="/var/lib") as directory:
+            path = Path(directory) / "model"
+            path.mkdir(mode=0o775)
+            path.chmod(0o775)
+            artifact = path / "model.gguf"
+            artifact.write_bytes(b"synthetic")
+            artifact.chmod(0o664)
+            mounts = json.loads(boundary.run([boundary.FINDMNT, "--json", "--list", "--output",
+                                             "TARGET,FSROOT,MAJ:MIN"]).stdout)["filesystems"]
+            for source in (path, artifact):
+                boundary.admit_mount(str(source), "model", "synthetic", mounts, 10004)
+            os.chown(artifact, 0, 1000)
+            with self.assertRaises(ValueError):
+                boundary.admit_mount(str(artifact), "model", "synthetic", mounts, 10004)
+            os.chown(artifact, 1000, 0)
+            with self.assertRaises(ValueError):
+                boundary.admit_mount(str(artifact), "model", "synthetic", mounts, 10004)
+
+    @unittest.skipUnless(getattr(os, "geteuid", lambda: -1)() == 0,
+                         "Linux root filesystem fixture required")
+    def test_trusted_seed_ignores_shared_state_and_planted_registry(self):
+        with tempfile.TemporaryDirectory(prefix="naim-control-seed-", dir="/var/lib") as directory:
+            root = Path(directory)
+            shared = root / "legacy-shared"
+            shared.mkdir()
+            (shared / "desired-state.v2.json").write_text('{"secret":"synthetic-private-canary"}')
+            os.chown(shared, 1000, 1000)
+            control = root / "operator-control"
+            target = control / "synthetic"
+            active = {"version": 1, "plane_name": "synthetic", "model_id": "admitted-model",
+                      "source_model_id": "admitted-model", "runtime_model_path": "/models/admitted.gguf",
+                      "llama_args": ["--reasoning", "off"]}
+            config = {"plane": {"name": "synthetic"}, "control": {"controller_url": "http://127.0.0.1:1"}}
+            row = {"target_root": str(target), "active_model_json": json.dumps(active),
+                   "runtime_configs": {"infer-a": json.dumps(config)}}
+            admitted = [{"component": "model", "path": str(target), "read_only": False}]
+            with mock.patch.object(boundary, "CONTROL_ROOT", control):
+                boundary.seed_model_control(row, "synthetic", admitted)
+                boundary.prepare_private_data_mount(str(target), 10004)
+                self.assertEqual(json.loads((target / "active-model.json").read_text()), active)
+                self.assertEqual(json.loads((target / "infer/infer-a/infer-runtime.json").read_text()), config)
+                self.assertEqual(shared.stat().st_uid, 1000)
+                self.assertNotIn("synthetic-private-canary", "".join(p.read_text() for p in target.rglob("*.json")))
+                registry = target / "model-cache-registry.json"
+                registry.write_text('{"entries":[{"local_model_path":"https://unrelated.invalid/private"}]}')
+                before = (target / "active-model.json").stat().st_mtime_ns
+                boundary.seed_model_control(row, "synthetic", admitted)
+                self.assertEqual((target / "active-model.json").stat().st_mtime_ns, before)
+                self.assertEqual(json.loads(registry.read_text())["entries"], [])
+                with mock.patch.object(boundary.os, "fwalk", side_effect=AssertionError("repeated tree walk")):
+                    boundary.prepare_private_data_mount(str(target), 10004)
+                with self.assertRaisesRegex(ValueError, "exact planned private mount"):
+                    boundary.seed_model_control(row, "synthetic", [])
+                with self.assertRaisesRegex(ValueError, "invalid trusted"):
+                    boundary.seed_model_control({**row, "shared_root": str(shared)}, "synthetic", admitted)
+                forged = {**active, "controller_token": "synthetic-private-canary"}
+                with self.assertRaisesRegex(ValueError, "metadata is invalid"):
+                    boundary.seed_model_control({**row, "active_model_json": json.dumps(forged)}, "synthetic", admitted)
+
+    @unittest.skipUnless(getattr(os, "geteuid", lambda: -1)() == 0,
+                         "Linux root filesystem fixture required")
+    def test_fixed_private_data_root_creation_and_idempotence(self):
+        with tempfile.TemporaryDirectory(prefix="naim-role-data-", dir="/var/lib") as directory:
+            data_root = Path(directory) / "operator-data"
+            path = data_root / "synthetic/infer-a"
+            with mock.patch.object(boundary, "DATA_ROOT", data_root):
+                boundary.prepare_model_data_root(path, "synthetic")
+                boundary.prepare_private_data_mount(str(path), 10004)
+                self.assertEqual((path.stat().st_uid, path.stat().st_gid), (10004, 10004))
+                state = path / "jit-state"
+                state.write_bytes(b"synthetic-state")
+                os.chown(state, 10004, 10004)
+                boundary.prepare_model_data_root(path, "synthetic")
+                with mock.patch.object(boundary.os, "fwalk", side_effect=AssertionError("repeated tree walk")):
+                    boundary.prepare_private_data_mount(str(path), 10004)
+                self.assertEqual(state.read_bytes(), b"synthetic-state")
+                with self.assertRaises(ValueError):
+                    boundary.prepare_model_data_root(data_root / "foreign/infer-a", "synthetic")
+
+    @unittest.skipUnless(os.environ.get("NAIM_BOUNDARY_PRIVATE_MOUNT_NS") == "1",
+                         "explicit isolated Linux mount namespace fixture required")
+    def test_real_bind_alias(self):
+        self.assertEqual(os.geteuid(), 0)
+        self.assertNotEqual(os.readlink("/proc/self/ns/mnt"), os.readlink("/proc/1/ns/mnt"))
+        directory = Path(tempfile.mkdtemp(prefix="naim-voice-bind-", dir="/var/lib"))
+        try:
+            boundary.run(["/usr/bin/mount", "--bind", "/run", str(directory)])
+            try:
+                mounts = json.loads(boundary.run([boundary.FINDMNT, "--json", "--list", "--output",
+                                                 "TARGET,FSROOT,MAJ:MIN"]).stdout)["filesystems"]
+                with self.assertRaises(ValueError):
+                    boundary.admit_mount(str(directory), "model", "synthetic", mounts)
+            finally:
+                boundary.run(["/usr/bin/umount", str(directory)])
+        finally:
+            shutil.rmtree(directory)
+
+    @unittest.skipUnless(os.environ.get("NAIM_BOUNDARY_PRIVATE_MOUNT_NS") == "1",
+                         "explicit isolated Linux mount namespace fixture required")
+    def test_real_nested_bind_alias(self):
+        self.assertEqual(os.geteuid(), 0)
+        self.assertNotEqual(os.readlink("/proc/self/ns/mnt"), os.readlink("/proc/1/ns/mnt"))
+        directory = Path(tempfile.mkdtemp(prefix="naim-voice-nested-", dir="/var/lib"))
+        model = directory / "model"
+        model.mkdir()
+        nested = model / "nested"
+        nested.mkdir()
+        try:
+            mounts = json.loads(boundary.run([boundary.FINDMNT, "--json", "--list", "--output",
+                                             "TARGET,FSROOT,MAJ:MIN"]).stdout)["filesystems"]
+            boundary.admit_mount(str(model), "model", "synthetic", mounts)
+            boundary.run(["/usr/bin/mount", "--bind", "/run", str(nested)])
+            try:
+                mounts = json.loads(boundary.run([boundary.FINDMNT, "--json", "--list", "--output",
+                                                 "TARGET,FSROOT,MAJ:MIN"]).stdout)["filesystems"]
+                with self.assertRaisesRegex(ValueError, "protected nested mount"):
+                    boundary.admit_mount(str(model), "model", "synthetic", mounts)
+            finally:
+                boundary.run(["/usr/bin/umount", str(nested)])
+        finally:
+            shutil.rmtree(directory)
+
+
+if __name__ == "__main__":
+    unittest.main()

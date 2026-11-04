@@ -26,7 +26,20 @@ def verify_files(root, files, version, progress=None, *, verified_version=None):
         return _verify_files(root, files, version, progress, None)
     receipt.parent.mkdir(parents=True, exist_ok=True)
     with receipt.with_suffix(".lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        last_update = float("-inf")
+        while True:
+            if progress and progress.should_stop():
+                raise InterruptedError("input verification lock wait stopped")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if progress else 0))
+                break
+            except BlockingIOError:
+                now = time.monotonic()
+                if progress and now - last_update >= 2:
+                    progress.emit("metrics", phase="waiting-input-verification",
+                                  total_files=len(files), verification_version=version)
+                    last_update = now
+                time.sleep(.25)
         return _verify_files(root, files, version, progress, receipt, verified_version)
 
 

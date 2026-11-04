@@ -243,9 +243,13 @@ binaries=(naim-controller naim-hostd naim-node naim-inferctl naim-workerd)
 if [[ "${inference_only}" != yes ]]; then
   binaries+=(naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond naim-voice-moduled)
 fi
+unicode_binaries=()
 for binary in "${binaries[@]}"; do
-  bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
+  bash "${script_dir}/stage-native-executable.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
+  unicode_binaries+=("${build_dir}/${binary}")
 done
+bash "${script_dir}/stage-unicode-runtime.sh" \
+  "${image_context}/${artifact_root}/runtime-libs" "${unicode_binaries[@]}"
 if [[ "${inference_only}" != yes ]]; then
   "${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${image_context}/${artifact_root}"
 fi

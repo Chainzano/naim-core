@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/state/state_json.h"
+
 namespace naim::hostd {
 
 namespace fs = std::filesystem;
@@ -25,26 +27,24 @@ bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
 }  // namespace
 
 HostdBootstrapActiveModelSupport::HostdBootstrapActiveModelSupport(
-    const HostdDesiredStatePathSupport& path_support,
-    const HostdFileSupport& file_support,
     const HostdBootstrapModelArtifactSupport& artifact_support)
-    : path_support_(path_support),
-      file_support_(file_support),
-      artifact_support_(artifact_support),
+    : artifact_support_(artifact_support),
       local_state_path_support_(),
       local_state_repository_(local_state_path_support_) {}
 
-std::string HostdBootstrapActiveModelSupport::ActiveModelPathForNode(
-    const naim::DesiredState& state,
-    const std::string& node_name) const {
-  const auto active_model_path =
-      path_support_.ControlFilePathForNode(state, node_name, "active-model.json");
-  if (!active_model_path.has_value()) {
-    throw std::runtime_error(
-        "plane '" + state.plane_name + "' is missing infer control path for node '" + node_name +
-        "'");
-  }
-  return *active_model_path;
+void HostdBootstrapActiveModelSupport::ClearPreparedModelSeed(
+    const DesiredState& state, const std::string& node_name) const {
+  std::lock_guard lock(prepared_mutex_);
+  prepared_seeds_.erase(state.plane_name + "/" + node_name);
+}
+
+std::optional<std::string> HostdBootstrapActiveModelSupport::PreparedModelSeed(
+    const DesiredState& state, const std::string& node_name) const {
+  const auto fingerprint = SerializeDesiredStateJson(state);
+  std::lock_guard lock(prepared_mutex_);
+  const auto found = prepared_seeds_.find(state.plane_name + "/" + node_name);
+  if (found == prepared_seeds_.end() || found->second.first != fingerprint) return std::nullopt;
+  return found->second.second;
 }
 
 std::string HostdBootstrapActiveModelSupport::BootstrapRuntimeModelPath(
@@ -63,7 +63,7 @@ std::string HostdBootstrapActiveModelSupport::BootstrapRuntimeModelPath(
   return (fs::path(shared_disk.container_path) / relative).generic_string();
 }
 
-void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
+void HostdBootstrapActiveModelSupport::PrepareBootstrapActiveModel(
     const naim::DesiredState& state,
     const std::string& node_name,
     const std::string& target_host_path,
@@ -125,9 +125,11 @@ void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
       payload["active_cache_type_v"] = *active_cache_type_v;
     }
   }
-  file_support_.WriteTextFile(
-      ActiveModelPathForNode(state, node_name),
-      payload.dump(2));
+  const auto contents = payload.dump(2);
+  // Do not open a legacy shared path. Model startup uses the exact builder
+  // output, bound to the admitted state and node, through the private helper.
+  std::lock_guard lock(prepared_mutex_);
+  prepared_seeds_[state.plane_name + "/" + node_name] = {SerializeDesiredStateJson(state), contents};
 }
 
 }  // namespace naim::hostd

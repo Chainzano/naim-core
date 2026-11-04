@@ -4,8 +4,11 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <sqlite3.h>
 #include <thread>
 
 int training_budget_tests() {
@@ -34,7 +37,55 @@ int training_budget_tests() {
     check(failed, message);
   };
   try {
+    {
+      const auto locked_path = (root / "initialization.sqlite").string();
+      sqlite3 *raw = nullptr;
+      const auto opened = sqlite3_open(locked_path.c_str(), &raw);
+      std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw,
+                                                                sqlite3_close);
+      check(opened == SQLITE_OK, "Cannot open the schema contention fixture");
+      check(sqlite3_exec(writer.get(), "BEGIN IMMEDIATE", nullptr, nullptr,
+                         nullptr) == SQLITE_OK,
+            "Cannot hold the schema writer in the contention fixture");
+      std::promise<void> entered;
+      auto ready = entered.get_future();
+      auto initialization = std::async(std::launch::async, [&] {
+        entered.set_value();
+        TrainingBudgetLedger contender(locked_path, clock);
+        return contender.List(3, true).empty();
+      });
+      ready.wait();
+      const auto waiting =
+          initialization.wait_for(std::chrono::milliseconds(100));
+      const auto committed =
+          sqlite3_exec(writer.get(), "COMMIT", nullptr, nullptr, nullptr);
+      check(committed == SQLITE_OK, "Cannot release the schema writer");
+      check(
+          initialization.get() && waiting == std::future_status::timeout,
+          "Budget initialization did not wait for the existing schema writer");
+    }
     TrainingBudgetLedger ledger(path, clock);
+    {
+      const auto shared = ledger.Create("Sequential checks", 24, 30, 43).at("id");
+      const auto first = ledger.Reserve(shared, "earlier-reservation", "earlier-run",
+                                        "earlier-check", "buildhost", 1, 12345678);
+      ledger.Activate(first.at("id"), 101, "buildhost");
+      ledger.Settle(first.at("id"), 101, 10593067, "earlier-final");
+      const auto available = ledger.AvailableForRun(shared, "next-run", 24);
+      check(available == 75806933 &&
+                ledger.RunUsage("next-run", 24).at("remaining_gpu_ms") == 86400000,
+            "a new check ignored compute charged by another run");
+      check(ledger.AvailableForRun(shared, "next-run", 1) == 3600000,
+            "shared availability bypassed the narrower run limit");
+      const auto next = ledger.Reserve(shared, "next-reservation", "next-run",
+                                       "next-check", "buildhost", 1, available);
+      check(ledger.AvailableForRun(shared, "another-run", 24) == 0 &&
+                ledger.Lease(next.at("id")).at("maximum_gpu_ms") == available,
+            "a second check overreserved shared or fractional GPU time");
+      ledger.CancelQueued(next.at("id"));
+      check(ledger.AvailableForRun(shared, "next-run", 24) == available,
+            "an unstarted check did not return the exact shared allowance");
+    }
     const auto budget = ledger.Create("Complete workflow acceptance", 8, 3, 42);
     const std::string id = budget.at("id");
     check(budget.at("remaining_gpu_ms") == 28800000,

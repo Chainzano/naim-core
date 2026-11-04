@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
     config.node_name = GetEnvOr("NAIM_NODE_NAME", "unknown");
     config.control_root = GetEnvOr("NAIM_CONTROL_ROOT", "");
     config.controller_url = GetEnvOr("NAIM_CONTROLLER_URL", "http://controller.internal:18080");
+    config.egress_url = GetEnvOr("NAIM_EGRESS_URL", "http://outbound-broker:18160");
     config.status_path = GetEnvAnyOr(
         {"NAIM_WEBGATEWAY_RUNTIME_STATUS_PATH", "NAIM_BROWSING_RUNTIME_STATUS_PATH"},
         "/naim/private/webgateway-runtime-status.json");
@@ -115,7 +116,8 @@ int main(int argc, char** argv) {
     std::cout << "[naim-webgateway] cef_build=" << naim::browsing::CefBuildSummary() << "\n";
     std::cout.flush();
 
-    if (naim::browsing::CefBuildEnabled()) {
+    const bool cef_smoke_test = argc == 2 && std::string(argv[1]) == "--cef-smoke-test";
+    if (naim::browsing::CefBuildEnabled() && cef_smoke_test) {
       naim::browsing::InitializeCefOrThrow(
           argc,
           argv,
@@ -123,7 +125,7 @@ int main(int argc, char** argv) {
           naim::browsing::CurrentExecutablePath());
     }
 
-    if (argc == 2 && std::string(argv[1]) == "--cef-smoke-test") {
+    if (cef_smoke_test) {
       bool rendered = false;
       {
         naim::browsing::CefBrowserBackend browser(config.state_root);
@@ -141,7 +143,7 @@ int main(int argc, char** argv) {
 
     naim::browsing::BrowsingServer server(std::move(config));
     const int exit_code = server.Run();
-    if (naim::browsing::CefBuildEnabled()) {
+    if (naim::browsing::CefRuntimeEnabled()) {
       naim::browsing::ShutdownCef();
     }
     return exit_code;

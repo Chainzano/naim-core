@@ -8,6 +8,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN command -v bash
 
 COPY runtime/skills /runtime/skills
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-skillsd /runtime/bin/naim-skillsd
 
 RUN chmod +x /runtime/skills/entrypoint.sh /runtime/bin/naim-skillsd

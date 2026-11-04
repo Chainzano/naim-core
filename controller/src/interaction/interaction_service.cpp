@@ -1,4 +1,7 @@
 #include "interaction/interaction_service.h"
+#include "interaction/provided_context_policy.h"
+
+#include "interaction/provided_context_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -406,6 +409,12 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
     };
   }
 
+  try {
+    ProvidedContextPolicy{}.Validate(original_payload);
+  } catch (const std::invalid_argument &error) {
+    return InteractionValidationError{"invalid_context_mode", error.what(),
+                                      false, nlohmann::json::object()};
+  }
   nlohmann::json payload = original_payload;
   context->original_payload = original_payload;
   std::string unsupported_field;
@@ -586,6 +595,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
       {"id", result.session_id},
       {"status", result.completion_status},
       {"stop_reason", result.stop_reason},
+      {"effective_completion_policy", result.effective_completion_policy},
       {"segment_count", static_cast<int>(result.segments.size())},
       {"continuation_count", result.continuation_count},
       {"finish_reason", result.final_finish_reason},
@@ -1024,6 +1034,7 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
              }
            : nlohmann::json(nullptr)},
       {"completion_status", session.completion_status},
+      {"effective_completion_policy", session.effective_completion_policy},
       {"stop_reason", session.stop_reason},
       {"continuation_count", session.continuation_count},
       {"segment_count", static_cast<int>(session.segments.size())},
@@ -1066,6 +1077,8 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const naim::runtime::ModelIdentity model_identity =
       model_identity_builder.BuildRuntimePreferred(resolution);
   InteractionSessionResult result;
+  result.effective_completion_policy =
+      completion_policy_support.DescribePolicy(resolved_policy);
   result.session_id = request_context.conversation_session_id.empty()
                           ? request_identity_support.GenerateSessionId()
                           : request_context.conversation_session_id;
@@ -1113,6 +1126,11 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     if (upstream.status_code != 200) {
       throw InteractionUpstreamHttpError(upstream.status_code, upstream.body);
     }
+    if (ProvidedContextPolicy{}.IsProvidedOnly(original_payload) &&
+        FindHeaderValue(upstream.headers, "x-naim-context-mode").value_or("") !=
+            "provided_only")
+      throw std::runtime_error(
+          "The inference boundary did not confirm provided context");
     const nlohmann::json upstream_payload = upstream.body.empty()
                                                 ? nlohmann::json::object()
                                                 : nlohmann::json::parse(upstream.body);
@@ -1350,7 +1368,7 @@ InteractionProxyResult InteractionProxyExecutor::Execute(
     }
 
     InteractionUpstreamResponse upstream;
-    constexpr int kMaxAttempts = 3;
+    const int kMaxAttempts = path == "/v1/chat/completions/prepare" ? 1 : 3;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
       try {
         upstream = send_proxy_request_(
@@ -1573,6 +1591,8 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
   const nlohmann::json& original_payload = request_context.payload;
   const InteractionCompletionPolicySupport completion_policy_support;
   InteractionSessionResult session;
+  session.effective_completion_policy =
+      completion_policy_support.DescribePolicy(resolved_policy);
   session.session_id = session_id;
   const auto session_started_at = std::chrono::steady_clock::now();
   const bool trace_enabled = IntermediateOutputEnabled(resolution);
@@ -1858,15 +1878,11 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
             session,
             std::nullopt,
             error.details()));
-    send_event(
-        "error",
-        stream_presenter.BuildErrorEvent(
-            request_id,
-            error.code(),
-            error.user_message(),
-            error.retryable(),
-            plane_name,
-            error.details()));
+    auto failure = stream_presenter.BuildErrorEvent(
+        request_id, error.code(), error.user_message(), error.retryable(),
+        plane_name, error.details());
+    failure["error"]["http_status"] = error.status_code();
+    send_event("error", failure);
     send_done();
     return session;
   } catch (const std::exception& error) {
@@ -1914,15 +1930,12 @@ InteractionStreamSegmentExecutor::InteractionStreamSegmentExecutor(
           std::move(extract_interaction_finish_reason)) {}
 
 StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
-    const PlaneInteractionResolution& resolution,
-    const InteractionRequestContext& request_context,
-    const ResolvedInteractionPolicy& resolved_policy,
-    const std::string& session_id,
-    const std::string& request_id,
-    const nlohmann::json& payload,
-    int segment_index,
-    SendDeltaFn send_delta,
-    SendEventFn send_event) const {
+    const PlaneInteractionResolution &resolution,
+    const InteractionRequestContext &request_context,
+    const ResolvedInteractionPolicy &resolved_policy,
+    const std::string &session_id, const std::string &request_id,
+    const nlohmann::json &payload, int segment_index, SendDeltaFn send_delta,
+    SendEventFn send_event, std::function<bool()> context_acknowledged) const {
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
   const InteractionModelIdentityBuilder model_identity_builder;
   const InteractionTextPostProcessor text_post_processor;
@@ -2018,8 +2031,11 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
         return result;
       };
 
-  const auto run_non_stream_fallback = [&](bool assign_only = false)
-      -> std::optional<StreamedInteractionSegmentResult> {
+  const auto run_non_stream_fallback =
+      [&](bool assign_only =
+              false) -> std::optional<StreamedInteractionSegmentResult> {
+    if (ProvidedContextPolicy{}.IsProvidedOnly(payload))
+      return std::nullopt;
     // A public stream is one attempt. A retry could duplicate a delivered draft or tool call.
     if (resolution.desired_state.interaction &&
         resolution.desired_state.interaction->response_protocol == "public-v1")
@@ -2093,7 +2109,6 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     return fallback_result;
   };
 
-
   try {
     if (!send_event("progress",
                     nlohmann::json{{"request_id", request_id},
@@ -2121,6 +2136,20 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const auto upstream_request_started_at = std::chrono::steady_clock::now();
     InteractionStreamingUpstreamConnection stream = open_streaming_request_(
         resolution, *resolution.target, request_id, upstream_body);
+    if (ProvidedContextPolicy{}.IsProvidedOnly(payload)) {
+      try {
+        if (FindHeaderValue(stream.headers, "x-naim-context-mode")
+                .value_or("") != "provided_only")
+          throw std::runtime_error(
+              "The inference stream did not confirm provided context");
+        if (context_acknowledged && !context_acknowledged())
+          throw std::runtime_error("The provided-context client disconnected");
+      } catch (...) {
+        if (stream.close)
+          stream.close();
+        throw;
+      }
+    }
     const auto upstream_request_finished_at = std::chrono::steady_clock::now();
     result.summary.upstream_request_ms += static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2947,6 +2976,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
                !resolution.runtime_status->active_cache_type_v.empty()
            ? nlohmann::json(resolution.runtime_status->active_cache_type_v)
            : nlohmann::json(nullptr)},
+      {"supported_context_modes", nlohmann::json::array({"provided_only"})},
       {"default_response_language",
        resolution.desired_state.interaction.has_value()
            ? nlohmann::json(

@@ -19,6 +19,8 @@ class InteractionCompletionPolicySupport final {
       const naim::DesiredState& desired_state,
       const nlohmann::json& payload) const;
 
+  nlohmann::json DescribePolicy(const ResolvedInteractionPolicy& resolved) const;
+
   InteractionCompletionPolicy ApplyRequestOverrides(
       InteractionCompletionPolicy policy,
       const nlohmann::json& payload) const;

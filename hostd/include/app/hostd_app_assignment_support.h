@@ -33,6 +33,7 @@
 #include "cli/hostd_command_line.h"
 #include "naim/state/models.h"
 #include "state_apply/hostd_assignment_service.h"
+#include "state_apply/hostd_service_process_snapshot.h"
 
 namespace naim::hostd {
 
@@ -65,14 +66,16 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       naim::HostObservationStatus status,
       const std::string& status_message,
       const std::optional<int>& assignment_id = std::nullopt) const override;
-  std::map<std::string, int> CaptureServiceHostPids(
-      const std::vector<std::string>& service_names) const override;
+  HostdServiceProcessSnapshot CaptureServiceHostPids(
+      const std::vector<std::string>& service_names,
+      const std::string& state_root, const std::string& node_name,
+      const std::string& plane_name) const override;
   bool VerifyEvictionAssignment(
       const naim::DesiredState& desired_state,
       const std::string& node_name,
       const std::string& state_root,
       const std::string& tagged_message,
-      const std::map<std::string, int>& expected_victim_host_pids) const override;
+      const HostdServiceProcessSnapshot& expected_victim_host_pids) const override;
   void ApplyDesiredNodeState(
       const naim::DesiredState& desired_node_state,
       const std::string& artifacts_root,

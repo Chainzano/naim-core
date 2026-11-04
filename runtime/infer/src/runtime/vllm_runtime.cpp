@@ -72,6 +72,8 @@ std::optional<std::string> OptionalString(const json &value, const char *key) {
 }
 
 std::filesystem::path ResolveCacheRoot(const RuntimeConfig &config) {
+  if (const char* cache = std::getenv("NAIM_MODEL_RUNTIME_CACHE"); cache != nullptr && *cache != '\0')
+    return std::filesystem::path(cache);
   if (!config.model_cache_dir.empty()) {
     return std::filesystem::path(config.model_cache_dir);
   }

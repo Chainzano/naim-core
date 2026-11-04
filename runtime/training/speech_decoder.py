@@ -1,4 +1,5 @@
 """Bounded Flashlight CTC decoding and immutable decoder configuration."""
+import heapq
 import json
 import math
 from pathlib import Path
@@ -11,13 +12,36 @@ def search_enabled(config, language):
         not config.get("ctc_lm_path") or language == config["ctc_lm_language"])
 
 
-def beam_path(logits, bias, config, vocabulary=None, language_model=None):
+def probe_options(parameters):
+    """Keep diagnostic search bounded without changing the saved decoder."""
+    from speech_diagnostics import validate_options
+    defaults = {"n_best": 8, "ctc_beam_size": 8, "ctc_beam_tokens": 32, "ctc_beam_threshold": 20}
+    if not isinstance(parameters, dict) or set(parameters) - set(defaults):
+        raise ValueError("decoder inspection has unknown search settings")
+    options = {**defaults, **parameters}
+    validate_options(options)
+    count = options["n_best"]
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= min(32, options["ctc_beam_size"]):
+        raise ValueError("alternative count must be between one and the beam width, at most 32")
+    return options
+
+
+def combine_paths(previous, current, count):
+    """Prune scored chunk combinations; retain blanks for CTC boundaries."""
+    return heapq.nlargest(count, ({"tokens": left["tokens"] + right["tokens"],
+                                   "score": left["score"] + right["score"]}
+                                  for left in previous for right in current), key=lambda row: row["score"])
+
+
+def beam_hypotheses(logits, bias, config, vocabulary=None, language_model=None, *, count=1):
     import numpy as np
     import torch
-    if not len(logits):
-        return torch.empty(0, dtype=torch.long)
-    from flashlight.lib.text.decoder import CriterionType, LexiconFreeDecoder, LexiconFreeDecoderOptions, ZeroLM
     width = int(config.get("ctc_beam_size", 16))
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= min(128, width):
+        raise ValueError("requested hypotheses must fit the bounded beam")
+    if not len(logits):
+        return [{"tokens": [], "score": 0.0}]
+    from flashlight.lib.text.decoder import CriterionType, LexiconFreeDecoder, LexiconFreeDecoderOptions, ZeroLM
     token_limit = min(int(config.get("ctc_beam_tokens", 32)), logits.shape[-1] - 1)
     # Keep per-frame top tokens on CUDA. Transfer a compact union, rather than
     # all 458k word scores for every frame, to the standard CPU decoder.
@@ -48,7 +72,17 @@ def beam_path(logits, bias, config, vocabulary=None, language_model=None):
         raise ValueError("bounded CTC decoder returned no hypothesis")
     mapping = [0, *compact_tokens]
     # Flashlight can pad the returned path with -1 outside the decoded frames.
-    return torch.tensor([mapping[index] for index in results[0].tokens if index >= 0], dtype=torch.long)
+    selected = [{"tokens": [mapping[index] for index in item.tokens if index >= 0],
+                 "score": float(item.score)} for item in results[:count]]
+    if any(not math.isfinite(item["score"]) for item in selected):
+        raise ValueError("bounded CTC decoder returned a nonfinite score")
+    return selected
+
+
+def beam_path(logits, bias, config, vocabulary=None, language_model=None):
+    """Select the first path for standard transcription."""
+    import torch
+    return torch.tensor(beam_hypotheses(logits, bias, config, vocabulary, language_model)[0]["tokens"], dtype=torch.long)
 
 
 def main():

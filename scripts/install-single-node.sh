@@ -202,6 +202,7 @@ install_prereqs_if_needed() {
     libssl-dev
     libcurl4-openssl-dev
     ninja-build
+    patchelf
     pkg-config
     python3
     python3-venv
@@ -393,6 +394,8 @@ install_args=(
 if [[ "${with_web_ui}" == "yes" ]]; then
   install_args+=(--with-web-ui)
 fi
+
+run_as_root /usr/bin/python3 -I "${script_dir}/install-runtime-security.py"
 
 echo "[install-single-node] installing controller and local hostd services"
 run_as_root "${launcher_binary}" "${install_args[@]}"

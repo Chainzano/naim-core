@@ -5,6 +5,7 @@ FROM vllm/vllm-openai:qwen38-flash-next-x86_64-cu130@sha256:0aea30240f3e3d9ffae8
 
 COPY --from=naim_runtime /runtime/infer /runtime/infer
 COPY --from=naim_runtime /runtime/bin/naim-inferctl /runtime/bin/naim-inferctl
+COPY --from=naim_runtime /runtime/bin/runtime-libs/ /runtime/bin/runtime-libs/
 COPY --from=naim_runtime /usr/bin/tini /usr/bin/tini
 COPY runtime/vllm/flash-next/patch_runtime.py /tmp/patch_runtime.py
 

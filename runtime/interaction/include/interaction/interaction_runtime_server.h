@@ -55,6 +55,7 @@ class InteractionRuntimeServer final {
   HttpResponse HandleGet(const HttpRequest& request);
   HttpResponse HandlePost(const HttpRequest& request);
   HttpResponse ExecuteNonStream(const HttpRequest& request);
+  HttpResponse PrepareConversation(const HttpRequest &request);
   void ExecuteStream(naim::platform::SocketHandle client_fd, const HttpRequest& request);
   bool ShouldProxyRawRequestThroughController(const HttpRequest& request) const;
   bool HasLocalPlaneStateSnapshot() const;

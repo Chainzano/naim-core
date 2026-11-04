@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -15,6 +16,16 @@ namespace {
 
 const std::regex kDrmRenderNode("/dev/dri/renderD[0-9]+");
 const std::regex kNvidiaDevice("([0-9]+|GPU-[A-Fa-f0-9-]+)");
+bool IsForbiddenVoiceMount(const std::string& source) {
+  const auto path = std::filesystem::path(source).lexically_normal();
+  if (!path.is_absolute() || path == "/") return true;
+  for (const auto* root : {"/proc", "/sys", "/dev", "/run", "/var/run"}) {
+    const auto relative = path.lexically_relative(root);
+    if (!relative.empty() && *relative.begin() != "..") return true;
+  }
+  return source.find("docker.sock") != std::string::npos ||
+         source.find("containerd.sock") != std::string::npos;
+}
 
 std::string EscapeYamlDoubleQuoted(const std::string& value) {
   std::string escaped;
@@ -239,6 +250,15 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
   std::ostringstream out;
   const std::string mesh_network_key = "plane-mesh";
   const std::string mesh_network_name = "naim-" + plan.plane_name + "-mesh";
+  const bool has_voice_boundary = std::any_of(plan.services.begin(), plan.services.end(),
+      [](const ComposeService& service) {
+        return service.voice_maker_component != VoiceMakerComponent::None;
+      });
+
+  const bool has_inference_boundary = std::any_of(plan.services.begin(), plan.services.end(),
+      [](const ComposeService& service) {
+        return service.inference_component != InferenceComponent::None;
+      });
 
   out << "name: naim-" << plan.plane_name << "-" << plan.node_name << "\n";
   out << (plan.services.empty() ? "services: {}\n" : "services:\n");
@@ -253,6 +273,57 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     }
     if (service.memory_swap_limit_mb.has_value()) {
       out << "    memswap_limit: " << *service.memory_swap_limit_mb << "m\n";
+    }
+    if (service.voice_maker_component != VoiceMakerComponent::None &&
+        service.voice_maker_component != VoiceMakerComponent::Gateway &&
+        service.voice_maker_component != VoiceMakerComponent::Model)
+      throw std::invalid_argument("invalid internal voice component");
+    const bool voice_boundary = service.voice_maker_component != VoiceMakerComponent::None;
+    if (service.inference_component != InferenceComponent::None &&
+        service.inference_component != InferenceComponent::Model &&
+        service.inference_component != InferenceComponent::Worker &&
+        service.inference_component != InferenceComponent::Interaction)
+      throw std::invalid_argument("invalid internal inference component");
+    const bool inference_model = service.inference_component == InferenceComponent::Model ||
+                                 service.inference_component == InferenceComponent::Worker;
+    if (voice_boundary && service.inference_component != InferenceComponent::None)
+      throw std::invalid_argument("a service cannot have two model boundary roles");
+    const bool isolated_runtime = voice_boundary || inference_model;
+    if (inference_model) {
+      for (const auto& port : service.published_ports) {
+        if (port.host_ip != "127.0.0.1" && port.host_ip != "::1")
+          throw std::invalid_argument("Remote model RPC requires an operator-admitted private relay");
+      }
+    }
+    if (isolated_runtime) {
+      if (service.privileged) throw std::invalid_argument("isolated voice cannot run privileged");
+      for (const auto& volume : service.volumes) {
+        // Alias and actual filesystem admission is performed on the host before startup.
+        if (IsForbiddenVoiceMount(volume.source))
+          throw std::invalid_argument("isolated voice has an unsafe host mount");
+      }
+      for (const auto& option : service.security_opts) {
+        if (option.find("unconfined") != std::string::npos)
+          throw std::invalid_argument("isolated voice cannot disable its security profile");
+      }
+      out << "    user: \"" << (inference_model ? "10004:10004" :
+          service.voice_maker_component == VoiceMakerComponent::Model ? "10003:10003" : "10002:10002") << "\"\n";
+      if (!service.device_group_ids.empty()) {
+        out << "    group_add:\n";
+        for (const auto group : service.device_group_ids) {
+          if (group == 0 || group == 10002 || group == 10003 || group == 10004)
+            throw std::invalid_argument("model device groups cannot grant service authority");
+          out << "      - \"" << group << "\"\n";
+        }
+      }
+      out << "    read_only: true\n";
+      out << "    tmpfs: [\"/tmp:rw,nosuid,nodev\"]\n";
+      out << "    cap_drop: [ALL]\n";
+      out << "    dns: [127.0.0.1]\n";
+      out << "    security_opt:\n      - no-new-privileges:true\n";
+      for (const auto& option : service.security_opts) {
+        if (option != "no-new-privileges:true") out << "      - " << option << "\n";
+      }
     }
     out << RenderContainerLoggingYaml(
       ResolveContainerLoggingConfig(service.environment), "    ");
@@ -274,7 +345,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
       RenderKeyValueMap(out, "      ", service.labels);
     }
 
-    if (!service.security_opts.empty()) {
+    if (!isolated_runtime && !service.security_opts.empty()) {
       out << "    security_opt:\n";
       for (const auto& security_opt : service.security_opts) {
         out << "      - " << security_opt << "\n";
@@ -341,12 +412,15 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     }
 
     out << "    networks:\n";
-    out << "      " << mesh_network_key << ":\n";
-    out << "        aliases:\n";
-    out << "          - " << service.name << "\n";
-    for (const auto& alias : service.network_aliases) {
-      if (!alias.empty() && alias != service.name) {
-        out << "          - " << alias << "\n";
+    if (voice_boundary) out << "      voice-model: {}\n";
+    if (service.inference_component != InferenceComponent::None)
+      out << "      inference-model: {}\n";
+    if (service.voice_maker_component != VoiceMakerComponent::Model && !inference_model) {
+      out << "      " << mesh_network_key << ":\n";
+      out << "        aliases:\n";
+      out << "          - " << service.name << "\n";
+      for (const auto& alias : service.network_aliases) {
+        if (!alias.empty() && alias != service.name) out << "          - " << alias << "\n";
       }
     }
 
@@ -361,7 +435,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
         out << "    devices:\n";
         out << "      - /dev/kfd:/dev/kfd\n";
         out << "      - /dev/dri:/dev/dri\n";
-        out << "    privileged: true\n";
+        if (!isolated_runtime) out << "    privileged: true\n";
       } else if (service.gpu_backend != "cpu") {
         // NVIDIA CUDA or Vulkan with the NVIDIA container toolkit
         std::ostringstream device_ids;
@@ -393,6 +467,15 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
   out << "  " << mesh_network_key << ":\n";
   out << "    external: true\n";
   out << "    name: " << mesh_network_name << "\n";
+  if (has_voice_boundary) {
+    out << "  voice-model:\n    external: true\n";
+    out << "    name: naim-" << plan.plane_name << "-voice-model-private-mesh-v1\n";
+  }
+
+  if (has_inference_boundary) {
+    out << "  inference-model:\n    external: true\n";
+    out << "    name: naim-" << plan.plane_name << "-inference-model-private-mesh-v1\n";
+  }
 
   return out.str();
 }

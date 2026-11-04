@@ -279,9 +279,100 @@ void TestBuildsHostdProxyTransportMetadata() {
   std::cout << "ok: interaction-request-contract-hostd-proxy-transport" << '\n';
 }
 
+void TestProvidedStreamRequiresRuntimeAcknowledgement() {
+  using namespace naim::controller;
+  using nlohmann::json;
+  for (const std::string ack : {"", "unsupported", "provided_only"}) {
+    int opened = 0, fallback = 0, acknowledged = 0;
+    bool closed = false, failed = false;
+    const std::string arguments = "{ \"value\": 1.00 }";
+    const json call{
+        {"index", 0},
+        {"id", "provider-call"},
+        {"type", "function"},
+        {"function", {{"name", "observe"}, {"arguments", arguments}}}};
+    const auto wire =
+        "data: " +
+        json{{"model", "fixture"},
+             {"choices",
+              json::array({{{"delta", {{"tool_calls", json::array({call})}}},
+                            {"finish_reason", "tool_calls"}}})}}
+            .dump() +
+        "\n\ndata: [DONE]\n\n";
+    InteractionStreamSegmentExecutor executor(
+        [](const auto &, json, bool, const auto &, bool) {
+          return std::string("{}");
+        },
+        [&](const auto &, const auto &, const auto &, const auto &) {
+          ++opened;
+          return InteractionStreamingUpstreamConnection{
+              false,
+              ack.empty()
+                  ? std::map<std::string, std::string>{}
+                  : std::map<std::string, std::string>{{"x-naim-context-mode",
+                                                        ack}},
+              wire, [] { return std::string{}; }, [&] { closed = true; }};
+        },
+        [&](const auto &, const auto &, const auto &, const auto &) {
+          ++fallback;
+          return InteractionUpstreamResponse{};
+        },
+        [](std::string text) { return text; },
+        [](const json &) { return json::object(); },
+        [](const json &) { return std::string{}; },
+        [](const json &) { return std::string("stop"); });
+    PlaneInteractionResolution resolution;
+    resolution.target = ControllerEndpointTarget{};
+    InteractionRequestContext request;
+    request.payload = {{"context_mode", "provided_only"}};
+    ResolvedInteractionPolicy policy;
+    policy.policy.require_completion_marker = false;
+    StreamedInteractionSegmentResult result;
+    try {
+      result = executor.Execute(
+          resolution, request, policy, "session", "request", request.payload, 0,
+          [](const auto &, const auto &) { return true; },
+          [&](const auto &event, const auto &) {
+            if (event != "progress" && event != "trace_step")
+              Expect(acknowledged == 1,
+                     "tool output must not precede context acknowledgement");
+            return true;
+          },
+          [&] {
+            ++acknowledged;
+            return true;
+          });
+    } catch (const std::runtime_error &) {
+      failed = true;
+    }
+    Expect(opened == 1 && fallback == 0 && closed,
+           "provided inference must close its single stream without a hidden "
+           "fallback");
+    if (ack != "provided_only") {
+      Expect(
+          failed && acknowledged == 0,
+          "missing or wrong runtime context acknowledgement must fail closed");
+    } else {
+      Expect(!failed && acknowledged == 1 &&
+                 result.summary.finish_reason == "tool_calls" &&
+                 result.assistant_message.at("tool_calls").at(0).at("id") ==
+                     "provider-call" &&
+                 result.assistant_message.at("tool_calls")
+                         .at(0)
+                         .at("function")
+                         .at("arguments") == arguments,
+             "acknowledged stream must preserve tool identity, literal "
+             "arguments and tool stop reason");
+    }
+  }
+  std::cout << "ok: provided-stream-acknowledgement-and-native-tool-stop"
+            << '\n';
+}
+
 }  // namespace
 
 int interaction_request_contract_support_tests() {
+  TestProvidedStreamRequiresRuntimeAcknowledgement();
   TestParsesTrimmedPublicSessionId();
   TestAllowsOpenAiToolFields();
   TestDetectsUnsupportedLegacyFunctionField();

@@ -143,6 +143,72 @@ class InputVerificationTests(unittest.TestCase):
                 self.assertEqual(process.exitcode, 0)
             self.assertEqual(json.loads(verification_receipt(root, "version").read_text())["files"][0]["sha256"], files[0]["sha256"])
 
+    def test_lock_wait_reports_progress_and_accepts_cancellation(self):
+        import fcntl
+        import threading
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data").write_bytes(b"checked")
+            files = [{"path": "data", "sha256": hashlib.sha256(b"checked").hexdigest()}]
+            receipt = verification_receipt(root, "version")
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            waiting, stopped, errors = threading.Event(), threading.Event(), []
+            progress = Mock()
+            progress.should_stop.side_effect = stopped.is_set
+            progress.emit.side_effect = lambda kind, **values: waiting.set() if values.get("phase") == "waiting-input-verification" else None
+            def check():
+                try:
+                    verify_files(root, files, "version", progress)
+                except Exception as error:
+                    errors.append(error)
+            with receipt.with_suffix(".lock").open("a+") as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX)
+                worker = threading.Thread(target=check)
+                worker.start()
+                try:
+                    self.assertTrue(waiting.wait(3), "no lock-wait progress was emitted")
+                    stopped.set()
+                    worker.join(3)
+                    self.assertFalse(worker.is_alive(), "cancelled verification still waits for the lock")
+                    self.assertFalse(receipt.exists())
+                    self.assertEqual(len(errors), 1)
+                    self.assertIsInstance(errors[0], InterruptedError)
+                finally:
+                    stopped.set()
+                    fcntl.flock(holder, fcntl.LOCK_UN)
+                    worker.join(3)
+
+    def test_lock_wait_can_finish_after_the_holder_releases_it(self):
+        import fcntl
+        import threading
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data").write_bytes(b"checked")
+            files = [{"path": "data", "sha256": hashlib.sha256(b"checked").hexdigest()}]
+            receipt = verification_receipt(root, "version")
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            waiting, errors = threading.Event(), []
+            progress = Mock()
+            progress.should_stop.return_value = False
+            progress.emit.side_effect = lambda kind, **values: waiting.set() if values.get("phase") == "waiting-input-verification" else None
+            def check():
+                try:
+                    verify_files(root, files, "version", progress)
+                except Exception as error:
+                    errors.append(error)
+            with receipt.with_suffix(".lock").open("a+") as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX)
+                worker = threading.Thread(target=check)
+                worker.start()
+                try:
+                    self.assertTrue(waiting.wait(3))
+                finally:
+                    fcntl.flock(holder, fcntl.LOCK_UN)
+                    worker.join(3)
+                self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
+            self.assertTrue(receipt.is_file())
+
     def test_releasing_a_shared_link_requires_a_second_complete_hash(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "version"

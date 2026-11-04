@@ -10,6 +10,7 @@
 #include "naim/core/runtime_http_policy.h"
 #include "naim/state/models.h"
 #include "observation/hostd_observation_service.h"
+#include "state_apply/hostd_service_process_snapshot.h"
 
 namespace naim::hostd {
 
@@ -42,14 +43,16 @@ class IHostdAssignmentSupport {
       naim::HostObservationStatus status,
       const std::string& status_message,
       const std::optional<int>& assignment_id = std::nullopt) const = 0;
-  virtual std::map<std::string, int> CaptureServiceHostPids(
-      const std::vector<std::string>& service_names) const = 0;
+  virtual HostdServiceProcessSnapshot CaptureServiceHostPids(
+      const std::vector<std::string>& service_names,
+      const std::string& state_root, const std::string& node_name,
+      const std::string& plane_name) const = 0;
   virtual bool VerifyEvictionAssignment(
       const naim::DesiredState& desired_state,
       const std::string& node_name,
       const std::string& state_root,
       const std::string& tagged_message,
-      const std::map<std::string, int>& expected_victim_host_pids) const = 0;
+      const HostdServiceProcessSnapshot& expected_victim_host_pids) const = 0;
   virtual void ApplyDesiredNodeState(
       const naim::DesiredState& desired_node_state,
       const std::string& artifacts_root,
@@ -224,6 +227,10 @@ class HostdAssignmentService {
       const std::string& storage_root,
       const std::optional<std::string>& runtime_root,
       const std::string& state_root) const;
+  std::string
+  RenderStateCompose(const std::string &db_path, const std::string &node_name,
+                     const std::string &storage_root,
+                     const std::optional<std::string> &runtime_root) const;
   void ApplyStateOps(
       const std::string& db_path,
       const std::string& node_name,

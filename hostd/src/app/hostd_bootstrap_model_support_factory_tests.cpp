@@ -263,6 +263,15 @@ public:
                             const std::vector<std::string> &paths) override {
     if (!verification_endpoint.empty()) {
       transfer_batch_sizes.push_back(paths.size());
+      if (!forced_transfer_status.empty() ||
+          transfer_batch_sizes.size() == unavailable_on_transfer_request)
+        return nlohmann::json{
+            {"status", forced_transfer_status.empty() ? "not_available"
+                                                      : forced_transfer_status},
+            {"message", forced_transfer_status.empty() ||
+                                forced_transfer_status == "not_available"
+                            ? "Storage connection is temporarily unavailable."
+                            : "Storage transfer request was refused."}};
       auto resolved = nlohmann::json::array();
       for (const auto &path : paths)
         resolved.push_back((verification_root / path).string());
@@ -315,6 +324,8 @@ public:
   std::string verification_endpoint;
   std::filesystem::path verification_root;
   std::vector<std::size_t> transfer_batch_sizes;
+  std::size_t unavailable_on_transfer_request = 0;
+  std::string forced_transfer_status;
 
 private:
   struct Request {
@@ -483,7 +494,9 @@ int hostd_bootstrap_model_support_factory_tests() {
           {relative, naim::ComputeSha256Hex(contents), contents.size()});
     }
     std::atomic<int> corruption{0};
+    std::atomic<int> verification_requests{0};
     ManifestPeerFixture peer([&](const Json &request) {
+      ++verification_requests;
       Expect(request.at("ticket_id") == "verification-fixture" &&
                  request.at("defer_sha256") == false,
              "workspace verification deferred canonical hashes");
@@ -527,15 +540,27 @@ int hostd_bootstrap_model_support_factory_tests() {
     RelayHostdBackend backend("unused");
     backend.verification_endpoint = peer.endpoint;
     backend.verification_root = storage;
+    backend.unavailable_on_transfer_request = 2;
     auto support = factory.Create();
     support.VerifyStorageArtifactFiles(files, "storage-a", "node-a", &backend,
                                        78, [] { return true; });
-    Expect(
-        backend.transfer_batch_sizes == std::vector<std::size_t>({128, 1}) &&
-            backend.upload_ticket_requests == 0 &&
-            backend.progress_updates.back().at("bytes_done") ==
-                backend.progress_updates.back().at("bytes_total"),
-        "canonical verification did not batch files or report checked bytes");
+    Expect(backend.transfer_batch_sizes ==
+                   std::vector<std::size_t>({128, 1, 1}) &&
+               verification_requests.load() == 2 &&
+               backend.upload_ticket_requests == 0 &&
+               backend.progress_updates.back().at("bytes_done") ==
+                   backend.progress_updates.back().at("bytes_total"),
+           "canonical verification repeated checked batches after a temporary "
+           "disconnect");
+    Expect(std::any_of(backend.progress_updates.begin(),
+                       backend.progress_updates.end(),
+                       [](const auto &progress) {
+                         return progress.value("phase", std::string{}) ==
+                                    "waiting-for-storage" &&
+                                progress.at("bytes_done") > 0;
+                       }),
+           "temporary storage loss did not retain checked-byte progress");
+    backend.unavailable_on_transfer_request = 0;
     const std::vector<naim::hostd::TrainingStorageFile> pair(files.begin(),
                                                              files.begin() + 2);
     for (int mode = 1; mode <= 6; ++mode) {
@@ -570,6 +595,38 @@ int hostd_bootstrap_model_support_factory_tests() {
       stopped = true;
     }
     Expect(stopped, "a stop after hashing became a successful verification");
+    RelayHostdBackend waiting("unused");
+    waiting.verification_endpoint = peer.endpoint;
+    waiting.verification_root = storage;
+    waiting.forced_transfer_status = "not_available";
+    controls = 0;
+    stopped = false;
+    const auto checked_before_wait = verification_requests.load();
+    try {
+      support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a", &waiting,
+                                         78, [&] { return ++controls < 4; });
+    } catch (const std::runtime_error &error) {
+      stopped = std::string(error.what()).find("stopped") != std::string::npos;
+    }
+    Expect(
+        stopped && waiting.transfer_batch_sizes.size() == 2 &&
+            verification_requests.load() == checked_before_wait,
+        "waiting for storage ignored cancellation or started a peer transfer");
+    for (const auto &status : {"bad_request", "forbidden"}) {
+      waiting.forced_transfer_status = status;
+      waiting.transfer_batch_sizes.clear();
+      waiting.progress_updates.clear();
+      bool refused = false;
+      try {
+        support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a",
+                                           &waiting, 78, [] { return true; });
+      } catch (const std::runtime_error &error) {
+        refused = std::string(error.what()).find(status) != std::string::npos;
+      }
+      Expect(refused && waiting.transfer_batch_sizes.size() == 1 &&
+                 waiting.progress_updates.empty(),
+             "verification retried a permission or request failure");
+    }
     // The peer hashes real sparse files. The byte bound must split a batch
     // before the count bound and also allow one file larger than the bound.
     std::vector<naim::hostd::TrainingStorageFile> large;
@@ -667,8 +724,8 @@ int hostd_bootstrap_model_support_factory_tests() {
 
     const fs::path active_model_path =
       temp_root / "shared" / "control" / "plane-a" / "active-model.json";
-    Expect(fs::exists(active_model_path), "factory-created support should write active-model");
-    const auto contents = ReadFile(active_model_path);
+    Expect(!fs::exists(active_model_path), "factory-created support must not write shared active metadata");
+    const auto contents = support.PreparedModelSeed(state, "node-a").value();
     Expect(
       contents.find(source_model_path.string()) != std::string::npos,
       "active-model should reference configured source path");
@@ -701,9 +758,18 @@ int hostd_bootstrap_model_support_factory_tests() {
     state.instances.front().role = naim::InstanceRole::Worker;
     auto support = factory.Create();
     support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
+    const auto seed = support.PreparedModelSeed(state, "node-a");
     Expect(
-      fs::exists(shared_root / "control" / "plane-a" / "active-model.json"),
+      seed.has_value(),
       "a worker node still prepares its bootstrap model");
+    const auto model = nlohmann::json::parse(*seed);
+    Expect(
+      model.at("model_id") == "model-a" &&
+        model.at("local_model_path") == source_model_path.string(),
+      "the worker seed must retain the selected model and source");
+    Expect(
+      !fs::exists(shared_root / "control" / "plane-a" / "active-model.json"),
+      "worker bootstrap must not write the legacy shared model metadata");
   }
 
   {
@@ -778,9 +844,7 @@ int hostd_bootstrap_model_support_factory_tests() {
     Expect(
       ReadFile(target_model_path) == "remote-model-data",
       "relay bootstrap should preserve remote artifact contents");
-    const fs::path active_model_path =
-      temp_root / "shared-remote" / "control" / "plane-a" / "active-model.json";
-    const auto contents = ReadFile(active_model_path);
+    const auto contents = support.PreparedModelSeed(state, "node-a").value();
     Expect(
       contents.find(target_model_path.string()) != std::string::npos,
       "active-model should reference relayed model in shared disk");
@@ -813,10 +877,8 @@ int hostd_bootstrap_model_support_factory_tests() {
       temp_root / "shared-multipart" / "models" / "gguf" / "llama-00002-of-00002.gguf";
     Expect(ReadFile(first_part) == "part-one", "relay bootstrap should write first multipart part");
     Expect(ReadFile(second_part) == "part-two", "relay bootstrap should write second multipart part");
-    const fs::path active_model_path =
-      temp_root / "shared-multipart" / "control" / "plane-a" / "active-model.json";
     Expect(
-      ReadFile(active_model_path).find(first_part.string()) != std::string::npos,
+      support.PreparedModelSeed(state, "node-a").value().find(first_part.string()) != std::string::npos,
       "active-model should reference first multipart part");
   }
 
@@ -843,10 +905,8 @@ int hostd_bootstrap_model_support_factory_tests() {
     Expect(
       ReadFile(target_root / "nested" / "tokenizer.json") == "tokens",
       "relay bootstrap should preserve directory relative paths");
-    const fs::path active_model_path =
-      temp_root / "shared-directory" / "control" / "plane-a" / "active-model.json";
     Expect(
-      ReadFile(active_model_path).find(target_root.string()) != std::string::npos,
+      support.PreparedModelSeed(state, "node-a").value().find(target_root.string()) != std::string::npos,
       "active-model should reference relayed directory");
   }
 
@@ -900,10 +960,8 @@ int hostd_bootstrap_model_support_factory_tests() {
     Expect(
       fs::exists(target_root.string() + ".naim-prep.json"),
       "vLLM directory preparation should record a reusable directory signature");
-    const fs::path active_model_path =
-      temp_root / "shared-vllm-directory" / "control" / "plane-a" / "active-model.json";
     Expect(
-      ReadFile(active_model_path).find(target_root.string()) != std::string::npos,
+      support.PreparedModelSeed(state, "node-a").value().find(target_root.string()) != std::string::npos,
       "active-model should reference the preserved vLLM model directory");
     Expect(
       backend.upload_ticket_requests == 0,
@@ -945,14 +1003,16 @@ int hostd_bootstrap_model_support_factory_tests() {
   {
     auto state = BuildBootstrapState((temp_root / "shared").string(), source_model_path.string());
     state.bootstrap_model.reset();
+    const auto legacy = temp_root / "shared" / "control" / "plane-a" / "active-model.json";
+    fs::create_directories(legacy.parent_path());
+    std::ofstream(legacy) << "stored-legacy-unassigned";
     auto support = factory.Create();
     support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
 
-    const fs::path active_model_path =
-      temp_root / "shared" / "control" / "plane-a" / "active-model.json";
+    Expect(ReadFile(legacy) == "stored-legacy-unassigned", "legacy metadata must not be deleted or admitted");
     Expect(
-      !fs::exists(active_model_path),
-      "factory-created support should remove active-model when bootstrap config is absent");
+      !support.PreparedModelSeed(state, "node-a").has_value(),
+      "factory-created support should clear the private receipt when bootstrap config is absent");
   }
 
   fs::remove_all(temp_root, cleanup_error);
