@@ -22,7 +22,7 @@ def recipe_shell(path):
 
 
 class TrainingDependencyInstallTests(unittest.TestCase):
-    def run_recipe(self, final=False, fail_extra=False):
+    def run_recipe(self, final=False, fail_extra=False, fail_kenlm=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             record = root / "calls.jsonl"
@@ -53,11 +53,13 @@ class TrainingDependencyInstallTests(unittest.TestCase):
                 "import json,os,pathlib,sys\n"
                 "if sys.argv[1:3]==['-m','pip']:\n"
                 "    extra=('-r' in sys.argv or 'transformers==5.19.0' in sys.argv)\n"
+                "    kenlm=any('kpu/kenlm/archive/' in value for value in sys.argv)\n"
                 "    row={'event':'pip','args':sys.argv[1:]}\n"
-                "    if extra:\n"
+                "    if extra or kenlm:\n"
                 "        row['constraints']=pathlib.Path(os.environ['PIP_CONSTRAINT']).read_text()\n"
                 "    with open(os.environ['CALLS'],'a') as f: f.write(json.dumps(row)+'\\n')\n"
-                "    raise SystemExit(23 if extra and os.environ['FAIL_EXTRA']=='1' else 0)\n"
+                "    failed=(extra and os.environ['FAIL_EXTRA']=='1') or (kenlm and os.environ['FAIL_KENLM']=='1')\n"
+                "    raise SystemExit(23 if failed else 0)\n"
                 "if sys.argv[1:3]==['-m','pybind11']:\n"
                 "    print(os.environ['PYBIND_FIXTURE']); raise SystemExit(0)\n"
                 "os.execv(sys.executable,[sys.executable]+sys.argv[1:])\n")
@@ -76,7 +78,8 @@ class TrainingDependencyInstallTests(unittest.TestCase):
                        TRAINING_PIP_EXTRA_ARGS="--extra-index-url https://fixture.invalid",
                        TRAINING_PIP_RETRIES="1", TRAINING_PIP_TIMEOUT="1",
                        TRAINING_PIP_FIND_LINKS=str(wheelhouse), TRAINING_PIP_NO_INDEX="1",
-                       FAIL_EXTRA="1" if fail_extra else "0")
+                       FAIL_EXTRA="1" if fail_extra else "0",
+                       FAIL_KENLM="1" if fail_kenlm else "0")
             env.pop("PIP_CONSTRAINT", None)
             env.pop("NAIM_TORCH_VALIDATE_ONLY", None)
             result = subprocess.run(["bash", "-o", "pipefail", "-c", body],
@@ -90,9 +93,10 @@ class TrainingDependencyInstallTests(unittest.TestCase):
                 result, calls = self.run_recipe(final=final)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 extras = [row for row in calls if "constraints" in row]
-                self.assertEqual(len(extras), 1)
-                self.assertEqual(extras[0]["constraints"],
-                                 "torch==2.11.0+cu130\ntorchaudio==2.11.0+cu130\n")
+                self.assertEqual(len(extras), 2 if final else 1)
+                for row in extras:
+                    self.assertEqual(row["constraints"],
+                                     "torch==2.11.0+cu130\ntorchaudio==2.11.0+cu130\n")
                 if not final:
                     self.assertIn("--no-index", extras[0]["args"])
                     self.assertNotIn("https://fixture.invalid", extras[0]["args"])
@@ -111,6 +115,14 @@ class TrainingDependencyInstallTests(unittest.TestCase):
                 self.assertIn("constraints", calls[-1])
                 self.assertFalse(any(row["event"] == "apt-purge" for row in calls))
                 self.assertFalse(any(row.get("validate") == "1" for row in calls))
+
+    def test_pinned_kenlm_failure_stops_before_speech_or_cleanup(self):
+        result, calls = self.run_recipe(final=True, fail_kenlm=True)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertIn("constraints", calls[-1])
+        self.assertTrue(any('kpu/kenlm/archive/' in value for value in calls[-1]["args"]))
+        self.assertFalse(any('-r' in row.get('args', []) for row in calls))
+        self.assertFalse(any(row["event"] == "apt-purge" for row in calls))
 
 
 if __name__ == "__main__":

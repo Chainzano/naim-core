@@ -22,6 +22,9 @@ RUN python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/naim
     && python3 -m pip install --break-system-packages --no-cache-dir pybind11==2.13.6 \
     && export pybind11_DIR="$(python3 -m pybind11 --cmakedir)" \
     && test -f "${pybind11_DIR}/pybind11Config.cmake" \
+    && PIP_CONSTRAINT=/tmp/naim-training-torch-constraints.txt \
+       python3 -m pip install --break-system-packages --no-cache-dir --no-deps \
+         https://github.com/kpu/kenlm/archive/4cb443e60b7bf2c0ddf3c745378f76cb59e254e5.tar.gz \
     && PIP_CONSTRAINT=/tmp/naim-training-torch-constraints.txt USE_KENLM=0 \
        python3 -m pip install --break-system-packages --no-cache-dir -r /runtime/training/requirements-speech.txt \
     && apt-get purge -y --autoremove --no-install-recommends build-essential cmake python3-dev \
