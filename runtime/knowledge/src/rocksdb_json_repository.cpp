@@ -58,7 +58,10 @@ RocksDbJsonRepository::~RocksDbJsonRepository() {
 
 RocksDbJsonRepository::ReadView::ReadView(rocksdb::DB* db)
     : db_(db), snapshot_(db->GetSnapshot()) {}
-RocksDbJsonRepository::ReadView::~ReadView() { db_->ReleaseSnapshot(snapshot_); }
+RocksDbJsonRepository::ReadView::~ReadView() {
+  iterator_.reset();
+  db_->ReleaseSnapshot(snapshot_);
+}
 std::unique_ptr<RocksDbJsonRepository::ReadView> RocksDbJsonRepository::CreateReadView() const {
   return std::make_unique<ReadView>(db_.get());
 }
@@ -79,10 +82,13 @@ std::optional<nlohmann::json> RocksDbJsonRepository::ReadView::GetJson(const std
 std::vector<std::pair<std::string, nlohmann::json>>
 RocksDbJsonRepository::ReadView::ScanJsonPage(const std::string& prefix,
     const std::string& after, std::size_t limit) const {
-  rocksdb::ReadOptions options;
-  options.snapshot = snapshot_;
-  options.fill_cache = false;
-  std::unique_ptr<rocksdb::Iterator> iterator(db_->NewIterator(options));
+  if (!iterator_) {
+    rocksdb::ReadOptions options;
+    options.snapshot = snapshot_;
+    options.fill_cache = false;
+    iterator_.reset(db_->NewIterator(options));
+  }
+  auto* iterator = iterator_.get();
   iterator->Seek(after.empty() ? prefix : after);
   if (!after.empty() && iterator->Valid() && iterator->key().ToString() == after) iterator->Next();
   std::vector<std::pair<std::string, nlohmann::json>> rows;

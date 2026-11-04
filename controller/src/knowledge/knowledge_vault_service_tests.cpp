@@ -1232,7 +1232,7 @@ void TestRepositoryWaitsForConcurrentWriter() {
 }  // namespace
 
 int knowledge_vault_service_tests() {
-  for (const auto* endpoint : {"graph-overview", "graph-neighborhood"}) {
+  for (const auto* endpoint : {"graph-overview", "graph-neighborhood", "graph-activity"}) {
     HttpRequest read;
     read.method = "POST";
     read.path = std::string("/api/v1/planes/knowledge-plane/knowledge-vault/") + endpoint;

@@ -2614,15 +2614,21 @@ function App() {
     finally { if (trainingJobsPending.current === pending) trainingJobsPending.current = null; }
   }
 
+  const knowledgeGraphReadRef = useRef(null);
   async function refreshKnowledgeVaultGraph() {
+    if (knowledgeGraphReadRef.current) return;
+    const controller = new AbortController();
+    knowledgeGraphReadRef.current = controller;
     setKnowledgeVaultGraphBusy(true);
     setKnowledgeVaultGraphError("");
     try {
       const graphPayload = await fetchJson(knowledgeVaultPath("graph-overview"), {
+        signal: controller.signal,
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
       });
-      setKnowledgeVaultGraph(current => areKnowledgeGraphsEqual(current, graphPayload) ? current : graphPayload);
+      if (!controller.signal.aborted) setKnowledgeVaultGraph(current => areKnowledgeGraphsEqual(current, graphPayload) ? current : graphPayload);
     } catch (error) {
+      if (error.name === "AbortError") return;
       if (error?.status === 401) {
         handleUnauthorized();
         return;
@@ -2633,7 +2639,10 @@ function App() {
         areKnowledgeGraphsEqual(current, emptyGraph) ? current : emptyGraph,
       );
     } finally {
-      setKnowledgeVaultGraphBusy(false);
+      if (knowledgeGraphReadRef.current === controller) {
+        knowledgeGraphReadRef.current = null;
+        setKnowledgeVaultGraphBusy(false);
+      }
     }
   }
 
@@ -4068,9 +4077,9 @@ function App() {
     }
     refreshKnowledgeVaultGraph();
     const timer = setInterval(() => {
-      refreshKnowledgeVaultGraph();
-    }, AUTO_REFRESH_MS);
-    return () => clearInterval(timer);
+      if (!document.hidden) refreshKnowledgeVaultGraph();
+    }, 60000);
+    return () => { clearInterval(timer); knowledgeGraphReadRef.current?.abort(); knowledgeGraphReadRef.current = null; };
   }, [authState.authenticated, selectedPage]);
 
   useEffect(() => {
@@ -5945,7 +5954,7 @@ function App() {
               </span>
             </div>
             <div className="knowledge-vault-graph-panel">
-              <DeferredKnowledgeGraph graph={planeKnowledge.graph} variant="overview" apiBase={planeKnowledgeVaultPath(selectedPlane, "").replace(/\/$/, "")} />
+              <DeferredKnowledgeGraph graph={planeKnowledge.graph} loading={planeKnowledge.busy} variant="overview" apiBase={planeKnowledgeVaultPath(selectedPlane, "").replace(/\/$/, "")} />
             </div>
           </section>
 
@@ -6794,11 +6803,11 @@ function App() {
 
         <div className="knowledge-vault-overview-grid">
           <article className="summary-card">
-            <span>Active blocks</span>
+            <span>Loaded records</span>
             <strong>{knowledgeGraphSummary.nodeCount}</strong>
           </article>
           <article className="summary-card">
-            <span>Relations</span>
+            <span>Loaded relations</span>
             <strong>{knowledgeGraphSummary.edgeCount}</strong>
           </article>
           <article className="summary-card">
@@ -6812,7 +6821,7 @@ function App() {
         </div>
 
         <div className="knowledge-vault-graph-panel">
-          <DeferredKnowledgeGraph graph={knowledgeVaultGraph} variant="overview" />
+          <DeferredKnowledgeGraph graph={knowledgeVaultGraph} loading={knowledgeVaultGraphBusy} variant="overview" />
         </div>
       </section>
     );

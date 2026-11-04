@@ -1159,7 +1159,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               store, request, "knowledge:archive:read");
         }
         if (!authenticated.has_value() && !plane_name.has_value() && request.method == "POST" &&
-            (request.path == "/api/v1/knowledge-vault/graph-overview" ||
+            (request.path == "/api/v1/knowledge-vault/graph-activity" ||
+             request.path == "/api/v1/knowledge-vault/graph-overview" ||
              request.path == "/api/v1/knowledge-vault/graph-neighborhood")) {
           authenticated = auth_support_.AuthenticateControllerServiceAccount(store, request, "knowledge:read");
         }

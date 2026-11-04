@@ -17,6 +17,7 @@ class DB;
 class Status;
 class WriteBatch;
 class Snapshot;
+class Iterator;
 }
 
 namespace naim::knowledge_runtime {
@@ -42,6 +43,8 @@ class RocksDbJsonRepository final {
    private:
     rocksdb::DB* db_;
     const rocksdb::Snapshot* snapshot_;
+    // Each view belongs to one request. Reuse its iterator for adjacency seeks.
+    mutable std::unique_ptr<rocksdb::Iterator> iterator_;
   };
   std::unique_ptr<ReadView> CreateReadView() const;
   void Open();

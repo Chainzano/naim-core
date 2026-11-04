@@ -1,6 +1,8 @@
 #pragma once
 
 #include <filesystem>
+#include <chrono>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -64,6 +66,10 @@ public:
   nlohmann::json RunRepair(const nlohmann::json& payload);
   nlohmann::json MarkdownExport(const nlohmann::json& payload) const;
   nlohmann::json MarkdownImport(const nlohmann::json& payload);
+  nlohmann::json GraphActivity(const nlohmann::json& payload) const;
+  nlohmann::json RecordContextIncluded(const nlohmann::json& payload) const;
+  void RecordGraphActivity(const nlohmann::json& payload, const std::string& type,
+      const std::string& block_id = "", const nlohmann::json& relation = nlohmann::json::object()) const;
   nlohmann::json GraphOverview(const nlohmann::json& payload) const;
   nlohmann::json GraphNeighborhood(const nlohmann::json& payload) const;
   nlohmann::json CatalogUpsert(const nlohmann::json& payload);
@@ -199,6 +205,16 @@ private:
   std::string ClientSyncEncodeCursor(const nlohmann::json& position,
       const std::string& scope, const std::string& kind) const;
 
+  struct ActivityRecord {
+    nlohmann::json event;
+    std::chrono::steady_clock::time_point time;
+    std::size_t bytes;
+  };
+  mutable std::mutex activity_mutex_;
+  mutable std::deque<ActivityRecord> activity_;
+  mutable std::size_t activity_bytes_ = 0;
+  mutable std::int64_t activity_sequence_ = 0;
+  mutable std::string activity_stream_id_;
   std::unique_ptr<RocksDbJsonRepository> repository_;
   mutable std::recursive_mutex mutation_mutex_;
   bool protected_plane_ = false;

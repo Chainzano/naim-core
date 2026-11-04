@@ -31,10 +31,12 @@ def main(binary):
         with (root / "server.log").open("w") as log:
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
             try:
-                def call(path, data=None, authenticated=True):
+                def call(path, data=None, authenticated=True, trace=None):
                     headers = {"Content-Type": "application/json"}
                     if authenticated:
                         headers["x-naim-knowledge-service-token"] = token
+                    if trace is not None:
+                        headers["x-naim-knowledge-retrieval-trace"] = json.dumps(trace)
                     request = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                         data=None if data is None else json.dumps(data).encode(), headers=headers)
                     with urllib.request.urlopen(request, timeout=10) as response:
@@ -65,8 +67,22 @@ def main(binary):
                     raise AssertionError("Unauthenticated graph read was accepted")
                 except urllib.error.HTTPError as error:
                     assert error.code == 401
+                status_before = call("/v1/status")["latest_event_sequence"]
+                trace = {"origin": "model_retrieval", "request_id": "http-retrieval-test", "trace_id": "http-retrieval-test",
+                         "span_id": "context", "plane_id": "graph-test", "scope_ids": ["team"]}
+                query = {"query": "Test evidence", "plane_id": "graph-test", "scope_ids": ["team"]}
+                call("/v1/context", dict(query, _retrieval_trace=trace))
+                assert not call("/v1/graph-activity", query)["events"], "Public JSON cannot establish a model trace"
+                call("/v1/context", query, trace=trace)
+                call("/v1/graph-neighborhood", dict(query, center_id="center", depth=1), trace=trace)
+                call("/v1/retrieval-context-included", {"block_ids": ["center"]}, trace=trace)
+                events = call("/v1/graph-activity", query)["events"]
+                types = {event["type"] for event in events}
+                assert {"retrieval.started", "node.read", "edge.traversed", "context.included", "retrieval.completed"} <= types
+                assert call("/v1/status")["latest_event_sequence"] == status_before
+                assert not call("/v1/graph-activity", dict(query, scope_ids=["other"]))["events"]
                 print(json.dumps({"status": "passed", "nodes": len(graph["nodes"]), "edges": len(graph["edges"]),
-                                  "scoped": True, "bounded": True, "runtime_auth": True}))
+                                  "scoped": True, "bounded": True, "runtime_auth": True, "retrieval_events": len(events), "no_canonical_writes": True}))
             finally:
                 process.terminate()
                 try:

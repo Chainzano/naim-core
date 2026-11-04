@@ -12,6 +12,7 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
+#include <set>
 #include <thread>
 
 namespace {
@@ -1839,7 +1840,7 @@ void ReadOnlyArchiveTest() {
   const auto before = archive.Status("kv-archive-test");
   Expect(before.value("read_only", false) &&
              before.value("store_profile", "") == "archive-read-only" &&
-             archive.ReadBlock("archive-test-block").contains("block"),
+             archive.ReadBlockForUsing("archive-test-block").contains("block"),
          "read-only archive must expose existing records without migration");
   bool rejected = false;
   try {
@@ -1901,9 +1902,54 @@ void GraphReadTest() {
   Expect(store.GraphOverview(query).value("status", "") == "snapshot_changed", "writes must invalidate old graph cursors");
 }
 
+void GraphActivityTest() {
+  const TempStoreDirectory directory;
+  naim::knowledge_runtime::KnowledgeStore store(directory.StorePath()); store.Open();
+  store.WriteBlock({{"block_id", "activity-a"}, {"knowledge_id", "activity-a"}, {"plane_id", "activity-plane"},
+    {"title", "Activity evidence"}, {"body", "Known activity evidence"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  store.WriteBlock({{"block_id", "activity-b"}, {"knowledge_id", "activity-b"}, {"plane_id", "activity-plane"},
+    {"title", "Neighbor evidence"}, {"body", "Related evidence"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  store.WriteRelation({{"relation_id", "activity-link"}, {"from_block_id", "activity-a"}, {"to_block_id", "activity-b"}});
+  const auto before = store.Status("test").at("latest_event_sequence");
+  const nlohmann::json trace{{"origin", "model_retrieval"}, {"request_id", "request-test"},
+    {"trace_id", "request-test"}, {"span_id", "request-test:knowledge"}, {"plane_id", "activity-plane"},
+    {"scope_ids", nlohmann::json::array({"team"})}};
+  nlohmann::json request{{"query", "Activity evidence"}, {"plane_id", "activity-plane"},
+    {"scope_ids", nlohmann::json::array({"team"})}};
+  store.Context(request);
+  Expect(store.GraphActivity(request).at("events").empty(), "UI context inspection must not produce model activity");
+  request["_retrieval_trace"] = trace;
+  store.Context(request);
+  auto graph_request = request; graph_request["center_id"] = "activity-a"; graph_request["depth"] = 1;
+  store.GraphNeighborhood(graph_request);
+  auto included = request; included["block_ids"] = nlohmann::json::array({"activity-a"});
+  store.RecordContextIncluded(included);
+  const auto activity = store.GraphActivity(request);
+  std::set<std::string> types;
+  for (const auto& event : activity.at("events")) {
+    types.insert(event.at("type").get<std::string>());
+    Expect(!event.contains("body") && !event.contains("query") && !event.contains("scope_ids"),
+           "activity must omit content, queries, and internal scope metadata");
+  }
+  Expect(types.contains("retrieval.started") && types.contains("node.matched") && types.contains("node.read") &&
+         types.contains("edge.traversed") && types.contains("context.included") && types.contains("retrieval.completed"),
+         "observed retrieval must expose search, reads, traversal, and included context");
+  auto hidden = request; hidden["scope_ids"] = nlohmann::json::array({"other"});
+  Expect(store.GraphActivity(hidden).at("events").empty(), "other scopes must not receive this retrieval trace");
+  auto resumed = request; resumed["since_sequence"] = activity.at("next_sequence"); resumed["stream_id"] = activity.at("stream_id");
+  Expect(store.GraphActivity(resumed).at("events").empty(), "activity cursors must not replay delivered events");
+  resumed["stream_id"] = "previous-process";
+  Expect(store.GraphActivity(resumed).at("gap") == true, "a runtime restart must produce an explicit trace gap");
+  for (int index = 0; index < 10005; ++index) store.RecordGraphActivity(request, "node.read", "activity-a");
+  const auto bounded = store.GraphActivity(request);
+  Expect(bounded.at("gap") == true && bounded.at("events").size() <= 512, "retention and response limits must be explicit");
+  Expect(store.Status("test").at("latest_event_sequence") == before, "retrieval telemetry must not append canonical knowledge events");
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
+  GraphActivityTest();
   GraphReadTest();
   MainStoreTest();
   StorageCompressionTest();

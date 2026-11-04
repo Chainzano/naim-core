@@ -560,13 +560,13 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   };
 }
 
-nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string &block_id) {
-  const auto responce = ReadBlock(block_id);
-  if (responce.contains("block")) {
-    MarkAsUsedHeadImpl(responce.value("knowledge_id", ""));
-
+nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string& block_id) {
+  std::lock_guard lock(mutation_mutex_);
+  const auto response = ReadBlock(block_id);
+  if (!read_only_ && response.contains("block") && response.value("status", "") != "deleted") {
+    MarkAsUsedHeadImpl(response.at("block").value("knowledge_id", ""));
   }
-  return responce;
+  return response;
 }
 
 nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id) const {
@@ -1585,6 +1585,8 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   for (const auto& [score, result] : scored_results) {
     (void)score;
     results.push_back(result);
+    if (!result.contains("redaction") || result.at("redaction").is_null())
+      RecordGraphActivity(payload, "node.matched", result.value("block_id", ""));
     if (static_cast<int>(results.size()) >= limit) {
       break;
     }
@@ -1597,9 +1599,12 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
 }
 
 nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
+  RecordGraphActivity(payload, "retrieval.started");
   auto request = naim::knowledge::KnowledgeJsonCodec::ContextRequestFromJson(payload);
   const auto search = Search(nlohmann::json{
+                                            {"_retrieval_trace", payload.value("_retrieval_trace", nlohmann::json::object())},
                                             {"query", request.query},
+                                            {"scope_ids", payload.value("scope_ids", request.scope_id.empty() ? nlohmann::json::array() : nlohmann::json::array({request.scope_id}))},
                                             {"plane_id", request.plane_id},
                                             {"scope_id", request.scope_id},
                                             {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
@@ -1612,6 +1617,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
       redacted.push_back(result);
       continue;
     }
+    RecordGraphActivity(payload, "node.read", result.value("block_id", ""));
     nlohmann::json entry{
                          {"block_id", result.value("block_id", std::string{})},
                          {"knowledge_id", result.value("knowledge_id", std::string{})},

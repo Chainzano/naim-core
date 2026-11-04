@@ -184,7 +184,7 @@ HttpResponse KnowledgeServer::HandleRequest(const HttpRequest& request) {
                        (parts[1] == "search" || parts[1] == "context" ||
                         parts[1] == "query-route" || parts[1] == "catalog" ||
                         parts[1] == "markdown-export" ||
-                        parts[1] == "graph-neighborhood" || parts[1] == "graph-overview");
+                        parts[1] == "graph-neighborhood" || parts[1] == "graph-overview" || parts[1] == "graph-activity");
     const bool export_query = request.method == "POST" && parts.size() == 3 &&
                               parts[0] == "v1" && parts[1] == "client-sync" &&
                               parts[2] == "export";
@@ -350,6 +350,14 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "markdown-import") {
     return BuildJsonResponse(200, store_.MarkdownImport(ParseJsonBody(request)));
   }
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-activity") {
+    return BuildJsonResponse(200, store_.GraphActivity(ParseJsonBody(request)));
+  }
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "retrieval-context-included") {
+    const auto payload = ParseJsonBody(request);
+    if (!payload.contains("_retrieval_trace")) throw ApiError(403, "trusted_trace_required", "An admitted retrieval trace is required");
+    return BuildJsonResponse(200, store_.RecordContextIncluded(payload));
+  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-overview") {
     const auto result = store_.GraphOverview(ParseJsonBody(request));
     return BuildJsonResponse(result.value("status", "") == "snapshot_changed" ? 409 : 200, result);
@@ -468,12 +476,15 @@ std::vector<std::string> KnowledgeServer::SplitPath(const std::string& path) con
 }
 
 nlohmann::json KnowledgeServer::ParseJsonBody(const HttpRequest& request) {
-  if (request.body.empty()) {
-    return nlohmann::json::object();
-  }
-  const auto payload = nlohmann::json::parse(request.body, nullptr, false);
-  if (payload.is_discarded()) {
-    throw ApiError(400, "invalid_json", "request body is not valid JSON");
+  auto payload = request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(request.body, nullptr, false);
+  if (!payload.is_object()) throw ApiError(400, "invalid_json", "request body must be a JSON object");
+  payload.erase("_retrieval_trace");
+  const auto trace = request.headers.find("x-naim-knowledge-retrieval-trace");
+  if (trace != request.headers.end()) {
+    const auto parsed = nlohmann::json::parse(trace->second, nullptr, false);
+    if (!parsed.is_object() || parsed.value("origin", "") != "model_retrieval")
+      throw ApiError(400, "invalid_retrieval_trace", "Invalid internal retrieval trace");
+    payload["_retrieval_trace"] = parsed;
   }
   return payload;
 }

@@ -21,7 +21,8 @@ bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
     }
     path = "/api/v1" + path.substr(end);
   }
-  return path == "/api/v1/knowledge-vault/graph-overview" ||
+  return path == "/api/v1/knowledge-vault/graph-activity" ||
+         path == "/api/v1/knowledge-vault/graph-overview" ||
          path == "/api/v1/knowledge-vault/graph-neighborhood" ||
          path == "/api/v1/knowledge-vault/search" ||
          path == "/api/v1/knowledge-vault/context" ||
@@ -36,7 +37,8 @@ bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
     return false;
   }
   const std::string suffix = path.substr(std::string(kPrefix).size());
-  return suffix == "graph-overview" ||
+  return suffix == "graph-activity" ||
+         suffix == "graph-overview" ||
          suffix == "search" ||
          suffix == "context" ||
          suffix == "query-route" ||
@@ -131,6 +133,7 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
         suffix.rfind("/markdown-export", 0) == 0 ||
         suffix.rfind("/markdown-import", 0) == 0 ||
         suffix.rfind("/client-sync", 0) == 0 ||
+        suffix.rfind("/graph-activity", 0) == 0 ||
         suffix.rfind("/graph-overview", 0) == 0 ||
         suffix.rfind("/graph-neighborhood", 0) == 0 ||
         suffix.rfind("/catalog", 0) == 0) {
@@ -194,7 +197,8 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   body["plane_id"] = plane_name;
   body["protected_plane"] = desired_state.protected_plane;
   const auto selected_ids = SelectedKnowledgeIds(desired_state);
-  if (rewritten.path == "/api/v1/knowledge-vault/graph-overview" ||
+  if (rewritten.path == "/api/v1/knowledge-vault/graph-activity" ||
+      rewritten.path == "/api/v1/knowledge-vault/graph-overview" ||
       rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood") {
     body["selected_knowledge_ids"] = selected_ids;
   }
