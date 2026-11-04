@@ -50,10 +50,12 @@ def model_worker(channel, model_root):
             result = model.predict(metadata, image)
             del image, metadata
             channel.send({"status": "ok", **result})
-    except BaseException:
+    except BaseException as error:
         # Never print exception text: provider errors can contain private data.
         try:
-            channel.send({"status": "error", "code": "vision_worker_failed"})
+            known = {"insufficient_host_memory", "cuda_unavailable", "model_revision_not_qualified", "unexpected_model_code"}
+            code = error.args[0] if error.args and isinstance(error.args[0], str) and error.args[0] in known else "vision_worker_failed"
+            channel.send({"status": "error", "code": code, "errorType": type(error).__name__})
         except (BrokenPipeError, EOFError, OSError):
             pass
     finally:
