@@ -563,6 +563,22 @@ void TestSubjectSyncIdentityAdmission() {
   request.body = json{{"protocol_version", 1}, {"expected_sync_identity", identity(account.id)}}.dump();
   Expect(router.HandleRequest(request).status_code == 400,
          "an old private protocol must be refused");
+  request.body = valid.dump();
+  request.headers["x-naim-subject-id"] = "bob";
+  Expect(router.HandleRequest(request).status_code == 409,
+         "a changed external subject must not reuse another subject's expected identity");
+  request.headers["x-naim-subject-id"] = "alice";
+  request.path = "/api/v1/planes/" + plane + "/knowledge-vault/client-sync/export";
+  auto export_payload = valid;
+  export_payload.erase("writes");
+  request.body = export_payload.dump();
+  Expect(router.HandleRequest(request).status_code == 404,
+         "a matching export identity must reach the unavailable vault");
+  export_payload.erase("expected_sync_identity");
+  request.body = export_payload.dump();
+  Expect(router.HandleRequest(request).status_code == 409,
+         "an export without its expected namespace must not reach the vault");
+  request.path = "/api/v1/planes/" + plane + "/knowledge-vault/client-sync/push";
   const std::string replacement = "naim_sa_synthetic_sync_rotated";
   account.token_hash = naim::ComputeSha256Hex(replacement);
   store.UpsertServiceAccount(account);

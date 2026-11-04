@@ -566,6 +566,13 @@ int knowledge_client_sync_access_tests() {
                       {"subject_handle", "external_subject:account:alice"}};
   Expect(codec.SyncIdentity(wire_context) == identity,
          "remote identity must use the stable account rather than a credential value");
+  for (const auto* malformed : {"external_subject:account", "external_subject::alice",
+                                "external_subject:account:"}) {
+    auto invalid_context = wire_context;
+    invalid_context.owner_scope = malformed;
+    ExpectThrows<std::invalid_argument>([&] { codec.Validate(invalid_context); },
+        "an incomplete account identity must fail before a runtime mutation");
+  }
   json request{{"protocol_version", 2}, {"expected_sync_identity", identity}};
   codec.ValidateExpectedSyncIdentity(request, wire_context);
   for (const auto* field : {"plane_name", "service_account_id", "subject_handle"}) {
