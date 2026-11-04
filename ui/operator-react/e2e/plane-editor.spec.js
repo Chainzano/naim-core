@@ -211,14 +211,20 @@ const knowledgeGraphNodes = [
   { knowledge_id: "kv:gamma", title: "Worker Gamma", type: "worker" },
   { knowledge_id: "kv:delta", title: "Inference Delta", type: "infer" },
   { knowledge_id: "kv:epsilon", title: "Web UI Epsilon", type: "webui" },
-];
+].map((node) => ({ ...node, block_id: node.knowledge_id, degree_complete: true }));
 
 const knowledgeGraphEdges = [
   { from_knowledge_id: "kv:alpha", to_knowledge_id: "kv:beta", relation: "describes" },
   { from_knowledge_id: "kv:beta", to_knowledge_id: "kv:gamma", relation: "controls" },
   { from_knowledge_id: "kv:gamma", to_knowledge_id: "kv:delta", relation: "runs" },
   { from_knowledge_id: "kv:delta", to_knowledge_id: "kv:epsilon", relation: "reports" },
-];
+].map((edge, index) => ({
+  relation_id: `relation-${index}`,
+  from_block_id: edge.from_knowledge_id,
+  to_block_id: edge.to_knowledge_id,
+  type: edge.relation,
+  directed: true,
+}));
 
 async function mockApi(page, overrides = {}) {
   const modelLibraryPayload = overrides.modelLibrary || {
@@ -359,13 +365,15 @@ async function mockApi(page, overrides = {}) {
     if (path === "/api/v1/knowledge-vault/search") {
       return json({ results: overrides.knowledgeGraphNodes || knowledgeGraphNodes });
     }
-    if (path === "/api/v1/knowledge-vault/graph-neighborhood") {
+    if (["/api/v1/knowledge-vault/graph-overview", "/api/v1/knowledge-vault/graph-neighborhood"].includes(path)) {
       return json({
         nodes: overrides.knowledgeGraphNodes || knowledgeGraphNodes,
         edges: overrides.knowledgeGraphEdges || knowledgeGraphEdges,
+        vault_id: "fixture", snapshot_id: "fixture:1", partial: false,
         warnings: [],
       });
     }
+    if (path === "/api/v1/knowledge-vault/graph-activity") return json({ stream_id: "fixture", next_sequence: 0, events: [], gap: false });
     if (
       path === "/api/v1/telemetry/snapshot" ||
       path === "/api/v1/knowledge-vault/status" ||
@@ -468,55 +476,61 @@ async function expectKnowledgeGraphCanvasVisible(page, screenshotPath) {
   const fallback = page.getByTestId("knowledge-graph-fallback").first();
   await expect(canvas.or(fallback)).toBeVisible();
   if (await fallback.isVisible()) {
-    await expect(fallback).toContainText("Knowledge records remain available");
+    await expect(fallback).toContainText("record list");
     return;
   }
   await page.waitForTimeout(500);
   if (screenshotPath) {
     await canvas.screenshot({ path: screenshotPath });
   }
-  const stats = await canvas.evaluate((element) => {
-    const gl = element.getContext("webgl2") || element.getContext("webgl");
-    if (!gl) {
-      return { width: element.width, height: element.height, litPixels: 0, uniqueColors: 0 };
-    }
-    const width = element.width;
-    const height = element.height;
-    const pixels = new Uint8Array(width * height * 4);
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    let litPixels = 0;
-    const colors = new Set();
-    for (let index = 0; index < pixels.length; index += 4) {
-      const red = pixels[index];
-      const green = pixels[index + 1];
-      const blue = pixels[index + 2];
-      if (red + green + blue > 80) {
-        litPixels += 1;
-        if (colors.size < 256) {
-          colors.add(`${red}:${green}:${blue}`);
+  const stats = await canvas.evaluate((element) => new Promise((resolve) => {
+    // Orbit redraws on demand. Read the WebGL buffer before this frame is presented.
+    element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true, cancelable: true }));
+    requestAnimationFrame(() => {
+      const gl = element.getContext("webgl2") || element.getContext("webgl");
+      if (!gl) {
+        resolve({ width: element.width, height: element.height, litPixels: 0, uniqueColors: 0 });
+        return;
+      }
+      const width = element.width;
+      const height = element.height;
+      const pixels = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let litPixels = 0;
+      const colors = new Set();
+      for (let index = 0; index < pixels.length; index += 4) {
+        const red = pixels[index];
+        const green = pixels[index + 1];
+        const blue = pixels[index + 2];
+        if (red + green + blue > 80) {
+          litPixels += 1;
+          if (colors.size < 256) {
+            colors.add(`${red}:${green}:${blue}`);
+          }
         }
       }
-    }
-    const panel = element.closest(".knowledge-vault-graph-panel");
-    const canvasRect = element.getBoundingClientRect();
-    const panelRect = panel?.getBoundingClientRect();
-    return {
-      width,
-      height,
-      litPixels,
-      uniqueColors: colors.size,
-      cssWidth: canvasRect.width,
-      cssHeight: canvasRect.height,
-      panelHeight: panelRect?.height || 0,
-    };
-  });
+      const panel = element.closest(".knowledge-vault-graph-panel");
+      const canvasRect = element.getBoundingClientRect();
+      const panelRect = panel?.getBoundingClientRect();
+      resolve({
+        width,
+        height,
+        litPixels,
+        uniqueColors: colors.size,
+        cssWidth: canvasRect.width,
+        cssHeight: canvasRect.height,
+        panelHeight: panelRect?.height || 0,
+        viewportWidth: window.innerWidth,
+      });
+    });
+  }));
 
   expect(stats.width).toBeGreaterThan(100);
   expect(stats.height).toBeGreaterThan(100);
-  expect(stats.cssWidth).toBeLessThanOrEqual(800);
+  expect(stats.cssWidth).toBeLessThanOrEqual(stats.viewportWidth);
   expect(stats.panelHeight).toBeGreaterThanOrEqual(320);
-  expect(stats.panelHeight).toBeLessThanOrEqual(540);
-  expect(stats.cssHeight).toBeLessThanOrEqual(540);
+  expect(stats.panelHeight).toBeGreaterThanOrEqual(stats.cssHeight);
+  expect(stats.cssHeight).toBeLessThanOrEqual(700);
   expect(stats.litPixels).toBeGreaterThan(100);
   expect(stats.uniqueColors).toBeGreaterThan(3);
 }
@@ -626,7 +640,7 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
-  test(`knowledge vault lattice renders visible 3D blocks or an accessible fallback at ${viewport.width}x${viewport.height}`, async ({
+  test(`knowledge vault graph renders visible 3D records or an accessible fallback at ${viewport.width}x${viewport.height}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize(viewport);
@@ -634,14 +648,14 @@ for (const viewport of [
     await page.goto("/?page=knowledge-vault");
 
     await expect(page.getByRole("heading", { name: "Canonical Knowledge Vault" })).toBeVisible();
-    const activeBlocksCard = page.locator(".knowledge-vault-overview-grid .summary-card").filter({
-      hasText: "Active blocks",
+    const loadedRecordsCard = page.locator(".knowledge-vault-overview-grid .summary-card").filter({
+      hasText: "Loaded records",
     });
-    await expect(activeBlocksCard).toBeVisible();
-    await expect(activeBlocksCard.locator("strong")).toHaveText("5");
+    await expect(loadedRecordsCard).toBeVisible();
+    await expect(loadedRecordsCard.locator("strong")).toHaveText("5");
     await expectKnowledgeGraphCanvasVisible(
       page,
-      testInfo.outputPath(`knowledge-vault-lattice-${viewport.width}x${viewport.height}.png`),
+      testInfo.outputPath(`knowledge-vault-graph-${viewport.width}x${viewport.height}.png`),
     );
     await expectNoPageHorizontalOverflow(page);
   });

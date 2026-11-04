@@ -160,13 +160,33 @@ InteractionHttpService::ResolveRequestKnowledge(
   proxy_request.path = "/api/v1/knowledge-vault/context";
   proxy_request.headers["Content-Type"] = "application/json";
   proxy_request.body = body.dump();
+  naim::knowledge::KnowledgeRetrievalTrace retrieval_trace;
+  retrieval_trace.request_id = request_context->request_id;
+  retrieval_trace.trace_id = request_context->request_id;
+  retrieval_trace.span_id = request_context->request_id + ":knowledge";
+  retrieval_trace.plane_id = resolution.desired_state.plane_name;
+  if (body.contains("scope_ids")) for (const auto& scope : body.at("scope_ids"))
+    if (scope.is_string()) retrieval_trace.scope_ids.push_back(scope.get<std::string>());
+  if (body.contains("scope_id") && body.at("scope_id").is_string()) retrieval_trace.scope_ids.push_back(body.at("scope_id"));
+  const auto finish_activity = [&](const std::vector<std::string>& block_ids, const std::string& outcome) {
+    try {
+      HttpRequest included;
+      included.method = "POST";
+      included.headers["Content-Type"] = "application/json";
+      included.body = nlohmann::json{{"block_ids", block_ids}, {"outcome", outcome}}.dump();
+      (void)naim::controller::KnowledgeVaultService().ProxyRetrievalRequest(resolution.db_path,
+          included, "/v1/retrieval-context-included", 250, retrieval_trace);
+    } catch (const std::exception&) {
+      // Missing activity must not stop a model request.
+    }
+  };
   const auto knowledge_started_at = std::chrono::steady_clock::now();
   const HttpResponse response =
-      naim::controller::KnowledgeVaultService().ProxyServiceRequest(
+      naim::controller::KnowledgeVaultService().ProxyRetrievalRequest(
           resolution.db_path,
           proxy_request,
           "/v1/context",
-          kInteractionKnowledgeContextTimeoutMs);
+          kInteractionKnowledgeContextTimeoutMs, retrieval_trace);
   const auto knowledge_latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - knowledge_started_at).count();
   const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
@@ -179,6 +199,7 @@ InteractionHttpService::ResolveRequestKnowledge(
                           : std::string("controller-route")},
   };
   if (response.status_code < 200 || response.status_code >= 300 || parsed.is_discarded()) {
+    finish_activity({}, "failed");
     request_context->payload["__naim_knowledge_warning"] = nlohmann::json{
         {"status_code", response.status_code},
         {"message", parsed.is_discarded() ? response.body
@@ -187,12 +208,13 @@ InteractionHttpService::ResolveRequestKnowledge(
     return std::nullopt;
   }
   request_context->payload[kKnowledgeContextPayloadKey] = parsed;
+  std::vector<std::string> included_block_ids;
   const std::string instruction = naim::controller::BuildKnowledgeInstruction(
-      parsed,
-      naim::controller::KnowledgeInstructionBudget(resolution.desired_state));
+      parsed, naim::controller::KnowledgeInstructionBudget(resolution.desired_state), &included_block_ids);
   if (!instruction.empty()) {
     request_context->payload[kKnowledgeSystemInstructionPayloadKey] = instruction;
   }
+  finish_activity(included_block_ids, "completed");
   return std::nullopt;
 }
 

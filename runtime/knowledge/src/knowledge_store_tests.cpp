@@ -12,6 +12,7 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
+#include <set>
 #include <thread>
 
 namespace {
@@ -1839,7 +1840,7 @@ void ReadOnlyArchiveTest() {
   const auto before = archive.Status("kv-archive-test");
   Expect(before.value("read_only", false) &&
              before.value("store_profile", "") == "archive-read-only" &&
-             archive.ReadBlock("archive-test-block").contains("block"),
+             archive.ReadBlockForUsing("archive-test-block").contains("block"),
          "read-only archive must expose existing records without migration");
   bool rejected = false;
   try {
@@ -1854,9 +1855,122 @@ void ReadOnlyArchiveTest() {
          "read-only archive must reject writes without advancing its event chain");
 }
 
+void GraphReadTest() {
+  const TempStoreDirectory directory;
+  naim::knowledge_runtime::KnowledgeStore store(directory.StorePath());
+  store.Open();
+  const auto write = [&](const std::string& id, const std::string& scope = "team") {
+    return store.WriteBlock({{"block_id", id}, {"knowledge_id", id}, {"plane_id", "graph-plane"},
+      {"type", "note"}, {"title", id}, {"body", "private body"},
+      {"scope_ids", nlohmann::json::array({scope})},
+      {"payload", {{"tags", nlohmann::json::array({"graph"})}}}});
+  };
+  write("a"); write("b"); write("c"); write("secret", "external_subject:someone");
+  const auto relation = [&](const std::string& id, const std::string& from, const std::string& to) {
+    store.WriteRelation({{"relation_id", id}, {"from_block_id", from}, {"to_block_id", to},
+                         {"type", "depends_on"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  };
+  relation("ab", "a", "b"); relation("bc", "b", "c"); relation("aa", "a", "a");
+  relation("ab-second", "a", "b"); relation("hidden", "a", "secret");
+  nlohmann::json query{{"center_id", "a"}, {"depth", 0}, {"plane_id", "graph-plane"},
+                       {"scope_ids", nlohmann::json::array({"team"})}};
+  auto result = store.GraphNeighborhood(query);
+  Expect(result.at("nodes").size() == 1, "zero-hop graph must return only its center");
+  Expect(result.at("nodes").at(0).at("degree") == 3, "degree counts distinct visible relations and a self-loop once");
+  Expect(!result.at("nodes").at(0).contains("body"), "graph metadata must omit record bodies");
+  query["depth"] = 1;
+  result = store.GraphNeighborhood(query);
+  Expect(result.at("nodes").size() == 2 && result.at("edges").size() == 3,
+         "one-hop graph must contain both endpoints and distinct parallel relations");
+  Expect(result.dump().find("secret") == std::string::npos, "hidden endpoints and identifiers must not leak");
+  query["center_id"] = "b"; query["direction"] = "outgoing";
+  result = store.GraphNeighborhood(query);
+  Expect(result.at("nodes").size() == 2 && result.at("edges").size() == 1,
+         "outgoing traversal must exclude incoming neighbors");
+  query.erase("center_id"); query.erase("direction"); query["max_nodes"] = 1;
+  auto page = store.GraphOverview(query);
+  Expect(page.at("nodes").size() == 1 && page.at("partial") == true && !page.at("next_cursor").get<std::string>().empty(),
+         "bounded overview must report partial data and a continuation cursor");
+  query["cursor"] = page.at("next_cursor");
+  const auto next = store.GraphOverview(query);
+  Expect(next.at("nodes").at(0).at("id") != page.at("nodes").at(0).at("id"), "cursor must advance the overview");
+  auto changed_scope = query; changed_scope["plane_id"] = "other";
+  bool denied = false;
+  try { store.GraphOverview(changed_scope); } catch (const std::invalid_argument&) { denied = true; }
+  Expect(denied, "cursor must be bound to the graph authorization and filter context");
+  auto last_page = next;
+  for (int page_index = 0; page_index < 10 && !last_page.value("next_cursor", "").empty(); ++page_index) {
+    query["cursor"] = last_page.at("next_cursor");
+    last_page = store.GraphOverview(query);
+  }
+  Expect(last_page.at("partial") == true && last_page.value("next_cursor", "").empty(),
+         "a continuation page must not claim a complete graph when previous page endpoints are absent");
+  write("d");
+  Expect(store.GraphOverview(query).value("status", "") == "snapshot_changed", "writes must invalidate old graph cursors");
+  store.WriteBlock({{"block_id", "a-new-head"}, {"knowledge_id", "a"}, {"plane_id", "graph-plane"},
+    {"title", "New head"}, {"body", "New content"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  result = store.GraphOverview({{"plane_id", "graph-plane"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  bool historical_endpoint = false;
+  for (const auto& node : result.at("nodes"))
+    historical_endpoint |= node.at("block_id") == "a" && node.at("version_state") == "historical";
+  Expect(historical_endpoint && result.at("edges").size() == 4,
+         "overview must retain historical relation endpoints without moving their links to the new head");
+}
+
+void GraphActivityTest() {
+  const TempStoreDirectory directory;
+  naim::knowledge_runtime::KnowledgeStore store(directory.StorePath()); store.Open();
+  store.WriteBlock({{"block_id", "activity-a"}, {"knowledge_id", "activity-a"}, {"plane_id", "activity-plane"},
+    {"title", "Activity evidence"}, {"body", "Known activity evidence"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  store.WriteBlock({{"block_id", "activity-b"}, {"knowledge_id", "activity-b"}, {"plane_id", "activity-plane"},
+    {"title", "Neighbor evidence"}, {"body", "Related evidence"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  store.WriteRelation({{"relation_id", "activity-link"}, {"from_block_id", "activity-a"}, {"to_block_id", "activity-b"}});
+  const auto before = store.Status("test").at("latest_event_sequence");
+  const nlohmann::json trace{{"origin", "model_retrieval"}, {"request_id", "request-test"},
+    {"trace_id", "request-test"}, {"span_id", "request-test:knowledge"}, {"plane_id", "activity-plane"},
+    {"scope_ids", nlohmann::json::array({"team"})}};
+  nlohmann::json request{{"query", "Known"}, {"plane_id", "activity-plane"},
+    {"scope_ids", nlohmann::json::array({"team"})}};
+  store.Context(request);
+  Expect(store.GraphActivity(request).at("events").empty(), "UI context inspection must not produce model activity");
+  request["_retrieval_trace"] = trace;
+  store.Context(request);
+  bool context_traversal = false;
+  const auto context_activity = store.GraphActivity(request);
+  for (const auto& event : context_activity.at("events"))
+    context_traversal |= event.value("type", "") == "edge.traversed";
+  Expect(context_traversal, "model context must record actual bounded graph expansion, without an extra UI graph read");
+  auto graph_request = request; graph_request["center_id"] = "activity-a"; graph_request["depth"] = 1;
+  store.GraphNeighborhood(graph_request);
+  auto included = request; included["block_ids"] = nlohmann::json::array({"activity-a"});
+  store.RecordContextIncluded(included);
+  const auto activity = store.GraphActivity(request);
+  std::set<std::string> types;
+  for (const auto& event : activity.at("events")) {
+    types.insert(event.at("type").get<std::string>());
+    Expect(!event.contains("body") && !event.contains("query") && !event.contains("scope_ids"),
+           "activity must omit content, queries, and internal scope metadata");
+  }
+  Expect(types.contains("retrieval.started") && types.contains("node.matched") && types.contains("node.read") &&
+         types.contains("edge.traversed") && types.contains("context.included") && types.contains("retrieval.completed"),
+         "observed retrieval must expose search, reads, traversal, and included context");
+  auto hidden = request; hidden["scope_ids"] = nlohmann::json::array({"other"});
+  Expect(store.GraphActivity(hidden).at("events").empty(), "other scopes must not receive this retrieval trace");
+  auto resumed = request; resumed["since_sequence"] = activity.at("next_sequence"); resumed["stream_id"] = activity.at("stream_id");
+  Expect(store.GraphActivity(resumed).at("events").empty(), "activity cursors must not replay delivered events");
+  resumed["stream_id"] = "previous-process";
+  Expect(store.GraphActivity(resumed).at("gap") == true, "a runtime restart must produce an explicit trace gap");
+  for (int index = 0; index < 10005; ++index) store.RecordGraphActivity(request, "node.read", "activity-a");
+  const auto bounded = store.GraphActivity(request);
+  Expect(bounded.at("gap") == true && bounded.at("events").size() <= 512, "retention and response limits must be explicit");
+  Expect(store.Status("test").at("latest_event_sequence") == before, "retrieval telemetry must not append canonical knowledge events");
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
+  GraphActivityTest();
+  GraphReadTest();
   MainStoreTest();
   StorageCompressionTest();
   LogSegmentIdempotencyRestartTest();

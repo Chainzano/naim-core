@@ -17,6 +17,7 @@
     "@rjsf/validator-ajv8": "6.11.0",
     "@simplewebauthn/browser": "^13.3.0",
     "@xyflow/react": "^12.12.0",
+    "d3-force-3d": "3.0.6",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "recharts": "^3.8.1",

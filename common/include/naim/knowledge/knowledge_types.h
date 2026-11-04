@@ -11,6 +11,15 @@ namespace naim::knowledge {
 
 using KnowledgeSequence = std::int64_t;
 
+// This context is created after controller admission, never from public trace headers.
+struct KnowledgeRetrievalTrace {
+  std::string request_id;
+  std::string trace_id;
+  std::string span_id;
+  std::string plane_id;
+  std::vector<std::string> scope_ids;
+};
+
 struct KnowledgeBlock {
   std::string block_id;
   std::string knowledge_id;

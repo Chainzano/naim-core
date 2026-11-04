@@ -560,13 +560,13 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   };
 }
 
-nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string &block_id) {
-  const auto responce = ReadBlock(block_id);
-  if (responce.contains("block")) {
-    MarkAsUsedHeadImpl(responce.value("knowledge_id", ""));
-
+nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string& block_id) {
+  std::lock_guard lock(mutation_mutex_);
+  const auto response = ReadBlock(block_id);
+  if (!read_only_ && response.contains("block") && response.value("status", "") != "deleted") {
+    MarkAsUsedHeadImpl(response.at("block").value("knowledge_id", ""));
   }
-  return responce;
+  return response;
 }
 
 nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id) const {
@@ -1585,6 +1585,8 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   for (const auto& [score, result] : scored_results) {
     (void)score;
     results.push_back(result);
+    if (!result.contains("redaction") || result.at("redaction").is_null())
+      RecordGraphActivity(payload, "node.matched", result.value("block_id", ""));
     if (static_cast<int>(results.size()) >= limit) {
       break;
     }
@@ -1597,9 +1599,12 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
 }
 
 nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
+  RecordGraphActivity(payload, "retrieval.started");
   auto request = naim::knowledge::KnowledgeJsonCodec::ContextRequestFromJson(payload);
   const auto search = Search(nlohmann::json{
+                                            {"_retrieval_trace", payload.value("_retrieval_trace", nlohmann::json::object())},
                                             {"query", request.query},
+                                            {"scope_ids", payload.value("scope_ids", request.scope_id.empty() ? nlohmann::json::array() : nlohmann::json::array({request.scope_id}))},
                                             {"plane_id", request.plane_id},
                                             {"scope_id", request.scope_id},
                                             {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
@@ -1612,6 +1617,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
       redacted.push_back(result);
       continue;
     }
+    RecordGraphActivity(payload, "node.read", result.value("block_id", ""));
     nlohmann::json entry{
                          {"block_id", result.value("block_id", std::string{})},
                          {"knowledge_id", result.value("knowledge_id", std::string{})},
@@ -1625,12 +1631,25 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
                          {"freshness", result.value("freshness", std::string("current"))},
                          {"content_hash", result.value("content_hash", std::string{})},
                          };
-    if (request.include_graph && request.max_graph_depth > 0) {
-      entry["relations"] = Neighbors(result.value("block_id", std::string{})).value(
-        "neighbors",
-        nlohmann::json::array());
-    }
     context.push_back(entry);
+  }
+  nlohmann::json graph_warnings = nlohmann::json::array();
+  if (request.include_graph && request.max_graph_depth > 0 && !context.empty()) {
+    nlohmann::json centers = nlohmann::json::array();
+    for (const auto& entry : context) centers.push_back(entry.at("block_id"));
+    const auto graph = GraphNeighborhood({
+        {"center_ids", centers}, {"depth", request.max_graph_depth},
+        {"plane_id", request.plane_id},
+        {"scope_ids", payload.value("scope_ids", request.scope_id.empty()
+            ? nlohmann::json::array() : nlohmann::json::array({request.scope_id}))},
+        {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
+        {"_retrieval_trace", payload.value("_retrieval_trace", nlohmann::json::object())},
+        {"max_nodes", 1000}, {"max_edges", 4000}});
+    graph_warnings = graph.value("warnings", nlohmann::json::array());
+    for (auto& entry : context) for (const auto& edge : graph.at("edges")) {
+      if (edge.at("from_block_id") == entry.at("block_id") ||
+          edge.at("to_block_id") == entry.at("block_id")) entry["relations"].push_back(edge);
+    }
   }
   if (!request.plane_id.empty() && payload.contains("capsule_id")) {
     const std::string prefix =
@@ -1662,7 +1681,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
                         {"request_id", request.request_id},
                         {"context", context},
                         {"redacted", redacted},
-                        {"warnings", nlohmann::json::array()},
+                        {"warnings", graph_warnings},
                         };
 }
 
@@ -2872,67 +2891,6 @@ nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
                         {"rejected", rejected},
                         {"status", "proposed"},
                         };
-}
-
-nlohmann::json KnowledgeStore::GraphNeighborhood(const nlohmann::json& payload) const {
-  std::vector<std::string> centers;
-  if (const std::string center = payload.value("center_id", std::string{});
-      !center.empty()) {
-    if (repository_->GetJson("blocks:" + center).has_value()) {
-      centers.push_back(center);
-    } else {
-      const auto head = ResolveHead(center).value("head", nlohmann::json(nullptr));
-      if (head.is_object() && !head.value("head_block_id", std::string{}).empty()) {
-        centers.push_back(head.value("head_block_id", std::string{}));
-      }
-    }
-  }
-  if (payload.contains("center_ids") && payload.at("center_ids").is_array()) {
-    for (const auto& item : payload.at("center_ids")) {
-      if (item.is_string() && !item.get<std::string>().empty()) {
-        centers.push_back(item.get<std::string>());
-      }
-    }
-  }
-  const auto knowledge_ids =
-    payload.contains("knowledge_ids")
-      ? JsonStringArray(payload.at("knowledge_ids"))
-      : std::vector<std::string>{};
-  for (const auto& knowledge_id : knowledge_ids) {
-    const auto head = ResolveHead(knowledge_id).value("head", nlohmann::json(nullptr));
-    if (head.is_object()) {
-      const std::string head_block_id = head.value("head_block_id", std::string{});
-      if (!head_block_id.empty()) {
-        centers.push_back(head_block_id);
-      }
-    }
-  }
-  const int depth = std::max(1, std::min(2, payload.value("depth", 1)));
-  std::set<std::string> visited;
-  std::vector<std::string> frontier = std::move(centers);
-  nlohmann::json nodes = nlohmann::json::array();
-  nlohmann::json edges = nlohmann::json::array();
-  for (int current_depth = 0; current_depth < depth && !frontier.empty(); ++current_depth) {
-    std::vector<std::string> next;
-    for (const auto& block_id : frontier) {
-      if (!visited.insert(block_id).second) {
-        continue;
-      }
-      const auto block = ReadBlock(block_id);
-      if (!block.contains("error") && block.value("status", std::string{}) != "deleted") {
-        nodes.push_back(block.value("block", nlohmann::json::object()));
-      }
-      const auto neighbors = Neighbors(block_id).value("neighbors", nlohmann::json::array());
-      for (const auto& relation : neighbors) {
-        edges.push_back(relation);
-        const std::string from = relation.value("from_block_id", std::string{});
-        const std::string to = relation.value("to_block_id", std::string{});
-        next.push_back(from == block_id ? to : from);
-      }
-    }
-    frontier = std::move(next);
-  }
-  return nlohmann::json{{"nodes", nodes}, {"edges", edges}, {"warnings", nlohmann::json::array()}};
 }
 
 nlohmann::json KnowledgeStore::CatalogUpsert(const nlohmann::json& payload) {

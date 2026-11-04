@@ -53,8 +53,6 @@ import {
 } from "./skillsFactory.js";
 import {
   areKnowledgeGraphsEqual,
-  buildPlaneKnowledgeGraphRequest,
-  buildKnowledgeGraphRequest,
   KNOWLEDGE_GRAPH_LIMIT,
   normalizeKnowledgeResults,
   summarizeKnowledgeGraph,
@@ -80,13 +78,13 @@ import {
 } from "./telemetryStreamClient.js";
 import { publicPath, stripPublicBasePath } from "./publicPath.js";
 
-const KnowledgeCubeGraph = React.lazy(() =>
-  import("./KnowledgeCubeGraph.jsx").then((module) => ({
-    default: module.KnowledgeCubeGraph,
+const KnowledgeGraph = React.lazy(() =>
+  import("./KnowledgeGraph.jsx").then((module) => ({
+    default: module.KnowledgeGraph,
   })),
 );
 
-function DeferredKnowledgeCubeGraph(props) {
+function DeferredKnowledgeGraph(props) {
   return (
     <React.Suspense
       fallback={
@@ -95,7 +93,7 @@ function DeferredKnowledgeCubeGraph(props) {
         </div>
       }
     >
-      <KnowledgeCubeGraph {...props} />
+      <KnowledgeGraph {...props} />
     </React.Suspense>
   );
 }
@@ -2616,46 +2614,21 @@ function App() {
     finally { if (trainingJobsPending.current === pending) trainingJobsPending.current = null; }
   }
 
+  const knowledgeGraphReadRef = useRef(null);
   async function refreshKnowledgeVaultGraph() {
+    if (knowledgeGraphReadRef.current) return;
+    const controller = new AbortController();
+    knowledgeGraphReadRef.current = controller;
     setKnowledgeVaultGraphBusy(true);
     setKnowledgeVaultGraphError("");
     try {
-      const searchPayload = await fetchJson(knowledgeVaultPath("search"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          query: "",
-          list_all: true,
-          limit: KNOWLEDGE_GRAPH_LIMIT,
-        }),
+      const graphPayload = await fetchJson(knowledgeVaultPath("graph-overview"), {
+        signal: controller.signal,
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
       });
-      const results = normalizeKnowledgeResults(searchPayload?.results);
-      const graphRequest = buildKnowledgeGraphRequest(results, [], KNOWLEDGE_GRAPH_LIMIT);
-      if (graphRequest.knowledge_ids.length === 0) {
-        const emptyGraph = { nodes: [], edges: [], warnings: [] };
-        setKnowledgeVaultGraph((current) =>
-          areKnowledgeGraphsEqual(current, emptyGraph) ? current : emptyGraph,
-        );
-        return;
-      }
-      const graphPayload = await fetchJson(knowledgeVaultPath("graph-neighborhood"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(graphRequest),
-      });
-      const nextGraph = {
-        nodes: Array.isArray(graphPayload?.nodes) ? graphPayload.nodes : [],
-        edges: Array.isArray(graphPayload?.edges) ? graphPayload.edges : [],
-        warnings: Array.isArray(graphPayload?.warnings) ? graphPayload.warnings : [],
-      };
-      setKnowledgeVaultGraph((current) =>
-        areKnowledgeGraphsEqual(current, nextGraph) ? current : nextGraph,
-      );
+      if (!controller.signal.aborted) setKnowledgeVaultGraph(current => areKnowledgeGraphsEqual(current, graphPayload) ? current : graphPayload);
     } catch (error) {
+      if (error.name === "AbortError") return;
       if (error?.status === 401) {
         handleUnauthorized();
         return;
@@ -2666,7 +2639,10 @@ function App() {
         areKnowledgeGraphsEqual(current, emptyGraph) ? current : emptyGraph,
       );
     } finally {
-      setKnowledgeVaultGraphBusy(false);
+      if (knowledgeGraphReadRef.current === controller) {
+        knowledgeGraphReadRef.current = null;
+        setKnowledgeVaultGraphBusy(false);
+      }
     }
   }
 
@@ -2676,42 +2652,13 @@ function App() {
     }
     setPlaneKnowledge((current) => ({ ...current, busy: true, error: "" }));
     try {
-      const searchPayload = await fetchJson(planeKnowledgeVaultPath(selectedPlane, "search"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          query: "",
-          list_all: true,
-          limit: KNOWLEDGE_GRAPH_LIMIT,
-        }),
-      });
-      const results = normalizeKnowledgeResults(searchPayload?.results);
       const selectedKnowledgeIds = selectedKnowledgeIdsFromDesiredState(desiredStateV2 || desiredState);
-      const graphRequest = buildPlaneKnowledgeGraphRequest(
-        results,
-        selectedKnowledgeIds,
-        KNOWLEDGE_GRAPH_LIMIT,
-      );
-      let graph = { nodes: [], edges: [], warnings: [] };
-      if (graphRequest.knowledge_ids.length > 0) {
-        const graphPayload = await fetchJson(
-          planeKnowledgeVaultPath(selectedPlane, "graph-neighborhood"),
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(graphRequest),
-          },
-        );
-        graph = {
-          nodes: Array.isArray(graphPayload?.nodes) ? graphPayload.nodes : [],
-          edges: Array.isArray(graphPayload?.edges) ? graphPayload.edges : [],
-          warnings: Array.isArray(graphPayload?.warnings) ? graphPayload.warnings : [],
-        };
-      }
+      const selected = selectedKnowledgeIds.length > 0;
+      const graph = await fetchJson(planeKnowledgeVaultPath(selectedPlane, selected ? "graph-neighborhood" : "graph-overview"), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(selected ? { knowledge_ids: selectedKnowledgeIds, depth: 1 } : {}),
+      });
+      const results = normalizeKnowledgeResults(graph.nodes);
       setPlaneKnowledge((current) => ({
         ...current,
         results,
@@ -4130,9 +4077,9 @@ function App() {
     }
     refreshKnowledgeVaultGraph();
     const timer = setInterval(() => {
-      refreshKnowledgeVaultGraph();
-    }, AUTO_REFRESH_MS);
-    return () => clearInterval(timer);
+      if (!document.hidden) refreshKnowledgeVaultGraph();
+    }, 60000);
+    return () => { clearInterval(timer); knowledgeGraphReadRef.current?.abort(); knowledgeGraphReadRef.current = null; };
   }, [authState.authenticated, selectedPage]);
 
   useEffect(() => {
@@ -6007,7 +5954,7 @@ function App() {
               </span>
             </div>
             <div className="knowledge-vault-graph-panel">
-              <DeferredKnowledgeCubeGraph graph={planeKnowledge.graph} variant="lattice" />
+              <DeferredKnowledgeGraph graph={planeKnowledge.graph} loading={planeKnowledge.busy} variant="overview" apiBase={planeKnowledgeVaultPath(selectedPlane, "").replace(/\/$/, "")} />
             </div>
           </section>
 
@@ -6856,11 +6803,11 @@ function App() {
 
         <div className="knowledge-vault-overview-grid">
           <article className="summary-card">
-            <span>Active blocks</span>
+            <span>Loaded records</span>
             <strong>{knowledgeGraphSummary.nodeCount}</strong>
           </article>
           <article className="summary-card">
-            <span>Relations</span>
+            <span>Loaded relations</span>
             <strong>{knowledgeGraphSummary.edgeCount}</strong>
           </article>
           <article className="summary-card">
@@ -6874,7 +6821,7 @@ function App() {
         </div>
 
         <div className="knowledge-vault-graph-panel">
-          <DeferredKnowledgeCubeGraph graph={knowledgeVaultGraph} variant="lattice" />
+          <DeferredKnowledgeGraph graph={knowledgeVaultGraph} loading={knowledgeVaultGraphBusy} variant="overview" />
         </div>
       </section>
     );

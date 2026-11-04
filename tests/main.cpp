@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
         {"interaction_text_post_processor_tests",
          interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
+        {"interaction_context_compression_service_tests", interaction_context_compression_service_tests},
         {"interaction_request_contract_support_tests",
          interaction_request_contract_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},

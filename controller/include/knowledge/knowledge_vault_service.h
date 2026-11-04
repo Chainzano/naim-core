@@ -57,6 +57,10 @@ class KnowledgeVaultService final {
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext& access) const;
 
+  HttpResponse ProxyRetrievalRequest(const std::string& db_path, const HttpRequest& request,
+      const std::string& upstream_path, int timeout_ms,
+      const naim::knowledge::KnowledgeRetrievalTrace& trace) const;
+
   static HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload);
 
 
@@ -70,7 +74,8 @@ class KnowledgeVaultService final {
   HttpResponse ProxyServiceRequestWithAccess(
       const std::string& db_path, const HttpRequest& request,
       const std::string& upstream_path, int timeout_ms,
-      const naim::knowledge::ClientSyncAccessContext* access) const;
+      const naim::knowledge::ClientSyncAccessContext* access,
+      const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr) const;
   HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static std::string DefaultKnowledgeImage();
@@ -84,7 +89,7 @@ class KnowledgeVaultService final {
       const std::string& method,
       const std::string& upstream_path,
       const std::string& body,
-      const std::map<std::string, std::string>& headers) const;
+      const std::map<std::string, std::string>& headers, int timeout_ms = 120000) const;
   HttpResponse SendHostdRuntimeProxy(
       const std::string& db_path,
       const KnowledgeVaultServiceRecord& record,

@@ -27,7 +27,8 @@ inline std::size_t KnowledgeInstructionBudget(const DesiredState &state) {
 // A byte cap is conservative for byte-fallback tokenizers. The final prompt
 // tokenizer still checks the complete request, including Skills and messages.
 inline std::string BuildKnowledgeInstruction(const nlohmann::json &payload,
-                                             std::size_t byte_budget) {
+                                             std::size_t byte_budget,
+                                             std::vector<std::string>* included_block_ids = nullptr) {
   const auto context = payload.value("context", nlohmann::json::array());
   if (!context.is_array() || context.empty())
     return {};
@@ -65,6 +66,7 @@ inline std::string BuildKnowledgeInstruction(const nlohmann::json &payload,
       reduced = true;
     }
     instruction += header + text;
+    if (included_block_ids && !text.empty()) included_block_ids->push_back(item.value("block_id", std::string{}));
     ++index;
   }
   if (reduced)
