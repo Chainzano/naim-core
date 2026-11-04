@@ -1,10 +1,15 @@
 """Private Unix socket service. Images use RAM and never enter a disk queue."""
 import argparse
+from contextlib import contextmanager
+import errno
+import fcntl
 import json
 import multiprocessing
 import os
 from pathlib import Path
 import socket
+import signal
+import stat
 import struct
 import threading
 import time
@@ -76,11 +81,18 @@ class Coordinator:
         self.process = self.channel = self.active = None
         self.last_used = self.clock()
         self.last_scope = None
+        self.closed = False
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.leases.clear()
+            self.stop_worker()
 
     def valid(self, device, epoch):
         lease = self.leases.get(device)
         now = self.clock()
-        return (lease is not None and lease[0] == epoch
+        return (not self.closed and lease is not None and lease[0] == epoch
                 and lease[1] <= now < lease[1] + 5)
 
     def mark_closed(self, device, epoch):
@@ -121,6 +133,8 @@ class Coordinator:
         if type(epoch) is not int or not 0 < epoch < 2**64:
             raise ValueError("invalid_privacy_epoch")
         with self.lock:
+            if self.closed:
+                raise ValueError("service_stopping")
             self.expire()
             operation = body["operation"]
             if operation == "lease.close":
@@ -235,54 +249,142 @@ class Coordinator:
                 self.stop_worker()
 
 
-def serve(socket_path, model_root, owner_uid):
+@contextmanager
+def private_endpoint(socket_path):
+    """Pin a private directory and hold one service lock for the socket lifetime."""
     path = Path(socket_path)
-    directory = path.parent
-    info = directory.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077 or path.exists() or path.is_symlink():
+    if not path.is_absolute() or path.parent.resolve() != path.parent:
         raise ValueError("private_socket_directory_required")
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = None
+    listener = None
+    bound = None
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("private_socket_directory_required")
+        lock = os.open("." + path.name + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                       0o600, dir_fd=directory)
+        info = os.fstat(lock)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise ValueError("private_socket_lock_required")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # All path operations use this pinned directory, including bind/probe.
+        address = f"/proc/self/fd/{directory}/{path.name}"
+        try:
+            old = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            old = None
+        if old is not None:
+            if (not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.getuid()
+                    or stat.S_IMODE(old.st_mode) != 0o600):
+                raise ValueError("private_socket_required")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.2)
+                try:
+                    probe.connect(address)
+                except OSError as error:
+                    if error.errno != errno.ECONNREFUSED:
+                        raise ValueError("private_socket_active_or_unavailable") from None
+                else:
+                    raise ValueError("private_socket_active_or_unavailable")
+            current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            if (current.st_dev, current.st_ino) != (old.st_dev, old.st_ino):
+                raise ValueError("private_socket_changed")
+            os.unlink(path.name, dir_fd=directory)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(address)
+        bound = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        os.chmod(path.name, 0o600, dir_fd=directory, follow_symlinks=False)
+        listener.listen(4)
+        listener.settimeout(0.2)
+        yield listener
+    finally:
+        if listener is not None:
+            listener.close()
+        if bound is not None:
+            try:
+                current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) == (bound.st_dev, bound.st_ino):
+                    os.unlink(path.name, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+        if lock is not None:
+            os.close(lock)
+        os.close(directory)
+
+
+def serve(socket_path, model_root, owner_uid):
     os.umask(0o077)
     coordinator = Coordinator(model_root)
     slots = threading.BoundedSemaphore(4)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-        listener.bind(str(path))
-        listener.listen(4)
-        listener.settimeout(0.2)
-        def client(connection):
-            try:
-                with connection:
-                    connection.settimeout(65)
-                    _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                    if uid != owner_uid:
-                        return
-                    body = receive(connection)
-                    if not isinstance(body, dict) or not isinstance(body.get("operation"), str):
-                        raise ValueError("invalid_request")
-                    if body["operation"].startswith("lease."):
-                        result = coordinator.control(body)
-                    else:
-                        result = coordinator.perceive(body)
-                    send(connection, result)
-            except (ValueError, KeyError, TypeError, OSError):
-                # No request, response, image, or provider body is logged.
-                pass
-            finally:
-                slots.release()
-        try:
-            while True:
-                coordinator.collect()
+    stopping = threading.Event()
+    connections = set()
+    clients_lock = threading.Lock()
+    handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGTERM, signal.SIGINT):
+            handlers[number] = signal.signal(number, lambda *_: stopping.set())
+    try:
+        with private_endpoint(socket_path) as listener:
+            def client(connection):
                 try:
-                    connection, _ = listener.accept()
-                except socket.timeout:
-                    continue
-                if not slots.acquire(blocking=False):
-                    connection.close()
-                    continue
-                threading.Thread(target=client, args=(connection,), daemon=True).start()
-        finally:
-            with coordinator.lock:
-                coordinator.stop_worker()
-            path.unlink(missing_ok=True)
+                    with connection:
+                        connection.settimeout(65)
+                        _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                        if uid != owner_uid or stopping.is_set():
+                            return
+                        body = receive(connection)
+                        if stopping.is_set():
+                            return
+                        if not isinstance(body, dict) or not isinstance(body.get("operation"), str):
+                            raise ValueError("invalid_request")
+                        if body["operation"].startswith("lease."):
+                            result = coordinator.control(body)
+                        else:
+                            result = coordinator.perceive(body)
+                        send(connection, result)
+                except (ValueError, KeyError, TypeError, OSError):
+                    # No request, response, image, or provider body is logged.
+                    pass
+                finally:
+                    with clients_lock:
+                        connections.discard(connection)
+                    slots.release()
+            try:
+                while not stopping.is_set():
+                    coordinator.collect()
+                    try:
+                        connection, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    if not slots.acquire(blocking=False):
+                        connection.close()
+                        continue
+                    with clients_lock:
+                        connections.add(connection)
+                    try:
+                        threading.Thread(target=client, args=(connection,), daemon=True).start()
+                    except BaseException:
+                        with clients_lock:
+                            connections.discard(connection)
+                        connection.close()
+                        slots.release()
+                        raise
+            finally:
+                stopping.set()
+                coordinator.close()
+                with clients_lock:
+                    for connection in connections:
+                        try:
+                            connection.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+    finally:
+        coordinator.close()
+        for number, previous in handlers.items():
+            signal.signal(number, previous)
 
 
 if __name__ == "__main__":
