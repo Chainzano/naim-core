@@ -1232,6 +1232,14 @@ void TestRepositoryWaitsForConcurrentWriter() {
 }  // namespace
 
 int knowledge_vault_service_tests() {
+  for (const auto* endpoint : {"graph-overview", "graph-neighborhood"}) {
+    HttpRequest read;
+    read.method = "POST";
+    read.path = std::string("/api/v1/planes/knowledge-plane/knowledge-vault/") + endpoint;
+    Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(read),
+           "graph queries must be classified as reads");
+  }
+
   for (const auto* prefix : {"/api/v1/knowledge-vault/",
                             "/api/v1/planes/company/knowledge-vault/"}) {
     for (const auto* route : {"search", "context", "query-route"}) {

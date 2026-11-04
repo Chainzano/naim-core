@@ -56,6 +56,45 @@ RocksDbJsonRepository::~RocksDbJsonRepository() {
   }
 }
 
+RocksDbJsonRepository::ReadView::ReadView(rocksdb::DB* db)
+    : db_(db), snapshot_(db->GetSnapshot()) {}
+RocksDbJsonRepository::ReadView::~ReadView() { db_->ReleaseSnapshot(snapshot_); }
+std::unique_ptr<RocksDbJsonRepository::ReadView> RocksDbJsonRepository::CreateReadView() const {
+  return std::make_unique<ReadView>(db_.get());
+}
+std::optional<std::string> RocksDbJsonRepository::ReadView::GetRaw(const std::string& key) const {
+  rocksdb::ReadOptions options;
+  options.snapshot = snapshot_;
+  std::string value;
+  const auto status = db_->Get(options, key, &value);
+  if (status.IsNotFound()) return std::nullopt;
+  RocksDbJsonRepository::CheckStatus(status, "graph snapshot read");
+  return value;
+}
+std::optional<nlohmann::json> RocksDbJsonRepository::ReadView::GetJson(const std::string& key) const {
+  const auto value = GetRaw(key);
+  if (!value) return std::nullopt;
+  return nlohmann::json::parse(*value);
+}
+std::vector<std::pair<std::string, nlohmann::json>>
+RocksDbJsonRepository::ReadView::ScanJsonPage(const std::string& prefix,
+    const std::string& after, std::size_t limit) const {
+  rocksdb::ReadOptions options;
+  options.snapshot = snapshot_;
+  options.fill_cache = false;
+  std::unique_ptr<rocksdb::Iterator> iterator(db_->NewIterator(options));
+  iterator->Seek(after.empty() ? prefix : after);
+  if (!after.empty() && iterator->Valid() && iterator->key().ToString() == after) iterator->Next();
+  std::vector<std::pair<std::string, nlohmann::json>> rows;
+  for (; iterator->Valid() && rows.size() < limit; iterator->Next()) {
+    const auto key = iterator->key().ToString();
+    if (!key.starts_with(prefix)) break;
+    rows.emplace_back(key, nlohmann::json::parse(iterator->value().ToString()));
+  }
+  RocksDbJsonRepository::CheckStatus(iterator->status(), "graph snapshot scan");
+  return rows;
+}
+
 void RocksDbJsonRepository::Open() {
   if (read_only_) {
     if (!std::filesystem::is_directory(store_path_)) {

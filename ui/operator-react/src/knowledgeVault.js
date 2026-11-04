@@ -55,6 +55,9 @@ export function knowledgeGraphSignature(graph) {
     nodes: Array.isArray(graph?.nodes) ? graph.nodes : [],
     edges: Array.isArray(graph?.edges) ? graph.edges : [],
     warnings: Array.isArray(graph?.warnings) ? graph.warnings : [],
+    snapshot_id: graph?.snapshot_id,
+    partial: graph?.partial,
+    next_cursor: graph?.next_cursor,
   });
 }
 

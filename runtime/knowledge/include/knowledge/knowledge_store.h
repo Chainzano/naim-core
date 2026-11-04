@@ -64,6 +64,7 @@ public:
   nlohmann::json RunRepair(const nlohmann::json& payload);
   nlohmann::json MarkdownExport(const nlohmann::json& payload) const;
   nlohmann::json MarkdownImport(const nlohmann::json& payload);
+  nlohmann::json GraphOverview(const nlohmann::json& payload) const;
   nlohmann::json GraphNeighborhood(const nlohmann::json& payload) const;
   nlohmann::json CatalogUpsert(const nlohmann::json& payload);
   nlohmann::json CatalogQuery(const nlohmann::json& payload) const;
@@ -85,6 +86,7 @@ public:
   unsigned long long GetAvailableSpace() const;
 
 private:
+  nlohmann::json ReadGraph(const nlohmann::json& payload, bool overview) const;
 
   /**
    * @brief UpdateHeadImpl updates the JSON value of the block header.

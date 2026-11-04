@@ -184,7 +184,7 @@ HttpResponse KnowledgeServer::HandleRequest(const HttpRequest& request) {
                        (parts[1] == "search" || parts[1] == "context" ||
                         parts[1] == "query-route" || parts[1] == "catalog" ||
                         parts[1] == "markdown-export" ||
-                        parts[1] == "graph-neighborhood");
+                        parts[1] == "graph-neighborhood" || parts[1] == "graph-overview");
     const bool export_query = request.method == "POST" && parts.size() == 3 &&
                               parts[0] == "v1" && parts[1] == "client-sync" &&
                               parts[2] == "export";
@@ -350,8 +350,13 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "markdown-import") {
     return BuildJsonResponse(200, store_.MarkdownImport(ParseJsonBody(request)));
   }
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-overview") {
+    const auto result = store_.GraphOverview(ParseJsonBody(request));
+    return BuildJsonResponse(result.value("status", "") == "snapshot_changed" ? 409 : 200, result);
+  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-neighborhood") {
-    return BuildJsonResponse(200, store_.GraphNeighborhood(ParseJsonBody(request)));
+    const auto result = store_.GraphNeighborhood(ParseJsonBody(request));
+    return BuildJsonResponse(result.value("status", "") == "snapshot_changed" ? 409 : 200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "client-sync" &&
       (parts[2] == "export" || parts[2] == "push")) {

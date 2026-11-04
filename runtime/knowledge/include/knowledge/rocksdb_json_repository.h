@@ -16,6 +16,7 @@ class ColumnFamilyHandle;
 class DB;
 class Status;
 class WriteBatch;
+class Snapshot;
 }
 
 namespace naim::knowledge_runtime {
@@ -28,6 +29,21 @@ class RocksDbJsonRepository final {
   RocksDbJsonRepository(const RocksDbJsonRepository&) = delete;
   RocksDbJsonRepository& operator=(const RocksDbJsonRepository&) = delete;
 
+  class ReadView final {
+   public:
+    explicit ReadView(rocksdb::DB* db);
+    ~ReadView();
+    ReadView(const ReadView&) = delete;
+    ReadView& operator=(const ReadView&) = delete;
+    std::optional<std::string> GetRaw(const std::string& key) const;
+    std::optional<nlohmann::json> GetJson(const std::string& key) const;
+    std::vector<std::pair<std::string, nlohmann::json>> ScanJsonPage(
+        const std::string& prefix, const std::string& after, std::size_t limit) const;
+   private:
+    rocksdb::DB* db_;
+    const rocksdb::Snapshot* snapshot_;
+  };
+  std::unique_ptr<ReadView> CreateReadView() const;
   void Open();
   const std::filesystem::path& path() const { return store_path_; }
   nlohmann::json StorageMetrics() const;

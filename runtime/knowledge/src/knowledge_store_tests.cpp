@@ -1854,9 +1854,57 @@ void ReadOnlyArchiveTest() {
          "read-only archive must reject writes without advancing its event chain");
 }
 
+void GraphReadTest() {
+  const TempStoreDirectory directory;
+  naim::knowledge_runtime::KnowledgeStore store(directory.StorePath());
+  store.Open();
+  const auto write = [&](const std::string& id, const std::string& scope = "team") {
+    return store.WriteBlock({{"block_id", id}, {"knowledge_id", id}, {"plane_id", "graph-plane"},
+      {"type", "note"}, {"title", id}, {"body", "private body"},
+      {"scope_ids", nlohmann::json::array({scope})},
+      {"payload", {{"tags", nlohmann::json::array({"graph"})}}}});
+  };
+  write("a"); write("b"); write("c"); write("secret", "external_subject:someone");
+  const auto relation = [&](const std::string& id, const std::string& from, const std::string& to) {
+    store.WriteRelation({{"relation_id", id}, {"from_block_id", from}, {"to_block_id", to},
+                         {"type", "depends_on"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  };
+  relation("ab", "a", "b"); relation("bc", "b", "c"); relation("aa", "a", "a");
+  relation("ab-second", "a", "b"); relation("hidden", "a", "secret");
+  nlohmann::json query{{"center_id", "a"}, {"depth", 0}, {"plane_id", "graph-plane"},
+                       {"scope_ids", nlohmann::json::array({"team"})}};
+  auto result = store.GraphNeighborhood(query);
+  Expect(result.at("nodes").size() == 1, "zero-hop graph must return only its center");
+  Expect(result.at("nodes").at(0).at("degree") == 3, "degree counts distinct visible relations and a self-loop once");
+  Expect(!result.at("nodes").at(0).contains("body"), "graph metadata must omit record bodies");
+  query["depth"] = 1;
+  result = store.GraphNeighborhood(query);
+  Expect(result.at("nodes").size() == 2 && result.at("edges").size() == 3,
+         "one-hop graph must contain both endpoints and distinct parallel relations");
+  Expect(result.dump().find("secret") == std::string::npos, "hidden endpoints and identifiers must not leak");
+  query["center_id"] = "b"; query["direction"] = "outgoing";
+  result = store.GraphNeighborhood(query);
+  Expect(result.at("nodes").size() == 2 && result.at("edges").size() == 1,
+         "outgoing traversal must exclude incoming neighbors");
+  query.erase("center_id"); query.erase("direction"); query["max_nodes"] = 1;
+  auto page = store.GraphOverview(query);
+  Expect(page.at("nodes").size() == 1 && page.at("partial") == true && !page.at("next_cursor").get<std::string>().empty(),
+         "bounded overview must report partial data and a continuation cursor");
+  query["cursor"] = page.at("next_cursor");
+  const auto next = store.GraphOverview(query);
+  Expect(next.at("nodes").at(0).at("id") != page.at("nodes").at(0).at("id"), "cursor must advance the overview");
+  auto changed_scope = query; changed_scope["plane_id"] = "other";
+  bool denied = false;
+  try { store.GraphOverview(changed_scope); } catch (const std::invalid_argument&) { denied = true; }
+  Expect(denied, "cursor must be bound to the graph authorization and filter context");
+  write("d");
+  Expect(store.GraphOverview(query).value("status", "") == "snapshot_changed", "writes must invalidate old graph cursors");
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
+  GraphReadTest();
   MainStoreTest();
   StorageCompressionTest();
   LogSegmentIdempotencyRestartTest();
