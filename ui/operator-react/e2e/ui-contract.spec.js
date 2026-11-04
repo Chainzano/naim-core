@@ -45,7 +45,7 @@ async function installApiFixtures(page) {
         peer_links: { items: [], summary: { total: 0, direct: 0, partial: 0, stale: 0 } },
       });
     }
-    if (path.endsWith("/knowledge-vault/graph-neighborhood")) {
+    if (path.endsWith("/knowledge-vault/graph-overview")) {
       return json({ nodes: [], edges: [], warnings: [] });
     }
     if (path.endsWith("/knowledge-vault/search")) return json({ results: [] });
@@ -180,7 +180,7 @@ test("all operator views stay within the viewport and expose connected controls"
       await page.waitForLoadState("networkidle");
       if (view === "knowledge-vault") {
         await expect(
-          page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
+          page.locator(".knowledge-graph-canvas canvas").or(page.getByTestId("knowledge-graph-fallback")),
         ).toBeVisible();
       }
       if (process.env.NAIM_PRISM_GALLERY) {
@@ -210,7 +210,7 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
       await page.waitForLoadState("networkidle");
       if (view === "knowledge-vault") {
         await expect(
-          page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
+          page.locator(".knowledge-graph-canvas canvas").or(page.getByTestId("knowledge-graph-fallback")),
         ).toBeVisible();
       }
       const violations = await page.evaluate(async () => {

@@ -7,9 +7,9 @@ import {
 } from "./knowledgeVault.js";
 import { publicPath } from "./publicPath.js";
 
-const KnowledgeCubeGraph = React.lazy(() =>
-  import("./KnowledgeCubeGraph.jsx").then((module) => ({
-    default: module.KnowledgeCubeGraph,
+const KnowledgeGraph = React.lazy(() =>
+  import("./KnowledgeGraph.jsx").then((module) => ({
+    default: module.KnowledgeGraph,
   })),
 );
 
@@ -101,10 +101,7 @@ export function KnowledgeBaseSelectorModal({
         });
         const payload = await response.json().catch(() => ({}));
         if (response.ok) {
-          setGraph({
-            nodes: Array.isArray(payload?.nodes) ? payload.nodes : [],
-            edges: Array.isArray(payload?.edges) ? payload.edges : [],
-          });
+          setGraph(payload);
         }
       } catch (graphError) {
         if (graphError.name !== "AbortError") {
@@ -208,7 +205,7 @@ export function KnowledgeBaseSelectorModal({
                 </div>
               }
             >
-              <KnowledgeCubeGraph
+              <KnowledgeGraph
                 graph={graph}
                 selectedKnowledgeIds={selectedKnowledgeIds}
                 onSelect={(node) => {

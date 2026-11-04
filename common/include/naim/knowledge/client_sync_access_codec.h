@@ -11,6 +11,9 @@ class ClientSyncAccessCodec final {
   void Validate(const ClientSyncAccessContext& context) const;
   nlohmann::json Serialize(const ClientSyncAccessContext& context) const;
   ClientSyncAccessContext FromAuthenticatedJson(const nlohmann::json& value) const;
+  nlohmann::json SyncIdentity(const ClientSyncAccessContext& context) const;
+  void ValidateExpectedSyncIdentity(const nlohmann::json& request,
+                                   const ClientSyncAccessContext& context) const;
 };
 
 }  // namespace naim::knowledge

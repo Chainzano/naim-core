@@ -1182,10 +1182,17 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, &access);
 }
 
+HttpResponse KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_path,
+    const HttpRequest& request, const std::string& upstream_path, int timeout_ms,
+    const naim::knowledge::KnowledgeRetrievalTrace& trace) const {
+  return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr, &trace);
+}
+
 HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
     const std::string& db_path, const HttpRequest& request,
     const std::string& upstream_path, int timeout_ms,
-    const naim::knowledge::ClientSyncAccessContext* access) const {
+    const naim::knowledge::ClientSyncAccessContext* access,
+    const naim::knowledge::KnowledgeRetrievalTrace* trace) const {
   const int effective_timeout_ms =
       timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
   auto service_id = std::string("kv_default");
@@ -1216,6 +1223,12 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
     // request. Missing subject context alone must not select global access.
     headers["x-naim-knowledge-client-sync-mode"] = "operator";
   }
+  if (trace != nullptr) {
+    headers["x-naim-knowledge-retrieval-trace"] = nlohmann::json{
+        {"request_id", trace->request_id}, {"trace_id", trace->trace_id},
+        {"span_id", trace->span_id}, {"plane_id", trace->plane_id},
+        {"scope_ids", trace->scope_ids}, {"origin", "model_retrieval"}}.dump();
+  }
   std::string path = upstream_path;
   bool first_query_param = true;
   for (const auto& [key, value] : request.query_params) {
@@ -1230,7 +1243,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
   }
   if (IsControllerLocalRuntime(*record)) {
     auto response = SendDirectRuntime(
-        *record, request.method, path, request.body, headers);
+        *record, request.method, path, request.body, headers, effective_timeout_ms);
     response.headers["x-naim-knowledge-transport"] = "direct-loopback";
     RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
     return response;
@@ -1248,7 +1261,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
     RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
     return response;
   }
-  auto response = SendDirectRuntime(*record, request.method, path, request.body, headers);
+  auto response = SendDirectRuntime(*record, request.method, path, request.body, headers, effective_timeout_ms);
   response.headers["x-naim-knowledge-transport"] = "direct-http";
   RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
   return response;
@@ -1340,7 +1353,7 @@ HttpResponse KnowledgeVaultService::SendDirectRuntime(
     const std::string& method,
     const std::string& upstream_path,
     const std::string& body,
-    const std::map<std::string, std::string>& headers) const {
+    const std::map<std::string, std::string>& headers, int timeout_ms) const {
   std::vector<std::pair<std::string, std::string>> header_pairs;
   for (const auto& [key, value] : headers) {
     // The service credential is never inherited from a public request.
@@ -1354,7 +1367,7 @@ HttpResponse KnowledgeVaultService::SendDirectRuntime(
       method,
       upstream_path,
       body,
-      header_pairs);
+      header_pairs, timeout_ms);
 }
 
 HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(

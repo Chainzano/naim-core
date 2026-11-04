@@ -221,6 +221,8 @@ trap cleanup_image_context EXIT
 mkdir -p "${image_context}/${artifact_root}/bin"
 mkdir -p "${image_context}/${turboquant_artifact_root}/bin"
 cp -R "${repo_root}/runtime" "${image_context}/runtime"
+mkdir -p "${image_context}/scripts"
+cp "${repo_root}/scripts/naim-runtime-network.py" "${image_context}/scripts/"
 overlay_generated_runtime_dockerfiles() {
   local generated_runtime_dir="${build_dir}/generated/runtime"
   local generated_file=""
@@ -643,6 +645,18 @@ verify_image_artifact() {
   local container_id=""
   local extracted_path=""
   local status=0
+  local expected_root=""
+
+  if [[ ! -f "${expected_path}" || -L "${expected_path}" ]]; then
+    echo "error: expected a regular staged image artifact" >&2
+    return 1
+  fi
+  expected_root="$(realpath -e "${image_context}/${artifact_root}")" || return 1
+  expected_path="$(realpath -e "${expected_path}")" || return 1
+  if [[ "${expected_path}" != "${expected_root}/"* ]]; then
+    echo "error: expected image artifact is outside the staged artifact root" >&2
+    return 1
+  fi
 
   extracted_path="$(mktemp)"
   if ! container_id="$("${docker_cmd[@]}" create --entrypoint /bin/true "${image_ref}")"; then
@@ -818,10 +832,11 @@ build_runtime_image \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${interaction_tag}" \
   "${image_context}"
+# Compare the installed bytes after the runtime-library RPATH rewrite.
 if ! verify_image_artifact \
     "${interaction_tag}" \
     "/runtime/bin/naim-interactiond" \
-    "${build_dir}/naim-interactiond"; then
+    "${image_context}/${artifact_root}/naim-interactiond"; then
   echo "warning: interaction runtime image contains a stale build artifact; rebuilding without cache" >&2
   build_runtime_image \
     --no-cache \
@@ -833,8 +848,8 @@ if ! verify_image_artifact \
   if ! verify_image_artifact \
       "${interaction_tag}" \
       "/runtime/bin/naim-interactiond" \
-      "${build_dir}/naim-interactiond"; then
-    echo "error: interaction runtime image artifact does not match the verified host build" >&2
+      "${image_context}/${artifact_root}/naim-interactiond"; then
+    echo "error: interaction runtime image artifact does not match the verified staged build" >&2
     exit 1
   fi
 fi

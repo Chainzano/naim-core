@@ -2316,49 +2316,10 @@ a:any-link:focus-visible {
   background: rgba(55, 126, 94, 0.28);
 }
 
-.knowledge-cube-graph {
-  position: relative;
-  min-height: 420px;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-}
 
-.knowledge-cube-graph.is-lattice {
-  min-height: 0;
-}
 
-.knowledge-cube-graph canvas {
-  display: block;
-  max-height: 100%;
-  max-width: 100%;
-}
 
-.knowledge-cube-tooltip {
-  position: absolute;
-  z-index: 3;
-  max-width: min(320px, calc(100% - 24px));
-  transform: translate(12px, -100%);
-  border: 1px solid rgba(120, 190, 255, 0.32);
-  border-radius: var(--radius-md);
-  background: rgba(5, 16, 32, 0.94);
-  color: var(--text);
-  font-size: 0.84rem;
-  line-height: 1.35;
-  padding: 7px 9px;
-  pointer-events: none;
-  overflow-wrap: anywhere;
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.34);
-}
 
-.knowledge-cube-fallback {
-  display: grid;
-  min-height: 300px;
-  place-items: center;
-  color: var(--text-dim);
-  padding: 16px;
-  text-align: center;
-}
 
 .knowledge-vault-page-panel {
   display: grid;
@@ -2602,15 +2563,7 @@ a:any-link:focus-visible {
     grid-template-columns: 1fr;
   }
 
-  .knowledge-cube-graph {
-    min-height: 300px;
-  }
 
-  .knowledge-cube-graph.is-lattice,
-  .knowledge-vault-graph-panel {
-    height: clamp(320px, 44vh, 420px);
-    min-height: 0;
-  }
 
   .knowledge-vault-overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
