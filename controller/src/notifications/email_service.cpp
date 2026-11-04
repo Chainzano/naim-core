@@ -135,6 +135,7 @@ std::map<std::string, ProblemDelivery> PendingProblems(sqlite3 *db, int owner,
                                                        int revision) {
   std::map<std::string, ProblemDelivery> groups;
   std::vector<std::pair<ProblemDelivery, Json>> items;
+  auto aliases = Json::object();
   {
     Statement rows(db,
                    "SELECT id,payload,status FROM notification_email_delivery "
@@ -169,21 +170,29 @@ std::map<std::string, ProblemDelivery> PendingProblems(sqlite3 *db, int owner,
       continue;
     CountProblem(db, prior->second, owner,
                  event.value("occurrence_count", std::int64_t{1}));
-    Statement redirect(db,
-                       "UPDATE notification_email_problem SET delivery_id=?3 "
-                       "WHERE user_id=?1 AND delivery_id=?2");
-    redirect.BindInt(1, owner);
-    redirect.BindText(2, item.id);
-    redirect.BindText(3, prior->second.id);
+    aliases[item.id] = prior->second.id;
+  }
+  // Reconcile references in two batches. Repeated JSON scans while holding
+  // the write transaction would block unrelated queue and Training updates.
+  if (!aliases.empty()) {
+    const auto redirects = aliases.dump();
+    Statement redirect(
+        db,
+        "UPDATE notification_email_problem AS p SET delivery_id="
+        "(SELECT value FROM json_each(?1) WHERE key=p.delivery_id) "
+        "WHERE user_id=?2 AND delivery_id IN(SELECT key FROM json_each(?1))");
+    redirect.BindText(1, redirects);
+    redirect.BindInt(2, owner);
     redirect.StepDone();
-    Statement recovery(db,
-                       "UPDATE notification_email_delivery SET payload="
-                       "json_set(payload,'$.recovery_of',?3) WHERE user_id=?1 "
-                       "AND status='pending' AND "
-                       "json_extract(payload,'$.recovery_of')=?2");
-    recovery.BindInt(1, owner);
-    recovery.BindText(2, item.id);
-    recovery.BindText(3, prior->second.id);
+    Statement recovery(
+        db, "UPDATE notification_email_delivery AS d SET payload="
+            "json_set(payload,'$.recovery_of',(SELECT value FROM json_each(?1) "
+            "WHERE key=json_extract(d.payload,'$.recovery_of'))) "
+            "WHERE user_id=?2 AND status='pending' AND "
+            "json_extract(payload,'$.recovery_of') IN(SELECT key FROM "
+            "json_each(?1))");
+    recovery.BindText(1, redirects);
+    recovery.BindInt(2, owner);
     recovery.StepDone();
   }
   return groups;
