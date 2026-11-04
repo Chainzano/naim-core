@@ -221,6 +221,8 @@ trap cleanup_image_context EXIT
 mkdir -p "${image_context}/${artifact_root}/bin"
 mkdir -p "${image_context}/${turboquant_artifact_root}/bin"
 cp -R "${repo_root}/runtime" "${image_context}/runtime"
+mkdir -p "${image_context}/scripts"
+cp "${repo_root}/scripts/naim-runtime-network.py" "${image_context}/scripts/"
 overlay_generated_runtime_dockerfiles() {
   local generated_runtime_dir="${build_dir}/generated/runtime"
   local generated_file=""
