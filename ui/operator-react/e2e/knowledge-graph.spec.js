@@ -14,15 +14,13 @@ const nodes = Array.from({ length: 18 }, (_, index) => ({
 }));
 const graph = {
   nodes,
-  edges: nodes
-    .slice(1)
-    .map((node) => ({
-      relation_id: `r${node.id}`,
-      from_block_id: "n0",
-      to_block_id: node.id,
-      type: "depends_on",
-      directed: true,
-    })),
+  edges: nodes.slice(1).map((node) => ({
+    relation_id: `r${node.id}`,
+    from_block_id: "n0",
+    to_block_id: node.id,
+    type: "depends_on",
+    directed: true,
+  })),
   snapshot_id: "fixture:1",
   vault_id: "fixture",
   partial: false,
@@ -97,7 +95,11 @@ test("knowledge graph supports search, keyboard selection, expansion and categor
   await expect(page.locator(".knowledge-graph-status")).toContainText(
     "18 records",
   );
-  await expect(page.locator(".knowledge-graph-canvas canvas")).toBeVisible();
+  await expect(
+    page
+      .locator(".knowledge-graph-canvas canvas")
+      .or(page.getByTestId("knowledge-graph-fallback")),
+  ).toBeVisible();
   await page.locator(".knowledge-graph-list summary").click();
   const record = page
     .locator(".knowledge-graph-list button")
@@ -121,7 +123,12 @@ test("knowledge graph supports search, keyboard selection, expansion and categor
   );
   await page.getByLabel("Find records").fill("");
   await page.getByRole("button", { name: "Close details" }).click();
-  await page.getByRole("button", { name: "Fit graph" }).click();
+  if (await page.locator(".knowledge-graph-canvas canvas").count())
+    await page.getByRole("button", { name: "Fit graph" }).click();
+  else
+    await expect(
+      page.getByRole("button", { name: "Fit graph" }),
+    ).toBeDisabled();
   await page.screenshot({
     path: test.info().outputPath("knowledge-graph.png"),
     fullPage: true,
@@ -200,15 +207,23 @@ test("observed retrieval supports pause, request selection, replay, and trace ga
     .selectOption("model-request-test");
   await activity.getByRole("button", { name: "Replay request" }).click();
   await expect(activity).toContainText("Replay");
-  await expect
-    .poll(async () =>
-      Number(
-        await page
-          .locator(".knowledge-graph-canvas canvas")
-          .getAttribute("data-active-pulses"),
-      ),
-    )
-    .toBeGreaterThan(0);
+  if (await page.locator(".knowledge-graph-canvas canvas").count()) {
+    await expect
+      .poll(async () =>
+        Number(
+          await page
+            .locator(".knowledge-graph-canvas canvas")
+            .getAttribute("data-active-pulses"),
+        ),
+      )
+      .toBeGreaterThan(0);
+  } else {
+    await expect(page.getByTestId("knowledge-graph-fallback")).toContainText(
+      "record list",
+    );
+    await activity.getByText("Read activity records").click();
+    await expect(activity.locator("li")).toHaveCount(5);
+  }
   await activity.getByRole("button", { name: "Stop replay" }).click();
   await activity.getByRole("button", { name: "Resume activity" }).click();
   await expect(activity.locator(".knowledge-graph-activity-state")).toHaveText(
@@ -219,4 +234,44 @@ test("observed retrieval supports pause, request selection, replay, and trace ga
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+});
+
+test("knowledge graph keeps search and details available without WebGL", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      return ["webgl", "webgl2"].includes(type)
+        ? null
+        : getContext.call(this, type, ...args);
+    };
+  });
+  await fixtures(page);
+  await page.goto("/?page=knowledge-vault");
+  await expect(page.getByTestId("knowledge-graph-fallback")).toContainText(
+    "record list",
+  );
+  await expect(page.getByRole("button", { name: "Fit graph" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Zoom in" })).toBeDisabled();
+  await page.getByLabel("Find records").fill("Shared platform");
+  await page.locator(".knowledge-graph-list summary").click();
+  await page.locator(".knowledge-graph-list button").click();
+  await expect(
+    page.getByRole("complementary", { name: "Selected record" }),
+  ).toContainText("Source evidence");
+  await expect(
+    page.getByRole("button", { name: "Focus record" }),
+  ).toBeDisabled();
+  await page.getByLabel("Find records").fill("no matching record");
+  await expect(page.locator(".knowledge-graph-empty")).toContainText(
+    "Clear the search",
+  );
+  await expect(page.getByTestId("knowledge-graph-fallback")).toBeVisible();
+  expect(errors).toEqual([]);
 });

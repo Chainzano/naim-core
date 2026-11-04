@@ -228,7 +228,21 @@ export function KnowledgeGraph({
     const host = mount.current;
     let renderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("webgl2", {
+        antialias: true,
+        alpha: true,
+      });
+      if (!context) {
+        setGpuError("3D rendering is unavailable. Use the record list below.");
+        return undefined;
+      }
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        context,
+        antialias: true,
+        alpha: true,
+      });
     } catch {
       setGpuError("3D rendering is unavailable. Use the record list below.");
       return undefined;
@@ -779,6 +793,7 @@ export function KnowledgeGraph({
         <button
           className="ghost-button"
           type="button"
+          disabled={Boolean(gpuError)}
           onClick={() => scene.current?.fit()}
         >
           Fit graph
@@ -786,6 +801,7 @@ export function KnowledgeGraph({
         <button
           className="ghost-button"
           type="button"
+          disabled={Boolean(gpuError)}
           onClick={() => {
             const state = scene.current;
             if (state) {
@@ -803,6 +819,7 @@ export function KnowledgeGraph({
         <button
           className="ghost-button"
           type="button"
+          disabled={Boolean(gpuError)}
           onClick={() => {
             const state = scene.current;
             if (state) {
@@ -850,7 +867,7 @@ export function KnowledgeGraph({
           )}
           {gpuError && (
             <p
-              className="knowledge-graph-empty"
+              className="knowledge-graph-fallback"
               data-testid="knowledge-graph-fallback"
             >
               {gpuError}
@@ -874,6 +891,7 @@ export function KnowledgeGraph({
               <button
                 type="button"
                 className="ghost-button"
+                disabled={Boolean(gpuError)}
                 onClick={() => scene.current?.focus(selectedId)}
               >
                 Focus record
@@ -902,6 +920,7 @@ export function KnowledgeGraph({
                     state.invalidate();
                   }
                 }}
+                disabled={Boolean(gpuError)}
                 aria-pressed={pins.includes(selectedId)}
               >
                 {pins.includes(selectedId) ? "Unpin record" : "Pin record"}

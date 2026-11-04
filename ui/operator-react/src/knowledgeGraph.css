@@ -120,12 +120,16 @@
   font-size: 0.8rem;
   color: var(--text-dim);
 }
-.knowledge-graph-empty {
+.knowledge-graph-empty,
+.knowledge-graph-fallback {
   position: absolute;
   inset: 40% 16px auto;
   text-align: center;
   color: #b9c7d7;
   pointer-events: none;
+}
+.knowledge-graph-fallback {
+  inset: 16px 16px auto;
 }
 .knowledge-graph-list {
   padding: 12px 16px;
