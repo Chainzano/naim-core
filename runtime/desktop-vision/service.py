@@ -72,14 +72,31 @@ class Coordinator:
         self.lock = threading.RLock()
         self.slot = threading.Lock()
         self.leases = {}
+        self.closed_epochs = {}
         self.process = self.channel = self.active = None
         self.last_used = self.clock()
+        self.last_scope = None
 
     def valid(self, device, epoch):
         lease = self.leases.get(device)
         now = self.clock()
         return (lease is not None and lease[0] == epoch
                 and lease[1] <= now < lease[1] + 5)
+
+    def mark_closed(self, device, epoch):
+        if device not in self.closed_epochs and len(self.closed_epochs) >= 128:
+            raise ValueError("device_scope_limit")
+        epochs = self.closed_epochs.setdefault(device, [])
+        if epoch not in epochs:
+            epochs.append(epoch)
+        del epochs[:-128]
+
+    def expire(self):
+        now = self.clock()
+        for device, (epoch, touched) in list(self.leases.items()):
+            if not touched <= now < touched + 5:
+                self.mark_closed(device, epoch)
+                del self.leases[device]
 
     def stop_worker(self):
         if self.process is not None:
@@ -94,6 +111,7 @@ class Coordinator:
         if self.channel is not None:
             self.channel.close()
             self.channel = None
+        self.last_scope = None
 
     def control(self, body):
         if not isinstance(body, dict) or set(body) != {"operation", "deviceId", "privacyEpoch"}:
@@ -103,16 +121,25 @@ class Coordinator:
         if type(epoch) is not int or not 0 < epoch < 2**64:
             raise ValueError("invalid_privacy_epoch")
         with self.lock:
+            self.expire()
             operation = body["operation"]
             if operation == "lease.close":
+                self.mark_closed(device, epoch)
                 # A delayed close for an old epoch cannot close a new lease.
                 current = self.leases.get(device)
                 if current is not None and current[0] == epoch:
                     del self.leases[device]
                     if self.active in [None, (device, epoch)]:
                         self.stop_worker()
+                if self.active is None and self.last_scope == (device, epoch):
+                    self.stop_worker()
                 return {"status": "closed"}
             if operation == "lease.open":
+                if epoch in self.closed_epochs.get(device, []):
+                    raise ValueError("closed_privacy_epoch")
+                if device not in self.closed_epochs and len(self.closed_epochs) >= 128:
+                    raise ValueError("device_scope_limit")
+                self.closed_epochs.setdefault(device, [])
                 if device in self.leases or len(self.leases) >= 128:
                     raise ValueError("lease_already_open_or_limit")
             elif operation == "lease.touch":
@@ -150,6 +177,7 @@ class Coordinator:
                     child.close()
                     self.channel = parent
                 self.active = (device, epoch)
+                self.last_scope = self.active
                 # Bound the only write to the private worker pipe. A pipe send
                 # can block while a model is loading, so use a small owned thread.
                 channel = self.channel
@@ -199,8 +227,10 @@ class Coordinator:
     def collect(self):
         with self.lock:
             now = self.clock()
-            self.leases = {key: value for key, value in self.leases.items() if value[1] <= now < value[1] + 5}
+            self.expire()
+            scope_expired = self.last_scope is not None and not self.valid(*self.last_scope)
             if self.process is not None and (not self.leases or
+                    (scope_expired and self.active is None) or
                     (self.active is None and now - self.last_used >= 30)):
                 self.stop_worker()
 

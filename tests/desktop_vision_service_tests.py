@@ -88,6 +88,36 @@ class ServiceTests(unittest.TestCase):
             value.control({"operation": "lease.touch", "deviceId": "device", "privacyEpoch": 1})
         self.assertEqual(value.perceive(image_request())["status"], "cancelled")
 
+    def test_delayed_open_cannot_revive_a_closed_epoch(self):
+        value = self.coordinator()
+        value.control({"operation": "lease.close", "deviceId": "device", "privacyEpoch": 1})
+        with self.assertRaises(ValueError):
+            value.control({"operation": "lease.open", "deviceId": "device", "privacyEpoch": 1})
+        self.assertEqual(value.perceive(image_request())["status"], "cancelled")
+        self.assertIsNone(value.process)
+
+    def test_expired_epoch_cannot_restart_and_fresh_epoch_can_open(self):
+        tick = [100.0]
+        value = self.coordinator(clock=lambda: tick[0])
+        tick[0] += 5
+        value.collect()
+        with self.assertRaises(ValueError):
+            value.control({"operation": "lease.open", "deviceId": "device", "privacyEpoch": 1})
+        value.control({"operation": "lease.open", "deviceId": "device", "privacyEpoch": 2})
+        self.assertTrue(value.valid("device", 2))
+
+    def test_idle_private_buffers_stop_when_their_lease_expires(self):
+        tick = [100.0]
+        value = self.coordinator(clock=lambda: tick[0])
+        self.assertEqual(value.perceive(image_request())["status"], "ok")
+        self.assertIsNotNone(value.process)
+        tick[0] += 4
+        value.control({"operation": "lease.open", "deviceId": "other-device", "privacyEpoch": 2})
+        tick[0] += 1
+        value.collect()
+        self.assertTrue(value.valid("other-device", 2))
+        self.assertIsNone(value.process)
+
     def test_deadline_does_not_return_a_late_result(self):
         value = self.coordinator("slow", deadline=0.05)
         self.assertEqual(value.perceive(image_request())["status"], "cancelled")
