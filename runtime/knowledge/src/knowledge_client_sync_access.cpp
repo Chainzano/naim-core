@@ -73,6 +73,7 @@ json KnowledgeStore::ClientSyncRelationRecord(const json& relation, const Access
   }
   item["_sync_visibility"] = "subject";
   item["_sync_hash"] = naim::ComputeSha256Hex(ClientSyncRecordPolicy{}.IsDeleted(relation) ? relation.dump() : item.dump());
+  item["_sync_owner_scope"] = access.owner_scope;
   return item;
 }
 
@@ -185,6 +186,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
           auto item = *block;
           item["_sync_hash"] = naim::ComputeSha256Hex(block->dump());
           item["_sync_visibility"] = "subject";
+          item["_sync_owner_scope"] = access.owner_scope;
           blocks.push_back(std::move(item));
         }
       }
@@ -204,6 +206,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
         if (block.has_value() && ClientSyncBlockOwned(*block, access) && ClientSyncRecordPolicy{}.IsDeleted(*block)) {
           blocks.push_back({{"block_id", block->at("block_id")}, {"deleted", true},
                             {"_sync_visibility", "subject"},
+                            {"_sync_owner_scope", access.owner_scope},
                             {"_sync_hash", naim::ComputeSha256Hex(block->dump())}});
         }
       }
@@ -276,6 +279,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
   }
   const auto page_hash = naim::ComputeSha256Hex(json{{"blocks", blocks}, {"relations", relations}}.dump());
   return {{"status", "ok"}, {"subject_handle", access.owner_scope},
+          {"sync_identity", naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(access)},
           {"revision", {{"mode", "scoped_page"}, {"fingerprint", page_hash}}},
           {"limit", limit}, {"blocks", blocks}, {"relations", relations},
           {"block_next_cursor", blocks_complete ? "" : ClientSyncEncodeCursor(block_position, scope, "blocks")},
@@ -385,7 +389,11 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
           ? current_record.at("_sync_hash").get<std::string>() : naim::ComputeSha256Hex(current_record.dump());
       if (current.has_value() && !base_hash.empty() && current_hash != base_hash) {
         auto remote = access.may_read ? current_record : json::object();
-        if (access.may_read) remote["_sync_visibility"] = "subject";
+        if (access.may_read) {
+          remote["_sync_visibility"] = "subject";
+          remote["_sync_owner_scope"] = access.owner_scope;
+          remote["_sync_hash"] = current_hash;
+        }
         conflicts.push_back({{"outbox_id", outbox_id}, {"entity_type", type}, {"entity_id", id},
                              {"operation", operation}, {"reason", "remote_changed"},
                              {"local_payload", incoming}, {"remote_payload", remote}});
@@ -454,6 +462,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   return {
       {"status", conflicts.empty() ? "ok" : "conflicts"},
       {"subject_handle", access.owner_scope},
+      {"sync_identity", naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(access)},
       {"accepted_outbox_ids", accepted},
       {"accepted_versions", accepted_versions},
       {"conflicts", conflicts},
