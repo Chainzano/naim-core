@@ -169,15 +169,16 @@ class Coordinator:
                                 or self.clock() - began >= self.deadline or failure.is_set()):
                             self.stop_worker()
                             return {"status": "cancelled", "code": "privacy_resource_or_deadline"}
-                        if self.channel is None or not self.process.is_alive():
-                            self.stop_worker()
-                            return {"status": "error", "code": "vision_worker_stopped"}
-                        if self.channel.poll():
+                        if self.channel is not None and self.channel.poll():
                             result = self.channel.recv()
                             if not self.valid(device, epoch):
                                 return {"status": "cancelled", "code": "closed_eyes"}
                             return {**result, "requestId": metadata["requestId"],
                                     "contextId": metadata["contextId"], "privacyEpoch": epoch}
+                        if self.channel is None or self.process is None or not self.process.is_alive():
+                            exit_code = self.process.exitcode if self.process is not None else None
+                            self.stop_worker()
+                            return {"status": "error", "code": "vision_worker_stopped", "workerExitCode": exit_code}
                     time.sleep(0.025)
             finally:
                 sender.join(timeout=2)
