@@ -553,9 +553,10 @@ build_voice_maker_deps_image() {
   fi
   if [[ "${voice_maker_wheelhouse_context_ready}" == "yes" ]]; then
     voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_PIP_FIND_LINKS=/runtime/voice-maker-deps/wheelhouse")
-    if [[ "${NAIM_VOICE_MAKER_PIP_NO_INDEX:-1}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
-      voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_PIP_NO_INDEX=1")
-    fi
+    voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_TORCH_NO_INDEX=${NAIM_VOICE_MAKER_TORCH_NO_INDEX:-1}")
+  fi
+  if [[ "${NAIM_VOICE_MAKER_PIP_NO_INDEX:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
+    voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_PIP_NO_INDEX=1")
   fi
 
   echo "building ${voice_maker_deps_tag}"
@@ -870,10 +871,8 @@ fi
 # the backend GPU base and bundles vLLM only when the backend provides it.
 # Without a vLLM wheel it falls back to the omnivoice TTS engine at startup.
 if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
-    voice_maker_build_args=()
-    if build_voice_maker_deps_image; then
-      voice_maker_build_args+=(--build-arg "VOICE_MAKER_DEPS_IMAGE=${voice_maker_deps_tag}")
-    fi
+    build_voice_maker_deps_image
+    voice_maker_build_args=(--build-arg "VOICE_MAKER_DEPS_IMAGE=${voice_maker_deps_tag}")
     echo "building ${voice_maker_tag}"
     build_runtime_image \
       -f "${image_context}/runtime/voice-maker/Dockerfile" \
