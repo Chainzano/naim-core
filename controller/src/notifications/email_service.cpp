@@ -137,14 +137,15 @@ std::map<std::string, ProblemDelivery> PendingProblems(sqlite3 *db, int owner,
   std::vector<std::pair<ProblemDelivery, Json>> items;
   auto aliases = Json::object();
   {
-    Statement rows(db,
-                   "SELECT id,payload,status FROM notification_email_delivery "
-                   "WHERE user_id=?1 AND revision=?2 AND "
-                   "(status IN('pending','sending') OR "
-                   "(status='delivered' AND created_at>=?3)) "
-                   "ORDER BY CASE status WHEN 'delivered' THEN 0 WHEN "
-                   "'sending' THEN 1 ELSE 2 END,"
-                   "created_at,id");
+    Statement rows(
+        db, "SELECT id,payload,status FROM notification_email_delivery "
+            "WHERE user_id=?1 AND revision=?2 AND "
+            "(status IN('pending','sending') OR "
+            "(status='delivered' AND "
+            "COALESCE(json_extract(payload,'$.delivered_at'),created_at)>=?3)) "
+            "ORDER BY CASE status WHEN 'delivered' THEN 0 WHEN "
+            "'sending' THEN 1 ELSE 2 END,"
+            "created_at,id");
     rows.BindInt(1, owner);
     rows.BindInt(2, revision);
     rows.BindInt64(3, Now() - 3600);
@@ -636,15 +637,19 @@ void EmailService::Pump(const Sender &send) {
       error = "email_transport_unavailable";
       status = attempts >= 12 ? "needs_attention" : "pending";
     }
-    Statement done(db_.get(), "UPDATE notification_email_delivery SET "
-                              "status=?2,attempts=?3,last_error=?4,next_"
-                              "attempt=?5 WHERE id=?1 AND status='sending'");
+    Statement done(db_.get(),
+                   "UPDATE notification_email_delivery SET "
+                   "status=?2,attempts=?3,last_error=?4,next_"
+                   "attempt=?5,payload=CASE WHEN ?2='delivered' THEN "
+                   "json_set(payload,'$.delivered_at',?6) ELSE payload END "
+                   "WHERE id=?1 AND status='sending'");
     done.BindText(1, item.id);
     done.BindText(2, status);
     done.BindInt(3, attempts);
     done.BindText(4, error);
     done.BindInt64(
         5, Now() + std::min<std::int64_t>(3600, 5LL << std::min(attempts, 9)));
+    done.BindInt64(6, Now());
     done.StepDone();
   }
 }
