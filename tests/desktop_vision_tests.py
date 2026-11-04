@@ -64,6 +64,12 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 response(text)
 
+    def test_qwen_coordinates_use_one_explicit_scale(self):
+        body = '{"text":"","targets":[{"label":"Send","box":[800,750,975,900]}]}'
+        self.assertEqual(response(body, coordinate_scale=1000)["targets"][0]["box"],
+                         [0.8, 0.75, 0.975, 0.9])
+        with self.assertRaises(ValueError): response(body)
+
 
 if __name__ == "__main__":
     unittest.main()

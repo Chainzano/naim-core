@@ -45,7 +45,7 @@ def request(value):
     return metadata, image
 
 
-def response(text):
+def response(text, *, coordinate_scale=1):
     if not isinstance(text, str) or len(text.encode()) > 65536:
         raise ValueError("invalid_model_response")
     # Accept only one exact JSON fence, without prose or additional blocks.
@@ -60,6 +60,8 @@ def response(text):
         raise ValueError("invalid_visible_text")
     if not isinstance(value["targets"], list) or len(value["targets"]) > 32:
         raise ValueError("too_many_targets")
+    if coordinate_scale not in [1, 1000]:
+        raise ValueError("unsupported_coordinate_scale")
     for target in value["targets"]:
         if not isinstance(target, dict) or set(target) != {"label", "box"}:
             raise ValueError("invalid_target")
@@ -67,7 +69,9 @@ def response(text):
             raise ValueError("invalid_target_label")
         box = target["box"]
         if (not isinstance(box, list) or len(box) != 4 or any(
-                type(v) not in [int, float] or not math.isfinite(v) or not 0 <= v <= 1 for v in box)
+                type(v) not in [int, float] or not math.isfinite(v)
+                or not 0 <= v <= coordinate_scale for v in box)
                 or box[0] >= box[2] or box[1] >= box[3]):
             raise ValueError("invalid_target_box")
+        target["box"] = [v / coordinate_scale for v in box]
     return value

@@ -51,9 +51,9 @@ def run(root):
     # This executable uses generated content only. Never enable this diagnostic
     # in the service, where model output can contain private window content.
     original_response = model_module.response
-    def synthetic_response(text):
+    def synthetic_response(text, **options):
         try:
-            return original_response(text)
+            return original_response(text, **options)
         except ValueError:
             print(json.dumps({"syntheticResponsePrefix": text[:240]}), flush=True)
             raise
@@ -86,7 +86,7 @@ def run(root):
                    **result}
             rows.append(row)
             print(json.dumps({"case": index, "operation": operation, "passed": passed,
-                              "seconds": row["seconds"]}), flush=True)
+                              "seconds": row["seconds"], "syntheticResult": result["result"]}), flush=True)
     code = hashlib.sha256()
     for name in ["model.py", "protocol.py", "qualify.py", "model.lock.json"]:
         code.update((Path(__file__).parent / name).read_bytes())
