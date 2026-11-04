@@ -155,7 +155,7 @@ std::string KnowledgeStore::ClientSyncEncodeCursor(const json& position,
 
 json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access) const {
   std::lock_guard lock(mutation_mutex_);
-  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
+  const auto sync_identity = naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(access);
   if (!access.may_read) throw Denied();
   ClientSyncRecordPolicy{}.ValidateFields(payload, {"include_blocks", "include_relations", "limit", "block_start_after", "relation_start_after"});
   const auto limit = std::clamp<std::size_t>(payload.value("limit", std::size_t{500}), 1, 1000);
@@ -279,7 +279,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
   }
   const auto page_hash = naim::ComputeSha256Hex(json{{"blocks", blocks}, {"relations", relations}}.dump());
   return {{"status", "ok"}, {"subject_handle", access.owner_scope},
-          {"sync_identity", naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(access)},
+          {"sync_identity", sync_identity},
           {"revision", {{"mode", "scoped_page"}, {"fingerprint", page_hash}}},
           {"limit", limit}, {"blocks", blocks}, {"relations", relations},
           {"block_next_cursor", blocks_complete ? "" : ClientSyncEncodeCursor(block_position, scope, "blocks")},
@@ -290,7 +290,7 @@ json KnowledgeStore::ClientSyncExport(const json& payload, const Access& access)
 
 json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   std::lock_guard lock(mutation_mutex_);
-  naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
+  const auto sync_identity = naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(access);
   ClientSyncRecordPolicy{}.ValidateFields(payload,
                                           {"writes", "protocol_version"});
   if (payload.value("protocol_version", 0) != 2)
@@ -462,7 +462,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   return {
       {"status", conflicts.empty() ? "ok" : "conflicts"},
       {"subject_handle", access.owner_scope},
-      {"sync_identity", naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(access)},
+      {"sync_identity", sync_identity},
       {"accepted_outbox_ids", accepted},
       {"accepted_versions", accepted_versions},
       {"conflicts", conflicts},

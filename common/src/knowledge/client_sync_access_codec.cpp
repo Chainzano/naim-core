@@ -8,16 +8,12 @@
 namespace naim::knowledge {
 
 void ClientSyncAccessCodec::Validate(const ClientSyncAccessContext& context) const {
-  constexpr std::string_view prefix = "external_subject:";
-  const auto separator = context.owner_scope.find(':', prefix.size());
   const auto valid_text = [](const std::string& value) {
     return !value.empty() && std::none_of(value.begin(), value.end(),
         [](unsigned char ch) { return ch < 0x20 || ch == 0x7f; });
   };
   if (!valid_text(context.plane_id) || !valid_text(context.owner_scope) ||
-      !context.owner_scope.starts_with(prefix) ||
-      separator == std::string::npos || separator == prefix.size() ||
-      separator + 1 == context.owner_scope.size() ||
+      !context.owner_scope.starts_with("external_subject:") ||
       std::any_of(context.selected_knowledge_ids.begin(), context.selected_knowledge_ids.end(),
                   [&](const std::string& id) { return !valid_text(id); })) {
     throw std::invalid_argument("Invalid client sync access context");
@@ -57,6 +53,10 @@ nlohmann::json ClientSyncAccessCodec::SyncIdentity(
   Validate(context);
   constexpr std::string_view prefix = "external_subject:";
   const auto separator = context.owner_scope.find(':', prefix.size());
+  if (separator == std::string::npos || separator == prefix.size() ||
+      separator + 1 == context.owner_scope.size()) {
+    throw std::invalid_argument("Invalid client sync subject identity");
+  }
   return {{"plane_name", context.plane_id},
           {"service_account_id", context.owner_scope.substr(
               prefix.size(), separator - prefix.size())},

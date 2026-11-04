@@ -575,7 +575,7 @@ int knowledge_client_sync_access_tests() {
                                 "external_subject:account:"}) {
     auto invalid_context = wire_context;
     invalid_context.owner_scope = malformed;
-    ExpectThrows<std::invalid_argument>([&] { codec.Validate(invalid_context); },
+    ExpectThrows<std::invalid_argument>([&] { codec.SyncIdentity(invalid_context); },
         "an incomplete account identity must fail before a runtime mutation");
   }
   json request{{"protocol_version", 2}, {"expected_sync_identity", identity}};
