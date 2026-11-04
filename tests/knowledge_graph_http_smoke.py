@@ -13,10 +13,13 @@ import urllib.request
 
 
 def main(binary):
-    with tempfile.TemporaryDirectory(prefix="naim-graph-http-") as directory:
+    if os.geteuid() != 0:
+        raise RuntimeError("Run as root: runtime token files require root-owned parent directories")
+    with tempfile.TemporaryDirectory(prefix="naim-graph-http-", dir="/run") as directory:
         root = Path(directory)
         token = secrets.token_hex(32)
         (root / "token").write_text(token)
+        (root / "token").chmod(0o600)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
