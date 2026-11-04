@@ -1,3 +1,4 @@
+#include "naim/state/sqlite_statement.h"
 #include "notifications/email_service.h"
 #include "notifications/mail.hpp"
 #include <chrono>
@@ -98,6 +99,7 @@ int main(int argc, char **argv) {
       Expect(pending, "transient failure did not queue retry");
       sql("UPDATE notification_email_delivery SET next_attempt=0 WHERE "
           "status='pending'");
+      sql("UPDATE notification_email_transport SET retry_at=0");
     }
     {
       naim::controller::EmailService restarted(path.string());
@@ -255,11 +257,22 @@ int main(int argc, char **argv) {
                                                    false);
       });
       Expect(failures == 1, "transport retry fixture did not run");
+      sql("UPDATE notification_email_transport SET "
+          "retry_at=strftime('%s','now')+3600");
       sql("UPDATE notification_email_delivery SET "
           "next_attempt=strftime('%s','now')+3600 "
           "WHERE status='pending' AND last_error='email_delivery_unavailable'");
       sql(R"(INSERT INTO model_training_runs VALUES('digest-run','{"notifications":{"enabled":true,"user_id":3,"events":["completed"]}}'))");
       sql(R"(INSERT INTO notification_email_delivery(id,user_id,revision,recipient,payload,status,attempts,next_attempt,created_at) VALUES('older-progress',3,1,'three@example.com','{"type":"training.progress","severity":"info","run":"digest-run"}','pending',0,0,strftime('%s','now')-7200),('recent-progress',3,1,'three@example.com','{"type":"training.progress","severity":"info","run":"digest-run"}','pending',0,0,strftime('%s','now')-3600))");
+      sql("UPDATE notification_email_delivery SET attempts=1,"
+          "last_error='email_delivery_unavailable',next_attempt=strftime('%s','"
+          "now')+3600 "
+          "WHERE id='older-progress'");
+      sql("UPDATE notification_email_delivery SET next_attempt=0 WHERE "
+          "user_id=3 "
+          "AND status='pending' AND "
+          "json_extract(payload,'$.type')!='training.progress'");
+
       sql("INSERT INTO "
           "event_log(category,event_type,severity,message,plane_name) "
           "VALUES('training','completed','info','Finished','digest-run')");
@@ -275,8 +288,33 @@ int main(int argc, char **argv) {
           old_progress += item.at("status") == "cancelled" ? 1 : 0;
       Expect(old_progress == 2,
              "completion did not supersede stale run progress");
+      sql("DROP TABLE notification_email_transport");
+      naim::controller::EmailService migrated(path.string());
+      migrated.Pump(deliver);
+      Expect(delivered == 6,
+             "migration discarded the existing sender retry deadline");
+      sql("DELETE FROM notification_email_delivery WHERE id='older-progress'");
+      migrated.Pump(deliver);
+      Expect(delivered == 6,
+             "message retention discarded the sender retry deadline");
+      sql("UPDATE notification_email_transport SET retry_at=0,retry_step=5");
+      migrated.Pump([](const auto &, const auto &, const auto &payload) {
+        Expect(payload.at("type") == "training.completed",
+               "wrong retry fixture");
+        throw service_notifications::DeliveryError("email_delivery_unavailable",
+                                                   false);
+      });
+      {
+        naim::SqliteStatement state(
+            db,
+            "SELECT retry_step FROM notification_email_transport WHERE id=1");
+        Expect(state.StepRow() && sqlite3_column_int(state.raw(), 0) == 6,
+               "a new message reset the shared sender retry step");
+      }
+
       sql("UPDATE notification_email_delivery SET next_attempt=0 WHERE "
-          "status='pending' AND user_id=3");
+          "user_id=3");
+      sql("UPDATE notification_email_transport SET retry_at=0");
       restarted.Pump(deliver);
       Expect(delivered == 7 && last.at("type") == "training.completed",
              "an owned run notification waited behind the error queue");

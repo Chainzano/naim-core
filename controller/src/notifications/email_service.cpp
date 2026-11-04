@@ -223,7 +223,24 @@ EmailService::EmailService(const std::string &path)
  CREATE INDEX IF NOT EXISTS notification_email_due ON notification_email_delivery(status,next_attempt);
  CREATE INDEX IF NOT EXISTS notification_email_owner ON notification_email_delivery(user_id,created_at);
  CREATE TABLE IF NOT EXISTS notification_email_problem(user_id INTEGER NOT NULL,subject TEXT NOT NULL,delivery_id TEXT NOT NULL,PRIMARY KEY(user_id,subject));
+ CREATE TABLE IF NOT EXISTS notification_email_transport(id INTEGER PRIMARY KEY CHECK(id=1),retry_at INTEGER NOT NULL,retry_step INTEGER NOT NULL CHECK(retry_step BETWEEN 0 AND 9));
  )SQL");
+  Statement existing(db_.get(),
+                     "SELECT 1 FROM notification_email_transport WHERE id=1");
+  if (!existing.StepRow()) {
+    Statement seed(
+        db_.get(),
+        "INSERT OR IGNORE INTO notification_email_transport "
+        "SELECT "
+        "1,COALESCE(MAX(next_attempt),0),MIN(COALESCE(MAX(attempts),0),9) "
+        "FROM notification_email_delivery WHERE next_attempt>?1 AND "
+        "(last_error "
+        "IN('email_delivery_unavailable','email_transport_unavailable') "
+        "OR (status='cancelled' AND attempts>0 AND "
+        "last_error IN('repeated_problem','newer_run_progress')))");
+    seed.BindInt64(1, Now());
+    seed.StepDone();
+  }
 }
 Json EmailService::Settings(int owner) const {
   Statement q(
@@ -527,17 +544,9 @@ void EmailService::Pump(const Sender &send) {
   // The sender is shared. A stream of new events must not bypass an active
   // transport retry delay and keep a throttled SMTP account blocked.
   {
-    Statement cooldown(
-        db_.get(),
-        "SELECT 1 FROM notification_email_delivery d JOIN "
-        "notification_email_settings s ON s.user_id=d.user_id "
-        "JOIN users u ON u.id=d.user_id WHERE u.role "
-        "IN('admin','user','training_operator') AND "
-        "d.revision=json_extract(s.document,'$.revision') AND "
-        "(json_extract(s.document,'$.enabled')=1 OR d.id LIKE 'naim-test-%') "
-        "AND d.status IN('pending','sending','needs_attention') AND "
-        "d.last_error='email_delivery_unavailable' AND d.next_attempt>?1 LIMIT "
-        "1");
+    // The sender retry state is independent from replaceable message history.
+    Statement cooldown(db_.get(), "SELECT 1 FROM notification_email_transport "
+                                  "WHERE id=1 AND retry_at>?1");
     cooldown.BindInt64(1, Now());
     if (cooldown.StepRow())
       return;
@@ -637,6 +646,8 @@ void EmailService::Pump(const Sender &send) {
       error = "email_transport_unavailable";
       status = attempts >= 12 ? "needs_attention" : "pending";
     }
+    const auto finished = Now();
+    Transaction finish(db_.get());
     Statement done(db_.get(),
                    "UPDATE notification_email_delivery SET "
                    "status=?2,attempts=?3,last_error=?4,next_"
@@ -647,10 +658,27 @@ void EmailService::Pump(const Sender &send) {
     done.BindText(2, status);
     done.BindInt(3, attempts);
     done.BindText(4, error);
-    done.BindInt64(
-        5, Now() + std::min<std::int64_t>(3600, 5LL << std::min(attempts, 9)));
-    done.BindInt64(6, Now());
+    done.BindInt64(5, finished + std::min<std::int64_t>(
+                                     3600, 5LL << std::min(attempts, 9)));
+    done.BindInt64(6, finished);
     done.StepDone();
+    if (error == "email_delivery_unavailable" ||
+        error == "email_transport_unavailable") {
+      Statement defer(db_.get(), "UPDATE notification_email_transport SET "
+                                 "retry_step=MIN(retry_step+1,9),"
+                                 "retry_at=MAX(retry_at,?1+MIN(3600,5 << "
+                                 "MIN(retry_step+1,9))) WHERE id=1");
+      defer.BindInt64(1, finished);
+      defer.StepDone();
+    } else if (status == "delivered") {
+      Statement healthy(
+          db_.get(),
+          "UPDATE notification_email_transport SET retry_at=0,retry_step=0 "
+          "WHERE id=1 AND retry_at<=?1");
+      healthy.BindInt64(1, finished);
+      healthy.StepDone();
+    }
+    finish.Commit();
   }
 }
 } // namespace naim::controller
