@@ -471,6 +471,22 @@ void EmailService::Collect() {
     advance.BindInt(1, owner);
     advance.BindInt(2, cursor);
     advance.StepDone();
+    Statement progress(
+        db_.get(),
+        "UPDATE notification_email_delivery AS old SET "
+        "status='cancelled',last_error='newer_run_progress' "
+        "WHERE user_id=?1 AND revision=?2 AND status='pending' AND "
+        "json_extract(payload,'$.type')='training.progress' AND "
+        "EXISTS(SELECT 1 FROM notification_email_delivery AS newer "
+        "WHERE newer.user_id=old.user_id AND newer.revision=old.revision "
+        "AND newer.created_at>old.created_at AND newer.status "
+        "IN('pending','sending','delivered') AND "
+        "json_extract(newer.payload,'$.run')=json_extract(old.payload,'$.run') "
+        "AND json_extract(newer.payload,'$.type') "
+        "IN('training.progress','training.completed'))");
+    progress.BindInt(1, owner);
+    progress.BindInt(2, settings.value("revision", 0));
+    progress.StepDone();
   }
   Execute(db_.get(), "DELETE FROM notification_email_delivery WHERE status "
                      "IN('delivered','cancelled') AND created_at < " +
@@ -537,7 +553,9 @@ void EmailService::Pump(const Sender &send) {
         "FROM notification_email_delivery d WHERE d.status "
         "IN('pending','sending') AND d.next_attempt<=?1 ORDER BY "
         "CASE WHEN json_extract(d.payload,'$.severity')='critical' THEN 0 "
-        "WHEN json_extract(d.payload,'$.run') IS NOT NULL THEN 1 ELSE 2 END,"
+        "WHEN json_extract(d.payload,'$.run') IS NOT NULL THEN "
+        "CASE WHEN json_extract(d.payload,'$.type')='training.progress' "
+        "THEN 2 ELSE 1 END ELSE 3 END,"
         "created_at,id "
         "LIMIT 1");
     q.BindInt64(1, Now());

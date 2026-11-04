@@ -267,6 +267,7 @@ int main(int argc, char **argv) {
           "next_attempt=strftime('%s','now')+3600 "
           "WHERE status='pending' AND last_error='email_delivery_unavailable'");
       sql(R"(INSERT INTO model_training_runs VALUES('digest-run','{"notifications":{"enabled":true,"user_id":3,"events":["completed"]}}'))");
+      sql(R"(INSERT INTO notification_email_delivery(id,user_id,revision,recipient,payload,status,attempts,next_attempt,created_at) VALUES('older-progress',3,1,'three@example.com','{"type":"training.progress","severity":"info","run":"digest-run"}','pending',0,0,strftime('%s','now')-7200),('recent-progress',3,1,'three@example.com','{"type":"training.progress","severity":"info","run":"digest-run"}','pending',0,0,strftime('%s','now')-3600))");
       sql("INSERT INTO "
           "event_log(category,event_type,severity,message,plane_name) "
           "VALUES('training','completed','info','Finished','digest-run')");
@@ -274,6 +275,14 @@ int main(int argc, char **argv) {
       restarted.Pump(deliver);
       Expect(delivered == 6,
              "a new message or restart bypassed transport backoff");
+      int old_progress = 0;
+      const auto queued = restarted.Deliveries(3);
+      for (const auto &item : queued.at("items"))
+        if (item.at("id") == "older-progress" ||
+            item.at("id") == "recent-progress")
+          old_progress += item.at("status") == "cancelled" ? 1 : 0;
+      Expect(old_progress == 2,
+             "completion did not supersede stale run progress");
       sql("UPDATE notification_email_delivery SET next_attempt=0 WHERE "
           "status='pending'");
       restarted.Pump(deliver);
