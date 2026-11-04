@@ -55,6 +55,15 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 response(json.dumps({"text": "", "targets": [{"label": "Send", "box": box}]}))
 
+    def test_only_one_exact_json_fence_is_accepted(self):
+        body = '{"text":"Synthetic message","targets":[]}'
+        self.assertEqual(response("```json\n" + body + "\n```"), json.loads(body))
+        for text in ["Result: " + body, "```python\n" + body + "\n```",
+                     "```json\n" + body + "\n```\nMore", body + body,
+                     "```json\n" + body + "\n```\n```json\n" + body + "\n```"]:
+            with self.assertRaises(ValueError):
+                response(text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,10 @@ def request(value):
 def response(text):
     if not isinstance(text, str) or len(text.encode()) > 65536:
         raise ValueError("invalid_model_response")
+    # Accept only one exact JSON fence, without prose or additional blocks.
+    text = text.strip()
+    if text.startswith("```json\n") and text.endswith("\n```"):
+        text = text[8:-4]
     # The runtime accepts data, never model-generated executable actions.
     value = json.loads(text)
     if not isinstance(value, dict) or set(value) != {"text", "targets"}:

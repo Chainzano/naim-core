@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 
 from model import VisionModel
+import model as model_module
 from protocol import MODEL_ID, MODEL_REVISION
 
 
@@ -47,6 +48,16 @@ def sample(russian, dark, scale=1):
 
 
 def run(root):
+    # This executable uses generated content only. Never enable this diagnostic
+    # in the service, where model output can contain private window content.
+    original_response = model_module.response
+    def synthetic_response(text):
+        try:
+            return original_response(text)
+        except ValueError:
+            print(json.dumps({"syntheticResponsePrefix": text[:240]}), flush=True)
+            raise
+    model_module.response = synthetic_response
     before = available_memory()
     started = time.monotonic()
     model = VisionModel(root)
