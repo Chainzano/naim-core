@@ -328,7 +328,8 @@ void RelationMetadataVersionTest() {
   const auto deleted_conflict = Push(store, alice, json::array({Write("kv_relation", "version-edge", relation,
       "upsert", current.at("_sync_hash").get<std::string>())}));
   Expect(deleted_conflict.at("accepted_outbox_ids").empty() &&
-      deleted_conflict.at("conflicts")[0].at("remote_payload") == tombstone && tombstone.size() == 4,
+      deleted_conflict.at("conflicts")[0].at("remote_payload") == tombstone && tombstone.size() == 5 &&
+      tombstone.at("_sync_owner_scope") == alice.owner_scope,
       "a deleted relation conflict must use the same minimal wire record and version as export");
   Expect(Push(store, alice, json::array({Write("kv_relation", "version-edge", relation, "upsert",
       tombstone.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
@@ -342,7 +343,8 @@ void RelationMetadataVersionTest() {
     const auto rejected = Push(store, alice, json::array({stale_write}));
     Expect(rejected.at("accepted_outbox_ids").empty() && rejected.at("conflicts").size() == 1 &&
         rejected.at("conflicts")[0].at("remote_payload") == latest &&
-        stale.at("_sync_hash") != latest.at("_sync_hash") && latest.size() == 4,
+        stale.at("_sync_hash") != latest.at("_sync_hash") && latest.size() == 5 &&
+        latest.at("_sync_owner_scope") == alice.owner_scope,
         "a stale deletion generation must not resurrect a relation after another deletion");
     const auto hidden = Push(store, write_only, json::array({stale_write}));
     Expect(hidden.at("accepted_outbox_ids").empty() && hidden.at("conflicts")[0].at("remote_payload").empty(),
@@ -396,7 +398,8 @@ void DeletionPropagationTest() {
   Push(store, alice, json::array({Write("kv_relation", "a-edge", json::object(), "delete")}));
   const auto deleted_edge = FindRow(store.ClientSyncExport(json::object(), alice),
       "relations", "relation_id", "a-edge");
-  Expect(deleted_edge.at("deleted") == true && deleted_edge.size() == 4 &&
+  Expect(deleted_edge.at("deleted") == true && deleted_edge.size() == 5 &&
+      deleted_edge.at("_sync_owner_scope") == alice.owner_scope &&
       !deleted_edge.contains("from_block_id") && !deleted_edge.contains("payload"),
       "a second device must receive a minimal private relation deletion");
   for (const auto& foreign : {bob, other_plane}) {
@@ -418,7 +421,8 @@ void DeletionPropagationTest() {
   store.DeleteBlock("a1", {{"reason", "synthetic operator delete"}});
   const auto device_b_after = store.ClientSyncExport(json::object(), alice);
   const auto deleted_block = FindRow(device_b_after, "blocks", "block_id", "a1");
-  Expect(deleted_block.at("deleted") == true && deleted_block.size() == 4 &&
+  Expect(deleted_block.at("deleted") == true && deleted_block.size() == 5 &&
+      deleted_block.at("_sync_owner_scope") == alice.owner_scope &&
       deleted_block.dump().find("PRIVATE_DELETE_CANARY") == std::string::npos &&
       FindRow(device_b_after, "relations", "relation_id", "a-edge").at("deleted") == true,
       "canonical block deletion must propagate both block and cascaded private edge deletions");
@@ -542,7 +546,8 @@ void RelationCommitPersistenceTest() {
     reopened.Open();
     const auto tombstone = FindRow(reopened.ClientSyncExport(json::object(), alice),
         "relations", "relation_id", "txn-edge");
-    Expect(tombstone.value("deleted", false) && tombstone.size() == 4,
+    Expect(tombstone.value("deleted", false) && tombstone.size() == 5 &&
+               tombstone.at("_sync_owner_scope") == alice.owner_scope,
            "a reopened operator deletion must retain trusted ownership and reach a second device");
     auto bob = alice;
     bob.owner_scope = "external_subject:stable-service:bob";
