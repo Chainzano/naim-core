@@ -92,7 +92,7 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
   }
   std::size_t reads = 0;
   constexpr std::size_t read_limit = 50000;
-  bool partial = false;
+  bool partial = !after.empty();
   std::map<std::string, json> cache;
   const auto block = [&](const std::string &id) -> const json & {
     const auto found = cache.find(id);
@@ -263,8 +263,15 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
               RecordGraphActivity(payload, "node.read", neighbor);
             }
           }
-          if (!nodes.contains(from) || !nodes.contains(to))
+          if (overview && level == 0) {
+            add(from, 1);
+            add(to, 1);
+          }
+          if (!nodes.contains(from) || !nodes.contains(to)) {
+            if (overview)
+              partial = true;
             continue;
+          }
           if (edges.size() >= static_cast<std::size_t>(edge_limit) &&
               !edges.contains(relation_id)) {
             partial = true;

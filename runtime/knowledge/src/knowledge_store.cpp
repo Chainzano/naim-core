@@ -1631,12 +1631,25 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
                          {"freshness", result.value("freshness", std::string("current"))},
                          {"content_hash", result.value("content_hash", std::string{})},
                          };
-    if (request.include_graph && request.max_graph_depth > 0) {
-      entry["relations"] = Neighbors(result.value("block_id", std::string{})).value(
-        "neighbors",
-        nlohmann::json::array());
-    }
     context.push_back(entry);
+  }
+  nlohmann::json graph_warnings = nlohmann::json::array();
+  if (request.include_graph && request.max_graph_depth > 0 && !context.empty()) {
+    nlohmann::json centers = nlohmann::json::array();
+    for (const auto& entry : context) centers.push_back(entry.at("block_id"));
+    const auto graph = GraphNeighborhood({
+        {"center_ids", centers}, {"depth", request.max_graph_depth},
+        {"plane_id", request.plane_id},
+        {"scope_ids", payload.value("scope_ids", request.scope_id.empty()
+            ? nlohmann::json::array() : nlohmann::json::array({request.scope_id}))},
+        {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
+        {"_retrieval_trace", payload.value("_retrieval_trace", nlohmann::json::object())},
+        {"max_nodes", 1000}, {"max_edges", 4000}});
+    graph_warnings = graph.value("warnings", nlohmann::json::array());
+    for (auto& entry : context) for (const auto& edge : graph.at("edges")) {
+      if (edge.at("from_block_id") == entry.at("block_id") ||
+          edge.at("to_block_id") == entry.at("block_id")) entry["relations"].push_back(edge);
+    }
   }
   if (!request.plane_id.empty() && payload.contains("capsule_id")) {
     const std::string prefix =
@@ -1668,7 +1681,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
                         {"request_id", request.request_id},
                         {"context", context},
                         {"redacted", redacted},
-                        {"warnings", nlohmann::json::array()},
+                        {"warnings", graph_warnings},
                         };
 }
 

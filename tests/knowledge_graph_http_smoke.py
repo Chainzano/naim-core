@@ -70,10 +70,13 @@ def main(binary):
                 status_before = call("/v1/status")["latest_event_sequence"]
                 trace = {"origin": "model_retrieval", "request_id": "http-retrieval-test", "trace_id": "http-retrieval-test",
                          "span_id": "context", "plane_id": "graph-test", "scope_ids": ["team"]}
-                query = {"query": "Test evidence", "plane_id": "graph-test", "scope_ids": ["team"]}
+                query = {"query": "center", "plane_id": "graph-test", "scope_ids": ["team"]}
                 call("/v1/context", dict(query, _retrieval_trace=trace))
                 assert not call("/v1/graph-activity", query)["events"], "Public JSON cannot establish a model trace"
-                call("/v1/context", query, trace=trace)
+                context = call("/v1/context", query, trace=trace)
+                assert "hidden" not in json.dumps(context), "Context relations must use the same endpoint visibility checks"
+                context_events = call("/v1/graph-activity", query)["events"]
+                assert any(event["type"] == "edge.traversed" for event in context_events), "Context must record its actual graph traversal"
                 call("/v1/graph-neighborhood", dict(query, center_id="center", depth=1), trace=trace)
                 call("/v1/retrieval-context-included", {"block_ids": ["center"]}, trace=trace)
                 events = call("/v1/graph-activity", query)["events"]

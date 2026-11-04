@@ -1898,8 +1898,23 @@ void GraphReadTest() {
   bool denied = false;
   try { store.GraphOverview(changed_scope); } catch (const std::invalid_argument&) { denied = true; }
   Expect(denied, "cursor must be bound to the graph authorization and filter context");
+  auto last_page = next;
+  for (int page_index = 0; page_index < 10 && !last_page.value("next_cursor", "").empty(); ++page_index) {
+    query["cursor"] = last_page.at("next_cursor");
+    last_page = store.GraphOverview(query);
+  }
+  Expect(last_page.at("partial") == true && last_page.value("next_cursor", "").empty(),
+         "a continuation page must not claim a complete graph when previous page endpoints are absent");
   write("d");
   Expect(store.GraphOverview(query).value("status", "") == "snapshot_changed", "writes must invalidate old graph cursors");
+  store.WriteBlock({{"block_id", "a-new-head"}, {"knowledge_id", "a"}, {"plane_id", "graph-plane"},
+    {"title", "New head"}, {"body", "New content"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  result = store.GraphOverview({{"plane_id", "graph-plane"}, {"scope_ids", nlohmann::json::array({"team"})}});
+  bool historical_endpoint = false;
+  for (const auto& node : result.at("nodes"))
+    historical_endpoint |= node.at("block_id") == "a" && node.at("version_state") == "historical";
+  Expect(historical_endpoint && result.at("edges").size() == 4,
+         "overview must retain historical relation endpoints without moving their links to the new head");
 }
 
 void GraphActivityTest() {
@@ -1914,12 +1929,17 @@ void GraphActivityTest() {
   const nlohmann::json trace{{"origin", "model_retrieval"}, {"request_id", "request-test"},
     {"trace_id", "request-test"}, {"span_id", "request-test:knowledge"}, {"plane_id", "activity-plane"},
     {"scope_ids", nlohmann::json::array({"team"})}};
-  nlohmann::json request{{"query", "Activity evidence"}, {"plane_id", "activity-plane"},
+  nlohmann::json request{{"query", "Known"}, {"plane_id", "activity-plane"},
     {"scope_ids", nlohmann::json::array({"team"})}};
   store.Context(request);
   Expect(store.GraphActivity(request).at("events").empty(), "UI context inspection must not produce model activity");
   request["_retrieval_trace"] = trace;
   store.Context(request);
+  bool context_traversal = false;
+  const auto context_activity = store.GraphActivity(request);
+  for (const auto& event : context_activity.at("events"))
+    context_traversal |= event.value("type", "") == "edge.traversed";
+  Expect(context_traversal, "model context must record actual bounded graph expansion, without an extra UI graph read");
   auto graph_request = request; graph_request["center_id"] = "activity-a"; graph_request["depth"] = 1;
   store.GraphNeighborhood(graph_request);
   auto included = request; included["block_ids"] = nlohmann::json::array({"activity-a"});
