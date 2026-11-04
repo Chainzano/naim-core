@@ -52,14 +52,30 @@ class TorchInstaller(unittest.TestCase):
                 self.assertIn('No matching distribution', refused.stderr)
 
     def test_training_wheelhouse_contains_the_runtime_package_set(self):
+        for backend in ("cpu", "cuda", "rocm"):
+            self.check_training_cache(backend)
+
+    def test_index_lookup_handles_shared_cpu_vulkan_case(self):
+        helper = SCRIPT.parents[2] / 'scripts/ci/buildhost-build-common.sh'
+        for backend, suffix in [('cpu', 'cpu'), ('vulkan', 'cpu'),
+                                ('cuda', 'cu130'), ('rocm', 'rocm7.1')]:
+            with self.subTest(backend=backend):
+                result = subprocess.check_output(
+                    ['bash', '-c', 'source "$1"; naim_ci_torch_index_url "$2" "$3"',
+                     'bash', str(helper), str(SCRIPT), backend], text=True)
+                self.assertEqual(result.strip(), 'https://download.pytorch.org/whl/' + suffix)
+
+    def check_training_cache(self, backend):
         repo = SCRIPT.parents[2]
-        with tempfile.TemporaryDirectory() as directory:
+        with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # The CI helper now reads the package list from the Dockerfile
             # template, so the fixture repo must carry the real template.
             recipe = repo / 'runtime/training-deps/Dockerfile.in'
             (root / 'runtime/training-deps').mkdir(parents=True)
             shutil.copy2(recipe, root / 'runtime/training-deps/Dockerfile.in')
+            (root / "runtime/common").mkdir()
+            shutil.copy2(SCRIPT, root / "runtime/common/install-torch-backend.sh")
             shim = root / 'python3'
             shim.write_text('#!' + sys.executable + '\n'
                             'import json,os,sys\n'
@@ -71,7 +87,9 @@ class TorchInstaller(unittest.TestCase):
                    if not k.startswith('NAIM_TRAINING_')}
             env.update(PATH=str(root) + os.pathsep + os.environ['PATH'],
                        PIP_RECORD=str(root / 'pip.json'),
-                       NAIM_PYTHON_WHEELHOUSE_ROOT=str(root / 'wheels'))
+                       NAIM_PYTHON_WHEELHOUSE_ROOT=str(root / 'wheels'),
+                       NAIM_ENABLE_CUDA='ON' if backend == 'cuda' else 'OFF',
+                       NAIM_ENABLE_ROCM='ON' if backend == 'rocm' else 'OFF')
             result = subprocess.run(['bash', '-c', '''
 source "$1"
 naim_ci_ensure_writable_dir() { :; }
@@ -89,6 +107,14 @@ naim_ci_prepare_training_python_wheelhouse "$2"
             self.assertIn('torchaudio', required)
             for package in required:
                 self.assertIn(package, downloaded)
+            selected = next(line for line in recipe.splitlines()
+                            if line.startswith('ARG NAIM_TORCH_' + backend.upper() + '_PACKAGES='))
+            for requirement in shlex.split(selected.split('=', 1)[1])[0].split():
+                self.assertIn(requirement, downloaded)
+            index = {'cpu': 'cpu', 'cuda': 'cu130', 'rocm': 'rocm7.1'}[backend]
+            self.assertIn('https://download.pytorch.org/whl/' + index, downloaded)
+            destination = downloaded[downloaded.index('--dest') + 1]
+            self.assertEqual(Path(destination).name, 'training-' + backend)
 
     def run_installer(self, backend, actual=None, offline=False, validate=False):
         with tempfile.TemporaryDirectory() as directory:
