@@ -24,12 +24,6 @@ class PlaneRepository final {
   bool UpdatePlaneArtifactsRoot(
       const std::string& plane_name,
       const std::string& artifacts_root);
-  bool UpdatePlaneDelegatedOn(
-      const std::string& plane_name,
-      const std::string& delegated_on);
-  bool UpdatePlaneDelegatedFrom(
-      const std::string& plane_name,
-      const std::string& delegated_from);
   void DeletePlane(const std::string& plane_name);
 
  private:

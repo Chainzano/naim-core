@@ -1549,8 +1549,6 @@ int LauncherRunService::RunControllerSupervisor(
       "--listen-host",              options.listen_host,
       "--internal-listen-host",     options.internal_listen_host,
       "--listen-port",              std::to_string(options.listen_port),
-      "--connector-host",           options.connector_host,
-      "--connector-port",           std::to_string(options.connector_port),
       "--skills-factory-upstream",  local_skills_factory_url,
   }));
 

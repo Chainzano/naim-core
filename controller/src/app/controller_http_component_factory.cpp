@@ -22,14 +22,8 @@ HostdHttpService ControllerHttpComponentFactory::CreateHostdHttpService() const 
 
 #ifdef NAIM_FEATURE_DELEGATION
 ControllerConnectorService ControllerHttpComponentFactory::CreateConnectorService(
-  const std::string &db_path,
-  const std::string &connector_host,
-  const std::string &node_name,
-  int port,
-  int port_proxy) const {
-  return http_service_support::CreateConnectorService(db_path, connector_host,
-                                                      node_name,
-                                                      port, port_proxy);
+  const std::string &db_path) const {
+  return http_service_support::CreateConnectorService(db_path);
 
 }
 

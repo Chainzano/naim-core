@@ -27,9 +27,6 @@ ControllerCompositionRoot::~ControllerCompositionRoot() = default;
 
 int ControllerCompositionRoot::Serve(
     const std::string &listen_host, int listen_port,
-  const std::string& connector_host,
-  int connector_port,
-  int connector_port_proxy,
     const std::optional<std::string> &requested_ui_root,
     const std::optional<std::string> &skills_factory_upstream,
     const std::optional<std::string> &internal_listen_host) {
@@ -46,17 +43,12 @@ int ControllerCompositionRoot::Serve(
 
 #ifdef NAIM_FEATURE_DELEGATION
   auto connector_service =
-    factory_->CreateConnectorService(db_path_, connector_host, "",
-                                     connector_port, connector_port_proxy);
+    factory_->CreateConnectorService(db_path_);
 
   connector_service.run();
 
   auto communication_service =
     factory_->CreateCommunicationService(connector_service);
-#else
-  (void)connector_host;
-  (void)connector_port;
-  (void)connector_port_proxy;
 #endif  // NAIM_FEATURE_DELEGATION
 
   auto interaction_http_service = factory_->CreateInteractionHttpService();

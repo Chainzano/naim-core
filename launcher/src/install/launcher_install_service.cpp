@@ -508,8 +508,6 @@ std::string LauncherInstallService::RenderConfigToml(
     out << "[controller]\n";
     out << "listen_host = \"" << controller->listen_host << "\"\n";
     out << "listen_port = " << controller->listen_port << "\n";
-    out << "connector_host = \"" << controller->connector_host << "\"\n";
-    out << "connector_port = " << controller->connector_port << "\n";
     out << "internal_listen_host = \"" << controller->internal_listen_host << "\"\n";
     out << "db_path = \"" << (controller->layout.state_root / "controller.sqlite").string()
         << "\"\n";
@@ -578,8 +576,6 @@ std::string LauncherInstallService::RenderControllerUnit(
       << " --artifacts-root " << (options.layout.state_root / "artifacts").string()
       << " --listen-host " << options.listen_host
       << " --listen-port " << options.listen_port
-      << " --connector-host " << options.connector_host
-      << " --connector-port " << options.connector_port
       << " --internal-listen-host " << options.internal_listen_host
       << " --web-ui-root " << (options.layout.state_root / "web-ui").string()
       << " --runtime-root " << (options.layout.state_root / "runtime").string()

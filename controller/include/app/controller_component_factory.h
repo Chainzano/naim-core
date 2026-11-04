@@ -35,10 +35,7 @@ public:
     const ReadModelService& read_model_service) const;
 #ifdef NAIM_FEATURE_DELEGATION
   ControllerConnectorService CreateConnectorService(
-    const std::string &db_path,
-    const std::string &connector_host,
-    const std::string &node_name,
-    int port, int port_proxy) const;
+    const std::string &db_path) const;
 
   CommunicationHttpService CreateCommunicationService(
     ControllerConnectorService& conenctor) const;

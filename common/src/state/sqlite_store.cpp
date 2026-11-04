@@ -64,9 +64,7 @@ CREATE TABLE IF NOT EXISTS planes (
     applied_generation INTEGER NOT NULL DEFAULT 0,
     rebalance_iteration INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    delegated_on TEXT NOT NULL DEFAULT '',
-    delegated_from TEXT NOT NULL DEFAULT ''
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 
 );
 
@@ -1879,18 +1877,6 @@ bool ControllerStore::UpdatePlaneArtifactsRoot(
     const std::string &plane_name, const std::string &artifacts_root) {
   return PlaneRepository(AsSqlite(db_))
       .UpdatePlaneArtifactsRoot(plane_name, artifacts_root);
-}
-
-bool ControllerStore::UpdatePlaneDelegatedOn(
-    const std::string &plane_name, const std::string &delegated_on) {
-  return PlaneRepository(AsSqlite(db_))
-      .UpdatePlaneDelegatedOn(plane_name, delegated_on);
-}
-
-bool ControllerStore::UpdatePlaneDelegatedFrom(
-    const std::string &plane_name, const std::string &delegated_from) {
-  return PlaneRepository(AsSqlite(db_))
-      .UpdatePlaneDelegatedFrom(plane_name, delegated_from);
 }
 
 void ControllerStore::DeletePlane(const std::string &plane_name) {

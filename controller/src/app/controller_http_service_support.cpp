@@ -71,12 +71,8 @@ ModelLibraryHttpService CreateModelLibraryHttpService(
 }
 
 #ifdef NAIM_FEATURE_DELEGATION
-ControllerConnectorService CreateConnectorService(const std::string &db_path,
-                                                  const std::string &connector_host,
-                                                  const std::string &node_name,
-                                                  int port,
-                                                  int port_proxy) {
-  return ControllerConnectorService(db_path, connector_host, node_name, port, port_proxy );
+ControllerConnectorService CreateConnectorService(const std::string &db_path) {
+  return ControllerConnectorService(db_path);
 
 }
 
