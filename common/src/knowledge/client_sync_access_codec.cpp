@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string_view>
 #include <nlohmann/json.hpp>
 
 namespace naim::knowledge {
@@ -45,6 +46,34 @@ ClientSyncAccessContext ClientSyncAccessCodec::FromAuthenticatedJson(const nlohm
       value.at("may_delete").get<bool>()};
   Validate(context);
   return context;
+}
+
+nlohmann::json ClientSyncAccessCodec::SyncIdentity(
+    const ClientSyncAccessContext& context) const {
+  Validate(context);
+  constexpr std::string_view prefix = "external_subject:";
+  const auto separator = context.owner_scope.find(':', prefix.size());
+  if (separator == std::string::npos || separator == prefix.size() ||
+      separator + 1 == context.owner_scope.size()) {
+    throw std::invalid_argument("Invalid client sync subject identity");
+  }
+  return {{"plane_name", context.plane_id},
+          {"service_account_id", context.owner_scope.substr(
+              prefix.size(), separator - prefix.size())},
+          {"subject_handle", context.owner_scope}};
+}
+
+void ClientSyncAccessCodec::ValidateExpectedSyncIdentity(
+    const nlohmann::json& request, const ClientSyncAccessContext& context) const {
+  if (!request.is_object() || !request.contains("protocol_version") ||
+      !request.at("protocol_version").is_number_integer() ||
+      request.at("protocol_version") != 2) {
+    throw std::invalid_argument("Subject knowledge sync requires protocol version 2");
+  }
+  if (!request.contains("expected_sync_identity") ||
+      request.at("expected_sync_identity") != SyncIdentity(context)) {
+    throw ClientSyncAccessDenied();
+  }
 }
 
 }  // namespace naim::knowledge

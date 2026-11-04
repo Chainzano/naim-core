@@ -23,6 +23,7 @@
 #include "knowledge/knowledge_vault_http_service.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "knowledge/knowledge_vault_service_repository.h"
+#include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -675,6 +676,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       return deps_.build_json_response(
           200, json{{"status", "bound"}, {"subject_handle", principal->owner_kind},
+                    {"sync_identity", naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(
+                         {plane_name, principal->owner_kind, {}, false, false, false})},
                     {"plane_name", plane_name}, {"request_id", request_id}},
           request_contract_support.BuildInteractionResponseHeaders(request_id));
     } catch (const std::exception&) {
@@ -1219,9 +1222,24 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                                  : std::vector<std::string>{},
                   has_scope("knowledge:read"), has_scope("knowledge:write"),
                   has_scope("knowledge:delete")};
+              auto payload = json::parse(request.body, nullptr, false);
+              try {
+                naim::knowledge::ClientSyncAccessCodec{}.ValidateExpectedSyncIdentity(
+                    payload, access);
+              } catch (const naim::knowledge::ClientSyncAccessDenied&) {
+                return deps_.build_json_response(
+                    409, json{{"status", "sync_identity_changed"}}, {});
+              } catch (const std::invalid_argument&) {
+                return deps_.build_json_response(
+                    400, json{{"status", "invalid_client_sync_request"}}, {});
+              }
+              // The runtime authority header is supplied only after this check.
+              // Public callers cannot set it through the proxy header allowlist.
+              payload.erase("expected_sync_identity");
+              if (exporting) payload.erase("protocol_version");
               HttpRequest internal;
               internal.method = "POST";
-              internal.body = request.body;
+              internal.body = payload.dump();
               internal.headers["Content-Type"] = "application/json";
               internal.query_params["service_id"] = desired->knowledge.has_value() &&
                   !desired->knowledge->service_id.empty() ? desired->knowledge->service_id : "kv_default";

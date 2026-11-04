@@ -133,6 +133,10 @@ void TwoTenantIsolationTest() {
   Expect(canonical.at("payload").at("_maglev_client_record").at("working_state") ==
       alice_block.at("working_state"), "client memory metadata must survive the canonical codec");
   const auto page = store.ClientSyncExport(json::object(), alice);
+  Expect(page.at("sync_identity") ==
+             naim::knowledge::ClientSyncAccessCodec{}.SyncIdentity(alice) &&
+             created.at("sync_identity") == page.at("sync_identity"),
+         "export and push must identify the same authenticated remote namespace");
   Expect(Ids(page, "blocks", "block_id") == std::set<std::string>{"alice-1", "alice-2", "shared-1", "shared-2"},
          "Alice must receive only her records and selected shared records");
   Expect(Ids(page, "relations", "relation_id") == std::set<std::string>{"alice-edge", "shared-edge"},
@@ -167,6 +171,17 @@ void TwoTenantIsolationTest() {
   Expect(conflict.at("conflicts").size() == 1 &&
       conflict.at("conflicts")[0].at("remote_payload").at("body") == "ALICE_PRIVATE_CANARY",
       "a subject can inspect its own conflict");
+  Expect(conflict.at("conflicts")[0].at("remote_payload").at("_sync_hash") ==
+             naim::ComputeSha256Hex(Read(store, "alice-1").dump()) &&
+             conflict.at("conflicts")[0].at("remote_payload").at("_sync_owner_scope") ==
+                 alice.owner_scope,
+         "a block conflict must carry the actual server base hash and authenticated owner");
+  const auto bob_before_collision = Read(store, "bob-1");
+  ExpectThrows<Denied>([&] {
+    Push(store, alice, json::array({Write("kv_block", "bob-1", Block("bob-1", "replacement"))}));
+  }, "an identical local ID from another subject must fail before mutation");
+  Expect(Read(store, "bob-1") == bob_before_collision,
+         "a denied ID collision must preserve the other subject's record");
   auto write_only = alice;
   write_only.may_read = false;
   const auto hidden_conflict = Push(store, write_only, json::array({
@@ -313,7 +328,8 @@ void RelationMetadataVersionTest() {
   const auto deleted_conflict = Push(store, alice, json::array({Write("kv_relation", "version-edge", relation,
       "upsert", current.at("_sync_hash").get<std::string>())}));
   Expect(deleted_conflict.at("accepted_outbox_ids").empty() &&
-      deleted_conflict.at("conflicts")[0].at("remote_payload") == tombstone && tombstone.size() == 4,
+      deleted_conflict.at("conflicts")[0].at("remote_payload") == tombstone && tombstone.size() == 5 &&
+      tombstone.at("_sync_owner_scope") == alice.owner_scope,
       "a deleted relation conflict must use the same minimal wire record and version as export");
   Expect(Push(store, alice, json::array({Write("kv_relation", "version-edge", relation, "upsert",
       tombstone.at("_sync_hash").get<std::string>())})).at("conflicts").empty(),
@@ -327,7 +343,8 @@ void RelationMetadataVersionTest() {
     const auto rejected = Push(store, alice, json::array({stale_write}));
     Expect(rejected.at("accepted_outbox_ids").empty() && rejected.at("conflicts").size() == 1 &&
         rejected.at("conflicts")[0].at("remote_payload") == latest &&
-        stale.at("_sync_hash") != latest.at("_sync_hash") && latest.size() == 4,
+        stale.at("_sync_hash") != latest.at("_sync_hash") && latest.size() == 5 &&
+        latest.at("_sync_owner_scope") == alice.owner_scope,
         "a stale deletion generation must not resurrect a relation after another deletion");
     const auto hidden = Push(store, write_only, json::array({stale_write}));
     Expect(hidden.at("accepted_outbox_ids").empty() && hidden.at("conflicts")[0].at("remote_payload").empty(),
@@ -381,7 +398,8 @@ void DeletionPropagationTest() {
   Push(store, alice, json::array({Write("kv_relation", "a-edge", json::object(), "delete")}));
   const auto deleted_edge = FindRow(store.ClientSyncExport(json::object(), alice),
       "relations", "relation_id", "a-edge");
-  Expect(deleted_edge.at("deleted") == true && deleted_edge.size() == 4 &&
+  Expect(deleted_edge.at("deleted") == true && deleted_edge.size() == 5 &&
+      deleted_edge.at("_sync_owner_scope") == alice.owner_scope &&
       !deleted_edge.contains("from_block_id") && !deleted_edge.contains("payload"),
       "a second device must receive a minimal private relation deletion");
   for (const auto& foreign : {bob, other_plane}) {
@@ -403,7 +421,8 @@ void DeletionPropagationTest() {
   store.DeleteBlock("a1", {{"reason", "synthetic operator delete"}});
   const auto device_b_after = store.ClientSyncExport(json::object(), alice);
   const auto deleted_block = FindRow(device_b_after, "blocks", "block_id", "a1");
-  Expect(deleted_block.at("deleted") == true && deleted_block.size() == 4 &&
+  Expect(deleted_block.at("deleted") == true && deleted_block.size() == 5 &&
+      deleted_block.at("_sync_owner_scope") == alice.owner_scope &&
       deleted_block.dump().find("PRIVATE_DELETE_CANARY") == std::string::npos &&
       FindRow(device_b_after, "relations", "relation_id", "a-edge").at("deleted") == true,
       "canonical block deletion must propagate both block and cascaded private edge deletions");
@@ -527,7 +546,8 @@ void RelationCommitPersistenceTest() {
     reopened.Open();
     const auto tombstone = FindRow(reopened.ClientSyncExport(json::object(), alice),
         "relations", "relation_id", "txn-edge");
-    Expect(tombstone.value("deleted", false) && tombstone.size() == 4,
+    Expect(tombstone.value("deleted", false) && tombstone.size() == 5 &&
+               tombstone.at("_sync_owner_scope") == alice.owner_scope,
            "a reopened operator deletion must retain trusted ownership and reach a second device");
     auto bob = alice;
     bob.owner_scope = "external_subject:stable-service:bob";
@@ -547,6 +567,41 @@ int knowledge_client_sync_access_tests() {
          "authenticated context bytes must retain cursor and header identity");
   Expect(codec.Serialize(codec.FromAuthenticatedJson(json::parse(expected_wire))).dump() == expected_wire,
          "authenticated context roundtrip must preserve field and selected-ID order");
+  const json identity{{"plane_name", "plane-a"}, {"service_account_id", "account"},
+                      {"subject_handle", "external_subject:account:alice"}};
+  Expect(codec.SyncIdentity(wire_context) == identity,
+         "remote identity must use the stable account rather than a credential value");
+  for (const auto* malformed : {"external_subject:account", "external_subject::alice",
+                                "external_subject:account:"}) {
+    auto invalid_context = wire_context;
+    invalid_context.owner_scope = malformed;
+    ExpectThrows<std::invalid_argument>([&] { codec.SyncIdentity(invalid_context); },
+        "an incomplete account identity must fail before a runtime mutation");
+  }
+  json request{{"protocol_version", 2}, {"expected_sync_identity", identity}};
+  codec.ValidateExpectedSyncIdentity(request, wire_context);
+  for (const auto* field : {"plane_name", "service_account_id", "subject_handle"}) {
+    auto changed = request;
+    changed["expected_sync_identity"][field] = "another-namespace";
+    ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+        [&] { codec.ValidateExpectedSyncIdentity(changed, wire_context); },
+        "a changed plane, account or subject must reject the complete request");
+  }
+  auto extra_identity = request;
+  extra_identity["expected_sync_identity"]["untrusted"] = "extra";
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] { codec.ValidateExpectedSyncIdentity(extra_identity, wire_context); },
+      "remote identity must match exactly without extra fields");
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] { codec.ValidateExpectedSyncIdentity({{"protocol_version", 2}}, wire_context); },
+      "a missing remote identity must not admit an old queued write");
+  for (const auto& unsupported : json::array({json::object(),
+           json{{"protocol_version", 1}, {"expected_sync_identity", identity}},
+           json{{"protocol_version", 2.0}, {"expected_sync_identity", identity}}})) {
+    ExpectThrows<std::invalid_argument>(
+        [&] { codec.ValidateExpectedSyncIdentity(unsupported, wire_context); },
+        "invalid private protocol versions must fail before admission");
+  }
   auto invalid_wire = json::parse(expected_wire);
   invalid_wire["caller_role"] = "admin";
   ExpectThrows<std::invalid_argument>([&] { codec.FromAuthenticatedJson(invalid_wire); },

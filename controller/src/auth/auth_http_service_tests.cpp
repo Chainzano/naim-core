@@ -14,6 +14,9 @@
 #include "auth/auth_http_service.h"
 #include "auth/auth_http_support.h"
 #include "auth/auth_support_service.h"
+#include "http/controller_http_router.h"
+#include "interaction/interaction_http_service.h"
+#include "interaction/interaction_http_support.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
@@ -492,6 +495,108 @@ void TestServiceAccountStatusIsOwnActiveMetadataOnly() {
   std::cout << "ok: service-account-own-status" << '\n';
 }
 
+void TestSubjectSyncIdentityAdmission() {
+  auto temp = MakeTempDir("naim-subject-sync-identity-tests");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin = store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+  const std::string plane = "identity-plane";
+  store.ReplaceDesiredState(BuildProtectedDesiredState(plane), 1);
+  naim::ServiceAccountRecord account;
+  account.id = "identity-account";
+  account.name = account.id;
+  account.owner_user_id = admin.id;
+  account.plane_name = plane;
+  account.scopes_json = R"(["plane:access","subject:access","knowledge:read","knowledge:write"])";
+  account.expires_at = "2099-01-01 00:00:00";
+  account.created_at = "2026-01-01 00:00:00";
+  const std::string token = "naim_sa_synthetic_sync_identity";
+  account.token_hash = naim::ComputeSha256Hex(token);
+  store.InsertServiceAccount(account);
+  AuthSupportService auth;
+  naim::controller::ControllerRuntimeSupportService runtime;
+  naim::controller::DesiredStatePolicyService policy;
+  naim::controller::InteractionRuntimeSupportService interaction_runtime;
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  naim::controller::ControllerHealthService health;
+  naim::controller::ControllerHttpRouter::Deps deps;
+  deps.build_json_response = [](int status, const json& payload,
+                                const std::map<std::string, std::string>& headers) {
+    HttpResponse response;
+    response.status_code = status;
+    response.content_type = "application/json";
+    response.body = payload.dump();
+    response.headers = headers;
+    return response;
+  };
+  naim::controller::ControllerHttpRouter router(
+      db_path.string(), temp.path.string(), std::nullopt, false,
+      auth, interaction, health, {}, {}, std::move(deps));
+  const auto identity = [&](const std::string& service) {
+    return json{{"plane_name", plane}, {"service_account_id", service},
+                {"subject_handle", "external_subject:" + service + ":" +
+                     naim::ComputeSha256Hex(plane + ":" + service + ":alice")}};
+  };
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/planes/" + plane + "/knowledge-vault/client-sync/push";
+  request.headers["authorization"] = "Bearer " + token;
+  request.headers["x-naim-subject-id"] = "alice";
+  const json valid{{"protocol_version", 2}, {"writes", json::array()},
+                   {"expected_sync_identity", identity(account.id)}};
+  request.body = valid.dump();
+  Expect(router.HandleRequest(request).status_code == 404,
+         "a matching identity must reach the unavailable vault instead of an identity refusal");
+  for (const auto* field : {"plane_name", "service_account_id", "subject_handle"}) {
+    auto changed = valid;
+    changed["expected_sync_identity"][field] = "another-namespace";
+    request.body = changed.dump();
+    const auto response = router.HandleRequest(request);
+    Expect(response.status_code == 409 &&
+               json::parse(response.body).at("status") == "sync_identity_changed",
+           "a changed namespace must be rejected before the vault proxy");
+  }
+  request.body = json{{"protocol_version", 2}, {"writes", json::array()}}.dump();
+  Expect(router.HandleRequest(request).status_code == 409,
+         "a missing identity must not admit a private write");
+  request.body = json{{"protocol_version", 1}, {"expected_sync_identity", identity(account.id)}}.dump();
+  Expect(router.HandleRequest(request).status_code == 400,
+         "an old private protocol must be refused");
+  request.body = valid.dump();
+  request.headers["x-naim-subject-id"] = "bob";
+  Expect(router.HandleRequest(request).status_code == 409,
+         "a changed external subject must not reuse another subject's expected identity");
+  request.headers["x-naim-subject-id"] = "alice";
+  request.path = "/api/v1/planes/" + plane + "/knowledge-vault/client-sync/export";
+  auto export_payload = valid;
+  export_payload.erase("writes");
+  request.body = export_payload.dump();
+  Expect(router.HandleRequest(request).status_code == 404,
+         "a matching export identity must reach the unavailable vault");
+  export_payload.erase("expected_sync_identity");
+  request.body = export_payload.dump();
+  Expect(router.HandleRequest(request).status_code == 409,
+         "an export without its expected namespace must not reach the vault");
+  request.path = "/api/v1/planes/" + plane + "/knowledge-vault/client-sync/push";
+  const std::string replacement = "naim_sa_synthetic_sync_rotated";
+  account.token_hash = naim::ComputeSha256Hex(replacement);
+  store.UpsertServiceAccount(account);
+  request.body = valid.dump();
+  Expect(router.HandleRequest(request).status_code == 401,
+         "a replaced key must not remain authenticated");
+  request.headers["authorization"] = "Bearer " + replacement;
+  Expect(router.HandleRequest(request).status_code == 404,
+         "a rotated key for the same account must retain its identity");
+  account.id = "other-identity-account";
+  account.name = account.id;
+  account.token_hash = naim::ComputeSha256Hex("naim_sa_synthetic_sync_other_account");
+  store.InsertServiceAccount(account);
+  request.headers["authorization"] = "Bearer naim_sa_synthetic_sync_other_account";
+  Expect(router.HandleRequest(request).status_code == 409,
+         "another valid account must not accept the first account's queued identity");
+}
+
 void TestPlaneServiceSessionIsScopedAndAccepted() {
   auto temp = MakeTempDir("naim-plane-service-session-tests");
   const auto db_path = temp.path / "controller.sqlite";
@@ -957,6 +1062,7 @@ int auth_http_service_tests() {
   TestPlaneServiceSessionIsScopedAndAccepted();
   TestServiceAccountsAreHashedScopedAndRotatable();
   TestServiceAccountStatusIsOwnActiveMetadataOnly();
+  TestSubjectSyncIdentityAdmission();
   TestInstallationGrantExchangeIsBoundEncryptedAndAudited();
   TestPendingAuthFlowCapacityIsBounded();
   TestPersonalEmailSessionAndOriginGuards();
