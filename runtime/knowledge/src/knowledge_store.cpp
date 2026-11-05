@@ -3163,8 +3163,12 @@ nlohmann::json KnowledgeStore::CatalogQuery(const nlohmann::json& payload) const
     if (!ScopeAllowed(object.value("scope_ids", nlohmann::json::array()),
                       requested_scopes))
       return;
-    // Existing manual metadata takes precedence over derived routing hints.
-    auto candidate = object;
+    // Preserve manual records in storage and expose only routing fields. Nested
+    // catalog metadata can contain unrelated boundary endpoints.
+    nlohmann::json candidate{{"object_id", id}};
+    for (const auto *key : {"knowledge_id", "scope_ids", "origin"})
+      if (object.contains(key))
+        candidate[key] = object.at(key);
     const auto shard_id = object.value(
         "shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId));
     candidate["shard_id"] = shard_id;

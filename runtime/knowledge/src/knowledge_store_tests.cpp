@@ -2021,7 +2021,7 @@ void IndexLinksTest() {
       if (item.at("object_id") == "index") {
         ++copies;
         Expect(item.at("shard_id") == "manual-shard" &&
-                   item.at("custom_metadata") == "preserved",
+                   !item.contains("custom_metadata"),
                "manual routing metadata must take precedence");
       }
     Expect(copies == 1, "routing candidates must be unique");
@@ -2032,6 +2032,9 @@ void IndexLinksTest() {
   {
     naim::knowledge_runtime::RocksDbJsonRepository repository(path);
     repository.Open();
+    Expect(repository.GetJson("catalog_objects:index")->at("custom_metadata") ==
+               "preserved",
+           "derived routing must not change manual catalog metadata");
     rocksdb::WriteBatch batch;
     repository.DeleteIndex(batch, "meta:index_links");
     repository.Write(batch, "fixture remove index build metadata");
@@ -2160,6 +2163,23 @@ void IndexLinksResumeTest() {
     Expect(archive.Status("fixture").at("index_links").at("state") == "failed",
            "an unreadable cache must fail without dereferencing an unopened "
            "database");
+  }
+  {
+    const auto corrupt_cache = path.parent_path() / "corrupt-metadata";
+    {
+      naim::knowledge_runtime::RocksDbJsonRepository repository(corrupt_cache);
+      repository.Open();
+      rocksdb::WriteBatch batch;
+      repository.PutIndex(batch, "meta:index_links", json::array({"invalid"}));
+      repository.Write(batch, "fixture invalid cache metadata");
+    }
+    naim::knowledge_runtime::KnowledgeStore archive(path, false, true,
+                                                    corrupt_cache);
+    archive.Open();
+    Expect(archive.Status("fixture").at("index_links").at("state") ==
+                   "failed" &&
+               archive.GraphOverview(json::object()).at("partial") == true,
+           "invalid cache metadata must not stop canonical archive reads");
   }
 }
 

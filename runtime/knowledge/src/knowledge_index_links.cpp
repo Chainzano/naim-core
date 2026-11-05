@@ -214,7 +214,8 @@ void KnowledgeIndexLinks::UpdateSource(rocksdb::WriteBatch &batch,
   if (read_only_ || !index_)
     return;
   const auto metadata = index_->CreateReadView()->GetIndexJson(kMetadata);
-  if (metadata)
+  if (metadata && metadata->is_object() && metadata->contains("generation") &&
+      metadata->at("generation").is_string())
     PutSource(batch, block, metadata->at("generation"));
 }
 void KnowledgeIndexLinks::RemoveSource(rocksdb::WriteBatch &batch,
@@ -223,7 +224,9 @@ void KnowledgeIndexLinks::RemoveSource(rocksdb::WriteBatch &batch,
     return;
   const auto view = index_->CreateReadView();
   const auto metadata = view->GetIndexJson(kMetadata);
-  if (!metadata)
+  if (!metadata || !metadata->is_object() ||
+      !metadata->contains("generation") ||
+      !metadata->at("generation").is_string())
     return;
   const auto generation = metadata->at("generation").get<std::string>();
   const auto previous =
@@ -242,9 +245,16 @@ KnowledgeIndexLinks::View::View(const KnowledgeIndexLinks &owner,
     } else
       index_ = nullptr;
   }
-  metadata_ = index_ ? index_->GetIndexJson(kMetadata).value_or(json::object())
-                     : json::object();
-  generation_ = metadata_.value("active_generation", "");
+  try {
+    metadata_ = index_
+                    ? index_->GetIndexJson(kMetadata).value_or(json::object())
+                    : json::object();
+    generation_ = metadata_.value("active_generation", "");
+  } catch (const std::exception &) {
+    failed_ = true;
+    index_ = nullptr;
+    metadata_ = json::object();
+  }
 }
 json KnowledgeIndexLinks::View::Status() const {
   return {{"schema_version", 1},
