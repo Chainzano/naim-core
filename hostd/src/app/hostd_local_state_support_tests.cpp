@@ -181,7 +181,7 @@ int hostd_local_state_support_tests() {
   webgateway.plane_name = telemetry_plane;
   webgateway.node_name = node_name;
   webgateway.private_disk_name = webgateway.name + "-private";
-  telemetry_state.instances.push_back(webgateway);
+  telemetry_state.instances = {webgateway};
   naim::DiskSpec webgateway_disk;
   webgateway_disk.name = webgateway.private_disk_name;
   webgateway_disk.kind = naim::DiskKind::BrowsingPrivate;
@@ -190,7 +190,7 @@ int hostd_local_state_support_tests() {
   webgateway_disk.node_name = node_name;
   webgateway_disk.host_path = (temp_root / "webgateway-private").string();
   webgateway_disk.container_path = "/naim/private";
-  telemetry_state.disks.push_back(webgateway_disk);
+  telemetry_state.disks = {webgateway_disk};
   local_state_repository.SaveLocalAppliedState(
     state_root,
     node_name,
@@ -214,6 +214,9 @@ int hostd_local_state_support_tests() {
       state_root,
       node_name,
       telemetry_plane);
+  Expect(
+    telemetry_statuses.size() == 1,
+    "webgateway telemetry fixture should observe only its private synthetic service");
   Expect(
     std::any_of(
       telemetry_statuses.begin(),
