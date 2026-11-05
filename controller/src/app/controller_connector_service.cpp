@@ -2,10 +2,8 @@
 
 namespace naim::controller {
 
-ControllerConnectorService::ControllerConnectorService(
-    const std::string &database, const std::string &, const std::string &, int,
-    int)
-    : tasks_(database) {}
+ControllerConnectorService::ControllerConnectorService(std::string database)
+    : tasks_(std::move(database)) {}
 
 void ControllerConnectorService::SetLocalRequest(
     TaskDelegationHttp::LocalRequest request) {

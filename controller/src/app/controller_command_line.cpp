@@ -81,7 +81,7 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
       << "  naim-controller show-state [--db <path>]\n"
       << "  naim-controller render-infer-runtime [--db <path>]\n"
       << "  naim-controller render-compose [--db <path>] [--node <node-name>]\n"
-      << "  naim-controller serve [--db <path>] [--listen-host <host>] --internal-listen-host <host> [--listen-port <port>] [--connector-host <host>] [--connector-port <port>] [--ui-root <path>] [--skills-factory-upstream <http://host:port>]\n"
+      << "  naim-controller serve [--db <path>] [--listen-host <host>] --internal-listen-host <host> [--listen-port <port>] [--ui-root <path>] [--skills-factory-upstream <http://host:port>]\n"
       << "  naim-controller serve-skills-factory [--db <path>] [--artifacts-root <path>] [--listen-host <host>] [--listen-port <port>]\n"
       << "\n"
       << "Remote operator CLI:\n"
@@ -121,18 +121,6 @@ std::optional<std::string> ControllerCommandLine::internal_listen_host() const {
 
 std::optional<int> ControllerCommandLine::listen_port() const {
   return FindIntOption("--listen-port");
-}
-
-std::optional<std::string> ControllerCommandLine::connector_host() const {
-  return FindOptionValue("--connector-host");
-}
-
-std::optional<int> ControllerCommandLine::connector_port() const {
-  return FindIntOption("--connector-port");
-}
-
-std::optional<int> ControllerCommandLine::connector_proxy_port() const {
-  return FindIntOption("--connector-proxy-port");
 }
 
 std::optional<std::string> ControllerCommandLine::ui_root() const {

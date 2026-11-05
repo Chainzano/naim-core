@@ -21,9 +21,6 @@ class ControllerCommandLine : public CommandLine {
   std::optional<std::string> listen_host() const;
   std::optional<std::string> internal_listen_host() const;
   std::optional<int> listen_port() const;
-  std::optional<std::string> connector_host() const;
-  std::optional<int> connector_port() const;
-  std::optional<int> connector_proxy_port() const;
   std::optional<std::string> ui_root() const;
   std::optional<std::string> web_ui_root() const;
   std::optional<std::string> controller_upstream() const;

@@ -267,8 +267,6 @@ PlaneRecord PlaneRecordFromJson(const json& value) {
   plane_record.rebalance_iteration = value.value("rebalance_iteration", plane_record.rebalance_iteration);
   plane_record.state = value.value("state", plane_record.state);
   plane_record.created_at = value.value("created_at", plane_record.created_at);
-  plane_record.delegated_on = value.value("delegated_on", plane_record.delegated_on);
-  plane_record.delegated_from = value.value("delegated_from", plane_record.delegated_from);
 
   return plane_record;
 }
@@ -285,8 +283,6 @@ json ToJson(const PlaneRecord& plane_record) {
               {"rebalance_iteration", plane_record.rebalance_iteration},
               {"state", plane_record.state},
               {"created_at", plane_record.created_at},
-              {"delegated_on", plane_record.delegated_on},
-              {"delegated_from", plane_record.delegated_from},
               };
 }
 

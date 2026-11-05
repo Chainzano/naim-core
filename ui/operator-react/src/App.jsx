@@ -52,6 +52,15 @@ import {
   sortSkillsFactoryItems,
 } from "./skillsFactory.js";
 import {
+  DELEGATION_DISABLED_REPROBE_MS,
+  DELEGATION_TASKS_PATH,
+  delegationPhaseLabel,
+  delegationPollMs,
+  delegationTaskBadge,
+  delegationTaskTitle,
+  hasActiveDelegationTasks,
+} from "./delegation.js";
+import {
   areKnowledgeGraphsEqual,
   KNOWLEDGE_GRAPH_LIMIT,
   normalizeKnowledgeResults,
@@ -2145,6 +2154,88 @@ function App() {
     ? decodeURIComponent(appPathname.slice("/register/".length))
     : "";
   const [planes, setPlanes] = useState([]);
+  // Delegated task journal (see src/delegation.js). null = feature state
+  // unknown; a 404 means the controller was built without delegation and is
+  // cached with a daily re-probe (delegation.js constants).
+  const [delegationTasks, setDelegationTasks] = useState(null);
+  const [delegationEnabled, setDelegationEnabled] = useState(null);
+  const delegationDisabledAtRef = useRef(0);
+  const delegationRequestRef = useRef(0);
+
+  async function loadDelegationTasks() {
+    // A 404 means the controller was built without delegation. Cache that
+    // and re-probe at most once a day (delegation.js constants).
+    if (
+      delegationDisabledAtRef.current > 0 &&
+      Date.now() - delegationDisabledAtRef.current <
+        DELEGATION_DISABLED_REPROBE_MS
+    ) {
+      return;
+    }
+    const requestNumber = ++delegationRequestRef.current;
+    try {
+      const payload = await fetchJson(DELEGATION_TASKS_PATH);
+      if (requestNumber !== delegationRequestRef.current) {
+        return;
+      }
+      delegationDisabledAtRef.current = 0;
+      setDelegationEnabled(true);
+      setDelegationTasks(Array.isArray(payload.tasks) ? payload.tasks : []);
+    } catch (error) {
+      if (requestNumber !== delegationRequestRef.current) {
+        return;
+      }
+      if (error?.status === 404) {
+        delegationDisabledAtRef.current = Date.now();
+        setDelegationEnabled(false);
+      }
+      // Other failures keep the last known journal; the next poll retries.
+    }
+  }
+
+  const delegationTasksRef = useRef(null);
+  useEffect(() => {
+    delegationTasksRef.current = delegationTasks;
+  }, [delegationTasks]);
+
+  // Poll the journal: fast while tasks are in flight, slow when idle.
+  useEffect(() => {
+    if (delegationEnabled === false) {
+      return undefined;
+    }
+    let stopped = false;
+    let timer = null;
+    async function loop() {
+      while (!stopped) {
+        await loadDelegationTasks();
+        if (stopped) {
+          return;
+        }
+        const delay = delegationPollMs(delegationTasksRef.current);
+        await new Promise((resolve) => {
+          timer = window.setTimeout(resolve, delay);
+        });
+      }
+    }
+    loop();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [delegationEnabled]);
+
+  // Re-probe once a day after a disabled (404) controller.
+  useEffect(() => {
+    if (delegationEnabled !== false) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      delegationDisabledAtRef.current = 0;
+      setDelegationEnabled((current) => (current === false ? null : current));
+    }, DELEGATION_DISABLED_REPROBE_MS);
+    return () => window.clearTimeout(timer);
+  }, [delegationEnabled]);
   const [selectedPlane, setSelectedPlane] = useState(initialPlane);
   const [selectedPage, setSelectedPage] = useState(
     [
@@ -2262,7 +2353,10 @@ function App() {
   const [huggingFaceToken, setHuggingFaceToken] = useState("");
   const [huggingFaceBusy, setHuggingFaceBusy] = useState(false);
   const [huggingFaceError, setHuggingFaceError] = useState("");
-  const [modelsTab, setModelsTab] = useState(() => new URLSearchParams(window.location.search).get("tab") === "training" ? "training" : "library");
+  const [modelsTab, setModelsTab] = useState(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return tab === "quantization" || tab === "downloads" || tab === "training" ? tab : "library";
+  });
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
   const [trainingJobs, setTrainingJobs] = useState([]);
@@ -4439,11 +4533,16 @@ function App() {
       params.delete("plane");
     }
     params.set("page", selectedPage);
+    if (selectedPage === "models") {
+      params.set("tab", modelsTab);
+    } else {
+      params.delete("tab");
+    }
     const next = params.toString()
       ? `${window.location.pathname}?${params.toString()}`
       : window.location.pathname;
     window.history.replaceState({}, "", next);
-  }, [selectedPlane, selectedPage]);
+  }, [selectedPlane, selectedPage, modelsTab]);
 
   const desiredState = planeDetail?.desired_state || null;
   const desiredStateV2 = planeDetail?.desired_state_v2 || null;
@@ -8722,6 +8821,57 @@ function App() {
           {apiError ? <div className="error-banner">{apiError}</div> : null}
 
           <div className="dashboard-stack">
+            {delegationEnabled ? (
+              <section className="subpanel delegated-tasks-panel">
+                <div className="subpanel-header">
+                  <h3>Delegated tasks</h3>
+                  <span className="subpanel-meta">
+                    Task-delegation journal — remote executors are marked on every row
+                  </span>
+                </div>
+                {!delegationTasks || delegationTasks.length === 0 ? (
+                  <div className="empty-state">No delegated tasks yet.</div>
+                ) : (
+                  <div className="delegated-task-list" role="list">
+                    {delegationTasks.map((taskItem) => {
+                      const badge = delegationTaskBadge(taskItem);
+                      const badgeTitle =
+                        taskItem.peer === "local"
+                          ? "Executed by this controller"
+                          : taskItem.peer
+                            ? "Executed by the approved peer controller"
+                            : "Waiting for an approved executor";
+                      return (
+                        <div
+                          className="delegated-task-row"
+                          role="listitem"
+                          key={taskItem.id}
+                        >
+                          <span
+                            className="delegated-task-id"
+                            title={delegationTaskTitle(taskItem)}
+                          >
+                            {delegationTaskTitle(taskItem)}
+                          </span>
+                          <span className="delegated-task-operation">
+                            {taskItem.operation || "task"}
+                          </span>
+                          <span
+                            className={badge.className}
+                            title={badgeTitle}
+                          >
+                            {badge.label}
+                          </span>
+                          <span className="delegated-task-phase">
+                            {delegationPhaseLabel(taskItem.phase)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            ) : null}
               <section className="subpanel server-telemetry-panel">
                 <div className="subpanel-header">
                   <h3>Server telemetry</h3>

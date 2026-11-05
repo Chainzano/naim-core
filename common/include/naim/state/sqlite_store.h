@@ -175,8 +175,6 @@ struct PlaneRecord {
   int rebalance_iteration = 0;
   std::string state;
   std::string created_at;
-  std::string delegated_on;
-  std::string delegated_from;
 };
 
 struct RegisteredHostRecord {
@@ -829,10 +827,6 @@ public:
   bool UpdatePlaneArtifactsRoot(const std::string &plane_name,
                                 const std::string &artifacts_root);
   int EnsureHostAssignment(const HostAssignment& assignment);
-  bool UpdatePlaneDelegatedOn(const std::string &plane_name,
-                                const std::string &delegated_on);
-  bool UpdatePlaneDelegatedFrom(const std::string &plane_name,
-                                const std::string &delegated_from);
   int SupersedeHostAssignmentsForPlane(const std::string &plane_name,
                                        const std::string &status_message);
   void UpsertNodeAvailabilityOverride(

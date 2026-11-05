@@ -128,7 +128,6 @@ std::optional<HttpResponse> MaglevDeviceHttpRouteHandler::TryHandle(
   return service_.HandleRequest(db_path, request);
 }
 
-#ifdef NAIM_FEATURE_DELEGATION
 CommunicationServiceHandler::CommunicationServiceHandler(
   CommunicationHttpService &service)
   : service_(service) {
@@ -160,6 +159,5 @@ CommunicationServiceHandlerPreAuth::TryHandle(const std::string &db_path,
 
   return std::nullopt;
 }
-#endif  // NAIM_FEATURE_DELEGATION
 
 }  // namespace naim::controller

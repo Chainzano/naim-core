@@ -36,6 +36,19 @@ std::int64_t Now() {
              std::chrono::system_clock::now().time_since_epoch())
       .count();
 }
+// Executor label for the operator UI: "http://10.0.0.5:8181/..." displays as
+// "10.0.0.5:8181". Unparseable endpoints display as an empty label and the
+// UI falls back to the shortened peer fingerprint.
+std::string EndpointLabel(const std::string &endpoint) {
+  const auto scheme_end = endpoint.find("://");
+  const std::size_t begin =
+      scheme_end == std::string::npos ? 0 : scheme_end + 3;
+  const std::size_t end = endpoint.find('/', begin);
+  const std::size_t last = end == std::string::npos ? endpoint.size() : end;
+  if (last <= begin)
+    return std::string{};
+  return endpoint.substr(begin, last - begin);
+}
 [[noreturn]] void Fail(const std::string &code, const std::string &message) {
   throw TaskDelegationError(code, message);
 }
@@ -662,6 +675,32 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
       if (content == request.headers.end() ||
           !content->second.starts_with("application/json"))
         return Reply(415, {{"error", "json_required"}});
+    }
+    if (suffix == "/tasks" && request.method == "GET") {
+      // Owner-scoped journal view. The peer label comes from the approved
+      // peer registry, never from the task itself.
+      auto tasks = tasks_.List(owner);
+      std::map<std::string, std::string> labels;
+      for (const auto &entry : tasks_.Peers())
+        if (entry.value("active", false))
+          labels[entry.at("approval").at("identity")
+                     .at("fingerprint")
+                     .get<std::string>()] =
+              EndpointLabel(entry.at("approval").at("endpoint")
+                                .get<std::string>());
+      for (auto &task : tasks) {
+        const auto peer = task.at("peer").get<std::string>();
+        std::string label;
+        if (peer == "local") {
+          label = "local";
+        } else if (!peer.empty()) {
+          const auto found = labels.find(peer);
+          label = found != labels.end() ? found->second : peer.substr(0, 12);
+        }
+        task["peer_label"] = label;
+        task["delegated"] = !peer.empty() && peer != "local";
+      }
+      return Reply(200, {{"tasks", tasks}});
     }
     if (suffix == "/tasks" && request.method == "POST") {
       if (request.mcp_identity && request.mcp_identity->read_only)

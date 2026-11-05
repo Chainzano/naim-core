@@ -416,6 +416,44 @@ void TestOpaqueRelay() {
   Expect(refused && deliveries == 1, "relay forwarded a forged node identity");
 }
 
+void TestOwnerTaskJournal() {
+  Fixture fixture;
+  Expect(fixture.a->List("user-1").is_array(), "journal view is not an array");
+  Expect(fixture.a->List("user-1").empty(), "fresh journal is not empty");
+  fixture.a->Submit("user-1", fixture.Task("journal-remote"));
+  fixture.Wait("user-1", "journal-remote");
+  fixture.b->Submit("user-1", fixture.Task("journal-local", "worker.run"));
+  // Local execution continues on a worker thread and the outbound receipt
+  // refreshes through Read, so wait for the terminal phase there.
+  const auto holder_deadline = std::chrono::steady_clock::now() + 2s;
+  Json holder_state;
+  while (std::chrono::steady_clock::now() < holder_deadline) {
+    holder_state = fixture.b->Read("user-1", "journal-local");
+    if (holder_state.at("phase") != "running" &&
+        holder_state.at("phase") != "reserved")
+      break;
+    std::this_thread::sleep_for(1ms);
+  }
+  Expect(holder_state.at("phase") == "completed",
+         "holder task did not complete");
+  const auto holder = fixture.b->List("user-1");
+  const auto journal = fixture.a->List("user-1");
+  Expect(journal.size() == 1, "delegated task missing from journal");
+  const auto remote = journal[0];
+  Expect(remote.at("id") == "journal-remote", "journal task id changed");
+  Expect(remote.at("operation") == "llm.generate", "journal lost operation");
+  Expect(remote.at("peer") == fixture.b->Identity().at("fingerprint"),
+         "journal lost the executor fingerprint");
+  Expect(remote.at("phase") == "completed", "journal phase is stale");
+  Expect(remote.at("updated").is_number_integer(), "journal lost timestamp");
+  Expect(holder.size() == 1, "holder journal is not owner-scoped");
+  Expect(holder[0].at("peer") == "local", "holder journal peer changed");
+  Expect(holder[0].at("operation") == "worker.run", "holder operation changed");
+  Expect(holder[0].at("phase") == "completed", "holder phase is stale");
+  Expect(fixture.a->List("user-2").empty(), "journal leaked across owners");
+  Refuses("invalid_identifier", [&] { fixture.a->List("bad owner"); });
+}
+
 void TestDeadlineAndPersistence() {
   Fixture fixture;
   fixture.block = true;
@@ -464,8 +502,9 @@ int main() {
     TestUnknownExecutionReconciliation();
     TestOutboundPolicyAfterBadCursor();
     TestOpaqueRelay();
+    TestOwnerTaskJournal();
     TestDeadlineAndPersistence();
-    std::cout << "Task delegation: 11 suites passed\n";
+    std::cout << "Task delegation: 12 suites passed\n";
     return 0;
   } catch (const std::exception &error) {
     std::cerr << "Task delegation test failed: " << error.what() << '\n';
