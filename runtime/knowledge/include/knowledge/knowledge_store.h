@@ -18,12 +18,14 @@ class WriteBatch;
 namespace naim::knowledge_runtime {
 
 class RocksDbJsonRepository;
+class KnowledgeIndexLinks;
 
 class KnowledgeStore final {
 public:
   explicit KnowledgeStore(std::filesystem::path store_path);
   KnowledgeStore(std::filesystem::path store_path, bool protected_plane,
-                 bool read_only = false);
+                 bool read_only = false,
+                 std::filesystem::path index_links_path = {});
   ~KnowledgeStore();
 
   KnowledgeStore(const KnowledgeStore&) = delete;
@@ -50,7 +52,9 @@ public:
   nlohmann::json DeleteRelation(const std::string& relation_id, const nlohmann::json& payload);
   nlohmann::json DeleteSource(const std::string& source_ref, const nlohmann::json& payload);
   nlohmann::json Cleanup(const nlohmann::json& payload);
-  nlohmann::json Neighbors(const std::string& block_id) const;
+  nlohmann::json
+  Neighbors(const std::string &block_id,
+            const nlohmann::json &access = nlohmann::json::object()) const;
   nlohmann::json Search(const nlohmann::json& payload) const;
   nlohmann::json Context(const nlohmann::json& payload) const;
   nlohmann::json BuildCapsule(const nlohmann::json& payload);
@@ -92,6 +96,8 @@ public:
   unsigned long long GetAvailableSpace() const;
 
 private:
+  bool GraphBlockVisible(const nlohmann::json &block,
+                         const nlohmann::json &access) const;
   nlohmann::json ReadGraph(const nlohmann::json& payload, bool overview) const;
 
   /**
@@ -217,6 +223,8 @@ private:
   mutable std::string activity_stream_id_;
   std::unique_ptr<RocksDbJsonRepository> repository_;
   mutable std::recursive_mutex mutation_mutex_;
+  std::unique_ptr<KnowledgeIndexLinks> index_links_;
+  std::filesystem::path index_links_path_;
   bool protected_plane_ = false;
   bool read_only_ = false;
 };

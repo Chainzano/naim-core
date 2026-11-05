@@ -160,6 +160,14 @@ int hostd_command_support_tests() {
              archive_run_command.find("NAIM_KNOWLEDGE_STATUS_PATH=/tmp/") !=
                  std::string::npos,
          "archive container must use a read-only data mount and a separate status path");
+  Expect(archive_run_command.find(
+             "kv_sentinel_history.index-links:/naim/derived") !=
+                 std::string::npos &&
+             archive_run_command.find(
+                 "NAIM_KNOWLEDGE_INDEX_LINKS_PATH=/naim/derived/index-links") !=
+                 std::string::npos &&
+             kv_run_command.find("/naim/derived") == std::string::npos,
+         "only archive containers need a separate writable derived cache");
   bool rejected_public_archive = false;
   try {
     (void)kv_support.BuildRunCommand(

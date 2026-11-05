@@ -19,6 +19,7 @@ namespace naim::knowledge_runtime {
 namespace {
 
 constexpr const char* kRetrievalColumnFamily = "retrieval_v2";
+constexpr const char *kIndexColumnFamily = "index_links";
 constexpr std::size_t kRetrievalPrefixLength = 134;
 constexpr const char* kStorageCompressionProfileKey =
     "meta:storage_compression_profile";
@@ -56,14 +57,16 @@ RocksDbJsonRepository::~RocksDbJsonRepository() {
   }
 }
 
-RocksDbJsonRepository::ReadView::ReadView(rocksdb::DB* db)
-    : db_(db), snapshot_(db->GetSnapshot()) {}
+RocksDbJsonRepository::ReadView::ReadView(rocksdb::DB *db,
+                                          rocksdb::ColumnFamilyHandle *index)
+    : db_(db), snapshot_(db->GetSnapshot()), index_(index) {}
 RocksDbJsonRepository::ReadView::~ReadView() {
   iterator_.reset();
+  index_iterator_.reset();
   db_->ReleaseSnapshot(snapshot_);
 }
 std::unique_ptr<RocksDbJsonRepository::ReadView> RocksDbJsonRepository::CreateReadView() const {
-  return std::make_unique<ReadView>(db_.get());
+  return std::make_unique<ReadView>(db_.get(), index_column_family_);
 }
 std::optional<std::string> RocksDbJsonRepository::ReadView::GetRaw(const std::string& key) const {
   rocksdb::ReadOptions options;
@@ -99,6 +102,67 @@ RocksDbJsonRepository::ReadView::ScanJsonPage(const std::string& prefix,
   }
   RocksDbJsonRepository::CheckStatus(iterator->status(), "graph snapshot scan");
   return rows;
+}
+
+std::optional<nlohmann::json>
+RocksDbJsonRepository::ReadView::GetIndexJson(const std::string &key) const {
+  if (!index_)
+    return std::nullopt;
+  rocksdb::ReadOptions options;
+  options.snapshot = snapshot_;
+  std::string value;
+  const auto status = db_->Get(options, index_, key, &value);
+  if (status.IsNotFound())
+    return std::nullopt;
+  RocksDbJsonRepository::CheckStatus(status, "read index link snapshot");
+  return nlohmann::json::parse(value);
+}
+
+std::vector<std::pair<std::string, nlohmann::json>>
+RocksDbJsonRepository::ReadView::ScanIndexJsonPage(const std::string &prefix,
+                                                   const std::string &after,
+                                                   std::size_t limit) const {
+  if (!index_)
+    return {};
+  if (!index_iterator_) {
+    rocksdb::ReadOptions options;
+    options.snapshot = snapshot_;
+    options.fill_cache = false;
+    index_iterator_.reset(db_->NewIterator(options, index_));
+  }
+  auto *iterator = index_iterator_.get();
+  iterator->Seek(after.empty() ? prefix : after);
+  if (!after.empty() && iterator->Valid() &&
+      iterator->key().ToString() == after)
+    iterator->Next();
+  std::vector<std::pair<std::string, nlohmann::json>> result;
+  for (; iterator->Valid() && result.size() < limit; iterator->Next()) {
+    const auto key = iterator->key().ToString();
+    if (!key.starts_with(prefix))
+      break;
+    result.emplace_back(key,
+                        nlohmann::json::parse(iterator->value().ToString()));
+  }
+  RocksDbJsonRepository::CheckStatus(iterator->status(),
+                                     "scan index link snapshot");
+  return result;
+}
+
+void RocksDbJsonRepository::PutIndex(rocksdb::WriteBatch &batch,
+                                     const std::string &key,
+                                     const nlohmann::json &value) const {
+  RequireWritable();
+  if (!index_column_family_)
+    throw std::runtime_error("index link family unavailable");
+  batch.Put(index_column_family_, key, value.dump());
+}
+
+void RocksDbJsonRepository::DeleteIndex(rocksdb::WriteBatch &batch,
+                                        const std::string &key) const {
+  RequireWritable();
+  if (!index_column_family_)
+    throw std::runtime_error("index link family unavailable");
+  batch.Delete(index_column_family_, key);
 }
 
 void RocksDbJsonRepository::Open() {
@@ -157,6 +221,12 @@ void RocksDbJsonRepository::Open() {
     column_family_names.push_back(kRetrievalColumnFamily);
   }
 
+  if (!read_only_ &&
+      std::find(column_family_names.begin(), column_family_names.end(),
+                kIndexColumnFamily) == column_family_names.end()) {
+    column_family_names.push_back(kIndexColumnFamily);
+  }
+
   std::vector<rocksdb::ColumnFamilyDescriptor> descriptors;
   descriptors.reserve(column_family_names.size());
   for (const auto& name : column_family_names) {
@@ -190,7 +260,9 @@ void RocksDbJsonRepository::Open() {
   for (std::size_t index = 0; index < descriptors.size(); ++index) {
     if (descriptors[index].name == kRetrievalColumnFamily) {
       retrieval_column_family_ = column_family_handles_[index];
-      break;
+    }
+    if (descriptors[index].name == kIndexColumnFamily) {
+      index_column_family_ = column_family_handles_[index];
     }
   }
   if (retrieval_column_family_ == nullptr) {

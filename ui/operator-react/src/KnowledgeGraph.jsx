@@ -846,6 +846,8 @@ export function KnowledgeGraph({
       <div className="knowledge-graph-status" role="status">
         {loading ? "Loading knowledge · " : ""}
         {shown.nodes.length} records · {shown.edges.length} relations
+        {` · ${shown.edges.filter((edge) => edge.origin === "index_payload").length} index links`}
+        {data.index_links?.state && ` · Link index: ${data.index_links.state}`}
         {data.partial ? " · Partial graph" : ""}
       </div>
       {error && (

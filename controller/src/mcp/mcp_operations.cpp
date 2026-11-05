@@ -59,6 +59,44 @@ Json Op(const char *id, const char *module, const char *method,
         list.push_back(key);
       }
     };
+    if (name == "knowledge.graph.overview" ||
+        name == "knowledge.graph.neighborhood" || name == "knowledge.route") {
+      field("plane_id", "string",
+            "Plane whose owned and selected records can be read.", false);
+      field("scope_ids", "array", "Authorized knowledge scopes.", false);
+      field("selected_knowledge_ids", "array",
+            "Existing authorized selections. Links do not grant access.",
+            false);
+      for (const auto *key : {"scope_ids", "selected_knowledge_ids"})
+        fields[key]["items"] = {{"type", "string"}};
+      if (name == "knowledge.route") {
+        field("query", "string", "Search terms for explicit index navigation.");
+        field("limit", "integer", "Maximum routing candidates, up to 200.",
+              false);
+      } else {
+        field("max_nodes", "integer", "Maximum visible nodes, up to 10000.",
+              false);
+        field("max_edges", "integer", "Maximum visible relations, up to 40000.",
+              false);
+        field("snapshot_id", "string",
+              "Graph snapshot from the preceding read.", false);
+        field("relation_types", "array",
+              "Optional relation types, including index_entry.", false);
+        fields["relation_types"]["items"] = {{"type", "string"}};
+        field("direction", "string", "both, incoming, or outgoing.", false);
+        if (name == "knowledge.graph.overview")
+          field("cursor", "string",
+                "Opaque next_cursor from the preceding overview.", false);
+        else {
+          field("center_id", "string",
+                "Block id or logical knowledge id to expand.", false);
+          field("center_ids", "array",
+                "Block or logical ids to expand together.", false);
+          fields["center_ids"]["items"] = {{"type", "string"}};
+          field("depth", "integer", "Traversal depth, zero to four.", false);
+        }
+      }
+    }
     if (name == "models.update" || name == "models.delete")
       field("model_id", "string", "Stable id from models.list.");
     if (name == "models.update") {
@@ -381,6 +419,15 @@ Json McpOperationCatalog() {
        Op("knowledge.context", "knowledge", "POST",
           "/api/v1/knowledge-vault/context",
           "Retrieve a bounded knowledge context.", false, true),
+       Op("knowledge.graph.overview", "knowledge", "POST",
+          "/api/v1/knowledge-vault/graph-overview",
+          "Read a bounded knowledge graph.", false, true),
+       Op("knowledge.graph.neighborhood", "knowledge", "POST",
+          "/api/v1/knowledge-vault/graph-neighborhood",
+          "Read authorized knowledge neighbors.", false, true),
+       Op("knowledge.route", "knowledge", "POST",
+          "/api/v1/knowledge-vault/query-route",
+          "Plan scoped knowledge retrieval.", false, true),
        Op("knowledge.blocks", "knowledge", "GET",
           "/api/v1/knowledge-vault/blocks", "List knowledge blocks."),
        Op("knowledge.block.read", "knowledge", "GET",

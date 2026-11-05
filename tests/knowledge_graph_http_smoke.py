@@ -67,6 +67,16 @@ def main(binary):
                     raise AssertionError("Unauthenticated graph read was accepted")
                 except urllib.error.HTTPError as error:
                     assert error.code == 401
+                call("/v1/blocks", {"block_id": "index-anchor", "knowledge_id": "index-anchor",
+                    "plane_id": "graph-test", "title": "Index anchor", "body": "Declared navigation",
+                    "scope_ids": ["team"], "payload": {"links": [
+                        {"knowledge_id": "neighbor"}, {"knowledge_id": "hidden"}]}})
+                index_graph = call("/v1/graph-neighborhood", {"center_id": "index-anchor", "depth": 1,
+                    "plane_id": "graph-test", "scope_ids": ["team"]})
+                assert len(index_graph["edges"]) == 1 and index_graph["edges"][0]["origin"] == "index_payload", index_graph
+                assert index_graph["index_links"]["state"] == "ready" and "hidden" not in json.dumps(index_graph)
+                route = call("/v1/query-route", {"query": "anchor", "plane_id": "graph-test", "scope_ids": ["team"]})
+                assert route["shard_requests"], route
                 status_before = call("/v1/status")["latest_event_sequence"]
                 trace = {"origin": "model_retrieval", "request_id": "http-retrieval-test", "trace_id": "http-retrieval-test",
                          "span_id": "context", "plane_id": "graph-test", "scope_ids": ["team"]}
@@ -78,8 +88,10 @@ def main(binary):
                 context_events = call("/v1/graph-activity", query)["events"]
                 assert any(event["type"] == "edge.traversed" for event in context_events), "Context must record its actual graph traversal"
                 call("/v1/graph-neighborhood", dict(query, center_id="center", depth=1), trace=trace)
+                call("/v1/graph-neighborhood", dict(query, center_id="index-anchor", depth=1), trace=trace)
                 call("/v1/retrieval-context-included", {"block_ids": ["center"]}, trace=trace)
                 events = call("/v1/graph-activity", query)["events"]
+                assert any(event.get("relation_id", "").startswith("idx_") for event in events), "Model index traversal must reach the activity stream"
                 types = {event["type"] for event in events}
                 assert {"retrieval.started", "node.read", "edge.traversed", "context.included", "retrieval.completed"} <= types
                 assert call("/v1/status")["latest_event_sequence"] == status_before

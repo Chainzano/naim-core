@@ -242,6 +242,7 @@ if (NAIM_ENABLE_TESTS)
     runtime/knowledge/src/knowledge_text_processor.cpp
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/knowledge_graph_activity.cpp
+    runtime/knowledge/src/knowledge_index_links.cpp
     runtime/knowledge/src/knowledge_graph.cpp
     runtime/knowledge/src/knowledge_store.cpp
     runtime/knowledge/src/knowledge_client_sync_access.cpp

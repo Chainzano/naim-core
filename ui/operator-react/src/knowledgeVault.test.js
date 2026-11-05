@@ -63,8 +63,17 @@ describe("knowledgeVault utils", () => {
         nodes: [{ knowledge_id: "alpha" }, { knowledge_id: "beta" }],
         edges: [{ relation_id: "rel-1" }],
       }),
-    ).toEqual({ nodeCount: 2, edgeCount: 1 });
+    ).toEqual({ nodeCount: 2, edgeCount: 1, canonicalEdgeCount: 1, indexEdgeCount: 0, indexState: "unavailable" });
     expect(knowledgeTitleFromItem({ block_id: "block-1" })).toBe("block-1");
+  });
+
+  it("reports explicit index links separately and refreshes index state", () => {
+    const graph = { nodes: [], edges: [
+      { relation_id: "r1", origin: "canonical" },
+      { relation_id: "idx1", origin: "index_payload" },
+    ], index_links: { state: "ready", generation: "g1" } };
+    expect(summarizeKnowledgeGraph(graph)).toMatchObject({ edgeCount: 2, canonicalEdgeCount: 1, indexEdgeCount: 1, indexState: "ready" });
+    expect(areKnowledgeGraphsEqual(graph, { ...graph, index_links: { state: "building" } })).toBe(false);
   });
 
   it("compares graph payloads before replacing state", () => {

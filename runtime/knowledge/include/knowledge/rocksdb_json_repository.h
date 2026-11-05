@@ -32,19 +32,27 @@ class RocksDbJsonRepository final {
 
   class ReadView final {
    public:
-    explicit ReadView(rocksdb::DB* db);
-    ~ReadView();
-    ReadView(const ReadView&) = delete;
-    ReadView& operator=(const ReadView&) = delete;
-    std::optional<std::string> GetRaw(const std::string& key) const;
-    std::optional<nlohmann::json> GetJson(const std::string& key) const;
-    std::vector<std::pair<std::string, nlohmann::json>> ScanJsonPage(
-        const std::string& prefix, const std::string& after, std::size_t limit) const;
+     explicit ReadView(rocksdb::DB *db, rocksdb::ColumnFamilyHandle *index);
+     ~ReadView();
+     ReadView(const ReadView &) = delete;
+     ReadView &operator=(const ReadView &) = delete;
+     std::optional<std::string> GetRaw(const std::string &key) const;
+     std::optional<nlohmann::json> GetJson(const std::string &key) const;
+     std::vector<std::pair<std::string, nlohmann::json>>
+     ScanJsonPage(const std::string &prefix, const std::string &after,
+                  std::size_t limit) const;
+     std::optional<nlohmann::json> GetIndexJson(const std::string &key) const;
+     std::vector<std::pair<std::string, nlohmann::json>>
+     ScanIndexJsonPage(const std::string &prefix, const std::string &after,
+                       std::size_t limit) const;
+
    private:
     rocksdb::DB* db_;
     const rocksdb::Snapshot* snapshot_;
     // Each view belongs to one request. Reuse its iterator for adjacency seeks.
     mutable std::unique_ptr<rocksdb::Iterator> iterator_;
+    rocksdb::ColumnFamilyHandle *index_;
+    mutable std::unique_ptr<rocksdb::Iterator> index_iterator_;
   };
   std::unique_ptr<ReadView> CreateReadView() const;
   void Open();
@@ -84,8 +92,11 @@ class RocksDbJsonRepository final {
   void DeleteRetrieval(
       rocksdb::WriteBatch& batch,
       const std::string& key) const;
+  void PutIndex(rocksdb::WriteBatch &batch, const std::string &key,
+                const nlohmann::json &value) const;
+  void DeleteIndex(rocksdb::WriteBatch &batch, const std::string &key) const;
 
- private:
+private:
   void RequireWritable() const;
   static void CheckStatus(const rocksdb::Status& status, const std::string& action);
   static nlohmann::json ParseJsonOr(const std::string& text, nlohmann::json fallback);
@@ -96,6 +107,7 @@ class RocksDbJsonRepository final {
   std::unique_ptr<rocksdb::DB> db_;
   std::vector<rocksdb::ColumnFamilyHandle*> column_family_handles_;
   rocksdb::ColumnFamilyHandle* retrieval_column_family_ = nullptr;
+  rocksdb::ColumnFamilyHandle *index_column_family_ = nullptr;
   std::uint64_t configured_block_cache_bytes_ = 0;
   std::uint64_t configured_write_buffer_bytes_ = 0;
   std::uint64_t configured_wal_limit_bytes_ = 0;

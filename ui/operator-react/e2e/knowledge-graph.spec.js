@@ -18,12 +18,14 @@ const graph = {
     relation_id: `r${node.id}`,
     from_block_id: "n0",
     to_block_id: node.id,
-    type: "depends_on",
+    type: node.id === "n1" ? "index_entry" : "depends_on",
+    origin: node.id === "n1" ? "index_payload" : "canonical",
     directed: true,
   })),
   snapshot_id: "fixture:1",
   vault_id: "fixture",
   partial: false,
+  index_links: { state: "ready", generation: "fixture-index" },
 };
 async function fixtures(page) {
   await page.route("**/api/v1/**", (route) => {
@@ -95,6 +97,8 @@ test("knowledge graph supports search, keyboard selection, expansion and categor
   await expect(page.locator(".knowledge-graph-status")).toContainText(
     "18 records",
   );
+  await expect(page.locator(".knowledge-vault-overview-grid")).toContainText("16 canonical · 1 index links");
+  await expect(page.locator(".knowledge-graph-status")).toContainText("Link index: ready");
   await expect(
     page
       .locator(".knowledge-graph-canvas canvas")
