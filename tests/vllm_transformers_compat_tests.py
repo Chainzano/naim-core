@@ -108,7 +108,9 @@ class TransformersCompatibilityTests(unittest.TestCase):
         self.assertNotIn("if build_vllm_deps_image; then", build_script)
         self.assertIn("build_vllm_deps_image", build_script)
         self.assertIn("validating ${vllm_ref} before publication", release_script)
-        self.assertIn("/runtime/validation/naim_vllm_runtime_contract.py", release_script)
+        self.assertIn('scripts/verify-inference-role.sh" "${vllm_ref}" vllm', release_script)
+        verifier = (REPOSITORY_ROOT / "scripts/verify-inference-role.sh").read_text(encoding="utf-8")
+        self.assertIn("/runtime/validation/naim_vllm_runtime_contract.py", verifier)
 
     def test_vllm_runtime_compatibility_modules_are_shipped(self):
         runtime_root = REPOSITORY_ROOT / "runtime" / "infer" / "vllm"
