@@ -27,6 +27,28 @@ import stat
 import sys
 import tempfile
 
+def verify_runtime_files(runtime):
+    """Read the shipped inputs as the model role, including every parent."""
+    for tree in (runtime / "infer", runtime / "bin/runtime-libs"):
+        def on_error(error):
+            raise error
+        assert tree.is_dir() and os.access(tree, os.R_OK | os.X_OK), str(tree)
+        for directory, directories, files in os.walk(tree, onerror=on_error):
+            assert os.access(directory, os.R_OK | os.X_OK), directory
+            for name in directories:
+                path = Path(directory) / name
+                assert os.access(path, os.R_OK | os.X_OK), str(path)
+            for name in files:
+                with (Path(directory) / name).open("rb") as source:
+                    source.read(1)
+    for path in (runtime / "infer/entrypoint.sh", runtime / "infer/inferctl.sh",
+                 runtime / "bin/naim-inferctl"):
+        assert os.access(path, os.R_OK | os.X_OK), str(path)
+    with (runtime / "infer/runtime-profiles.json").open() as source:
+        profiles = json.load(source)
+    assert isinstance(profiles.get("profiles"), dict) and profiles["profiles"]
+
+
 kind = sys.argv[1]
 assert os.getuid() == 10004 and os.getgid() == 10004, "incorrect model role"
 account = pwd.getpwuid(10004)
@@ -48,6 +70,8 @@ os.environ["TMPDIR"] = str(private_tmp)
 tempfile.tempdir = None
 with tempfile.TemporaryFile(dir=private_tmp) as probe:
     probe.write(b"private-cache-probe")
+
+verify_runtime_files(Path("/runtime"))
 
 if kind == "vllm":
     # This import exposed the missing passwd role before help could execute.
@@ -76,5 +100,6 @@ if kind == "vllm":
     assert "--kv-cache-dtype" in help_text and "turboquant_k8v4" in help_text
 print(json.dumps({"inference_role": "passed", "kind": kind, "uid": os.getuid(),
                   "read_only_root": True, "private_cache": True,
+                  "shipped_runtime_readable": True,
                   "torch_and_turboquant_help": kind == "vllm"}))
 PY

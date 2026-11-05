@@ -1,4 +1,5 @@
 """Check the real role-verifier launch boundary without Docker or model code."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,74 @@ class InferenceRoleVerifierTests(unittest.TestCase):
         result, args = self.run_verifier("foreign")
         self.assertEqual(result.returncode, 2)
         self.assertIsNone(args)
+
+
+class ShippedRuntimeReadabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.runtime = Path(self.temporary.name) / "runtime"
+        (self.runtime / "infer/templates").mkdir(parents=True)
+        (self.runtime / "bin/runtime-libs").mkdir(parents=True)
+        (self.runtime / "infer/runtime-profiles.json").write_text('{"profiles":{"generic":{}}}')
+        (self.runtime / "infer/templates/model.jinja").write_text("synthetic-template")
+        (self.runtime / "bin/runtime-libs/library.so").write_bytes(b"synthetic-library")
+        for relative in ("infer/entrypoint.sh", "infer/inferctl.sh", "bin/naim-inferctl"):
+            path = self.runtime / relative
+            path.write_text("synthetic-program")
+            path.chmod(0o755)
+        # Exercise the function shipped in the real container probe, without
+        # executing its fixed-role main program on the unit-test host.
+        body = SCRIPT.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        tree = ast.parse(body)
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "verify_runtime_files")
+        namespace = {"Path": Path, "os": os, "json": json}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(SCRIPT), "exec"), namespace)
+        self.verify = namespace["verify_runtime_files"]
+
+    def test_readable_inputs_pass_without_repair_or_content_change(self):
+        paths = list(self.runtime.rglob("*"))
+        before = {path: path.stat() for path in paths}
+        self.verify(self.runtime)
+        for path, old in before.items():
+            current = path.stat()
+            self.assertEqual((current.st_uid, current.st_gid, current.st_mode, current.st_mtime_ns),
+                             (old.st_uid, old.st_gid, old.st_mode, old.st_mtime_ns))
+
+    def test_missing_or_invalid_shipped_profiles_are_rejected(self):
+        path = self.runtime / "infer/runtime-profiles.json"
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.verify(self.runtime)
+        path.write_text("invalid-json")
+        with self.assertRaises(json.JSONDecodeError):
+            self.verify(self.runtime)
+
+    def test_entrypoint_and_native_binary_require_execute_permission(self):
+        for relative in ("infer/entrypoint.sh", "infer/inferctl.sh", "bin/naim-inferctl"):
+            with self.subTest(path=relative):
+                path = self.runtime / relative
+                path.chmod(0o644)
+                with self.assertRaises(AssertionError):
+                    self.verify(self.runtime)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                path.chmod(0o755)
+
+    @unittest.skipIf(os.geteuid() == 0, "requires the non-root file-access fixture")
+    def test_unreadable_sources_and_unsearchable_directories_are_rejected(self):
+        for relative, mode in (("infer/runtime-profiles.json", 0), ("infer/templates", 0o600),
+                               ("bin/runtime-libs/library.so", 0)):
+            with self.subTest(path=relative):
+                path = self.runtime / relative
+                old = path.stat().st_mode & 0o777
+                try:
+                    path.chmod(mode)
+                    with self.assertRaises((AssertionError, PermissionError)):
+                        self.verify(self.runtime)
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+                finally:
+                    path.chmod(old)
 
 
 if __name__ == "__main__":
