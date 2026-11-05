@@ -1,7 +1,9 @@
+#include "knowledge/knowledge_index_links.h"
 #include "knowledge/knowledge_store.h"
 #include "knowledge/knowledge_store_keys.h"
 #include "knowledge/knowledge_text_processor.h"
 #include "knowledge/rocksdb_json_repository.h"
+#include "naim/knowledge/context_budget.h"
 #include "naim/security/crypto_utils.h"
 
 #include <rocksdb/write_batch.h>
@@ -1917,6 +1919,320 @@ void GraphReadTest() {
          "overview must retain historical relation endpoints without moving their links to the new head");
 }
 
+void WaitForIndexLinks(naim::knowledge_runtime::KnowledgeStore &store) {
+  for (int retry = 0; retry < 1000; ++retry) {
+    const auto status = store.Status("fixture").at("index_links").at("state");
+    if (status == "ready")
+      return;
+    Expect(status != "failed", "index link build failed");
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  throw std::runtime_error("index link build timed out");
+}
+
+void IndexLinksTest() {
+  using json = nlohmann::json;
+  const TempStoreDirectory directory;
+  const auto path = directory.StorePath();
+  json access{{"plane_id", "index-plane"},
+              {"scope_ids", json::array({"team"})}};
+  json source{
+      {"block_id", "index"},       {"knowledge_id", "index-logical"},
+      {"plane_id", "index-plane"}, {"title", "Navigation zirconium"},
+      {"body", "Declared index"},  {"scope_ids", json::array({"team"})}};
+  json links = json::array();
+  std::string stable_id;
+  long long sequence = 0;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    for (int i = 0; i < 50; ++i) {
+      const auto id = "target-" + std::to_string(i);
+      store.WriteBlock({{"block_id", id},
+                        {"knowledge_id", "logical-" + id},
+                        {"plane_id", "index-plane"},
+                        {"title", "Evidence " + std::to_string(i)},
+                        {"body", "Target body"},
+                        {"scope_ids", json::array({"team"})}});
+      links.push_back({{"knowledge_id", "logical-" + id}, {"block_id", id}});
+    }
+    links.push_back(links.at(0)); // repeated declaration is one edge
+    links.push_back({{"knowledge_id", "missing"}});
+    links.push_back(
+        {{"knowledge_id", "logical-target-1"}, {"block_id", "target-2"}});
+    links.push_back({{"title", "text-only reference is not a link"}});
+    links.push_back(nullptr);
+    source["payload"] = {{"links", links}};
+    store.WriteBlock(source);
+    WaitForIndexLinks(store);
+    const auto graph = store.GraphOverview(access);
+    Expect(graph.at("nodes").size() == 51 && graph.at("edges").size() == 50 &&
+               !graph.at("partial").get<bool>(),
+           "50 valid declarations must produce 50 complete index links");
+    for (const auto &edge : graph.at("edges"))
+      Expect(edge.at("origin") == "index_payload" &&
+                 edge.at("type") == "index_entry" &&
+                 edge.at("directed") == true,
+             "projected links must retain their distinct provenance");
+    auto metadata_update = source;
+    metadata_update["payload"]["links"] =
+        json::array({{{"knowledge_id", "logical-target-0"}}});
+    store.WriteBlock(metadata_update);
+    Expect(store.Neighbors("index", access).at("neighbors").size() == 1,
+           "payload-only changes must update derived links even with the same "
+           "body hash");
+    store.WriteBlock(source);
+    auto neighbors = store.Neighbors("index", access).at("neighbors");
+    Expect(neighbors.size() == 50,
+           "navigation must use the same index links as the graph");
+    for (const auto &edge : neighbors)
+      if (edge.at("to_block_id") == "target-0")
+        stable_id = edge.at("relation_id");
+    store.WriteBlock({{"block_id", "target-0-v2"},
+                      {"knowledge_id", "logical-target-0"},
+                      {"plane_id", "index-plane"},
+                      {"title", "Current evidence"},
+                      {"body", "New target"},
+                      {"scope_ids", json::array({"team"})}});
+    neighbors = store.Neighbors("index", access).at("neighbors");
+    bool resolved = false;
+    for (const auto &edge : neighbors)
+      if (edge.at("relation_id") == stable_id)
+        resolved = edge.at("to_block_id") == "target-0-v2";
+    Expect(resolved,
+           "logical links must follow current heads without changing identity");
+    Expect(store.Neighbors("target-0", access).at("neighbors").empty(),
+           "logical reverse links must leave historical versions");
+    auto route_access = access;
+    route_access["query"] = "zirconium";
+    Expect(!store.QueryRoute(route_access).at("shard_requests").empty(),
+           "index metadata must provide local route candidates");
+    store.CatalogUpsert({{"object_id", "index"},
+                         {"hints", json::array({"zirconium"})},
+                         {"shard_id", "manual-shard"},
+                         {"custom_metadata", "preserved"}});
+    const auto catalog =
+        store.CatalogQuery({{"term", "zirconium"},
+                            {"plane_id", "index-plane"},
+                            {"scope_ids", json::array({"team"})}});
+    int copies = 0;
+    for (const auto &item : catalog.at("candidates"))
+      if (item.at("object_id") == "index") {
+        ++copies;
+        Expect(item.at("shard_id") == "manual-shard" &&
+                   item.at("custom_metadata") == "preserved",
+               "manual routing metadata must take precedence");
+      }
+    Expect(copies == 1, "routing candidates must be unique");
+    sequence = store.Status("fixture").at("latest_event_sequence");
+  }
+  // Simulate a pre-upgrade store. Rebuild secondary state, never canonical
+  // events.
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(path);
+    repository.Open();
+    rocksdb::WriteBatch batch;
+    repository.DeleteIndex(batch, "meta:index_links");
+    repository.Write(batch, "fixture remove index build metadata");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    WaitForIndexLinks(store);
+    Expect(store.Status("fixture").at("latest_event_sequence") == sequence,
+           "backfill must not change canonical history");
+    Expect(store.GraphOverview(access).at("edges").size() == 50,
+           "existing declared links must be backfilled after restart");
+    source["block_id"] = "index-v2";
+    source["version_id"] = "v2";
+    source["payload"]["links"] = json::array({{{"block_id", "target-0"}}});
+    store.WriteBlock(source);
+    Expect(store.Neighbors("index", access).at("neighbors").empty(),
+           "old source versions must lose projected outgoing links");
+    const auto pinned = store.Neighbors("index-v2", access).at("neighbors");
+    Expect(pinned.size() == 1 && pinned.at(0).at("to_block_id") == "target-0",
+           "block-only selectors must remain pinned");
+    store.DeleteBlock("index-v2", json::object());
+    Expect(store.Neighbors("target-0", access).at("neighbors").empty(),
+           "source deletion must remove reverse navigation");
+    store.UpdateHead("index-logical", {{"head_block_id", "index"}});
+    Expect(store.Neighbors("index", access).at("neighbors").size() == 50,
+           "explicit head rollback must restore source links");
+    sequence = store.Status("fixture").at("latest_event_sequence");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore archive(
+        path, false, true, path.parent_path() / "derived");
+    archive.Open();
+    WaitForIndexLinks(archive);
+    Expect(archive.GraphOverview(access).at("edges").size() == 50,
+           "read-only archives must use the external derived cache");
+    Expect(archive.Status("fixture").at("latest_event_sequence") == sequence,
+           "archive cache build must not write canonical history");
+  }
+}
+
+void IndexLinksResumeTest() {
+  using json = nlohmann::json;
+  const TempStoreDirectory directory;
+  const auto path = directory.StorePath();
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    store.WriteBlock({{"block_id", "target"},
+                      {"knowledge_id", "target"},
+                      {"title", "Target"}});
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(path);
+    repository.Open();
+    rocksdb::WriteBatch batch;
+    for (int i = 0; i < 900; ++i) {
+      const auto id = "source-" + std::to_string(1000 + i);
+      batch.Put("blocks:" + id,
+                json{{"block_id", id},
+                     {"knowledge_id", id},
+                     {"payload",
+                      {{"links", json::array({{{"knowledge_id", "target"}}})}}}}
+                    .dump());
+      batch.Put("heads:" + id, json{{"head_block_id", id}}.dump());
+    }
+    repository.DeleteIndex(batch, "meta:index_links");
+    repository.Write(batch, "fixture pre-upgrade heads");
+    std::recursive_mutex mutation;
+    {
+      naim::knowledge_runtime::KnowledgeIndexLinks index(repository, mutation,
+                                                         false, {});
+      index.Start();
+      // Stop the builder after its first bounded synchronous page. A concurrent
+      // page may finish before stop; both states must be safe to reopen.
+    }
+    const auto metadata =
+        repository.CreateReadView()->GetIndexJson("meta:index_links").value();
+    Expect(metadata.value("scanned_heads", 0) >= 256,
+           "backfill must persist a bounded-page checkpoint");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    WaitForIndexLinks(store);
+    const auto graph = store.GraphOverview(json::object());
+    Expect(graph.at("edges").size() == 900 && !graph.at("partial").get<bool>(),
+           "resumed backfill must publish every source exactly once");
+    Expect(store.Status("fixture").at("latest_event_sequence") == 2,
+           "resumed derived work must leave the event chain unchanged");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(path);
+    repository.Open();
+    std::recursive_mutex mutation;
+    naim::knowledge_runtime::KnowledgeIndexLinks index(repository, mutation,
+                                                       false, {});
+    index.Start();
+    const auto view = repository.CreateReadView();
+    naim::knowledge_runtime::KnowledgeIndexLinks::View projection(index, *view);
+    std::size_t budget = 14;
+    bool complete = true;
+    const auto edges = projection.Neighbors(
+        view->GetJson("blocks:target").value(), budget, complete);
+    Expect(edges.size() <= 2 && !complete,
+           "high-degree reverse navigation must stop at its read budget");
+  }
+  {
+    // A cache in canonical data is invalid. Failure must be explicit and must
+    // not turn an archive into a writable store.
+    naim::knowledge_runtime::KnowledgeStore archive(path, false, true,
+                                                    path / "derived");
+    archive.Open();
+    Expect(archive.Status("fixture").at("index_links").at("state") ==
+                   "failed" &&
+               archive.GraphOverview(json::object()).at("partial") == true,
+           "archive cache failure must produce partial graph diagnostics");
+  }
+}
+
+void IndexLinksPrivacyContextTest() {
+  using json = nlohmann::json;
+  const TempStoreDirectory directory;
+  naim::knowledge_runtime::KnowledgeStore store(directory.StorePath());
+  store.Open();
+  const auto write = [&](const std::string &id, const std::string &plane,
+                         const std::string &scope,
+                         const json &payload = json::object()) {
+    return store.WriteBlock(
+        {{"block_id", id},
+         {"knowledge_id", id},
+         {"plane_id", plane},
+         {"title", id},
+         {"body", id == "start" ? "quartz anchor" : "Связанное доказательство"},
+         {"scope_ids", json::array({scope})},
+         {"payload", payload}});
+  };
+  write("visible", "owner", "team",
+        {{"links", json::array({{{"knowledge_id", "start"}}})}});
+  write("secret", "owner", "external_subject:other");
+  write("private", "owner", "team", {{"visibility", "private"}});
+  write("foreign", "other-plane", "team");
+  write("start", "owner", "team",
+        {{"links", json::array({{{"knowledge_id", "visible"}},
+                                {{"knowledge_id", "secret"}},
+                                {{"knowledge_id", "foreign"}}})}});
+  json access{{"plane_id", "owner"}, {"scope_ids", json::array({"team"})}};
+  const auto graph = store.GraphOverview(access);
+  Expect(graph.at("edges").size() == 2 &&
+             graph.dump().find("secret") == std::string::npos &&
+             graph.dump().find("foreign") == std::string::npos,
+         "links must not grant scope or plane access");
+  auto selected = access;
+  selected["selected_knowledge_ids"] = json::array({"foreign"});
+  Expect(store.GraphOverview(selected).at("edges").size() == 3,
+         "explicit authorized selection may enable a cross-plane endpoint");
+  Expect(store.GraphOverview(json::object()).dump().find("private") ==
+             std::string::npos,
+         "unscoped graph reads must omit private metadata");
+  auto query = access;
+  query["query"] = "quartz";
+  query["token_budget"] = 3000;
+  query["max_graph_depth"] = 4;
+  const auto context = store.Context(query).at("context");
+  Expect(context.size() == 2 && context.at(0).at("block_id") == "start" &&
+             context.at(1).at("block_id") == "visible",
+         "context must keep direct hits first and include unique linked "
+         "evidence despite cycles");
+  query["include_graph"] = false;
+  Expect(store.Context(query).at("context").size() == 1,
+         "graph expansion must honor include_graph=false");
+  for (int budget : {1, 90, 130, 220}) {
+    query["token_budget"] = budget;
+    const auto response = store.Context(query);
+    Expect(naim::knowledge::EstimateContextTokens(response.at("context")) <=
+               budget,
+           "every context entry, including the first, must share one token "
+           "budget");
+    (void)response.dump(); // invalid UTF-8 must never escape truncation
+  }
+  query["include_graph"] = true;
+  query["token_budget"] = 3000;
+  Expect(store.GraphActivity(access).at("events").empty(),
+         "operator inspection must not emit model activity");
+  query["_retrieval_trace"] = {{"origin", "model_retrieval"},
+                               {"request_id", "index-trace"},
+                               {"plane_id", "owner"},
+                               {"scope_ids", json::array({"team"})}};
+  store.Context(query);
+  const auto events = store.GraphActivity(access).at("events");
+  bool traversed = false;
+  for (const auto &event : events)
+    traversed |= event.at("type") == "edge.traversed";
+  Expect(traversed && events.dump().find("secret") == std::string::npos,
+         "real model traversal must publish authorized index edge activity");
+  store.DeleteBlock("visible", json::object());
+  const auto retained_activity = store.GraphActivity(access);
+  for (const auto &event : retained_activity.at("events"))
+    Expect(event.value("type", "") != "edge.traversed",
+           "deleted links must no longer be exposed by retained activity");
+}
+
 void GraphActivityTest() {
   const TempStoreDirectory directory;
   naim::knowledge_runtime::KnowledgeStore store(directory.StorePath()); store.Open();
@@ -1969,6 +2285,9 @@ void GraphActivityTest() {
 }  // namespace
 
 int knowledge_store_tests() {
+  IndexLinksTest();
+  IndexLinksPrivacyContextTest();
+  IndexLinksResumeTest();
   GraphActivityTest();
   GraphReadTest();
   MainStoreTest();

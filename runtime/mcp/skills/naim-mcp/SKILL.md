@@ -30,6 +30,20 @@ The HTTP MCP address is shown in Settings → MCP. Connect using
 `Authorization: Bearer ${NAIM_MCP_API_KEY}` in a client that supports custom
 headers. The API-key connection does not provide OAuth sign-in.
 
+## Navigate knowledge
+
+Use `knowledge.graph.overview` for a bounded map and
+`knowledge.graph.neighborhood` to follow a record's links. Use
+`knowledge.route` to plan a search, then `knowledge.context` to obtain evidence
+within one token budget. Load the operation schemas before use.
+
+`index_entry` relations with `origin: index_payload` come from explicit
+`payload.links`. Logical target IDs follow current heads. A block-only target
+stays on that version. Links do not grant access to another scope or plane.
+Check `partial`, `warnings`, and `index_links.state` before treating a graph as
+complete. Continue with the returned cursor and snapshot, or refresh when the
+snapshot changes. Index construction does not add canonical relations.
+
 ## Choose and execute work
 
 Use current NAIM state, resources and permissions to choose operations. A skill

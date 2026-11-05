@@ -6908,6 +6908,8 @@ function App() {
           <article className="summary-card">
             <span>Loaded relations</span>
             <strong>{knowledgeGraphSummary.edgeCount}</strong>
+            <small>{knowledgeGraphSummary.canonicalEdgeCount} canonical · {knowledgeGraphSummary.indexEdgeCount} index links</small>
+            <small>Link index: {knowledgeGraphSummary.indexState}</small>
           </article>
           <article className="summary-card">
             <span>Service</span>

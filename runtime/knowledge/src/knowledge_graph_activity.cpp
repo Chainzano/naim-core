@@ -1,3 +1,4 @@
+#include "knowledge/knowledge_index_links.h"
 #include "knowledge/knowledge_store.h"
 #include "knowledge/rocksdb_json_repository.h"
 
@@ -72,10 +73,6 @@ json KnowledgeStore::GraphActivity(const json &payload) const {
   if (const auto scope = payload.value("scope_id", std::string{});
       !scope.empty())
     scopes.push_back(scope);
-  const auto selected_ids =
-      JsonStringArray(payload.value("selected_knowledge_ids", json::array()));
-  const std::set<std::string> selected(selected_ids.begin(),
-                                       selected_ids.end());
   const auto filter = payload.value("request_id", std::string{});
   const auto limit = std::clamp(payload.value("limit", 512), 1, 512);
   auto since = std::max<std::int64_t>(
@@ -123,14 +120,10 @@ json KnowledgeStore::GraphActivity(const json &payload) const {
   const auto view = repository_->CreateReadView();
   const auto visible = [&](const std::string &id) {
     const auto block = view->GetJson("blocks:" + id);
-    return block && !Deleted(*block) &&
-           !(scopes.empty() &&
-             block->value("payload", json::object()).value("visibility", "") ==
-                 "private") &&
-           ScopeAllowed(block->value("scope_ids", json::array()), scopes) &&
-           (plane.empty() || block->value("owner_plane_id", "") == plane ||
-            selected.contains(block->value("knowledge_id", "")));
+    return block && GraphBlockVisible(*block, payload);
   };
+  KnowledgeIndexLinks::View derived(*index_links_, *view);
+  std::size_t remaining_reads = 50000;
   json events = json::array();
   for (auto event : candidates) {
     if ((!plane.empty() && event.value("plane_id", "") != plane) ||
@@ -146,9 +139,33 @@ json KnowledgeStore::GraphActivity(const json &payload) const {
       const auto key =
           view->GetRaw("relations:" + event.value("relation_id", ""));
       const auto relation = key ? view->GetJson(*key) : std::nullopt;
-      if (!relation || Deleted(*relation) ||
-          !ScopeAllowed(relation->value("scope_ids", json::array()), scopes))
-        continue;
+      if (relation) {
+        if (Deleted(*relation) ||
+            !ScopeAllowed(relation->value("scope_ids", json::array()), scopes))
+          continue;
+      } else {
+        const auto source =
+            view->GetJson("blocks:" + event.value("from_block_id", ""));
+        if (!source)
+          continue;
+        bool complete = true, found = false;
+        for (const auto &edge :
+             derived.Neighbors(*source, remaining_reads, complete)) {
+          const auto from = edge.value("from_block_id", ""),
+                     to = edge.value("to_block_id", "");
+          const auto event_from = event.value("from_block_id", ""),
+                     event_to = event.value("to_block_id", "");
+          if (edge.at("relation_id") == event.at("relation_id") &&
+              ((from == event_from && to == event_to) ||
+               (from == event_to && to == event_from)) &&
+              ScopeAllowed(edge.value("scope_ids", json::array()), scopes)) {
+            found = true;
+            break;
+          }
+        }
+        if (!found)
+          continue;
+      }
     }
     event.erase("scope_ids");
     events.push_back(std::move(event));

@@ -11,6 +11,9 @@ KnowledgeRuntimeConfig KnowledgeRuntimeConfigLoader::LoadFromEnvironment() const
   config.store_path = GetEnvOr("NAIM_KNOWLEDGE_STORE_PATH", "/naim/knowledge/store");
   const std::string read_only = GetEnvOr("NAIM_KNOWLEDGE_READ_ONLY", "0");
   config.read_only = read_only == "1" || read_only == "true" || read_only == "yes";
+  config.index_links_path =
+      GetEnvOr("NAIM_KNOWLEDGE_INDEX_LINKS_PATH",
+               config.read_only ? "/naim/derived/index-links" : "");
   config.status_path = GetEnvOr(
       "NAIM_KNOWLEDGE_STATUS_PATH",
       config.read_only ? "/tmp/naim-knowledge-archive-status.json"

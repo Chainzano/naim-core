@@ -1045,6 +1045,7 @@ if(NOT WIN32)
     runtime/knowledge/src/knowledge_server_signal_handler.cpp
     runtime/knowledge/src/knowledge_store_keys.cpp
     runtime/knowledge/src/knowledge_graph_activity.cpp
+    runtime/knowledge/src/knowledge_index_links.cpp
     runtime/knowledge/src/knowledge_graph.cpp
     runtime/knowledge/src/knowledge_store.cpp
     runtime/knowledge/src/knowledge_client_sync_access.cpp

@@ -80,6 +80,12 @@ class HostdKnowledgeVaultCommandSupport final {
                                       std::to_string(port));
       }
     }
+    if (read_only) {
+      run_command
+          << " -v " << quote(service_root + ".index-links:/naim/derived")
+          << " -e "
+          << quote("NAIM_KNOWLEDGE_INDEX_LINKS_PATH=/naim/derived/index-links");
+    }
     run_command
         << " -v "
         << quote(service_root + ":/naim/knowledge" + (read_only ? ":ro" : ""))

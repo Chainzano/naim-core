@@ -1,4 +1,5 @@
 #include "interaction/interaction_conversation_payload_builder.h"
+#include "naim/knowledge/context_budget.h"
 
 #include <algorithm>
 #include <sstream>
@@ -39,8 +40,7 @@ std::string InteractionConversationPayloadBuilder::JsonString(
 
 int InteractionConversationPayloadBuilder::EstimateTokensForJson(
     const json& value) const {
-  const std::size_t bytes = JsonString(value).size();
-  return std::max(1, static_cast<int>((bytes + 3) / 4));
+  return naim::knowledge::EstimateContextTokens(value);
 }
 
 std::vector<json> InteractionConversationPayloadBuilder::MessageRecordsToJson(

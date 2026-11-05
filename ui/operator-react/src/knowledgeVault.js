@@ -58,6 +58,7 @@ export function knowledgeGraphSignature(graph) {
     snapshot_id: graph?.snapshot_id,
     partial: graph?.partial,
     next_cursor: graph?.next_cursor,
+    index_links: graph?.index_links,
   });
 }
 
@@ -71,5 +72,8 @@ export function summarizeKnowledgeGraph(graph) {
   return {
     nodeCount: nodes.length,
     edgeCount: edges.length,
+    canonicalEdgeCount: edges.filter((edge) => edge.origin !== "index_payload").length,
+    indexEdgeCount: edges.filter((edge) => edge.origin === "index_payload").length,
+    indexState: graph?.index_links?.state || "unavailable",
   };
 }

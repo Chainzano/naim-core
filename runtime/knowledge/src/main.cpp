@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
 
     if (argc >= 2 && std::string(argv[1]) == "inspect") {
       naim::knowledge_runtime::KnowledgeStore store(
-          config.store_path, config.protected_plane, config.read_only);
+          config.store_path, config.protected_plane, config.read_only, config.index_links_path);
       store.Open();
       naim::knowledge::KnowledgeSequence checkpoint = 0;
       if (argc >= 4 && std::string(argv[2]) == "--checkpoint-sequence") {

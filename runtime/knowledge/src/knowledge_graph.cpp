@@ -1,3 +1,4 @@
+#include "knowledge/knowledge_index_links.h"
 #include "knowledge/knowledge_store.h"
 #include "knowledge/rocksdb_json_repository.h"
 #include "naim/security/crypto_utils.h"
@@ -47,22 +48,21 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
   if (!payload.is_object())
     throw std::invalid_argument("Graph request must be an object");
   const auto view = repository_->CreateReadView();
+  KnowledgeIndexLinks::View derived(*index_links_, *view);
+  const auto index_status = derived.Status();
   const auto snapshot =
       view->GetRaw("meta:lineage_id").value_or("vault") + ":" +
-      view->GetRaw("meta:latest_event_sequence").value_or("0");
+      view->GetRaw("meta:latest_event_sequence").value_or("0") +
+      ":links:" + index_status.value("generation", "");
   const auto vault = view->GetRaw("meta:lineage_id").value_or("vault");
   if (payload.contains("snapshot_id") && payload.at("snapshot_id") != snapshot)
     return {{"status", "snapshot_changed"}, {"snapshot_id", snapshot}};
-  const auto plane = payload.value("plane_id", std::string{});
   auto scopes = Strings(payload.value("scope_ids", json::array()));
   if (const auto scope = payload.value("scope_id", std::string{});
       !scope.empty())
     scopes.push_back(scope);
   const auto selected = Strings(payload.value("knowledge_ids", json::array()));
-  const auto allowed_selection =
-      Strings(payload.value("selected_knowledge_ids", json::array()));
-  const std::set<std::string> selected_set(allowed_selection.begin(),
-                                           allowed_selection.end());
+
   const auto types = Strings(payload.value("relation_types", json::array()));
   const auto direction = payload.value("direction", std::string("both"));
   if (direction != "both" && direction != "incoming" && direction != "outgoing")
@@ -92,7 +92,7 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
   }
   std::size_t reads = 0;
   constexpr std::size_t read_limit = 50000;
-  bool partial = !after.empty();
+  bool partial = !after.empty() || index_status.value("state", "") != "ready";
   std::map<std::string, json> cache;
   const auto block = [&](const std::string &id) -> const json & {
     const auto found = cache.find(id);
@@ -124,16 +124,7 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
     return cache.emplace(id, std::move(metadata)).first->second;
   };
   const auto visible = [&](const json &item) {
-    if (!item.is_object() || Deleted(item) ||
-        !ScopeAllowed(item.value("scope_ids", json::array()), scopes))
-      return false;
-    const auto body = item.value("payload", json::object());
-    if (body.is_object() &&
-        body.value("visibility", std::string{}) == "private" && scopes.empty())
-      return false;
-    return plane.empty() ||
-           item.value("owner_plane_id", std::string{}) == plane ||
-           selected_set.contains(item.value("knowledge_id", std::string{}));
+    return GraphBlockVisible(item, payload);
   };
   std::map<std::string, json> nodes;
   std::map<std::string, json> edges;
@@ -226,9 +217,60 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
     const auto [id, level] = queue.front();
     queue.pop_front();
     std::set<std::string> degree_ids;
-    bool degree_complete = true;
+    bool degree_complete = index_status.value("state", "") == "ready";
+    const auto consume = [&](const json &relation) {
+      if (!accepted_relation(relation))
+        return;
+      const auto relation_id = relation.value("relation_id", std::string{});
+      degree_ids.insert(relation_id);
+      if ((!types.empty() &&
+           !std::binary_search(
+               types.begin(), types.end(),
+               relation.value("type", std::string("related")))) ||
+          relation.value("confidence", 1.0) < minimum)
+        return;
+      const auto from = relation.value("from_block_id", std::string{});
+      const auto to = relation.value("to_block_id", std::string{});
+      if ((direction == "outgoing" && from != id) ||
+          (direction == "incoming" && to != id))
+        return;
+      if (!overview && level < depth) {
+        const auto neighbor = from == id ? to : from;
+        if (!nodes.contains(neighbor) && add(neighbor, level + 1)) {
+          auto observed = relation;
+          observed["from_block_id"] = id;
+          observed["to_block_id"] = neighbor;
+          RecordGraphActivity(payload, "edge.traversed", "", observed);
+          RecordGraphActivity(payload, "node.read", neighbor);
+        }
+      }
+      if (overview && level == 0) {
+        add(from, 1);
+        add(to, 1);
+      }
+      if (!nodes.contains(from) || !nodes.contains(to)) {
+        if (overview)
+          partial = true;
+        return;
+      }
+      if (edges.size() >= static_cast<std::size_t>(edge_limit) &&
+          !edges.contains(relation_id)) {
+        partial = true;
+        return;
+      }
+      edges[relation_id] = {
+          {"id", relation_id},
+          {"relation_id", relation_id},
+          {"vault_id", vault},
+          {"from_block_id", from},
+          {"to_block_id", to},
+          {"type", relation.value("type", "related")},
+          {"origin", relation.value("origin", "canonical")},
+          {"directed", relation.value("type", "related") != "related"},
+          {"confidence", relation.value("confidence", 1.0)}};
+    };
     for (const auto *prefix_name : {"edges_out:", "edges_in:"}) {
-      const std::string prefix = std::string(prefix_name) + id + ":";
+      const auto prefix = std::string(prefix_name) + id + ":";
       std::string position;
       bool complete = false;
       while (!complete && reads < read_limit) {
@@ -238,61 +280,21 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
         for (const auto &[key, relation] : rows) {
           position = key;
           ++reads;
-          if (!accepted_relation(relation))
-            continue;
-          const auto relation_id = relation.value("relation_id", key);
-          degree_ids.insert(relation_id);
-          if ((!types.empty() &&
-               !std::binary_search(
-                   types.begin(), types.end(),
-                   relation.value("type", std::string("related")))) ||
-              relation.value("confidence", 1.0) < minimum)
-            continue;
-          const auto from = relation.value("from_block_id", std::string{});
-          const auto to = relation.value("to_block_id", std::string{});
-          if ((direction == "outgoing" && from != id) ||
-              (direction == "incoming" && to != id))
-            continue;
-          if (!overview && level < depth) {
-            const auto neighbor = from == id ? to : from;
-            if (!nodes.contains(neighbor) && add(neighbor, level + 1)) {
-              auto observed = relation;
-              observed["from_block_id"] = id;
-              observed["to_block_id"] = neighbor;
-              RecordGraphActivity(payload, "edge.traversed", "", observed);
-              RecordGraphActivity(payload, "node.read", neighbor);
-            }
-          }
-          if (overview && level == 0) {
-            add(from, 1);
-            add(to, 1);
-          }
-          if (!nodes.contains(from) || !nodes.contains(to)) {
-            if (overview)
-              partial = true;
-            continue;
-          }
-          if (edges.size() >= static_cast<std::size_t>(edge_limit) &&
-              !edges.contains(relation_id)) {
-            partial = true;
-            continue;
-          }
-          edges[relation_id] = {
-              {"id", relation_id},
-              {"relation_id", relation_id},
-              {"vault_id", vault},
-              {"from_block_id", from},
-              {"to_block_id", to},
-              {"type", relation.value("type", "related")},
-              {"directed", relation.value("type", "related") != "related"},
-              {"confidence", relation.value("confidence", 1.0)}};
+          consume(relation);
         }
-        if (reads >= read_limit && !complete)
-          degree_complete = false;
       }
       if (!complete)
         degree_complete = false;
     }
+    if (reads < read_limit) {
+      auto remaining = read_limit - reads;
+      const auto projected =
+          derived.Neighbors(block(id), remaining, degree_complete);
+      reads = read_limit - remaining;
+      for (const auto &edge : projected)
+        consume(edge);
+    } else
+      degree_complete = false;
     nodes.at(id)["degree"] = degree_ids.size();
     nodes.at(id)["degree_complete"] = degree_complete;
     if (!degree_complete)
@@ -312,7 +314,13 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
     next_cursor =
         ClientSyncEncodeCursor({{"snapshot_id", snapshot}, {"after", after}},
                                fingerprint, "graph-overview");
+  json warnings = partial ? json::array({"This is a partial graph. Expand a "
+                                         "node or load the next page."})
+                          : json::array();
+  if (index_status.value("state", "") != "ready")
+    warnings.push_back("Index links are still building or unavailable.");
   return {{"schema_version", 1},
+          {"index_links", index_status},
           {"status", "ok"},
           {"vault_id", vault},
           {"snapshot_id", snapshot},
@@ -322,8 +330,6 @@ json KnowledgeStore::ReadGraph(const json &payload, bool overview) const {
           {"next_cursor", next_cursor},
           {"max_nodes", node_limit},
           {"max_edges", edge_limit},
-          {"warnings", partial ? json::array({"This is a partial graph. Expand "
-                                              "a node or load the next page."})
-                               : json::array()}};
+          {"warnings", warnings}};
 }
 } // namespace naim::knowledge_runtime
