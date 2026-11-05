@@ -82,6 +82,8 @@ class Coordinator:
         self.last_used = self.clock()
         self.last_scope = None
         self.closed = False
+        self.cancelled_contexts = {}
+        self.active_context = None
 
     def close(self):
         with self.lock:
@@ -105,6 +107,7 @@ class Coordinator:
 
     def expire(self):
         now = self.clock()
+        self.cancelled_contexts = {key: at for key, at in self.cancelled_contexts.items() if now-at < 130}
         for device, (epoch, touched) in list(self.leases.items()):
             if not touched <= now < touched + 5:
                 self.mark_closed(device, epoch)
@@ -126,6 +129,26 @@ class Coordinator:
         self.last_scope = None
 
     def control(self, body):
+        if isinstance(body, dict) and body.get("operation") == "request.cancel":
+            if set(body) != {"operation", "deviceId", "privacyEpoch", "contextId"}:
+                raise ValueError("invalid_cancel_fields")
+            device, context = identity(body["deviceId"]), identity(body["contextId"])
+            epoch = body["privacyEpoch"]
+            if type(epoch) is not int or not 0 < epoch < 2**64:
+                raise ValueError("invalid_privacy_epoch")
+            with self.lock:
+                self.expire()
+                if self.closed or not self.valid(device, epoch):
+                    return {"status": "cancelled"}
+                key = (device, epoch, context)
+                if self.active_context == key:
+                    self.stop_worker()
+                if len(self.cancelled_contexts) >= 4096 and key not in self.cancelled_contexts:
+                    self.mark_closed(device, epoch)
+                    del self.leases[device]
+                else:
+                    self.cancelled_contexts[key] = self.clock()
+                return {"status": "cancelled"}
         if not isinstance(body, dict) or set(body) != {"operation", "deviceId", "privacyEpoch"}:
             raise ValueError("invalid_lease_fields")
         device = identity(body["deviceId"])
@@ -176,11 +199,16 @@ class Coordinator:
             with self.lock:
                 if type(epoch) is not int or not self.valid(device, epoch):
                     return {"status": "cancelled", "code": "closed_eyes"}
+                context = identity(body.get("contextId"))
+                if (device, epoch, context) in self.cancelled_contexts:
+                    return {"status": "cancelled", "code": "context_cancelled"}
             metadata, image = request(body)
             device, epoch = metadata["deviceId"], metadata["privacyEpoch"]
             with self.lock:
                 if not self.valid(device, epoch):
                     return {"status": "cancelled", "code": "closed_eyes"}
+                if (device, epoch, metadata["contextId"]) in self.cancelled_contexts:
+                    return {"status": "cancelled", "code": "context_cancelled"}
                 if self.memory() < 4 * 1024**3:
                     return {"status": "unavailable", "code": "host_memory_reserve"}
                 if self.process is None or not self.process.is_alive():
@@ -191,6 +219,7 @@ class Coordinator:
                     child.close()
                     self.channel = parent
                 self.active = (device, epoch)
+                self.active_context = (device, epoch, metadata["contextId"])
                 self.last_scope = self.active
                 # Bound the only write to the private worker pipe. A pipe send
                 # can block while a model is loading, so use a small owned thread.
@@ -208,6 +237,7 @@ class Coordinator:
                 while True:
                     with self.lock:
                         if (not self.valid(device, epoch) or self.memory() < 4 * 1024**3
+                                or (device, epoch, metadata["contextId"]) in self.cancelled_contexts
                                 or self.clock() - began >= self.deadline or failure.is_set()):
                             self.stop_worker()
                             return {"status": "cancelled", "code": "privacy_resource_or_deadline"}
@@ -215,6 +245,8 @@ class Coordinator:
                             result = self.channel.recv()
                             if not self.valid(device, epoch):
                                 return {"status": "cancelled", "code": "closed_eyes"}
+                            if (device, epoch, metadata["contextId"]) in self.cancelled_contexts:
+                                return {"status": "cancelled", "code": "context_cancelled"}
                             return {**result, "requestId": metadata["requestId"],
                                     "contextId": metadata["contextId"], "privacyEpoch": epoch}
                         if self.channel is None or self.process is None or not self.process.is_alive():
@@ -230,6 +262,7 @@ class Coordinator:
                     sender.join(timeout=2)
                 with self.lock:
                     self.active = None
+                    self.active_context = None
                     self.last_used = self.clock()
         except (EOFError, OSError):
             with self.lock:
@@ -340,7 +373,7 @@ def serve(socket_path, model_root, owner_uid):
                             return
                         if not isinstance(body, dict) or not isinstance(body.get("operation"), str):
                             raise ValueError("invalid_request")
-                        if body["operation"].startswith("lease."):
+                        if body["operation"].startswith("lease.") or body["operation"] == "request.cancel":
                             result = coordinator.control(body)
                         else:
                             result = coordinator.perceive(body)
