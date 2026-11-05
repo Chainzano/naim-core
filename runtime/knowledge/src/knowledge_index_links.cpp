@@ -60,8 +60,9 @@ void KnowledgeIndexLinks::Start() {
       if (std::filesystem::create_directories(cache_path_))
         std::filesystem::permissions(cache_path_,
                                      std::filesystem::perms::owner_all);
-      cache_ = std::make_unique<RocksDbJsonRepository>(cache_path_);
-      cache_->Open();
+      auto cache = std::make_unique<RocksDbJsonRepository>(cache_path_);
+      cache->Open();
+      cache_ = std::move(cache);
       index_ = cache_.get();
     } else
       index_ = &primary_;

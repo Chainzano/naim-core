@@ -11,10 +11,11 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
-#include <stdexcept>
 #include <set>
+#include <stdexcept>
 #include <thread>
 
 namespace {
@@ -2148,6 +2149,17 @@ void IndexLinksResumeTest() {
                    "failed" &&
                archive.GraphOverview(json::object()).at("partial") == true,
            "archive cache failure must produce partial graph diagnostics");
+  }
+  {
+    const auto corrupt_cache = path.parent_path() / "corrupt-cache";
+    std::filesystem::create_directories(corrupt_cache);
+    std::ofstream(corrupt_cache / "CURRENT") << "missing-manifest\n";
+    naim::knowledge_runtime::KnowledgeStore archive(path, false, true,
+                                                    corrupt_cache);
+    archive.Open();
+    Expect(archive.Status("fixture").at("index_links").at("state") == "failed",
+           "an unreadable cache must fail without dereferencing an unopened "
+           "database");
   }
 }
 
