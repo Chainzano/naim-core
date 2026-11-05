@@ -1858,6 +1858,12 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
       entry["text"] = "";
       auto minimum = packed;
       minimum.push_back(entry);
+      while (naim::knowledge::EstimateContextTokens(minimum) >
+                 request.token_budget &&
+             !entry["relations"].empty()) {
+        entry["relations"].erase(entry["relations"].end() - 1);
+        minimum.back() = entry;
+      }
       if (naim::knowledge::EstimateContextTokens(minimum) >
           request.token_budget)
         continue;
@@ -3197,7 +3203,7 @@ nlohmann::json KnowledgeStore::CatalogQuery(const nlohmann::json& payload) const
   // Use the bounded text index to locate source or target metadata, then the
   // shared projection to prove the explicit link and authorize both endpoints.
   auto query = payload;
-  query["query"] = term;
+  query["query"] = payload.value("term", std::string{});
   query["limit"] = 100;
   query["include_relations"] = false;
   query.erase("_retrieval_trace");

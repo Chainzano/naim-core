@@ -2195,6 +2195,10 @@ void IndexLinksPrivacyContextTest() {
              graph.dump().find("secret") == std::string::npos &&
              graph.dump().find("foreign") == std::string::npos,
          "links must not grant scope or plane access");
+  auto unicode_route = access;
+  unicode_route["query"] = "Связанное";
+  Expect(!store.QueryRoute(unicode_route).at("shard_requests").empty(),
+         "index routing must retain Unicode search terms");
   auto selected = access;
   selected["selected_knowledge_ids"] = json::array({"foreign"});
   Expect(store.GraphOverview(selected).at("edges").size() == 3,
@@ -2211,6 +2215,13 @@ void IndexLinksPrivacyContextTest() {
              context.at(1).at("block_id") == "visible",
          "context must keep direct hits first and include unique linked "
          "evidence despite cycles");
+  auto small_graph_context = query;
+  small_graph_context["token_budget"] = 130;
+  const auto compact = store.Context(small_graph_context).at("context");
+  Expect(!compact.empty() && compact.at(0).at("block_id") == "start" &&
+             naim::knowledge::EstimateContextTokens(compact) <= 130,
+         "navigation metadata must not displace the first direct hit in a "
+         "small budget");
   query["include_graph"] = false;
   Expect(store.Context(query).at("context").size() == 1,
          "graph expansion must honor include_graph=false");
