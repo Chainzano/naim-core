@@ -12,15 +12,8 @@ void Expect(bool value, const char *message) {
   if (!value)
     throw std::runtime_error(message);
 }
-int main(int argc, char **argv) {
-  try {
-    if (argc == 3 && std::string(argv[1]) == "--smtp") {
-      service_notifications::Send(
-          argv[2], "recipient@example.com", "tls-test",
-          service_notifications::Render("NAIM", {{"title", "TLS test"}}));
-      return 0;
-    }
-    auto path =
+int email_notifications_tests() {
+  auto path =
         std::filesystem::temp_directory_path() /
         ("naim-email-test-" +
          std::to_string(
@@ -360,22 +353,6 @@ int main(int argc, char **argv) {
                !service_notifications::ValidAddress("a..b@example.com") &&
                !service_notifications::ValidAddress("evil\r\n@example.com"),
            "address validation failed");
-    if (argc == 3 && std::string(argv[1]) == "--preview") {
-      std::ofstream out(argv[2]);
-      out << service_notifications::Render(
-                 "NAIM Sentinel",
-                 {{"title", "Service status changed"},
-                  {"summary", "A synthetic service check detected a change. "
-                              "This preview contains no production data."},
-                  {"severity", "warning"},
-                  {"status", "degraded"},
-                  {"time", "2026-10-15T12:00:00Z"},
-                  {"node", "Preview node"}})
-                 .html;
-    }
     std::cout << "Email notification tests passed\n";
-  } catch (const std::exception &error) {
-    std::cerr << error.what() << '\n';
-    return 1;
-  }
+    return 0;
 }

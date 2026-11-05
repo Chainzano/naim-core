@@ -3,11 +3,13 @@
 # Production code is NOT recompiled here: every test executable links the
 # module libraries (naim-common, naim-controller-core, naim-hostd-core, ...)
 # and compiles only its own *_tests.cpp sources. The combined naim-tests
-# binary globs all in-tree *_tests.cpp files; the few tests that ship their
-# own main() live in this directory (next to their dedicated executables).
+# binary globs all in-tree *_tests.cpp files; each globbed suite is registered
+# as its own ctest test (the binary filters itself: `naim-tests <suite>`).
+# The few tests that ship their own main() live in this directory (next to
+# their dedicated executables).
 
 if(NAIM_ENABLE_TESTS)
-  enable_testing()
+  # enable_testing() is called at the root CMakeLists.txt.
 
   # ---------------------------------------------------------------------------
   # Combined unit test binary: all in-tree *_tests.cpp + tests/main.cpp.
@@ -77,7 +79,30 @@ if(NAIM_ENABLE_TESTS)
   endif()
 
   # ---------------------------------------------------------------------------
-  # Dedicated test executables
+  # Per-suite ctest entries: `naim-tests <suite>` runs a single suite (the
+  # named_tests dispatch in tests/main.cpp), so every *_tests.cpp compiles into
+  # the combined binary but still runs as its own ctest test.
+  # ---------------------------------------------------------------------------
+  set(NAIM_TEST_SUITE_NAMES)
+  foreach(test_source IN LISTS NAIM_TEST_MODULE_SOURCES)
+    get_filename_component(suite_name "${test_source}" NAME_WE)
+    list(APPEND NAIM_TEST_SUITE_NAMES "${suite_name}")
+    # knowledge_client_sync_access_tests.cpp ships two suites.
+    if(suite_name STREQUAL "knowledge_client_sync_access_tests")
+      list(APPEND NAIM_TEST_SUITE_NAMES "knowledge_client_sync_version_tests")
+    endif()
+  endforeach()
+  foreach(suite_name IN LISTS NAIM_TEST_SUITE_NAMES)
+    add_test(NAME "${suite_name}" COMMAND naim-tests "${suite_name}")
+    set_tests_properties("${suite_name}" PROPERTIES TIMEOUT 120)
+  endforeach()
+
+  # ---------------------------------------------------------------------------
+  # Genuinely separate binaries: the EXCLUDE_FROM_ALL transfer benchmark,
+  # helper probes for the Python contract tests, and the dedicated tests
+  # that cannot join the combined binary (self-reexecuting storage test,
+  # llama/vulkan-conditional tests). Every other *_tests.cpp is a suite of
+  # naim-tests, registered per-suite above.
   # ---------------------------------------------------------------------------
   if(UNIX)
     add_executable(naim-transfer-benchmark EXCLUDE_FROM_ALL
@@ -92,32 +117,6 @@ if(NAIM_ENABLE_TESTS)
         Threads::Threads
     )
   endif()
-
-  add_executable(naim-prompt-budget-tests prompt_token_budget_tests.cpp)
-  target_link_libraries(naim-prompt-budget-tests PRIVATE naim-common)
-  naim_enable_strict_warnings(naim-prompt-budget-tests)
-  add_test(NAME prompt-token-budget-inspection COMMAND naim-prompt-budget-tests)
-  set_tests_properties(prompt-token-budget-inspection PROPERTIES TIMEOUT 30)
-
-  add_executable(naim-provided-context-tests provided_context_policy_tests.cpp)
-  target_link_libraries(naim-provided-context-tests PRIVATE naim-controller-core)
-  naim_enable_strict_warnings(naim-provided-context-tests)
-  add_test(NAME provided-context-policy COMMAND naim-provided-context-tests)
-  set_tests_properties(provided-context-policy PROPERTIES TIMEOUT 30)
-
-  add_executable(naim-mcp-keys-tests mcp_keys_tests.cpp)
-  target_link_libraries(
-    naim-mcp-keys-tests PRIVATE naim-common naim-controller-core Threads::Threads)
-  naim_enable_strict_warnings(naim-mcp-keys-tests)
-  add_test(NAME private-mcp-keys COMMAND naim-mcp-keys-tests)
-  set_tests_properties(private-mcp-keys PROPERTIES TIMEOUT 60)
-
-  add_executable(naim-email-notifications-tests email_notifications_tests.cpp)
-  target_link_libraries(
-    naim-email-notifications-tests
-    PRIVATE naim-common naim-controller-core CURL::libcurl OpenSSL::Crypto)
-  naim_enable_strict_warnings(naim-email-notifications-tests)
-  add_test(NAME personal-email-notifications COMMAND naim-email-notifications-tests)
 
   add_executable(naim-skills-factory-storage-tests
     skills_factory_repository_tests.cpp)
@@ -160,19 +159,6 @@ if(NAIM_ENABLE_TESTS)
     endif()
   endif()
 
-  add_executable(naim-task-delegation-tests task_delegation_tests.cpp)
-  target_link_libraries(
-    naim-task-delegation-tests
-    PRIVATE
-      naim-common
-      naim-controller-core
-      naim-server-connector-core
-      CURL::libcurl
-      Threads::Threads
-  )
-  naim_enable_strict_warnings(naim-task-delegation-tests)
-  add_test(NAME secure-task-delegation COMMAND naim-task-delegation-tests)
-  set_tests_properties(secure-task-delegation PROPERTIES TIMEOUT 30)
   if(UNIX)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)

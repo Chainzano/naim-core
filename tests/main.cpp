@@ -165,6 +165,11 @@ class ScopedTestTemporaryRoot final {
 }  // namespace
 
 int task_delegation_http_tests();
+int prompt_token_budget_tests();
+int provided_context_policy_tests();
+int mcp_keys_tests();
+int email_notifications_tests();
+int task_delegation_tests();
 
 int main(int argc, char** argv) {
 
@@ -236,7 +241,6 @@ int main(int argc, char** argv) {
         {"hostd_desired_state_apply_support_tests",
          hostd_desired_state_apply_support_tests},
         {"plane_registry_service_tests", plane_registry_service_tests},
-        {"skills_factory_service_tests", skills_factory_service_tests},
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
@@ -253,6 +257,80 @@ int main(int argc, char** argv) {
         {"http_hostd_backend_tests", http_hostd_backend_tests},
         {"launcher_runtime_lock_tests", launcher_runtime_lock_tests},
         {"process_runner_tests", process_runner_tests},
+        {"bundle_cli_service_tests", bundle_cli_service_tests},
+        {"connector_store_tests", connector_store_tests},
+        {"controller_composition_support_tests",
+         controller_composition_support_tests},
+        {"controller_http_server_support_tests",
+         controller_http_server_support_tests},
+        {"controller_knowledge_maintenance_service_tests",
+         controller_knowledge_maintenance_service_tests},
+        {"dashboard_service_tests", dashboard_service_tests},
+        {"event_repository_tests", event_repository_tests},
+        {"generated_config_loader_tests", generated_config_loader_tests},
+        {"hostd_assignment_lock_tests", hostd_assignment_lock_tests},
+        {"hostd_bootstrap_active_model_support_tests",
+         hostd_bootstrap_active_model_support_tests},
+        {"hostd_bootstrap_model_artifact_support_tests",
+         hostd_bootstrap_model_artifact_support_tests},
+        {"hostd_cli_request_resolution_support_tests",
+         hostd_cli_request_resolution_support_tests},
+        {"hostd_command_support_tests", hostd_command_support_tests},
+        {"hostd_desired_state_display_support_tests",
+         hostd_desired_state_display_support_tests},
+        {"hostd_desired_state_path_support_tests",
+         hostd_desired_state_path_support_tests},
+        {"hostd_file_support_tests", hostd_file_support_tests},
+        {"hostd_install_layout_support_tests", hostd_install_layout_support_tests},
+        {"hostd_local_state_support_tests", hostd_local_state_support_tests},
+        {"hostd_post_deploy_support_tests", hostd_post_deploy_support_tests},
+        {"hostd_repo_root_support_tests", hostd_repo_root_support_tests},
+        {"hostd_reporting_support_tests", hostd_reporting_support_tests},
+        {"hostd_runtime_http_proxy_tests", hostd_runtime_http_proxy_tests},
+        {"hostd_self_update_support_tests", hostd_self_update_support_tests},
+        {"hostd_system_telemetry_collector_tests",
+         hostd_system_telemetry_collector_tests},
+        {"interaction_browsing_service_tests", interaction_browsing_service_tests},
+        {"interaction_conversation_archive_service_tests",
+         interaction_conversation_archive_service_tests},
+        {"interaction_conversation_payload_builder_tests",
+         interaction_conversation_payload_builder_tests},
+        {"interaction_conversation_record_builder_tests",
+         interaction_conversation_record_builder_tests},
+        {"interaction_model_identity_builder_tests",
+         interaction_model_identity_builder_tests},
+        {"interaction_plane_resolver_tests", interaction_plane_resolver_tests},
+        {"interaction_replica_group_summary_builder_tests",
+         interaction_replica_group_summary_builder_tests},
+        {"interaction_request_identity_support_tests",
+         interaction_request_identity_support_tests},
+        {"interaction_request_payload_support_tests",
+         interaction_request_payload_support_tests},
+        {"interaction_runtime_text_support_tests",
+         interaction_runtime_text_support_tests},
+        {"interaction_sse_frame_builder_tests", interaction_sse_frame_builder_tests},
+        {"interaction_stream_http_error_response_builder_tests",
+         interaction_stream_http_error_response_builder_tests},
+        {"interaction_upstream_event_parser_tests",
+         interaction_upstream_event_parser_tests},
+        {"interaction_utf8_payload_sanitizer_tests",
+         interaction_utf8_payload_sanitizer_tests},
+        {"knowledge_contract_tests", knowledge_contract_tests},
+        {"maglev_device_http_service_tests", maglev_device_http_service_tests},
+        {"plane_deletion_support_tests", plane_deletion_support_tests},
+        {"plane_desired_state_request_parser_tests",
+         plane_desired_state_request_parser_tests},
+        {"plane_observation_matcher_tests", plane_observation_matcher_tests},
+        {"plane_skills_service_tests", plane_skills_service_tests},
+        {"read_model_service_tests", read_model_service_tests},
+        {"runtime_status_tests", runtime_status_tests},
+        {"telemetry_live_store_tests", telemetry_live_store_tests},
+        {"worker_group_topology_tests", worker_group_topology_tests},
+        {"prompt_token_budget_tests", prompt_token_budget_tests},
+        {"provided_context_policy_tests", provided_context_policy_tests},
+        {"mcp_keys_tests", mcp_keys_tests},
+        {"email_notifications_tests", email_notifications_tests},
+        {"task_delegation_tests", task_delegation_tests},
     };
     if (argc > 1) {
       const auto test = named_tests.find(argv[1]);
@@ -260,7 +338,13 @@ int main(int argc, char** argv) {
         std::cerr << "UNKNOWN TEST: " << argv[1] << std::endl;
         return 2;
       }
-      return test->second();
+      try {
+        return test->second();
+      } catch (const std::exception &error) {
+        std::cerr << "SUITE FAILED: " << test->first << ": " << error.what()
+                  << std::endl;
+        return 1;
+      }
     }
 
     connector_store_tests();
@@ -379,6 +463,11 @@ int main(int argc, char** argv) {
     interaction_runtime_server_tests();
     hostd_disk_runtime_support_tests();
     worker_group_topology_tests();
+    prompt_token_budget_tests();
+    provided_context_policy_tests();
+    mcp_keys_tests();
+    email_notifications_tests();
+    task_delegation_tests();
     infer_readiness_policy_tests();
     infer_prewarm_profile_tests();
     controller_language_support_tests();

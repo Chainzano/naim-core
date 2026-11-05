@@ -46,7 +46,7 @@ json Payload() {
       {"__naim_max_prompt_tokens", 3000}};
 }
 } // namespace
-int main() try {
+int prompt_token_budget_tests() {
   Tokenizer tokenizer;
   const naim::runtime::PromptTokenBudget budget(tokenizer);
   const auto payload = Payload();
@@ -101,7 +101,4 @@ int main() try {
         "tokenizer");
   std::cout << "Prompt budget inspection passed; no model generation\n";
   return 0;
-} catch (const std::exception &error) {
-  std::cerr << error.what() << '\n';
-  return 1;
 }

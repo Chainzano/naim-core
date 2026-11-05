@@ -12,6 +12,11 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        "Configure llama.cpp and inference runtime targets"
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
+if(NAIM_ENABLE_TESTS)
+  # Root scope so CTestTestfile.cmake is generated at the build root with
+  # subdirs() references to every test-bearing directory.
+  enable_testing()
+endif()
 
 option(NAIM_BACKEND_AUTO_DETECT
        "Auto-detect a GPU backend when no backend was explicitly selected"

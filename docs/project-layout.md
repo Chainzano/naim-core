@@ -24,7 +24,9 @@ naim-node/
 │   ├── voice/              naim-voice-moduled — whisper (separate ExternalProject, own CMake)
 │   └── execution/          Standalone SDK project: execution runtime + local-hands (own CMake)
 │
-├── tests/                  naim-tests — only *_tests.cpp + main.cpp; links module libraries
+├── tests/                  naim-tests runner (main.cpp) + the few tests that keep their
+│                           own main() (self-reexecuting storage test, llama/vulkan
+│                           conditional tests) + helper probes for the Python contract tests
 ├── tools/devtool/          naim-devtool — developer utility
 └── var/                    Vendored llama.cpp fork (turboquant)
 ```
@@ -34,7 +36,7 @@ naim-node/
 - Every module has its own `CMakeLists.txt`: `file(GLOB ... CONFIGURE_DEPENDS)`, no explicit file lists and no `REMOVE_ITEM` - a source file always lives in its owning target's directory.
 - Libraries: no `STATIC`/`SHARED` — static by default, shared with `-DBUILD_SHARED_LIBS=ON`.
 - Executables are thin: the entry point `main.cpp` sits at the module root next to `CMakeLists.txt` (in `runtime/execution` - entry points of separate apps at the project root).
-- Test files `*_tests.cpp` are excluded from libraries and compiled into `naim-tests` (which has its own `main`).
+- Test files `*_tests.cpp` live next to the code they test (module `src/` dirs), are excluded from libraries and compiled into `naim-tests` (which has its own `main`). Each globbed suite is registered as its own ctest test: the binary filters itself via `naim-tests <suite>` (the `named_tests` map in `tests/main.cpp`), so `ctest -R <suite>` isolates a single suite and suites run in parallel.
 - Platform-specific code lives in dedicated directories (`src/posix/`, `src/windows/`, `src/linux/`); platform selection is a glob of the directory.
 
 ## Dependencies (simplified)

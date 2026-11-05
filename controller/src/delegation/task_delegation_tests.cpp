@@ -490,9 +490,8 @@ void TestDeadlineAndPersistence() {
 }
 } // namespace
 
-int main() {
-  try {
-    TestAllOperationsAndAMD();
+int task_delegation_tests() {
+  TestAllOperationsAndAMD();
     TestCompatibilityAndNoCapacity();
     TestAuthenticationAndReplays();
     TestOwnershipAndSingleExecution();
@@ -506,8 +505,4 @@ int main() {
     TestDeadlineAndPersistence();
     std::cout << "Task delegation: 12 suites passed\n";
     return 0;
-  } catch (const std::exception &error) {
-    std::cerr << "Task delegation test failed: " << error.what() << '\n';
-    return 1;
-  }
 }
