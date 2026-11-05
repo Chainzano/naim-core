@@ -7,6 +7,7 @@ import statistics
 import time
 
 from model import VisionModel
+import model as model_module
 from protocol import MODEL_ID, MODEL_REVISION
 from structural_cases import cases, render, score_structure
 
@@ -47,6 +48,17 @@ def aggregate(rows):
 
 
 def run(root, selection="all", limit=0):
+    # Only this generated-input evaluator may retain a model response for diagnosis.
+    # The private service never enables this hook.
+    rejected = []
+    original_response = model_module.response
+    def checked_response(text, **options):
+        try:
+            return original_response(text, **options)
+        except ValueError:
+            rejected[:] = [text[:2048]]
+            raise
+    model_module.response = checked_response
     started = time.monotonic()
     model = VisionModel(root)
     loaded = time.monotonic()-started
@@ -66,6 +78,7 @@ def run(root, selection="all", limit=0):
                     if x.startswith('MemAvailable:')) < 4*1024**3:
                 raise RuntimeError("host_memory_reserve_reached")
             tick = time.monotonic()
+            rejected.clear()
             row = {**case, "operation": operation}
             try:
                 output = model.predict({"operation": "structure" if operation == "structure" else "locate", "query": query}, png)
@@ -80,6 +93,9 @@ def run(root, selection="all", limit=0):
             except Exception as error:
                 # Fixed generated input only. Provider bodies are never needed for a failure report.
                 row["errorType"] = type(error).__name__
+                row["errorCode"] = str(error)[:256]
+                if rejected:
+                    row["syntheticResponsePrefix"] = rejected[0]
                 row["passed"] = False
                 if operation == "structure":
                     row["score"] = score_structure(truth, [])
