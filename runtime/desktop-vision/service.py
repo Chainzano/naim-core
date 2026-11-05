@@ -84,6 +84,7 @@ class Coordinator:
         self.closed = False
         self.cancelled_contexts = {}
         self.active_context = None
+        self.last_context = None
 
     def close(self):
         with self.lock:
@@ -127,6 +128,7 @@ class Coordinator:
             self.channel.close()
             self.channel = None
         self.last_scope = None
+        self.last_context = None
 
     def control(self, body):
         if isinstance(body, dict) and body.get("operation") == "request.cancel":
@@ -141,7 +143,7 @@ class Coordinator:
                 if self.closed or not self.valid(device, epoch):
                     return {"status": "cancelled"}
                 key = (device, epoch, context)
-                if self.active_context == key:
+                if self.active_context == key or (self.active is None and self.last_context == key):
                     self.stop_worker()
                 if len(self.cancelled_contexts) >= 4096 and key not in self.cancelled_contexts:
                     self.mark_closed(device, epoch)
@@ -220,6 +222,7 @@ class Coordinator:
                     self.channel = parent
                 self.active = (device, epoch)
                 self.active_context = (device, epoch, metadata["contextId"])
+                self.last_context = self.active_context
                 self.last_scope = self.active
                 # Bound the only write to the private worker pipe. A pipe send
                 # can block while a model is loading, so use a small owned thread.

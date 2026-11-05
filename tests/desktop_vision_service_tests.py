@@ -30,6 +30,19 @@ def image_request():
 
 
 class ServiceTests(unittest.TestCase):
+    def test_cancel_releases_only_the_matching_warm_context_worker(self):
+        value = self.coordinator()
+        self.assertEqual(value.perceive(image_request())["status"], "ok")
+        process = value.process
+        self.assertIsNotNone(process)
+        value.control({"operation": "request.cancel", "deviceId": "device",
+                       "privacyEpoch": 1, "contextId": "different"})
+        self.assertIs(value.process, process)
+        value.control({"operation": "request.cancel", "deviceId": "device",
+                       "privacyEpoch": 1, "contextId": "context"})
+        self.assertIsNone(value.process)
+        self.assertTrue(value.valid("device", 1))
+
     def test_cancelled_context_cannot_start_a_late_model_request(self):
         value = self.coordinator()
         value.control({"operation": "request.cancel", "deviceId": "device", "privacyEpoch": 1,
