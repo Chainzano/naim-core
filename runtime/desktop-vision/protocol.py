@@ -8,6 +8,11 @@ MODEL_ID = "Qwen/Qwen3-VL-2B-Instruct"
 MODEL_REVISION = "89644892e4d85e24eaac8bacfd4f463576704203"
 MAX_BODY = 8 * 1024 * 1024
 MAX_PIXELS = 16 * 1024 * 1024
+ROLES = frozenset({"button", "edit", "checkbox", "radio", "combo", "tab",
+                   "menu", "menu_item", "list", "list_item", "tree", "tree_item",
+                   "table", "cell", "label", "toolbar", "group", "dialog",
+                   "document", "scroll_area", "custom", "unknown"})
+STATES = frozenset({"enabled", "selected", "checked", "expanded", "focused", "readOnly"})
 
 
 def identity(value):
@@ -25,7 +30,7 @@ def request(value):
         identity(value[field])
     if type(value["privacyEpoch"]) is not int or not 0 < value["privacyEpoch"] < 2**64:
         raise ValueError("invalid_privacy_epoch")
-    if value["operation"] not in ["read", "locate"]:
+    if value["operation"] not in ["read", "locate", "structure"]:
         raise ValueError("unsupported_operation")
     if not isinstance(value["query"], str) or not 1 <= len(value["query"].encode()) <= 4096:
         raise ValueError("invalid_query")
@@ -45,7 +50,7 @@ def request(value):
     return metadata, image
 
 
-def response(text, *, coordinate_scale=1):
+def response(text, *, coordinate_scale=1, operation="locate"):
     if not isinstance(text, str) or len(text.encode()) > 65536:
         raise ValueError("invalid_model_response")
     # Accept only one exact JSON fence, without prose or additional blocks.
@@ -62,8 +67,11 @@ def response(text, *, coordinate_scale=1):
         raise ValueError("too_many_targets")
     if coordinate_scale not in [1, 1000]:
         raise ValueError("unsupported_coordinate_scale")
+    structured = operation == "structure"
+    fields = {"id", "label", "role", "box", "parentId", "labelForId", "states"} if structured else {"label", "box"}
+    identifiers = set()
     for target in value["targets"]:
-        if not isinstance(target, dict) or set(target) != {"label", "box"}:
+        if not isinstance(target, dict) or set(target) != fields:
             raise ValueError("invalid_target")
         if not isinstance(target["label"], str) or not 1 <= len(target["label"].encode()) <= 1024:
             raise ValueError("invalid_target_label")
@@ -74,4 +82,29 @@ def response(text, *, coordinate_scale=1):
                 or box[0] >= box[2] or box[1] >= box[3]):
             raise ValueError("invalid_target_box")
         target["box"] = [v / coordinate_scale for v in box]
+        if structured:
+            identifier = identity(target["id"])
+            if identifier in identifiers or not isinstance(target["role"], str) or target["role"] not in ROLES:
+                raise ValueError("invalid_structure_identity_or_role")
+            identifiers.add(identifier)
+            if (not isinstance(target["states"], dict) or set(target["states"]) - STATES
+                    or any(v is not None and type(v) is not bool for v in target["states"].values())):
+                raise ValueError("invalid_structure_state")
+            for relation in ["parentId", "labelForId"]:
+                if target[relation] is not None:
+                    identity(target[relation])
+    if structured:
+        by_id = {target["id"]: target for target in value["targets"]}
+        for target in value["targets"]:
+            for relation in ["parentId", "labelForId"]:
+                reference = target[relation]
+                if reference is not None and (reference not in identifiers or reference == target["id"]):
+                    raise ValueError("invalid_structure_reference")
+            seen = {target["id"]}
+            parent = target["parentId"]
+            while parent is not None:
+                if parent in seen or len(seen) > 10:
+                    raise ValueError("invalid_structure_hierarchy")
+                seen.add(parent)
+                parent = by_id[parent]["parentId"]
     return value
