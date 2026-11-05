@@ -22,4 +22,9 @@ COPY build-turboquant/${NAIM_TURBOQUANT_ARTIFACT_OS}/${NAIM_TURBOQUANT_ARTIFACT_
 RUN chmod +x /runtime/infer/entrypoint.sh /runtime/infer/inferctl.sh /runtime/bin/naim-inferctl /runtime/bin/llama-server /runtime/bin/turboquant/llama-server \
     && ldconfig
 
+# The model boundary runs this image as the fixed inference role.
+RUN groupadd --gid 10004 naim-infer-model \
+    && useradd --uid 10004 --gid 10004 --no-create-home \
+      --home-dir /naim/private --shell /usr/sbin/nologin naim-infer-model
+
 WORKDIR /runtime
