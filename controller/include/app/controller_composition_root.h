@@ -22,8 +22,6 @@ class ControllerCompositionRoot final : public IControllerServeService {
   ControllerCompositionRoot& operator=(const ControllerCompositionRoot&) = delete;
 
   int Serve(const std::string &listen_host, int listen_port,
-			const std::string &connector_host,
-			int connector_port, int connector_port_proxy,
             const std::optional<std::string> &requested_ui_root,
             const std::optional<std::string> &skills_factory_upstream,
             const std::optional<std::string> &internal_listen_host) override;

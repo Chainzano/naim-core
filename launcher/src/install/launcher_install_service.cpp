@@ -123,9 +123,7 @@ void LauncherInstallService::InstallController(
       command_line.FindFlagValue("--compose-mode").value_or(options.compose_mode);
   options.node_name = command_line.FindFlagValue("--node").value_or(options.node_name);
   options.with_hostd = command_line.HasFlag("--with-hostd");
-#ifdef NAIM_FEATURE_DELEGATION
   options.with_connector = command_line.HasFlag("--with-connector");
-#endif
 
   options.with_web_ui = command_line.HasFlag("--with-web-ui");
   const std::string storage_root =
@@ -374,12 +372,6 @@ void LauncherInstallService::InstallHostd(
 
 void LauncherInstallService::InstallConnector(const std::filesystem::path &self_path,
                                               const LauncherCommandLine &command_line) const {
-#ifndef NAIM_FEATURE_DELEGATION
-  (void)self_path;
-  (void)command_line;
-  std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
-  return;
-#endif
   ConnectorInstallOptions options;
   options.binary_path = self_path;
   options.listen_host = command_line.FindFlagValue("--listen-host").
@@ -508,8 +500,6 @@ std::string LauncherInstallService::RenderConfigToml(
     out << "[controller]\n";
     out << "listen_host = \"" << controller->listen_host << "\"\n";
     out << "listen_port = " << controller->listen_port << "\n";
-    out << "connector_host = \"" << controller->connector_host << "\"\n";
-    out << "connector_port = " << controller->connector_port << "\n";
     out << "internal_listen_host = \"" << controller->internal_listen_host << "\"\n";
     out << "db_path = \"" << (controller->layout.state_root / "controller.sqlite").string()
         << "\"\n";
@@ -578,8 +568,6 @@ std::string LauncherInstallService::RenderControllerUnit(
       << " --artifacts-root " << (options.layout.state_root / "artifacts").string()
       << " --listen-host " << options.listen_host
       << " --listen-port " << options.listen_port
-      << " --connector-host " << options.connector_host
-      << " --connector-port " << options.connector_port
       << " --internal-listen-host " << options.internal_listen_host
       << " --web-ui-root " << (options.layout.state_root / "web-ui").string()
       << " --runtime-root " << (options.layout.state_root / "runtime").string()

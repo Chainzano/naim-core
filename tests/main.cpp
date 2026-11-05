@@ -120,9 +120,7 @@ int infer_readiness_policy_tests();
 int infer_prewarm_profile_tests();
 int controller_language_support_tests();
 int knowledge_store_tests();
-#ifdef NAIM_FEATURE_DELEGATION
 int connector_store_tests();
-#endif  // NAIM_FEATURE_DELEGATION
 int knowledge_client_sync_access_tests();
 int knowledge_client_sync_version_tests();
 int bounded_http_socket_tests();
@@ -166,9 +164,7 @@ class ScopedTestTemporaryRoot final {
 
 }  // namespace
 
-#ifdef NAIM_FEATURE_DELEGATION
 int task_delegation_http_tests();
-#endif
 
 int main(int argc, char** argv) {
 
@@ -203,9 +199,7 @@ int main(int argc, char** argv) {
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
         {"bounded_http_socket_tests", bounded_http_socket_tests},
-#ifdef NAIM_FEATURE_DELEGATION
         {"task_delegation_http_tests", task_delegation_http_tests},
-#endif
         {"webauthn_service_tests", webauthn_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"web_ui_service_tests", web_ui_service_tests},
@@ -269,10 +263,8 @@ int main(int argc, char** argv) {
       return test->second();
     }
 
-#ifdef NAIM_FEATURE_DELEGATION
     connector_store_tests();
     task_delegation_http_tests();
-#endif  // NAIM_FEATURE_DELEGATION
     knowledge_store_tests();
     knowledge_client_sync_access_tests();
     knowledge_client_sync_version_tests();

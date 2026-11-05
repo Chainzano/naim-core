@@ -251,6 +251,20 @@ def run(controller, connector):
                 expect(request(a, ROOT + "/tasks/" + identifier,
                                token="synthetic-session-2"), 404)
 
+            journal = expect(request(a, ROOT + "/tasks", token=token), 200)["tasks"]
+            assert sorted(item["id"] for item in journal) == sorted(
+                "direct-" + str(index) for index in range(len(OPERATIONS))), journal
+            b_host = b.rsplit(":", 1)[1]
+            for item in journal:
+                assert item["phase"] == "completed", item
+                assert item["operation"] in OPERATIONS, item
+                assert item["delegated"] is True and item["cancelled"] is False, item
+                assert item["peer"] == identity_b["fingerprint"], item
+                assert item["peer_label"] == "127.0.0.1:" + b_host, item
+            viewer_journal = expect(
+                request(a, ROOT + "/tasks", token="synthetic-session-2"), 200)["tasks"]
+            assert viewer_journal == [], viewer_journal
+
             payload = task("stream", stream=True)
             expect(request(a, ROOT + "/tasks", "POST", payload, token), 202)
             state, events = wait_task(a, token, "stream")
@@ -338,7 +352,8 @@ def run(controller, connector):
                 with sqlite3.connect(database) as connection:
                     assert connection.execute("SELECT COUNT(*) FROM planes").fetchone()[0] == 0
             print("Task HTTP integration: direct execution, 9 operations in 8 families, binary output and PCM input, "
-                  "streaming, ownership, role checks, CSRF, schemas, reconciliation, relay and no-plane-mutation passed")
+                  "streaming, owner task journal, ownership, role checks, CSRF, schemas, reconciliation, relay and "
+                  "no-plane-mutation passed")
 
 
 if __name__ == "__main__":

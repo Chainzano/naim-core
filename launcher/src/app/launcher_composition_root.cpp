@@ -110,7 +110,6 @@ int LauncherCompositionRoot::Run(
             command_line);
       }
       if (args[1] == "connector") {
-#ifdef NAIM_FEATURE_DELEGATION
         const std::filesystem::path server_connector_binary =
           path_resolver_->ResolveSiblingBinary(self_path, "naim-server-connector");
         return run_service_->RunConnectorServer(
@@ -118,10 +117,6 @@ int LauncherCompositionRoot::Run(
           server_connector_binary,
           self_path,
           command_line);
-#else
-        std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
-        return 0;
-#endif
       }
       throw std::runtime_error("unknown run role '" + args[1] + "'");
     }
