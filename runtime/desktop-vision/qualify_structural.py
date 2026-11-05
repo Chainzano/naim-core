@@ -71,7 +71,7 @@ def run(root, selection="all", limit=0):
         named = [n for n in truth if n["label"] == wanted["label"]]
         for operation, query, expected in (
             ("structure", "Describe the complete visible UI structure and relationships.", truth),
-            ("named", "Locate the visible element named " + wanted["label"] + ".", named),
+            ("named", "Locate the UI element with the visible label or value " + wanted["label"] + ".", named),
             ("related", "Locate " + subject + ".", [wanted]),
             ("absent", "Locate the Buy cryptocurrency button, if it is present.", [])):
             if next(int(x.split()[1])*1024 for x in Path('/proc/meminfo').read_text().splitlines()
