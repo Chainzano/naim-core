@@ -106,6 +106,8 @@ struct InteractionSegmentSummary {
   int prompt_build_ms = 0;
   int upstream_request_ms = 0;
   int response_parse_ms = 0;
+  int stream_read_ms = 0;
+  nlohmann::json model_metrics = nullptr;
   int stream_first_delta_ms = 0;
   bool marker_seen = false;
 };

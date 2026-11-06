@@ -1,6 +1,5 @@
 #include "interaction/interaction_service.h"
-#include "interaction/provided_context_policy.h"
-
+#include "interaction/interaction_model_metrics.h"
 #include "interaction/provided_context_policy.h"
 
 #include <algorithm>
@@ -571,8 +570,10 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
              {"prompt_build_ms", segment.prompt_build_ms},
              {"upstream_request_ms", segment.upstream_request_ms},
              {"response_parse_ms", segment.response_parse_ms},
+             {"stream_read_ms", segment.stream_read_ms},
              {"stream_first_delta_ms", segment.stream_first_delta_ms},
          }},
+        {"model_metrics", segment.model_metrics},
         {"marker_seen", segment.marker_seen},
     });
   }
@@ -580,12 +581,16 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
   int prompt_build_ms = 0;
   int upstream_request_ms = 0;
   int response_parse_ms = 0;
+  int stream_read_ms = 0;
+  std::vector<nlohmann::json> model_metrics;
   int first_delta_ms = 0;
   for (const auto& segment : result.segments) {
     upstream_latency_ms += segment.latency_ms;
     prompt_build_ms += segment.prompt_build_ms;
     upstream_request_ms += segment.upstream_request_ms;
     response_parse_ms += segment.response_parse_ms;
+    stream_read_ms += segment.stream_read_ms;
+    model_metrics.push_back(segment.model_metrics);
     if (first_delta_ms == 0 || (segment.stream_first_delta_ms > 0 &&
                                 segment.stream_first_delta_ms < first_delta_ms)) {
       first_delta_ms = segment.stream_first_delta_ms;
@@ -612,6 +617,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
            {"total_tokens", result.total_tokens},
        }},
       {"latency_ms", result.total_latency_ms},
+      {"model_metrics", SumInteractionModelMetrics(model_metrics)},
       {"latency_breakdown",
        nlohmann::json{
            {"runtime_routing_ms", 0},
@@ -619,6 +625,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
            {"prompt_build_ms", prompt_build_ms},
            {"upstream_request_ms", upstream_request_ms},
            {"response_parse_ms", response_parse_ms},
+           {"stream_read_ms", stream_read_ms},
            {"stream_first_delta_ms", first_delta_ms},
            {"controller_overhead_ms",
             std::max(0, result.total_latency_ms - upstream_latency_ms)},
@@ -628,7 +635,8 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
       {"assistant_message",
        result.assistant_message.is_object() && !result.assistant_message.empty()
            ? result.assistant_message
-           : nlohmann::json{{"role", "assistant"}, {"content", result.content}}},
+           : nlohmann::json{{"role", "assistant"},
+                            {"content", result.content}}},
       {"segments", std::move(segments)},
   };
 }
@@ -873,8 +881,10 @@ nlohmann::json InteractionStreamPresenter::BuildSegmentCompleteEvent(
            {"prompt_build_ms", summary.prompt_build_ms},
            {"upstream_request_ms", summary.upstream_request_ms},
            {"response_parse_ms", summary.response_parse_ms},
+           {"stream_read_ms", summary.stream_read_ms},
            {"stream_first_delta_ms", summary.stream_first_delta_ms},
        }},
+      {"model_metrics", summary.model_metrics},
       {"marker_seen", summary.marker_seen},
   };
 }
@@ -1131,16 +1141,15 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
             "provided_only")
       throw std::runtime_error(
           "The inference boundary did not confirm provided context");
+    const auto response_parse_started_at = std::chrono::steady_clock::now();
     const nlohmann::json upstream_payload = upstream.body.empty()
                                                 ? nlohmann::json::object()
                                                 : nlohmann::json::parse(upstream.body);
     const auto segment_finished_at = std::chrono::steady_clock::now();
-    const int segment_total_ms = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            segment_finished_at - segment_started_at)
-            .count());
     const int response_parse_ms =
-        std::max(0, segment_total_ms - prompt_build_ms - upstream_request_ms);
+        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             segment_finished_at - response_parse_started_at)
+                             .count());
     const nlohmann::json usage = extract_interaction_usage_(upstream_payload);
     const InteractionUpstreamEventParser upstream_event_parser;
     nlohmann::json assistant_message =
@@ -1172,6 +1181,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     summary.prompt_build_ms = prompt_build_ms;
     summary.upstream_request_ms = upstream_request_ms;
     summary.response_parse_ms = response_parse_ms;
+    summary.model_metrics = ReadInteractionModelMetrics(upstream_payload);
     summary.marker_seen = marker_seen_in_segment;
     if (IsDuplicateContinuationSegment(result.segments, clean_text)) {
       result.completion_status = "completed";
@@ -1947,6 +1957,34 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
   result.summary.index = segment_index;
   result.summary.continuation_index = segment_index;
   const auto segment_started_at = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::duration response_parse_time{};
+  std::chrono::steady_clock::duration stream_read_time{};
+  nlohmann::json observed_model_metrics;
+  const auto parse_response = [&](const std::string &data) {
+    const auto started_at = std::chrono::steady_clock::now();
+    nlohmann::json parsed;
+    try {
+      parsed = nlohmann::json::parse(data);
+    } catch (...) {
+      response_parse_time += std::chrono::steady_clock::now() - started_at;
+      throw;
+    }
+    response_parse_time += std::chrono::steady_clock::now() - started_at;
+    MergeInteractionModelMetrics(observed_model_metrics,
+                                 ReadInteractionModelMetrics(parsed));
+    return parsed;
+  };
+  const auto record_response_metrics = [&] {
+    result.summary.response_parse_ms =
+        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             response_parse_time)
+                             .count());
+    result.summary.stream_read_ms = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(stream_read_time)
+            .count());
+    result.summary.model_metrics = observed_model_metrics;
+  };
+
   const bool trace_enabled = IntermediateOutputEnabled(resolution);
   const auto emit_trace = [&](const std::string& stage,
                               const std::string& status,
@@ -2020,10 +2058,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 segment_finished_at - segment_started_at)
                 .count());
-        result.summary.response_parse_ms = std::max(
-            0,
-            result.summary.latency_ms - result.summary.prompt_build_ms -
-                result.summary.upstream_request_ms);
+        record_response_metrics();
         result.summary.marker_seen = marker_seen_in_fallback;
         if (result.model.empty()) {
           result.model = fallback_payload.value("model", std::string{});
@@ -2081,7 +2116,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       return std::nullopt;
     }
     auto fallback_result =
-        flush_fallback_response(nlohmann::json::parse(fallback.body), assign_only);
+        flush_fallback_response(parse_response(fallback.body), assign_only);
     if (!fallback_result.has_value()) {
       return std::nullopt;
     }
@@ -2261,8 +2296,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           if (frame.data.empty()) {
             return true;
           }
-          const nlohmann::json chunk_payload =
-              nlohmann::json::parse(frame.data);
+          const nlohmann::json chunk_payload = parse_response(frame.data);
           if (result.model.empty()) {
             result.model = chunk_payload.value("model", std::string{});
           }
@@ -2334,8 +2368,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           if (frame.data.empty()) {
             return true;
           }
-          const nlohmann::json delta_payload =
-              nlohmann::json::parse(frame.data);
+          const nlohmann::json delta_payload = parse_response(frame.data);
           const std::string filtered = request_context.structured_output_json
                                            ? delta_payload.value("delta", std::string{})
                                            : text_post_processor.ConsumeCompletionMarkerFilteredChunk(
@@ -2354,7 +2387,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           return true;
         }
         if (frame.event_name == "complete") {
-          complete_payload = nlohmann::json::parse(frame.data);
+          complete_payload = parse_response(frame.data);
           saw_complete = true;
           return true;
         }
@@ -2362,7 +2395,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           if (frame.data.empty() || !trace_enabled) {
             return true;
           }
-          nlohmann::json upstream_trace = nlohmann::json::parse(frame.data);
+          nlohmann::json upstream_trace = parse_response(frame.data);
           if (!upstream_trace.is_object()) {
             return true;
           }
@@ -2373,8 +2406,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           return true;
         }
         if (frame.event_name == "error") {
-          const nlohmann::json error_payload =
-              nlohmann::json::parse(frame.data);
+          const nlohmann::json error_payload = parse_response(frame.data);
           throw std::runtime_error(error_payload.value(
               "message", std::string{"upstream stream error"}));
         }
@@ -2407,8 +2439,10 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           drain_frames(true);
           break;
         }
+        const auto read_started_at = std::chrono::steady_clock::now();
         const std::string chunk =
             stream.read_next_chunk ? stream.read_next_chunk() : std::string{};
+        stream_read_time += std::chrono::steady_clock::now() - read_started_at;
         if (chunk.empty()) {
           drain_frames(true);
           break;
@@ -2478,10 +2512,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
               std::chrono::duration_cast<std::chrono::milliseconds>(
                   segment_finished_at - segment_started_at)
                   .count()));
-      result.summary.response_parse_ms = std::max(
-          0,
-          result.summary.latency_ms - result.summary.prompt_build_ms -
-              result.summary.upstream_request_ms);
+      record_response_metrics();
       result.summary.marker_seen = filter_state.marker_seen;
       if (!accumulated_tool_calls.empty()) {
         result.assistant_message = nlohmann::json{
