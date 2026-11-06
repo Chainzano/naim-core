@@ -1,9 +1,11 @@
 #include "interaction/interaction_knowledge_context.h"
+#include "interaction/interaction_model_metrics.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -404,7 +406,15 @@ void TestStreamSegmentMergesToolCallDeltas(bool streaming) {
             "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Kyiv\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
             "data: {\"model\":\"qwen\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n"
             "data: [DONE]\n\n";
-        stream.read_next_chunk = [] { return std::string{}; };
+        const std::string wire = stream.initial_body;
+        stream.initial_body.clear();
+        stream.read_next_chunk = [wire, delivered = false]() mutable {
+          if (delivered)
+            return std::string{};
+          delivered = true;
+          std::this_thread::sleep_for(std::chrono::milliseconds(30));
+          return wire;
+        };
         stream.close = [] {};
         return stream;
       },
@@ -449,6 +459,12 @@ void TestStreamSegmentMergesToolCallDeltas(bool streaming) {
   Expect(tool_delta_count == (streaming ? 2 : 0),
          "plane streaming must govern tool argument fragments");
   Expect(result.summary.finish_reason == "tool_calls", "stream should preserve tool finish reason");
+  Expect(result.summary.stream_read_ms >= 25 &&
+             result.summary.response_parse_ms < 25,
+         "stream reading must not be reported as JSON parsing");
+  Expect(result.summary.model_metrics.is_null(),
+         "missing engine counters must remain unknown");
+
   Expect(
       result.summary.total_tokens == 15,
       "stream should preserve terminal usage from an empty-choice chunk");
@@ -688,9 +704,50 @@ void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
   std::cout << "ok: hostd-stream-early-progress-and-compaction\n";
 }
 
+void TestEngineMetrics() {
+  using namespace naim::controller;
+  using Json = nlohmann::json;
+  const auto metrics = ReadInteractionModelMetrics(
+      {{"timings",
+        {{"prompt_ms", 120.5}, {"predicted_ms", 40}, {"prompt_n", 20}}},
+       {"usage", {{"prompt_tokens", 100}}}});
+  Expect(metrics.at("prompt_eval_ms") == 120.5 &&
+             metrics.at("generation_ms") == 40 &&
+             metrics.at("processed_prompt_tokens") == 20 &&
+             metrics.at("cached_prompt_tokens") == 80 &&
+             metrics.at("queue_wait_ms").is_null(),
+         "known engine counters must retain their units and missing values");
+  Expect(ReadInteractionModelMetrics(
+             {{"timings",
+               {{"prompt_ms", true},
+                {"predicted_ms", -1},
+                {"prompt_n", 1.5},
+                {"queue_ms", "private"},
+                {"cache_n", std::numeric_limits<std::uint64_t>::max()}}}})
+             .is_null(),
+         "invalid engine counters must be rejected");
+  Expect(ReadInteractionModelMetrics(Json::array()).is_null(),
+         "non-object responses must have unknown counters");
+  const auto cached = ReadInteractionModelMetrics(
+      {{"usage",
+        {{"prompt_tokens", 100},
+         {"prompt_tokens_details", {{"cached_tokens", 75}}}}}});
+  Expect(cached.at("processed_prompt_tokens") == 25 &&
+             cached.at("cached_prompt_tokens") == 75,
+         "explicit cache usage must retain its token split");
+  const auto partial = SumInteractionModelMetrics({metrics, cached});
+  Expect(partial.at("processed_prompt_tokens") == 45 &&
+             partial.at("cached_prompt_tokens") == 155 &&
+             partial.at("prompt_eval_ms").is_null(),
+         "aggregation must not treat an unknown engine measurement as zero");
+  Expect(SumInteractionModelMetrics({metrics, nullptr}).is_null(),
+         "an unknown segment must not produce a partial total");
+}
+
 }  // namespace
 
 int interaction_http_support_tests() {
+  TestEngineMetrics();
 #if !defined(_WIN32)
   TestProvidedHttpFailureBeforeAcknowledgement();
   TestProvidedHttpFailureBeforeAcknowledgement(401, 502);
