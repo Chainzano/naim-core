@@ -126,8 +126,8 @@ TaskDelegation::TaskDelegation(const std::string &database, Adapter adapter,
       "DEFAULT '',state TEXT NOT NULL,updated INTEGER NOT NULL,cancelled "
       "INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,id));");
   // Journals created before the journal listed operations keep working.
-  naim::sqlite_store_support::EnsureColumn(db_.get(), "outbound", "operation",
-                                           "TEXT NOT NULL DEFAULT ''");
+  naim::sqlite_store_support::EnsureColumn(
+      db_.get(), "outbound", "operation", "operation TEXT NOT NULL DEFAULT ''");
   // A restart must not re-run work with an unknown external side effect.
   // Interrupted reservations remain charged until explicit reconciliation.
   Exec(db_.get(), "UPDATE tasks SET phase='interrupted',cancelled=1 "
