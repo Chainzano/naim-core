@@ -20,8 +20,10 @@ KnowledgeServer::ApiError::ApiError(int status, std::string code, std::string me
 
 KnowledgeServer::KnowledgeServer(KnowledgeRuntimeConfig config)
     : config_(std::move(config)),
-      store_(config_.store_path, config_.protected_plane, config_.read_only),
-      service_token_(naim::security::OperatorServiceTokenReader{}.Read(config_.service_token_file)) {}
+      store_(config_.store_path, config_.protected_plane, config_.read_only,
+             config_.index_links_path),
+      service_token_(naim::security::OperatorServiceTokenReader{}.Read(
+          config_.service_token_file)) {}
 
 KnowledgeServer::~KnowledgeServer() {
   RequestStop();

@@ -30,6 +30,52 @@ def image_request():
 
 
 class ServiceTests(unittest.TestCase):
+    def test_cancel_releases_only_the_matching_warm_context_worker(self):
+        value = self.coordinator()
+        self.assertEqual(value.perceive(image_request())["status"], "ok")
+        process = value.process
+        self.assertIsNotNone(process)
+        value.control({"operation": "request.cancel", "deviceId": "device",
+                       "privacyEpoch": 1, "contextId": "different"})
+        self.assertIs(value.process, process)
+        value.control({"operation": "request.cancel", "deviceId": "device",
+                       "privacyEpoch": 1, "contextId": "context"})
+        self.assertIsNone(value.process)
+        self.assertTrue(value.valid("device", 1))
+
+    def test_cancelled_context_cannot_start_a_late_model_request(self):
+        value = self.coordinator()
+        value.control({"operation": "request.cancel", "deviceId": "device", "privacyEpoch": 1,
+                       "contextId": "context"})
+        body = image_request(); body["image"] = "must not be decoded"
+        self.assertEqual(value.perceive(body)["status"], "cancelled")
+        self.assertIsNone(value.process)
+        self.assertTrue(value.valid("device", 1))
+
+    def test_context_cancellation_stops_only_its_matching_gpu_work(self):
+        value = self.coordinator("slow")
+        results = []
+        task = threading.Thread(target=lambda: results.append(value.perceive(image_request())))
+        task.start()
+        try:
+            deadline = time.monotonic()+3
+            while value.active is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIsNotNone(value.active)
+            process = value.process
+            value.control({"operation": "request.cancel", "deviceId": "device", "privacyEpoch": 1,
+                           "contextId": "different"})
+            self.assertIs(value.process, process)
+            value.control({"operation": "request.cancel", "deviceId": "device", "privacyEpoch": 1,
+                           "contextId": "context"})
+            task.join(timeout=3)
+            self.assertFalse(task.is_alive())
+            self.assertIsNone(value.process)
+            self.assertEqual(results[0]["status"], "cancelled")
+            self.assertTrue(value.valid("device", 1))
+        finally:
+            value.close(); task.join(timeout=3)
+
     def coordinator(self, mode="fast", **options):
         value = Coordinator(mode, worker=worker, context=multiprocessing.get_context("spawn"),
                             memory=lambda: 16 * 1024**3, **options)

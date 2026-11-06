@@ -53,6 +53,21 @@ int mcp_access_tests() {
               "read-only storage status required deletion permission");
     }
   }
+  {
+    auto read_key = keys.Read(issued.at("key").at("id"));
+    read_key["permissions"]["knowledge"] = {{"read", true}, {"manage", false}};
+    int found = 0;
+    for (const auto &operation : McpOperationCatalog()) {
+      const auto name = operation.at("id").get<std::string>();
+      if (name == "knowledge.graph.overview" ||
+          name == "knowledge.graph.neighborhood" || name == "knowledge.route") {
+        check(McpOperationAllowed(read_key, operation),
+              "knowledge graph reads required write permission");
+        ++found;
+      }
+    }
+    check(found == 3, "knowledge navigation operations are missing");
+  }
   int dispatches = 0;
   auto callback = [&](const HttpRequest &request) {
     ++dispatches;
