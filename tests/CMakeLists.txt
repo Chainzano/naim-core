@@ -55,6 +55,8 @@ if(NAIM_ENABLE_TESTS)
   else()
     # Without the llama runtime the prewarm/vLLM units are compiled straight
     # into the test binary (they do not use llama symbols).
+    target_include_directories(naim-tests PRIVATE
+      "${CMAKE_SOURCE_DIR}/runtime/infer/include")
     target_sources(
       naim-tests
       PRIVATE
