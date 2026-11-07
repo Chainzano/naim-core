@@ -488,6 +488,74 @@ void TestDeadlineAndPersistence() {
   }
   std::filesystem::remove(file);
 }
+void TestLegacyOutboundMigration() {
+  Fixture fixture;
+  const auto file =
+      std::filesystem::temp_directory_path() /
+      ("naim-legacy-journal-" +
+       naim::ComputeSha256Hex(naim::RandomTokenBase64(16)).substr(0, 16));
+  struct Cleanup {
+    std::filesystem::path file;
+    ~Cleanup() { std::filesystem::remove(file); }
+  } cleanup{file};
+  Json identity;
+  {
+    TaskDelegation saved(file.string(), fixture.Adapter(false), {});
+    identity = saved.Identity();
+  }
+  for (const bool has_failed_migration : {false, true}) {
+    sqlite3 *raw = nullptr;
+    Expect(sqlite3_open(file.string().c_str(), &raw) == SQLITE_OK,
+           "cannot open legacy journal fixture");
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    const auto exec = [&](const char *sql) {
+      Expect(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) ==
+                 SQLITE_OK,
+             "cannot prepare legacy journal schema");
+    };
+    exec("DROP TABLE outbound; CREATE TABLE outbound("
+         "owner TEXT NOT NULL,id TEXT NOT NULL,digest TEXT NOT NULL,"
+         "peer TEXT NOT NULL,state TEXT NOT NULL,updated INTEGER NOT NULL,"
+         "cancelled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner,id));"
+         "INSERT INTO outbound VALUES('owner','legacy','digest','',"
+         "'{\"phase\":\"completed\"}',42,0);");
+    if (has_failed_migration)
+      exec("ALTER TABLE outbound ADD COLUMN TEXT NOT NULL DEFAULT '';");
+    db.reset();
+    for (int restart = 0; restart < 2; ++restart) {
+      TaskDelegation restored(file.string(), fixture.Adapter(false), {});
+      Expect(restored.Identity() == identity,
+             "legacy upgrade changed the controller identity");
+      Expect(restored.Read("owner", "legacy").at("phase") == "completed",
+             "legacy upgrade changed the completed task receipt");
+    }
+    Expect(sqlite3_open(file.string().c_str(), &raw) == SQLITE_OK,
+           "cannot inspect migrated journal fixture");
+    db.reset(raw);
+    sqlite3_stmt *statement = nullptr;
+    Expect(sqlite3_prepare_v2(
+               db.get(),
+               "SELECT operation,digest,peer,updated,cancelled FROM outbound "
+               "WHERE owner='owner' AND id='legacy'",
+               -1, &statement, nullptr) == SQLITE_OK,
+           "the legacy journal did not add operation");
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(
+        statement, sqlite3_finalize);
+    Expect(sqlite3_step(row.get()) == SQLITE_ROW &&
+               std::string(reinterpret_cast<const char *>(
+                               sqlite3_column_text(row.get(), 0)))
+                   .empty() &&
+               std::string(reinterpret_cast<const char *>(
+                   sqlite3_column_text(row.get(), 1))) == "digest" &&
+               std::string(reinterpret_cast<const char *>(
+                               sqlite3_column_text(row.get(), 2)))
+                   .empty() &&
+               sqlite3_column_int(row.get(), 3) == 42 &&
+               sqlite3_column_int(row.get(), 4) == 0,
+           "the legacy migration changed retained outbound data");
+  }
+}
+
 } // namespace
 
 int task_delegation_tests() {
@@ -503,6 +571,7 @@ int task_delegation_tests() {
     TestOpaqueRelay();
     TestOwnerTaskJournal();
     TestDeadlineAndPersistence();
-    std::cout << "Task delegation: 12 suites passed\n";
+    TestLegacyOutboundMigration();
+    std::cout << "Task delegation: 13 suites passed\n";
     return 0;
 }
