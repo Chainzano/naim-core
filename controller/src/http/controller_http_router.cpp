@@ -15,6 +15,7 @@
 #include "http/controller_http_server_support.h"
 #include "infra/controller_action.h"
 #include "interaction/interaction_conversation_service.h"
+#include "interaction/interaction_dispatch_identity.h"
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_response_features.h"
@@ -976,6 +977,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
+      if (const auto error =
+              ConfigureInteractionDispatch(request.headers, request_context))
+        return build_plane_error(400, error->code, error->message, false);
       if (const auto validation_error =
               interaction_service_.ResolveRequestContext(resolution,
                                                          &request_context)) {

@@ -1,6 +1,7 @@
 #include "interaction/interaction_http_service.h"
 #include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_dispatch_policy.h"
 #include "interaction/interaction_knowledge_context.h"
 #include "interaction/interaction_public_response.h"
 #include "interaction/interaction_request_payload_support.h"
@@ -87,7 +88,9 @@ std::map<std::string, std::string> BuildKnowledgeHeaders(
 }  // namespace
 
 InteractionHttpService::InteractionHttpService(InteractionHttpSupport support)
-    : support_(std::move(support)) {}
+    : support_(std::move(support)) {
+  (void)naim::controller::InteractionDispatchForPlane("");
+}
 
 naim::controller::PlaneInteractionResolution InteractionHttpService::ResolvePlane(
     const std::string& db_path,
@@ -103,12 +106,16 @@ naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSessio
   if (naim::controller::PublicResponseEnabled(resolution) &&
       !naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
           request_context.payload)) {
-    const auto factory = naim::controller::InteractionHttpExecutorFactory(support_);
+    const auto factory = naim::controller::InteractionHttpExecutorFactory(
+        support_, request_context.interactive_dispatch,
+        request_context.dispatch_timeout_ms);
     const auto executor = factory.MakeStreamSegmentExecutor();
     return naim::controller::ExecutePublicResponse(resolution, request_context,
         naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(resolution.desired_state, request_context.payload), executor, {});
   }
-  return naim::controller::InteractionHttpExecutorFactory(support_)
+  return naim::controller::InteractionHttpExecutorFactory(
+             support_, request_context.interactive_dispatch,
+             request_context.dispatch_timeout_ms)
       .MakeSessionExecutor()
       .Execute(resolution, request_context);
 }
@@ -346,7 +353,10 @@ void InteractionHttpService::StreamPreparedInteractionSse(
     naim::platform::SocketHandle client_fd, const std::string& db_path,
     const std::string& request_id, naim::controller::InteractionStreamSetup setup) const {
   const ScopedInteractionClientCancellation cancellation(client_fd);
-  const auto executor_factory = naim::controller::InteractionHttpExecutorFactory(support_);
+  const auto executor_factory =
+      naim::controller::InteractionHttpExecutorFactory(
+          support_, setup.request_context.interactive_dispatch,
+          setup.request_context.dispatch_timeout_ms);
   const std::string plane_name = setup.plane_name;
   PlaneInteractionResolution resolution = std::move(setup.resolution);
   InteractionRequestContext request_context =

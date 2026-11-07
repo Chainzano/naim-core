@@ -184,6 +184,7 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             "min_p",
                                             "repetition_penalty",
                                             "stream",
+                                            "cache_prompt",
                                             "stream_options",
                                             "store",
                                             "auto_skills",
@@ -202,6 +203,9 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
       "require store=false, auto_skills=false and web_lookup_disabled=true");
   if (payload.contains("stream"))
     Require(payload.at("stream").is_boolean(), "stream", "expected a boolean");
+  if (payload.contains("cache_prompt"))
+    Require(payload.at("cache_prompt").is_boolean(), "cache_prompt",
+            "expected a boolean");
   if (payload.contains("stream_options")) {
     const auto &options = payload.at("stream_options");
     Require(options.is_object() && options.size() == 1 &&

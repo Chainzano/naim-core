@@ -1,8 +1,10 @@
 #include "interaction/interaction_http_executor_factory.h"
 
 #include "http/controller_http_transport.h"
+#include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_continuation_payload_builder.h"
+#include "interaction/interaction_dispatch_policy.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
 
@@ -13,8 +15,83 @@ using nlohmann::json;
 namespace naim::controller {
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
-    const ::InteractionHttpSupport& support)
-    : support_(support) {}
+    const ::InteractionHttpSupport &support, bool interactive, int timeout_ms)
+    : support_(support), interactive_(interactive),
+      deadline_(std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))) {}
+
+namespace {
+std::shared_ptr<InteractionDispatchQueue::Permit>
+AcquireDispatch(const PlaneInteractionResolution &resolution, bool interactive,
+                std::chrono::steady_clock::time_point deadline) {
+  const auto queue =
+      InteractionDispatchForPlane(resolution.desired_state.plane_name);
+  return queue ? queue->Acquire(
+                     interactive, deadline,
+                     [] { ScopedInteractionClientCancellation::Check(); })
+               : nullptr;
+}
+json DispatchErrorPayload(const InteractionDispatchError &error) {
+  return {{"error",
+           {{"code", error.code},
+            {"message", "Model dispatch did not start"},
+            {"retryable", false}}}};
+}
+} // namespace
+
+HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
+    const PlaneInteractionResolution &resolution,
+    const ControllerEndpointTarget &target, const std::string &method,
+    const std::string &path, const std::string &body,
+    const std::string &request_id,
+    const std::vector<std::pair<std::string, std::string>> &headers) const {
+  try {
+    const auto permit =
+        method == "POST" && path == "/v1/chat/completions"
+            ? AcquireDispatch(resolution, interactive_, deadline_)
+            : nullptr;
+    auto response = support_.SendRuntimeHttpRequest(
+        resolution, target, method, path, body, request_id, headers);
+    response.headers["x-naim-dispatch-queue-wait-ms"] =
+        std::to_string(permit ? permit->wait_ms() : 0);
+    return response;
+  } catch (const InteractionDispatchError &error) {
+    return support_.BuildJsonResponse(error.status, DispatchErrorPayload(error),
+                                      {});
+  }
+}
+
+InteractionStreamingUpstreamConnection
+InteractionHttpExecutorFactory::OpenWithDispatch(
+    const PlaneInteractionResolution &resolution,
+    const ControllerEndpointTarget &target, const std::string &request_id,
+    const std::string &body) const {
+  std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+  try {
+    permit = AcquireDispatch(resolution, interactive_, deadline_);
+  } catch (const InteractionDispatchError &error) {
+    throw InteractionUpstreamHttpError(error.status,
+                                       DispatchErrorPayload(error).dump());
+  }
+  auto stream =
+      support_.OpenRuntimeStream(resolution, target, request_id, body);
+  stream.headers["x-naim-dispatch-queue-wait-ms"] =
+      std::to_string(permit ? permit->wait_ms() : 0);
+  if (permit) {
+    auto close = std::move(stream.close);
+    stream.close = [close = std::move(close), permit] {
+      try {
+        if (close)
+          close();
+      } catch (...) {
+        permit->Release();
+        throw;
+      }
+      permit->Release();
+    };
+  }
+  return stream;
+}
 
 InteractionPlaneResolver InteractionHttpExecutorFactory::MakePlaneResolver() const {
   return InteractionPlaneResolver(
@@ -55,10 +132,8 @@ InteractionPlaneResolver InteractionHttpExecutorFactory::MakePlaneResolver() con
 
 InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor() const {
   return InteractionSessionExecutor(
-      [&](const PlaneInteractionResolution& resolution,
-          json payload,
-          bool force_stream,
-          const ResolvedInteractionPolicy& resolved_policy,
+      [&](const PlaneInteractionResolution &resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy &resolved_policy,
           bool structured_output_json) {
         return support_.BuildInteractionRuntimeRequestBody(
             resolution,
@@ -67,56 +142,48 @@ InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor()
             resolved_policy,
             structured_output_json);
       },
-      [&](const PlaneInteractionResolution& resolution,
-          const ControllerEndpointTarget& target,
-          const std::string& request_id,
-          const std::string& body) {
-        const ::HttpResponse response = support_.SendRuntimeHttpRequest(
-            resolution,
-            target,
-            "POST",
-            "/v1/chat/completions",
-            body,
-            request_id,
-            {{"Accept", "application/json"},
-             {"X-Naim-Request-Id", request_id}});
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &request_id,
+          const std::string &body) {
+        const ::HttpResponse response =
+            SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
+                             body, request_id,
+                             {{"Accept", "application/json"},
+                              {"X-Naim-Request-Id", request_id}});
         return InteractionUpstreamResponse{
             response.status_code,
             response.body,
             response.headers,
         };
       },
-      [](const json& payload) {
+      [](const json &payload) {
         return InteractionUpstreamEventParser{}.ExtractInteractionUsage(payload);
       },
-      [](const json& payload) {
+      [](const json &payload) {
         return InteractionTextPostProcessor{}.ExtractInteractionText(payload);
       },
-      [](const json& payload) {
+      [](const json &payload) {
         return InteractionUpstreamEventParser{}.ExtractInteractionFinishReason(
             payload);
       },
-      [](const std::string& input,
-         const std::string& marker,
-         bool* marker_seen) {
+      [](const std::string &input, const std::string &marker,
+         bool *marker_seen) {
         return InteractionTextPostProcessor{}.RemoveCompletionMarkers(
             input, marker, marker_seen);
       },
-      [](const InteractionCompletionPolicy& policy,
+      [](const InteractionCompletionPolicy &policy,
          int total_completion_tokens) {
         return InteractionCompletionPolicySupport{}.SessionReachedTargetLength(
             policy, total_completion_tokens);
       },
-      [](const InteractionCompletionPolicy& policy,
-         const InteractionSegmentSummary& summary) {
+      [](const InteractionCompletionPolicy &policy,
+         const InteractionSegmentSummary &summary) {
         return InteractionCompletionPolicySupport{}.CanCompleteOnNaturalStop(
             policy, summary);
       },
-      [](const json& original_payload,
-         const std::string& accumulated_text,
-         const InteractionCompletionPolicy& policy,
-         bool natural_stop_without_marker,
-         int total_completion_tokens) {
+      [](const json &original_payload, const std::string &accumulated_text,
+         const InteractionCompletionPolicy &policy,
+         bool natural_stop_without_marker, int total_completion_tokens) {
         return InteractionContinuationPayloadBuilder{}.Build(
             original_payload,
             accumulated_text,
@@ -129,8 +196,8 @@ InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor()
 InteractionStreamSegmentExecutor
 InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
   return InteractionStreamSegmentExecutor(
-      [&](const PlaneInteractionResolution& resolution, json payload,
-          bool force_stream, const ResolvedInteractionPolicy& resolved_policy,
+      [&](const PlaneInteractionResolution &resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy &resolved_policy,
           bool structured_output_json) {
         return support_.BuildInteractionRuntimeRequestBody(
             resolution,
@@ -139,23 +206,19 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
             resolved_policy,
             structured_output_json);
       },
-      [&](const PlaneInteractionResolution& resolution,
-          const ControllerEndpointTarget& target, const std::string& request_id,
-          const std::string& body) {
-        return support_.OpenRuntimeStream(resolution, target, request_id, body);
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &request_id,
+          const std::string &body) {
+        return OpenWithDispatch(resolution, target, request_id, body);
       },
-      [&](const PlaneInteractionResolution& resolution,
-          const ControllerEndpointTarget& target, const std::string& request_id,
-          const std::string& body) {
-        const ::HttpResponse response = support_.SendRuntimeHttpRequest(
-            resolution,
-            target,
-            "POST",
-            "/v1/chat/completions",
-            body,
-            request_id,
-            {{"Accept", "application/json"},
-             {"X-Naim-Request-Id", request_id}});
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &request_id,
+          const std::string &body) {
+        const ::HttpResponse response =
+            SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
+                             body, request_id,
+                             {{"Accept", "application/json"},
+                              {"X-Naim-Request-Id", request_id}});
         return InteractionUpstreamResponse{
             response.status_code,
             response.body,
@@ -166,13 +229,13 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
         return InteractionTextPostProcessor{}.SanitizeInteractionText(
             std::move(text));
       },
-      [](const json& payload) {
+      [](const json &payload) {
         return InteractionUpstreamEventParser{}.ExtractInteractionUsage(payload);
       },
-      [](const json& payload) {
+      [](const json &payload) {
         return InteractionTextPostProcessor{}.ExtractInteractionText(payload);
       },
-      [](const json& payload) {
+      [](const json &payload) {
         return InteractionUpstreamEventParser{}.ExtractInteractionFinishReason(
             payload);
       });
@@ -181,10 +244,8 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
 InteractionProxyExecutor InteractionHttpExecutorFactory::MakeProxyExecutor(
     ResolveRequestContextFn resolve_request_context) const {
   return InteractionProxyExecutor(
-      [&](const PlaneInteractionResolution& resolution,
-          json payload,
-          bool force_stream,
-          const ResolvedInteractionPolicy& resolved_policy,
+      [&](const PlaneInteractionResolution &resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy &resolved_policy,
           bool structured_output_json) {
         return support_.BuildInteractionRuntimeRequestBody(
             resolution,
@@ -193,21 +254,14 @@ InteractionProxyExecutor InteractionHttpExecutorFactory::MakeProxyExecutor(
             resolved_policy,
             structured_output_json);
       },
-      [&](const PlaneInteractionResolution& resolution,
-          const ControllerEndpointTarget& target,
-          const std::string& method,
-          const std::string& path,
-          const std::string& body,
-          const std::string& request_id) {
-        const ::HttpResponse response = support_.SendRuntimeHttpRequest(
-            resolution,
-            target,
-            method,
-            path,
-            body,
-            request_id,
-            {{"Accept", "application/json"},
-             {"X-Naim-Request-Id", request_id}});
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &method,
+          const std::string &path, const std::string &body,
+          const std::string &request_id) {
+        const ::HttpResponse response =
+            SendWithDispatch(resolution, target, method, path, body, request_id,
+                             {{"Accept", "application/json"},
+                              {"X-Naim-Request-Id", request_id}});
         return InteractionUpstreamResponse{
             response.status_code,
             response.body,

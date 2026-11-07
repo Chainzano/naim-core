@@ -7,6 +7,11 @@ endif()
 
 if (NAIM_ENABLE_TESTS)
   if(UNIX)
+    add_executable(naim-interaction-dispatch-benchmark EXCLUDE_FROM_ALL
+      tests/interaction_dispatch_benchmark.cpp)
+    target_include_directories(naim-interaction-dispatch-benchmark PRIVATE controller/include)
+    target_link_libraries(naim-interaction-dispatch-benchmark PRIVATE
+      nlohmann_json::nlohmann_json CURL::libcurl Threads::Threads)
     add_executable(naim-transfer-benchmark EXCLUDE_FROM_ALL
       tests/file_transfer_benchmark.cpp
       launcher/src/run/hostd_peer_service.cpp
@@ -218,6 +223,7 @@ if (NAIM_ENABLE_TESTS)
   add_executable(
     naim-tests
     tests/main.cpp
+    controller/src/interaction/interaction_dispatch_tests.cpp
     # common
     common/src/knowledge/knowledge_contract_tests.cpp
     common/src/core/bounded_http_socket_tests.cpp

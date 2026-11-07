@@ -13,10 +13,10 @@ public:
   ScopedInteractionClientCancellation &
   operator=(const ScopedInteractionClientCancellation &) = delete;
   static void WaitForRead(naim::platform::SocketHandle fd);
+  static void Check();
 
 private:
   static bool Disconnected();
-  static void Check();
   static thread_local naim::platform::SocketHandle current_client_;
   naim::platform::SocketHandle previous_;
 };
