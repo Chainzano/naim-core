@@ -30,37 +30,64 @@ FetchContent_Declare(naim_execution_vterm
   URL_HASH SHA256=09156f43dd2128bd347cbeebe50d9a571d32c64e0cf18d211197946aff7226e0
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(naim_execution_vterm)
-set(vterm_sources encoding keyboard mouse parser pen screen state unicode vterm)
-list(TRANSFORM vterm_sources PREPEND "${naim_execution_vterm_SOURCE_DIR}/src/")
-list(TRANSFORM vterm_sources APPEND ".c")
-add_library(naim_execution_vterm STATIC ${vterm_sources})
+file(GLOB NAIM_EXECUTION_VTERM_SOURCES CONFIGURE_DEPENDS
+  "${naim_execution_vterm_SOURCE_DIR}/src/*.c")
+add_library(naim_execution_vterm STATIC ${NAIM_EXECUTION_VTERM_SOURCES})
 set_target_properties(naim_execution_vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON EXPORT_NAME VTerm)
 target_include_directories(naim_execution_vterm PUBLIC "$<BUILD_INTERFACE:${naim_execution_vterm_SOURCE_DIR}/include>")
 
-add_library(naim_execution_runtime STATIC
-  src/hands_binding.cpp
-  src/binary_codec.cpp src/code_buffer.cpp src/buffer_diff.cpp src/baseline_store.cpp src/process_output_log.cpp src/linux_sandbox.cpp
-  src/process_session.cpp src/process_sessions.cpp src/process_protocol.cpp src/process_client.cpp src/process_wait.cpp
-  src/terminal_screen.cpp src/terminal_input.cpp src/task_copy.cpp
-  src/workspace_files.cpp src/workspace_file_client.cpp src/workspace_file_protocol.cpp src/reviewed_file_changes.cpp
-  src/detail/task_file_descriptor.cpp src/detail/terminal_snapshot.cpp src/detail/file_transfer_store.cpp)
+# Source layout: platform-specific implementations live in their own
+# directories (src/posix, src/windows, src/linux, src/hands/<platform>), so
+# every target is a plain glob of directories - no individual source file is
+# ever listed.
+
+# naim_execution_runtime: cross-platform sources (src/ root + src/detail/),
+# the current platform's implementations, and - on Linux only - the Linux
+# helpers. Standalone executables are added explicitly below.
+file(GLOB NAIM_EXECUTION_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/detail/*.cpp")
+if(WIN32)
+  file(GLOB NAIM_EXECUTION_PLATFORM_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/windows/*.cpp")
+else()
+  file(GLOB NAIM_EXECUTION_PLATFORM_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/posix/*.cpp")
+endif()
+list(APPEND NAIM_EXECUTION_SOURCES ${NAIM_EXECUTION_PLATFORM_SOURCES})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  file(GLOB NAIM_EXECUTION_LINUX_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/linux/*.cpp")
+  list(APPEND NAIM_EXECUTION_SOURCES ${NAIM_EXECUTION_LINUX_SOURCES})
+endif()
+
+# The local-hands transport module (src/hands/): its own library, never part
+# of naim_execution_runtime; src/hands/<platform> supplies the entry point
+# for the current system.
+file(GLOB NAIM_EXECUTION_HANDS_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/hands/*.cpp")
+if(WIN32)
+  file(GLOB NAIM_EXECUTION_HANDS_PLATFORM_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/hands/windows/*.cpp")
+else()
+  file(GLOB NAIM_EXECUTION_HANDS_PLATFORM_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/hands/posix/*.cpp")
+endif()
+list(APPEND NAIM_EXECUTION_HANDS_SOURCES ${NAIM_EXECUTION_HANDS_PLATFORM_SOURCES})
+
+add_library(naim_execution_runtime STATIC ${NAIM_EXECUTION_SOURCES})
 if(UNIX)
-  target_sources(naim_execution_runtime PRIVATE src/process_session_posix.cpp src/task_files.cpp)
   if(NOT APPLE AND NOT ANDROID)
     target_link_libraries(naim_execution_runtime PRIVATE util)
   endif()
 endif()
 if(WIN32)
-  target_sources(naim_execution_runtime PRIVATE src/task_files_windows.cpp src/process_session_windows.cpp src/windows_sandbox.cpp src/detail/windows_support.cpp)
   target_compile_definitions(naim_execution_runtime PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
   target_link_libraries(naim_execution_runtime PRIVATE advapi32 userenv shell32 ole32)
 endif()
 if(MSVC)
   add_compile_options(/utf-8)
   target_compile_options(naim_execution_runtime PRIVATE /utf-8)
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_sources(naim_execution_runtime PRIVATE src/linux_hands_task.cpp)
 endif()
 add_library(NaimExecution::Runtime ALIAS naim_execution_runtime)
 set_target_properties(naim_execution_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME Runtime)
@@ -72,13 +99,7 @@ target_link_libraries(naim_execution_runtime PUBLIC nlohmann_json::nlohmann_json
 
 if(NAIM_EXECUTION_BUILD_HANDS)
   find_package(Boost 1.83 CONFIG REQUIRED)
-  if(WIN32)
-    add_library(naim_execution_hands STATIC src/local_hands_windows.cpp src/windows_hands_task.cpp
-      src/hands_workspace.cpp src/workspace_task_host.cpp src/workspace_task_router.cpp src/workspace_owner.cpp src/workspace_import.cpp)
-  else()
-    add_library(naim_execution_hands STATIC src/local_hands.cpp src/hands_workspace.cpp
-      src/workspace_task_host.cpp src/workspace_task_router.cpp src/workspace_owner.cpp src/workspace_import.cpp)
-  endif()
+  add_library(naim_execution_hands STATIC ${NAIM_EXECUTION_HANDS_SOURCES})
   add_library(NaimExecution::LocalHands ALIAS naim_execution_hands)
   set_target_properties(naim_execution_hands PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME LocalHands)
   target_link_libraries(naim_execution_hands PUBLIC NaimExecution::Runtime
@@ -86,15 +107,15 @@ if(NAIM_EXECUTION_BUILD_HANDS)
   install(FILES LICENSES/BSL-1.0.txt
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/boost COMPONENT NaimExecution)
   if(WIN32)
-    add_executable(naim-hands-windows src/windows_hands_main.cpp)
-    add_executable(naim-workspace-owner src/workspace_owner_windows_main.cpp)
+    add_executable(naim-hands-windows windows_hands_main.cpp)
+    add_executable(naim-workspace-owner workspace_owner_windows_main.cpp)
     foreach(owner IN ITEMS naim-hands-windows naim-workspace-owner)
       target_link_libraries(${owner} PRIVATE NaimExecution::LocalHands)
       install(TARGETS ${owner} RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution COMPONENT NaimExecutionOwner)
     endforeach()
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(naim-hands-linux src/linux_hands_main.cpp)
+    add_executable(naim-hands-linux linux_hands_main.cpp)
     target_link_libraries(naim-hands-linux PRIVATE NaimExecution::LocalHands Boost::headers)
     set_target_properties(naim-hands-linux PROPERTIES
       INSTALL_RPATH "$ORIGIN/runtime-libs"
@@ -102,7 +123,7 @@ if(NAIM_EXECUTION_BUILD_HANDS)
     install(TARGETS naim-hands-linux
       RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution
       COMPONENT NaimExecutionOwner)
-    add_executable(naim-workspace-owner src/workspace_owner_main.cpp)
+    add_executable(naim-workspace-owner workspace_owner_main.cpp)
     target_link_libraries(naim-workspace-owner PRIVATE NaimExecution::LocalHands Boost::headers)
     set_target_properties(naim-workspace-owner PROPERTIES
       INSTALL_RPATH "$ORIGIN/runtime-libs"
