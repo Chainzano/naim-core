@@ -12,6 +12,11 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        "Configure llama.cpp and inference runtime targets"
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
+if(NAIM_ENABLE_TESTS)
+  # Root scope so CTestTestfile.cmake is generated at the build root with
+  # subdirs() references to every test-bearing directory.
+  enable_testing()
+endif()
 
 option(NAIM_BACKEND_AUTO_DETECT
        "Auto-detect a GPU backend when no backend was explicitly selected"
@@ -485,135 +490,6 @@ find_package(zstd CONFIG REQUIRED)
 find_package(LibArchive REQUIRED)
 naim_configure_cef_support()
 
-add_library(
-  naim-common
-  common/src/planning/compose_renderer.cpp
-  common/src/platform/posix_file_descriptor.cpp
-  common/src/security/crypto_utils.cpp
-  common/src/security/operator_service_token_reader.cpp
-  common/src/storage/file_batch.cpp
-  common/src/runtime/hugging_face_auth.cpp
-  common/src/state/demo_state.cpp
-  common/src/planning/execution_plan.cpp
-  common/src/importing/import_bundle.cpp
-  common/src/knowledge/knowledge_interfaces.cpp
-  common/src/knowledge/knowledge_types.cpp
-  common/src/knowledge/client_sync_access_codec.cpp
-  common/src/runtime/infer_runtime_config.cpp
-  common/src/runtime/model_runtime_paths.cpp
-  common/src/runtime/prompt_token_budget.cpp
-  common/src/runtime/prompt_token_budget_error.cpp
-  common/src/runtime/prompt_tokenizer.cpp
-  common/src/runtime/model_adapter.cpp
-  common/src/planning/planner.cpp
-  common/src/planning/reconcile.cpp
-  common/src/runtime/runtime_status.cpp
-  common/src/state/auth_repository.cpp
-  common/src/state/assignment_repository.cpp
-  common/src/state/controller_settings_repository.cpp
-  common/src/state/desired_state_repository.cpp
-  common/src/state/desired_state_sqlite_codec.cpp
-  common/src/state/desired_state_placement_resolver.cpp
-  common/src/state/desired_state_v2_projector.cpp
-  common/src/state/desired_state_v2_projector_support.cpp
-  common/src/state/desired_state_v2_renderer.cpp
-  common/src/state/desired_state_v2_validator.cpp
-  common/src/state/disk_runtime_repository.cpp
-  common/src/state/event_repository.cpp
-  common/src/state/interaction_repository.cpp
-  common/src/state/interaction_direct_proxy_secret.cpp
-  common/src/state/model_library_repository.cpp
-  common/src/state/model_training_repository.cpp
-  common/src/state/node_availability_repository.cpp
-  common/src/state/observation_repository.cpp
-  common/src/state/plane_repository.cpp
-  common/src/state/registered_host_repository.cpp
-  common/src/state/scheduler_repository.cpp
-  common/src/state/sqlite_statement.cpp
-  common/src/state/sqlite_store_schema.cpp
-  common/src/state/sqlite_store_status_codec.cpp
-  common/src/state/sqlite_store_support.cpp
-  common/src/state/skills_factory_repository.cpp
-  common/src/planning/scheduling_policy.cpp
-  common/src/state/state_json_runtime_codecs.cpp
-  common/src/state/state_json_settings_codecs.cpp
-  common/src/state/state_json.cpp
-  common/src/state/sqlite_store.cpp
-  common/src/runtime/command_line.cpp
-
-)
-
-target_include_directories(naim-common PUBLIC common/include)
-target_link_libraries(
-  naim-common
-  PUBLIC
-    naim-http-decoder-headers
-    nlohmann_json::nlohmann_json
-    OpenSSL::Crypto
-    unofficial-sodium::sodium
-    unofficial::sqlite3::sqlite3
-    RocksDB::rocksdb
-    Boost::headers
-    ICU::uc
-)
-naim_enable_strict_warnings(naim-common)
-
-add_library(
-  naim-webgateway-runtime
-  controller/src/http/controller_http_server_support.cpp
-  controller/src/infra/controller_network_manager.cpp
-  runtime/browsing/src/cef_browser_backend.cpp
-  runtime/browsing/src/cef_support.cpp
-  runtime/browsing/src/process_support.cpp
-  runtime/browsing/src/browsing_server.cpp
-)
-target_include_directories(
-  naim-webgateway-runtime PUBLIC common/include controller/include runtime/browsing/include)
-target_link_libraries(
-  naim-webgateway-runtime PRIVATE naim-common Threads::Threads Boost::regex)
-if(TARGET zstd::libzstd_shared)
-  target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_shared)
-elseif(TARGET zstd::libzstd_static)
-  target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_static)
-endif()
-if(NAIM_WITH_CEF)
-  target_link_libraries(naim-webgateway-runtime PRIVATE naim-cef naim-cef-wrapper)
-  target_compile_definitions(
-    naim-webgateway-runtime PRIVATE NAIM_WITH_CEF=1 USING_CEF_SHARED=1)
-endif()
-naim_enable_strict_warnings(naim-webgateway-runtime)
-
-set(
-  NAIM_CONTROLLER_TELEMETRY_SOURCES
-  controller/src/telemetry/telemetry_alert_builder.cpp
-  controller/src/telemetry/telemetry_clock.cpp
-  controller/src/telemetry/telemetry_environment_reader.cpp
-  controller/src/telemetry/telemetry_frame_health_policy.cpp
-  controller/src/telemetry/telemetry_frame_json_builder.cpp
-  controller/src/telemetry/telemetry_frame_matcher.cpp
-  controller/src/telemetry/telemetry_frame_normalizer.cpp
-  controller/src/telemetry/telemetry_frame_ring_buffer.cpp
-  controller/src/telemetry/telemetry_frame_sequence_less.cpp
-  controller/src/telemetry/telemetry_health_builder.cpp
-  controller/src/telemetry/telemetry_history_downsampler.cpp
-  controller/src/telemetry/telemetry_live_store.cpp
-  controller/src/telemetry/telemetry_live_store_services.cpp
-  controller/src/telemetry/telemetry_live_store_state.cpp
-  controller/src/telemetry/telemetry_node_alert_builder.cpp
-  controller/src/telemetry/telemetry_node_health_builder.cpp
-  controller/src/telemetry/telemetry_open_metrics_exporter.cpp
-  controller/src/telemetry/telemetry_operational_config.cpp
-  controller/src/telemetry/telemetry_persistence_repository.cpp
-  controller/src/telemetry/telemetry_persistence_schema.cpp
-  controller/src/telemetry/telemetry_persistence_status_builder.cpp
-  controller/src/telemetry/telemetry_pipeline_alert_builder.cpp
-  controller/src/telemetry/telemetry_plane_aggregate_builder.cpp
-  controller/src/telemetry/telemetry_snapshot_builder.cpp
-  controller/src/telemetry/telemetry_sqlite_connection.cpp
-  controller/src/telemetry/telemetry_stream_metrics_service.cpp
-)
-
-
 # The built-in catalog and downloadable archive share the same maintained text.
 set(NAIM_MCP_SKILL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/runtime/mcp/skills/naim-mcp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -627,521 +503,53 @@ string(REPLACE "[training.md](references/training.md)" "the Training graphs sect
 configure_file(controller/include/skills/mcp_common_skill.h.in
   "${CMAKE_CURRENT_BINARY_DIR}/generated/skills/mcp_common_skill.h" @ONLY)
 
-add_executable(
-  naim-controller
-  controller/src/auth/auth_http_service.cpp
-  controller/src/auth/auth_http_support.cpp
-  controller/src/auth/auth_payload_service.cpp
-  controller/src/auth/auth_support_service.cpp
-  controller/src/auth/webauthn_service.cpp
-  controller/src/host/host_assignment_reconciliation_service.cpp
-  controller/src/observation/plane_observation_matcher.cpp
-  controller/src/scheduler/assignment_orchestration_service.cpp
-  controller/src/bundle/bundle_cli_service.cpp
-  controller/src/bundle/bundle_http_service.cpp
-  controller/src/app/controller_cli.cpp
-  controller/src/infra/controller_action.cpp
-  controller/src/app/controller_command_line.cpp
-  controller/src/app/controller_component_factory.cpp
-  controller/src/app/controller_component_defaults.cpp
-  controller/src/app/controller_http_component_factory.cpp
-  controller/src/app/controller_plane_component_factory.cpp
-  controller/src/app/controller_read_model_component_factory.cpp
-  controller/src/app/controller_scheduler_component_factory.cpp
-  controller/src/app/controller_component_factory_support.cpp
-  controller/src/app/controller_composition_support.cpp
-  controller/src/app/controller_knowledge_maintenance_service.cpp
-  controller/src/app/controller_http_service_support.cpp
-  controller/src/app/controller_listener_policy.cpp
-  controller/src/app/controller_plane_support.cpp
-  controller/src/app/controller_read_model_support.cpp
-  controller/src/app/controller_route_summary_builder.cpp
-  controller/src/app/controller_serve_support.cpp
-  controller/src/app/controller_language_support.cpp
-  controller/src/app/controller_request_context.cpp
-  controller/src/app/controller_scheduler_service_factory.cpp
-  controller/src/app/controller_time_support.cpp
-  controller/src/notifications/mail.cpp
-  controller/src/notifications/email_service.cpp
-  controller/src/notifications/email_http.cpp
-  controller/src/mcp/mcp_keys.cpp
-  controller/src/mcp/mcp_operations.cpp
-  controller/src/mcp/mcp_http.cpp
-  controller/src/infra/controller_event_service.cpp
-  controller/src/infra/controller_health_service.cpp
-  controller/src/infra/controller_print_service.cpp
-  controller/src/infra/controller_request_support.cpp
-  controller/src/infra/controller_runtime_support_service.cpp
-  controller/src/plane/controller_state_service.cpp
-  controller/src/plane/plane_deletion_support.cpp
-  controller/src/http/controller_http_server.cpp
-  controller/src/http/controller_http_route_handlers.cpp
-  controller/src/http/controller_http_router.cpp
-  controller/src/maglev/maglev_device_http_service.cpp
-  controller/src/infra/controller_network_manager.cpp
-  controller/src/http/controller_http_server_support.cpp
-  controller/src/http/controller_http_transport.cpp
-  controller/src/http/scoped_interaction_client_cancellation.cpp
-  controller/src/infra/controller_remote_client.cpp
-  controller/src/plane/desired_state_policy_service.cpp
-  controller/src/browsing/interaction_browsing_service.cpp
-  controller/src/browsing/plane_browsing_service.cpp
-  controller/src/voice/plane_voice_service.cpp
-  controller/src/plane/dashboard_service.cpp
-  controller/src/plane/plane_placement_payload_builder.cpp
-  controller/src/plane/plane_desired_state_request_parser.cpp
-  controller/src/infra/controller_ui_service.cpp
-  controller/src/host/host_registry_service.cpp
-  controller/src/host/hostd_http_service.cpp
-  controller/src/host/hostd_session_store.cpp
-  controller/src/host/hostd_http_support.cpp
-  controller/src/interaction/interaction_conversation_archive_service.cpp
-  controller/src/interaction/interaction_continuation_payload_builder.cpp
-  controller/src/interaction/interaction_conversation_payload_builder.cpp
-  controller/src/interaction/interaction_conversation_record_builder.cpp
-  controller/src/interaction/interaction_completion_policy_support.cpp
-  controller/src/interaction/interaction_context_compression_service.cpp
-  controller/src/interaction/interaction_contract_responder.cpp
-  controller/src/interaction/interaction_conversation_service.cpp
-  controller/src/interaction/interaction_public_response.cpp
-  controller/src/interaction/interaction_http_service.cpp
-  controller/src/interaction/interaction_http_executor_factory.cpp
-  controller/src/interaction/interaction_http_support.cpp
-  controller/src/interaction/interaction_model_identity_builder.cpp
-  controller/src/interaction/interaction_payload_builder.cpp
-  controller/src/interaction/provided_context_policy.cpp
-  controller/src/interaction/interaction_request_contract_support.cpp
-  controller/src/interaction/interaction_request_identity_support.cpp
-  controller/src/interaction/interaction_request_payload_support.cpp
-  controller/src/interaction/interaction_replica_group_summary_builder.cpp
-  controller/src/interaction/interaction_runtime_text_support.cpp
-  controller/src/interaction/interaction_sse_frame_builder.cpp
-  controller/src/interaction/interaction_stream_http_error_response_builder.cpp
-  controller/src/interaction/interaction_stream_http_request_preparation_service.cpp
-  controller/src/interaction/interaction_text_post_processor.cpp
-  controller/src/interaction/interaction_upstream_event_parser.cpp
-  controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
-  controller/src/interaction/interaction_runtime_request_codec.cpp
-  controller/src/interaction/interaction_runtime_support_service.cpp
-  controller/src/interaction/interaction_service.cpp
-  controller/src/knowledge/knowledge_vault_http_service.cpp
-  controller/src/knowledge/knowledge_vault_service.cpp
-  controller/src/knowledge/knowledge_vault_service_repository.cpp
-  controller/src/model/model_library_http_service.cpp
-  controller/src/model/model_library_http_support.cpp
-  controller/src/model/model_conversion_service.cpp
-  controller/src/model/model_library_node_placement.cpp
-  controller/src/model/model_library_service.cpp
-    controller/src/model/model_library_metadata.cpp
-  controller/src/model/model_library_support.cpp
-  controller/src/training/training_progress_store.cpp
-  controller/src/training/training_service.cpp
-  controller/src/training/training_storage_lifecycle.cpp
-  controller/src/training/training_storage_service.cpp
-  controller/src/training/training_upload_service.cpp
-  controller/src/training/training_uploads.cpp
-  controller/src/training/training_budget.cpp
-  controller/src/training/training_controller_link.cpp
-  controller/src/training/training_controller_checks.cpp
-  controller/src/training/training_controller_http.cpp
-  controller/src/training/training_controller_transport.cpp
-  controller/src/training/training_artifacts.cpp
-    controller/src/training/training_artifact_cleanup.cpp
-  controller/src/training/training_recovery.cpp
-  controller/src/training/training_native_artifacts.cpp
-  controller/src/training/training_budget_service.cpp
-  controller/src/training/training_credentials.cpp
-  controller/src/training/training_workflow.cpp
-  controller/src/training/training_executor_contract.cpp
-  controller/src/training/training_report_reuse.cpp
-  controller/src/plane/plane_http_service.cpp
-  controller/src/plane/plane_http_support.cpp
-  controller/src/plane/plane_dashboard_skills_summary_service.cpp
-  controller/src/plane/plane_lifecycle_support.cpp
-  controller/src/plane/plane_mutation_service.cpp
-  controller/src/plane/plane_realization_service.cpp
-  controller/src/plane/plane_registry_query_support.cpp
-  controller/src/plane/plane_registry_service.cpp
-  controller/src/plane/plane_state_presentation_support.cpp
-  controller/src/protocol/protocol_registry_service.cpp
-  controller/src/read_model/read_model_cli_service.cpp
-  controller/src/read_model/read_model_http_service.cpp
-  controller/src/read_model/read_model_http_support.cpp
-  controller/src/read_model/read_model_service.cpp
-  controller/src/app/remote_controller_cli_service.cpp
-  controller/src/scheduler/scheduler_cli_service.cpp
-  controller/src/scheduler/scheduler_domain_service.cpp
-  controller/src/scheduler/scheduler_domain_support.cpp
-  controller/src/scheduler/scheduler_execution_dependencies.cpp
-  controller/src/scheduler/scheduler_execution_support.cpp
-  controller/src/scheduler/scheduler_http_service.cpp
-  controller/src/scheduler/scheduler_view_service.cpp
-  controller/src/plane/plane_service.cpp
-  controller/src/skills/plane_skill_contextual_resolver_service.cpp
-  controller/src/skills/plane_skill_catalog_service.cpp
-  controller/src/skills/plane_skills_target_resolver.cpp
-  controller/src/skills/plane_skills_service.cpp
-  controller/src/skills/skills_factory_http_service.cpp
-  controller/src/skills/skills_factory_service.cpp
-  controller/src/scheduler/scheduler_service.cpp
-  controller/src/read_model/state_aggregate_loader.cpp
-  ${NAIM_CONTROLLER_TELEMETRY_SOURCES}
-  controller/src/web/web_ui_service.cpp
-  controller/src/app/controller_app.cpp
-  controller/src/app/controller_composition_root.cpp
-  controller/src/main.cpp
-)
-target_sources(
-  naim-controller
-  PRIVATE
-    controller/src/communication/communication_http_service.cpp
-    controller/src/app/controller_connector_service.cpp
-    controller/src/delegation/task_delegation.cpp
-    controller/src/delegation/task_delegation_http.cpp
-)
-target_include_directories(naim-controller PRIVATE controller/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(naim-controller PRIVATE naim-common CURL::libcurl OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
-if(TARGET zstd::libzstd_shared)
-  target_link_libraries(naim-controller PRIVATE zstd::libzstd_shared)
-elseif(TARGET zstd::libzstd_static)
-  target_link_libraries(naim-controller PRIVATE zstd::libzstd_static)
-endif()
-target_compile_definitions(
-  naim-controller
-  PRIVATE
-    NAIM_LLAMA_CPP_SOURCE_TREE="${llama_cpp_SOURCE_DIR}"
-    NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-)
-if(NAIM_CONTROLLER_BUILD_LLAMA_QUANTIZE AND TARGET llama-quantize)
-  add_dependencies(naim-controller llama-quantize)
-endif()
-if(WIN32)
-  target_link_libraries(naim-controller PRIVATE ws2_32)
-endif()
-naim_enable_strict_warnings(naim-controller)
 
-target_link_libraries(naim-common PUBLIC LibArchive::LibArchive)
+# ---------------------------------------------------------------------------
+# Module build tree
+# ---------------------------------------------------------------------------
+# Every logical module is a CMake subdirectory that defines its own libraries
+# and executables. Production code is compiled exactly once into a module
+# library (static by default; shared when -DBUILD_SHARED_LIBS=ON is passed)
+# and the executables only link it. The dependency tree is:
+#
+#   naim-common
+#   ├─ naim-controller-http ── shared HTTP transport used by the
+#   |   ├─ naim-controller-core ─── naim-controller (exe)
+#   |   ├─ naim-interaction-runtime ─> naim-interactiond (exe)
+#   |   ├─ naim-server-connector-core > naim-server-connector (exe)
+#   |   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
+#   |   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
+#   |   └─ naim-skills-runtime      ─> naim-skillsd (exe)
+#   ├─ naim-hostd-core
+#   |   ├─ naim-hostd (exe)
+#   |   └─ naim-launcher-core ──── naim-node (exe)
+#   ├─ naim-infer-runtime (llama) ─── naim-inferctl (exe)
+#   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)
+#
+# naim-tests compiles only *_tests.cpp sources and links the module libraries.
 
-add_executable(
-  naim-hostd
-  hostd/src/app/hostd_composition_root.cpp
-  hostd/src/app/hostd_service_component_factory.cpp
-  hostd/src/app/hostd_support_component_factory.cpp
-  hostd/src/app/hostd_app_assignment_support.cpp
-  hostd/src/app/hostd_app_controller_support.cpp
-  hostd/src/app/hostd_app_observation_support.cpp
-  hostd/src/app/hostd_bootstrap_active_model_support.cpp
-  hostd/src/app/hostd_bootstrap_model_artifact_support.cpp
-  hostd/src/app/hostd_bootstrap_model_support.cpp
-  hostd/src/app/hostd_bootstrap_model_support_factory.cpp
-  hostd/src/app/hostd_bootstrap_transfer_support.cpp
-  hostd/src/app/hostd_command_support.cpp
-  hostd/src/app/hostd_compose_runtime_support.cpp
-  hostd/src/app/hostd_container_name_support.cpp
-  hostd/src/app/hostd_controller_transport_support.cpp
-  hostd/src/app/hostd_desired_state_apply_plan_support.cpp
-  hostd/src/app/hostd_desired_state_apply_support.cpp
-  hostd/src/app/hostd_model_device_admission.cpp
-  hostd/src/app/hostd_desired_state_display_support.cpp
-  hostd/src/app/hostd_desired_state_path_support.cpp
-  hostd/src/app/hostd_disk_runtime_support.cpp
-  hostd/src/app/hostd_file_support.cpp
-  hostd/src/app/hostd_install_layout_support.cpp
-  hostd/src/app/hostd_local_runtime_state_support.cpp
-  hostd/src/app/hostd_model_status_admission.cpp
-  hostd/src/app/hostd_local_state_path_support.cpp
-  hostd/src/app/hostd_local_state_repository.cpp
-  hostd/src/app/hostd_model_artifact_request_support.cpp
-  hostd/src/app/hostd_observed_state_snapshot_builder.cpp
-  hostd/src/app/hostd_post_deploy_support.cpp
-  hostd/src/app/hostd_reporting_support.cpp
-  hostd/src/app/hostd_repo_root_support.cpp
-  hostd/src/app/hostd_runtime_http_proxy.cpp
-  hostd/src/app/hostd_training_runtime_command_support.cpp
-  hostd/src/app/hostd_training_gpu_lease.cpp
-  hostd/src/app/hostd_training_gpu_receipts.cpp
-  hostd/src/app/hostd_training_file_cache.cpp
-  hostd/src/app/hostd_training_artifact_publication.cpp
-  hostd/src/app/hostd_training_workspace_release.cpp
-  hostd/src/app/hostd_self_update_support.cpp
-  hostd/src/app/hostd_runtime_telemetry_support.cpp
-  hostd/src/app/hostd_system_telemetry_collector.cpp
-  hostd/src/backend/hostd_backend_factory.cpp
-  hostd/src/backend/http_hostd_backend.cpp
-  hostd/src/backend/local_db_hostd_backend.cpp
-  hostd/src/cli/hostd_cli_command_dispatcher.cpp
-  hostd/src/cli/hostd_cli_request_resolution_support.cpp
-  hostd/src/observation/hostd_observation_service.cpp
-  hostd/src/state_apply/hostd_assignment_lock.cpp
-  hostd/src/state_apply/hostd_assignment_service.cpp
-  hostd/src/state_apply/hostd_training_upload.cpp
-  hostd/src/cli/hostd_cli.cpp
-  hostd/src/cli/hostd_command_line.cpp
-  hostd/src/config/node_config_loader.cpp
-  hostd/src/main.cpp
-  hostd/src/app/hostd_app.cpp
-)
-target_include_directories(naim-hostd PRIVATE hostd/include)
-target_link_libraries(naim-hostd PRIVATE naim-common)
-if(UNIX AND NOT APPLE)
-  target_link_libraries(naim-hostd PRIVATE dl)
+add_subdirectory(common)
+add_subdirectory(controller)
+add_subdirectory(hostd)
+add_subdirectory(launcher)
+add_subdirectory(server-connector)
+add_subdirectory(runtime/browsing)
+add_subdirectory(runtime/knowledge)
+add_subdirectory(runtime/skills)
+add_subdirectory(runtime/interaction)
+if(NAIM_ENABLE_LLAMA_RUNTIME)
+  add_subdirectory(runtime/infer)
+  add_subdirectory(runtime/worker)
 endif()
-if(WIN32)
-  target_link_libraries(naim-hostd PRIVATE ws2_32)
-endif()
-naim_enable_strict_warnings(naim-hostd)
-
-add_executable(
-  naim-node
-  launcher/src/app/hostd_registration_service.cpp
-  launcher/src/app/launcher_composition_root.cpp
-  launcher/src/app/launcher_doctor_service.cpp
-  launcher/src/cli/launcher_command_line.cpp
-  launcher/src/config/generated_config_loader.cpp
-  launcher/src/config/install_layout.cpp
-  launcher/src/install/launcher_install_service.cpp
-  launcher/src/platform/launcher_path_resolver.cpp
-  launcher/src/platform/process_runner.cpp
-  launcher/src/platform/signal_manager.cpp
-  launcher/src/run/hostd_peer_service.cpp
-  launcher/src/run/launcher_runtime_lock.cpp
-  launcher/src/run/launcher_run_service.cpp
-  hostd/src/app/hostd_command_support.cpp
-  hostd/src/app/hostd_controller_transport_support.cpp
-  hostd/src/app/hostd_desired_state_path_support.cpp
-  hostd/src/app/hostd_local_runtime_state_support.cpp
-  hostd/src/app/hostd_model_status_admission.cpp
-  hostd/src/app/hostd_local_state_path_support.cpp
-  hostd/src/app/hostd_local_state_repository.cpp
-  hostd/src/app/hostd_observed_state_snapshot_builder.cpp
-  hostd/src/app/hostd_training_file_cache.cpp
-  hostd/src/app/hostd_reporting_support.cpp
-  hostd/src/app/hostd_runtime_telemetry_support.cpp
-  hostd/src/app/hostd_system_telemetry_collector.cpp
-  hostd/src/backend/hostd_backend_factory.cpp
-  hostd/src/backend/http_hostd_backend.cpp
-  hostd/src/backend/local_db_hostd_backend.cpp
-  launcher/src/main.cpp
-  launcher/src/app/launcher_app.cpp
-)
-target_include_directories(naim-node PRIVATE launcher/include hostd/include)
-target_link_libraries(naim-node PRIVATE naim-common)
-if(UNIX AND NOT APPLE)
-  target_link_libraries(naim-node PRIVATE Threads::Threads)
-endif()
-naim_enable_strict_warnings(naim-node)
-
 if(NOT WIN32)
-  add_executable(
-    naim-devtool
-    tools/devtool/src/http_client.cpp
-    tools/devtool/src/main.cpp
-  )
-  target_include_directories(naim-devtool PRIVATE tools/devtool/include)
-  target_link_libraries(
-    naim-devtool
-    PRIVATE
-      nlohmann_json::nlohmann_json
-      Threads::Threads
-  )
-  naim_enable_strict_warnings(naim-devtool)
+  add_subdirectory(tools/devtool)
+endif()
 
-  add_executable(
-    naim-webgatewayd
-    runtime/browsing/src/main.cpp
-  )
-  target_include_directories(
-    naim-webgatewayd PRIVATE common/include controller/include runtime/browsing/include)
-  target_link_libraries(
-    naim-webgatewayd
-    PRIVATE
-      naim-webgateway-runtime
-      naim-common
-      Threads::Threads
-  )
-  if(NAIM_WITH_CEF)
-    target_compile_definitions(naim-webgatewayd PRIVATE NAIM_WITH_CEF=1 USING_CEF_SHARED=1)
-    set_target_properties(
-      naim-webgatewayd
-      PROPERTIES
-        BUILD_RPATH "$ORIGIN;$ORIGIN/runtime-libs"
-        INSTALL_RPATH "$ORIGIN;$ORIGIN/runtime-libs"
-    )
-    naim_stage_cef_runtime(naim-webgatewayd)
-  endif()
-  naim_enable_strict_warnings(naim-webgatewayd)
-
-  add_executable(
-    naim-skillsd
-    controller/src/http/controller_http_server_support.cpp
-    controller/src/http/controller_http_transport.cpp
-    controller/src/http/scoped_interaction_client_cancellation.cpp
-    controller/src/infra/controller_network_manager.cpp
-    runtime/skills/src/skills_server.cpp
-    runtime/skills/src/skills_store.cpp
-    runtime/skills/src/main.cpp
-    common/src/runtime/runtime_status.cpp
-    common/src/state/sqlite_statement.cpp
-  )
-  target_include_directories(
-    naim-skillsd PRIVATE common/include controller/include runtime/skills/include)
-  target_link_libraries(
-    naim-skillsd
-    PRIVATE
-      naim-http-decoder-headers
-      nlohmann_json::nlohmann_json
-      unofficial::sqlite3::sqlite3
-  )
-  naim_enable_strict_warnings(naim-skillsd)
-
-  add_executable(
-    naim-interactiond
-    controller/src/app/controller_language_support.cpp
-    controller/src/http/controller_http_server_support.cpp
-    controller/src/http/controller_http_transport.cpp
-    controller/src/http/scoped_interaction_client_cancellation.cpp
-    controller/src/infra/controller_network_manager.cpp
-    controller/src/interaction/interaction_completion_policy_support.cpp
-    controller/src/interaction/interaction_context_compression_service.cpp
-    controller/src/interaction/interaction_conversation_payload_builder.cpp
-    controller/src/interaction/interaction_model_identity_builder.cpp
-    controller/src/interaction/interaction_payload_builder.cpp
-    controller/src/interaction/provided_context_policy.cpp
-    controller/src/interaction/interaction_request_payload_support.cpp
-    controller/src/interaction/interaction_request_contract_support.cpp
-    controller/src/interaction/interaction_runtime_request_codec.cpp
-    controller/src/interaction/interaction_text_post_processor.cpp
-    controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
-    controller/src/interaction/interaction_upstream_event_parser.cpp
-    controller/src/skills/plane_skill_contextual_resolver_service.cpp
-    controller/src/skills/plane_skills_target_resolver.cpp
-    controller/src/interaction/interaction_upstream_event_parser.cpp
-    runtime/interaction/src/interaction_runtime_server.cpp
-    runtime/interaction/src/interaction_prompt_budget.cpp
-    runtime/interaction/src/tool_disclosure_service.cpp
-    runtime/interaction/src/main.cpp
-  )
-  target_include_directories(
-    naim-interactiond PRIVATE common/include controller/include runtime/interaction/include)
-  target_link_libraries(
-    naim-interactiond
-    PRIVATE
-      naim-common
-      Threads::Threads
-  )
-  if(WIN32)
-    target_link_libraries(naim-interactiond PRIVATE ws2_32)
-  endif()
-  naim_enable_strict_warnings(naim-interactiond)
-
-  add_executable(
-    naim-knowledged
-    controller/src/http/controller_http_server_support.cpp
-    controller/src/http/controller_http_transport.cpp
-    controller/src/http/scoped_interaction_client_cancellation.cpp
-    controller/src/infra/controller_network_manager.cpp
-    runtime/knowledge/src/knowledge_runtime_config_loader.cpp
-    runtime/knowledge/src/knowledge_server.cpp
-    runtime/knowledge/src/knowledge_server_signal_handler.cpp
-    runtime/knowledge/src/knowledge_store_keys.cpp
-    runtime/knowledge/src/knowledge_graph_activity.cpp
-    runtime/knowledge/src/knowledge_index_links.cpp
-    runtime/knowledge/src/knowledge_graph.cpp
-    runtime/knowledge/src/knowledge_store.cpp
-    runtime/knowledge/src/knowledge_client_sync_access.cpp
-    runtime/knowledge/src/client_sync_record_policy.cpp
-    runtime/knowledge/src/knowledge_text_processor.cpp
-    runtime/knowledge/src/rocksdb_json_repository.cpp
-    runtime/knowledge/src/main.cpp
-  )
-  target_include_directories(
-    naim-knowledged PRIVATE common/include controller/include runtime/knowledge/include)
-  target_link_libraries(
-    naim-knowledged
-    PRIVATE
-      naim-common
-      RocksDB::rocksdb
-      Threads::Threads
-  )
-  if(WIN32)
-    target_link_libraries(naim-knowledged PRIVATE ws2_32)
-  endif()
-  naim_enable_strict_warnings(naim-knowledged)
-
-  if(NAIM_ENABLE_LLAMA_RUNTIME)
-    add_executable(
-      naim-inferctl
-      runtime/infer/src/app/infer_command_line.cpp
-      runtime/infer/src/app/infer_cli_output_support.cpp
-      runtime/infer/src/app/infer_model_cache_support.cpp
-      runtime/infer/src/app/infer_status_support.cpp
-      runtime/infer/src/http/local_http_server.cpp
-      runtime/infer/src/platform/infer_signal_service.cpp
-      runtime/infer/src/runtime/infer_control_support.cpp
-      runtime/infer/src/runtime/infer_prewarm_support.cpp
-      runtime/infer/src/runtime/infer_prewarm_profile.cpp
-      runtime/infer/src/runtime/infer_replica_support.cpp
-      runtime/infer/src/runtime/llama_library_engine.cpp
-      runtime/infer/src/runtime/llama_rpc_runtime.cpp
-      runtime/infer/src/runtime/local_runtime.cpp
-      runtime/infer/src/runtime/vllm_runtime.cpp
-      runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
-      runtime/infer/src/infer_app.cpp
-      runtime/infer/src/main.cpp
-      common/src/runtime/runtime_status.cpp
-    )
-    target_include_directories(naim-inferctl PRIVATE common/include runtime/infer/include)
-    target_include_directories(
-      naim-inferctl
-      BEFORE PRIVATE
-        "${llama_cpp_SOURCE_DIR}/include"
-        "${llama_cpp_SOURCE_DIR}/ggml/include"
-    )
-    target_link_libraries(
-      naim-inferctl
-      PRIVATE
-        naim-common
-        llama
-    )
-    naim_enable_strict_warnings(naim-inferctl)
-
-    add_executable(
-      naim-workerd
-      runtime/worker/src/worker_app.cpp
-      runtime/worker/src/worker_config_loader.cpp
-      runtime/worker/src/worker_engine_host.cpp
-      runtime/worker/src/worker_model_resolver.cpp
-      runtime/worker/src/worker_signal_service.cpp
-      runtime/worker/src/worker_status_service.cpp
-      # runtime/worker/src/llama_library_engine.cpp
-      runtime/worker/src/main.cpp
-      common/src/runtime/runtime_status.cpp
-    )
-    target_include_directories(naim-workerd PRIVATE common/include runtime/worker/include)
-    # target_include_directories(
-    #   naim-workerd
-    #   BEFORE PRIVATE
-    #     "${llama_cpp_SOURCE_DIR}/include"
-    #     "${llama_cpp_SOURCE_DIR}/ggml/include"
-    # )
-    target_link_libraries(
-      naim-workerd
-      PRIVATE
-        nlohmann_json::nlohmann_json
-    )
-
-    target_link_libraries(
-      naim-workerd
-      PRIVATE
-        llama-common # llama common library
-    )
-
-    naim_enable_strict_warnings(naim-workerd)
-  endif()
-
+# The launcher (naim-node) and the hostd daemon keep the GPU vendor libraries
+# (Vulkan/ROCm) next to their private runtime libraries.
+if(NOT WIN32)
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
-
   if(NAIM_ENABLE_VOICE_MODULE)
 
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice/Dockerfile")
@@ -1223,9 +631,6 @@ if(NOT WIN32)
     )
     unset(_naim_voice_module_cmake_args)
   endif()
-
 endif()
 
-include(cmake/connector-server.cmake)
-
-include(cmake/tests.cmake)
+add_subdirectory(tests)

@@ -1,0 +1,29 @@
+# Hostd module.
+#
+#   naim-hostd-core   all hostd logic except the entry point. Also reused by
+#                     the launcher (naim-node) instead of recompiling hostd
+#                     sources there.
+#   naim-hostd        thin executable (main.cpp) over the core library.
+
+file(GLOB_RECURSE NAIM_HOSTD_CORE_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+list(FILTER NAIM_HOSTD_CORE_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
+
+add_library(naim-hostd-core ${NAIM_HOSTD_CORE_SOURCES})
+target_include_directories(naim-hostd-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(naim-hostd-core PUBLIC naim-common)
+if(NAIM_ENABLE_TESTS)
+  # Test-only hooks exposed via hostd_runtime_http_proxy.h.
+  target_compile_definitions(naim-hostd-core PUBLIC NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING)
+endif()
+if(WIN32)
+  target_link_libraries(naim-hostd-core PRIVATE ws2_32)
+endif()
+naim_enable_strict_warnings(naim-hostd-core)
+
+add_executable(naim-hostd main.cpp)
+target_link_libraries(naim-hostd PRIVATE naim-hostd-core)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(naim-hostd PRIVATE dl)
+endif()
+naim_enable_strict_warnings(naim-hostd)

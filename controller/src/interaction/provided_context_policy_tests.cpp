@@ -36,7 +36,7 @@ json Call(const std::string &id) {
 }
 } // namespace
 
-int main() try {
+int provided_context_policy_tests() {
   const naim::controller::ProvidedContextPolicy policy;
   policy.Validate(json{{"messages", json::array()}});
   auto payload = Request();
@@ -162,7 +162,4 @@ int main() try {
   std::cout << "Provided context: exact roles, inline image, parallel calls, "
                "reused IDs, no backend references PASS\n";
   return 0;
-} catch (const std::exception &error) {
-  std::cerr << error.what() << '\n';
-  return 1;
 }

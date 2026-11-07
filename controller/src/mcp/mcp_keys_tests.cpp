@@ -26,7 +26,7 @@ template <class F> void Reject(F operation, const char *message) {
   Check(failed, message);
 }
 } // namespace
-int main() {
+int mcp_keys_tests() {
   using namespace naim::controller;
   const auto directory =
       std::filesystem::temp_directory_path() /
@@ -38,10 +38,9 @@ int main() {
     std::filesystem::path path;
     ~Cleanup() { std::filesystem::remove_all(path); }
   } cleanup{directory};
-  try {
-    const auto path = (directory / "controller.sqlite").string();
-    sqlite3 *raw = nullptr;
-    Check(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open fixture");
+  const auto path = (directory / "controller.sqlite").string();
+  sqlite3 *raw = nullptr;
+  Check(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open fixture");
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
     naim::sqlite_store_support::Exec(
         raw, "CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT NOT NULL);"
@@ -230,8 +229,4 @@ int main() {
     std::cout << "MCP key, role, rotation, idempotency, quota and model "
                  "metadata checks passed\n";
     return 0;
-  } catch (const std::exception &error) {
-    std::cerr << error.what() << '\n';
-    return 1;
-  }
 }
