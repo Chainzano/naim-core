@@ -1,18 +1,112 @@
 #include "app/hostd_runtime_http_proxy.h"
 #include "http/controller_http_transport.h"
+#include "http/controller_http_server.h"
+#include "http/scoped_interaction_client_cancellation.h"
+#include "interaction/interaction_dispatch_policy.h"
 #include "interaction/interaction_prompt_budget.h"
 #include "naim/security/crypto_utils.h"
 #include "skills/plane_skills_target_resolver.h"
 #include "voice/plane_voice_service.h"
 
 #include <iostream>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <iterator>
 #include <nlohmann/json.hpp>
 
-int main(int argc, char** argv) {
-  if (argc != 2 && argc != 3) return 2;
+namespace {
+int DispatchServer(int port) {
+  using namespace naim::controller;
+  using Json = nlohmann::json;
+  struct FixtureState {
+    std::atomic<unsigned> starts{0}, completed{0}, cancelled{0};
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool released = false;
+    std::shared_ptr<InteractionDispatchQueue> queue;
+  };
+  const auto state = std::make_shared<FixtureState>();
+  state->queue = InteractionDispatchForPlane("synthetic");
+  if (!state->queue)
+    throw std::runtime_error("Configure the isolated dispatch fixture");
+  ControllerHttpServer::Deps deps;
+  deps.parse_interaction_stream_plane_name = [](const auto &, const auto &) {
+    return std::optional<std::string>{};
+  };
+  deps.handle_request = [state](const HttpRequest &request) {
+    auto &starts = state->starts;
+    auto &completed = state->completed;
+    auto &cancelled = state->cancelled;
+    auto &mutex = state->mutex;
+    auto &changed = state->changed;
+    auto &released = state->released;
+    const auto &queue = state->queue;
+    Json result;
+    if (request.path == "/status") {
+      result = {{"starts", starts.load()},
+                {"completed", completed.load()},
+                {"cancelled", cancelled.load()},
+                {"pending", queue->Pending()}};
+    } else if (request.path == "/release") {
+      {
+        std::lock_guard lock(mutex);
+        released = true;
+      }
+      changed.notify_all();
+      result = {{"released", true}};
+    } else if (const auto plane =
+                   InteractionDispatchJsonPlane(request.method, request.path)) {
+      try {
+        const auto selected = InteractionDispatchForPlane(*plane);
+        const auto permit =
+            selected ? selected->Acquire(
+                           false,
+                           std::chrono::steady_clock::now() +
+                               std::chrono::seconds(10),
+                           [] { ScopedInteractionClientCancellation::Check(); })
+                     : nullptr;
+        if (request.headers.contains("x-test-hold")) {
+          std::unique_lock lock(mutex);
+          released = false;
+          ++starts;
+          if (!changed.wait_for(lock, std::chrono::seconds(10),
+                                [&] { return released; }))
+            throw std::runtime_error("The fixture release expired");
+        } else
+          ++starts;
+        ScopedInteractionClientCancellation::Check();
+        ++completed;
+        result = {{"completed", true}};
+      } catch (...) {
+        ++cancelled;
+        throw;
+      }
+    } else
+      throw std::runtime_error("Unknown fixture route");
+    HttpResponse response;
+    response.status_code = 200;
+    response.content_type = "application/json";
+    response.body = result.dump();
+    return response;
+  };
+  ControllerHttpServer server(std::move(deps));
+  ControllerHttpServer::Config config;
+  config.db_path = ":memory:";
+  config.listen_host = "127.0.0.1";
+  config.listen_port = port;
+  return server.Serve(config);
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc != 2 && argc != 3)
+    return 2;
   try {
     const auto target = ParseControllerEndpointTarget(argv[1]);
+    if (argc == 3 && std::string(argv[2]) == "dispatch-server")
+      return DispatchServer(target.port);
     HttpResponse response;
     if (argc == 3 && std::string(argv[2]) == "prompt-inspect") {
       const std::string body{std::istreambuf_iterator<char>(std::cin),
@@ -29,8 +123,11 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (argc == 3 && std::string(argv[2]) == "prompt-budget") {
-      std::string body{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
-      const auto error = naim::interaction_runtime::InteractionPromptBudget{target}.Prepare(&body);
+      std::string body{std::istreambuf_iterator<char>(std::cin),
+                       std::istreambuf_iterator<char>()};
+      const auto error =
+          naim::interaction_runtime::InteractionPromptBudget{target}.Prepare(
+              &body);
       std::cout << nlohmann::json{{"status", error ? error->status_code : 200},
           {"body", nlohmann::json::parse(error ? error->body : body)},
           {"body_text", error ? error->body : body}}.dump() << '\n';
@@ -74,7 +171,7 @@ int main(int argc, char** argv) {
     std::cout << nlohmann::json{{"status", response.status_code}, {"body_size", response.body.size()},
         {"body_hash", naim::ComputeSha256Hex(response.body)}, {"headers", response.headers}}.dump() << '\n';
     return 0;
-  } catch (const std::exception&) {
+  } catch (const std::exception &) {
     std::cout << "{\"status\":\"invalid_response\"}\n";
     return 1;
   }

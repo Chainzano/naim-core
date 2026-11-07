@@ -110,6 +110,19 @@ void CancellationAndBounds() {
   Expect(completed == 32 && queue.Pending() == 0, "Queued work was lost");
 }
 void IdentityAndPolicy() {
+  Expect(InteractionDispatchJsonPlane(
+             "POST", "/api/v1/planes/synthetic/interaction/chat/completions") ==
+             "synthetic",
+         "The JSON model route lost its cancellation scope");
+  for (const auto *path :
+       {"/api/v1/planes/synthetic/interaction/chat/completions/prepare",
+        "/api/v1/planes/synthetic/interaction/chat/completions/stream",
+        "/api/v1/planes/synthetic/other/interaction/chat/completions"})
+    Expect(!InteractionDispatchJsonPlane("POST", path),
+           "Cancellation changed an unrelated route");
+  Expect(!InteractionDispatchJsonPlane(
+             "GET", "/api/v1/planes/synthetic/interaction/chat/completions"),
+         "A read-only route selected model dispatch");
   const auto modes = ParseInteractionDispatchPolicy(
       R"({"maglev-service":"interactive_priority"})");
   Expect(modes.size() == 1 && !modes.contains("other-plane"),
