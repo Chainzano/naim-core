@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <optional>
+#include <string_view>
 
 namespace naim::controller {
 inline std::map<std::string, InteractionDispatchMode>
@@ -36,10 +38,25 @@ InteractionDispatchForPlane(const std::string &plane) {
     std::map<std::string, std::shared_ptr<InteractionDispatchQueue>> result;
     for (const auto &[name, mode] :
          ParseInteractionDispatchPolicy(configured ? configured : ""))
-      result.emplace(name, std::make_shared<InteractionDispatchQueue>(mode));
+      if (mode != InteractionDispatchMode::Off)
+        result.emplace(name, std::make_shared<InteractionDispatchQueue>(mode));
     return result;
   }();
   const auto found = queues.find(plane);
   return found == queues.end() ? nullptr : found->second;
+}
+
+inline std::optional<std::string>
+InteractionDispatchJsonPlane(std::string_view method, std::string_view path) {
+  constexpr std::string_view prefix = "/api/v1/planes/";
+  constexpr std::string_view suffix = "/interaction/chat/completions";
+  if (method != "POST" || !path.starts_with(prefix) ||
+      !path.ends_with(suffix) || path.size() <= prefix.size() + suffix.size())
+    return std::nullopt;
+  const auto plane =
+      path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
+  if (plane.size() > 128 || plane.find('/') != std::string_view::npos)
+    return std::nullopt;
+  return std::string(plane);
 }
 } // namespace naim::controller

@@ -12,6 +12,8 @@
 #include <utility>
 
 #include "http/controller_http_server_support.h"
+#include "http/scoped_interaction_client_cancellation.h"
+#include "interaction/interaction_dispatch_policy.h"
 #include "infra/controller_network_manager.h"
 #include "telemetry/telemetry_live_store.h"
 #include <naim/state/state_json_runtime_codecs.h>
@@ -753,6 +755,10 @@ int ControllerHttpServer::Serve(const Config& config) {
         return;
       }
       try {
+        std::optional<ScopedInteractionClientCancellation> cancellation;
+        if (const auto plane = InteractionDispatchJsonPlane(request.method, request.path);
+            plane && InteractionDispatchForPlane(*plane))
+          cancellation.emplace(client_fd);
         const HttpResponse response = deps.handle_request(request);
         if (response.status_code >= 500)
           std::osyncstream(std::clog)

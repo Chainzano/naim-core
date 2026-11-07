@@ -213,6 +213,10 @@ if(NAIM_ENABLE_TESTS)
   endif()
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME interaction-dispatch-http COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/interaction_dispatch_http_contract.py"
+      "$<TARGET_FILE:naim-http-transport-probe>")
+    set_tests_properties(interaction-dispatch-http PROPERTIES TIMEOUT 30)
     if(UNIX)
       add_test(NAME runtime-security-installer COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_SOURCE_DIR}/scripts/install-runtime-security-tests.py")
