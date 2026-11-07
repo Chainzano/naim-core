@@ -571,6 +571,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
              {"upstream_request_ms", segment.upstream_request_ms},
              {"response_parse_ms", segment.response_parse_ms},
              {"stream_read_ms", segment.stream_read_ms},
+             {"dispatch_queue_wait_ms", segment.dispatch_queue_wait_ms},
              {"stream_first_delta_ms", segment.stream_first_delta_ms},
          }},
         {"model_metrics", segment.model_metrics},
@@ -582,6 +583,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
   int upstream_request_ms = 0;
   int response_parse_ms = 0;
   int stream_read_ms = 0;
+  int dispatch_queue_wait_ms = 0;
   std::vector<nlohmann::json> model_metrics;
   int first_delta_ms = 0;
   for (const auto& segment : result.segments) {
@@ -590,6 +592,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
     upstream_request_ms += segment.upstream_request_ms;
     response_parse_ms += segment.response_parse_ms;
     stream_read_ms += segment.stream_read_ms;
+    dispatch_queue_wait_ms += segment.dispatch_queue_wait_ms;
     model_metrics.push_back(segment.model_metrics);
     if (first_delta_ms == 0 || (segment.stream_first_delta_ms > 0 &&
                                 segment.stream_first_delta_ms < first_delta_ms)) {
@@ -626,6 +629,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
            {"upstream_request_ms", upstream_request_ms},
            {"response_parse_ms", response_parse_ms},
            {"stream_read_ms", stream_read_ms},
+           {"dispatch_queue_wait_ms", dispatch_queue_wait_ms},
            {"stream_first_delta_ms", first_delta_ms},
            {"controller_overhead_ms",
             std::max(0, result.total_latency_ms - upstream_latency_ms)},
@@ -882,6 +886,7 @@ nlohmann::json InteractionStreamPresenter::BuildSegmentCompleteEvent(
            {"upstream_request_ms", summary.upstream_request_ms},
            {"response_parse_ms", summary.response_parse_ms},
            {"stream_read_ms", summary.stream_read_ms},
+           {"dispatch_queue_wait_ms", summary.dispatch_queue_wait_ms},
            {"stream_first_delta_ms", summary.stream_first_delta_ms},
        }},
       {"model_metrics", summary.model_metrics},
@@ -1181,6 +1186,8 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     summary.prompt_build_ms = prompt_build_ms;
     summary.upstream_request_ms = upstream_request_ms;
     summary.response_parse_ms = response_parse_ms;
+    summary.dispatch_queue_wait_ms =
+        ParseIntHeader(upstream.headers, "x-naim-dispatch-queue-wait-ms", 0);
     summary.model_metrics = ReadInteractionModelMetrics(upstream_payload);
     summary.marker_seen = marker_seen_in_segment;
     if (IsDuplicateContinuationSegment(result.segments, clean_text)) {
@@ -2120,6 +2127,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     if (!fallback_result.has_value()) {
       return std::nullopt;
     }
+    fallback_result->summary.dispatch_queue_wait_ms =
+        ParseIntHeader(fallback.headers, "x-naim-dispatch-queue-wait-ms", 0);
     fallback_result->context_compression_enabled = ParseBoolHeader(
         fallback.headers, "x-naim-context-compression-enabled", false);
     fallback_result->context_compression_status = FindHeaderValue(
@@ -2171,6 +2180,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const auto upstream_request_started_at = std::chrono::steady_clock::now();
     InteractionStreamingUpstreamConnection stream = open_streaming_request_(
         resolution, *resolution.target, request_id, upstream_body);
+    result.summary.dispatch_queue_wait_ms =
+        ParseIntHeader(stream.headers, "x-naim-dispatch-queue-wait-ms", 0);
     if (ProvidedContextPolicy{}.IsProvidedOnly(payload)) {
       try {
         if (FindHeaderValue(stream.headers, "x-naim-context-mode")

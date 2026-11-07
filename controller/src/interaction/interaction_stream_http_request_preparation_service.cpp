@@ -1,4 +1,5 @@
 #include "interaction/interaction_stream_http_request_preparation_service.h"
+#include "interaction/interaction_dispatch_identity.h"
 
 #include "app/controller_composition_support.h"
 #include "auth/auth_support_service.h"
@@ -82,6 +83,12 @@ InteractionStreamHttpRequestPreparationService::Prepare(
           std::nullopt,
       };
     }
+    if (const auto error = ConfigureInteractionDispatch(request.headers,
+                                                        setup.request_context))
+      return InteractionStreamHttpRequestPreparationResult{
+          error_response_builder.Build(400, request_id, error->code,
+                                       error->message, false, plane_name),
+          std::nullopt};
     if (const auto validation_error = resolve_request_context_(
             setup.resolution, &setup.request_context)) {
       return InteractionStreamHttpRequestPreparationResult{

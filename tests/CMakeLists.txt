@@ -55,6 +55,8 @@ if(NAIM_ENABLE_TESTS)
   else()
     # Without the llama runtime the prewarm/vLLM units are compiled straight
     # into the test binary (they do not use llama symbols).
+    target_include_directories(naim-tests PRIVATE
+      "${CMAKE_SOURCE_DIR}/runtime/infer/include")
     target_sources(
       naim-tests
       PRIVATE
@@ -105,6 +107,12 @@ if(NAIM_ENABLE_TESTS)
   # naim-tests, registered per-suite above.
   # ---------------------------------------------------------------------------
   if(UNIX)
+    add_executable(naim-interaction-dispatch-benchmark EXCLUDE_FROM_ALL
+      interaction_dispatch_benchmark.cpp)
+    target_include_directories(naim-interaction-dispatch-benchmark PRIVATE
+      "${CMAKE_SOURCE_DIR}/controller/include")
+    target_link_libraries(naim-interaction-dispatch-benchmark PRIVATE
+      nlohmann_json::nlohmann_json CURL::libcurl Threads::Threads)
     add_executable(naim-transfer-benchmark EXCLUDE_FROM_ALL
       file_transfer_benchmark.cpp)
     target_link_libraries(

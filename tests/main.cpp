@@ -25,6 +25,7 @@ int interaction_conversation_archive_service_tests();
 int interaction_conversation_payload_builder_tests();
 int interaction_conversation_record_builder_tests() ;
 int interaction_http_support_tests();
+int interaction_dispatch_tests();
 int interaction_model_identity_builder_tests();
 int interaction_plane_resolver_tests();
 int interaction_replica_group_summary_builder_tests();
@@ -195,6 +196,7 @@ int main(int argc, char** argv) {
         {"interaction_text_post_processor_tests",
          interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
+        {"interaction_dispatch_tests", interaction_dispatch_tests},
         {"interaction_context_compression_service_tests", interaction_context_compression_service_tests},
         {"interaction_request_contract_support_tests",
          interaction_request_contract_support_tests},
@@ -383,6 +385,7 @@ int main(int argc, char** argv) {
     interaction_conversation_payload_builder_tests();
     interaction_conversation_record_builder_tests() ;
     interaction_http_support_tests();
+    interaction_dispatch_tests();
     interaction_model_identity_builder_tests();
     interaction_plane_resolver_tests();
     interaction_public_response_tests();

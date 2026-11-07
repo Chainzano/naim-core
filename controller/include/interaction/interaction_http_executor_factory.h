@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <optional>
 
@@ -16,7 +17,9 @@ class InteractionHttpExecutorFactory final {
           const PlaneInteractionResolution&,
           InteractionRequestContext*)>;
 
-  explicit InteractionHttpExecutorFactory(const ::InteractionHttpSupport& support);
+  explicit InteractionHttpExecutorFactory(
+      const ::InteractionHttpSupport &support, bool interactive = false,
+      int timeout_ms = 90000);
 
   InteractionPlaneResolver MakePlaneResolver() const;
   InteractionSessionExecutor MakeSessionExecutor() const;
@@ -30,6 +33,17 @@ class InteractionHttpExecutorFactory final {
 
  private:
   const ::InteractionHttpSupport& support_;
+  bool interactive_;
+  std::chrono::steady_clock::time_point deadline_;
+  HttpResponse SendWithDispatch(
+      const PlaneInteractionResolution &, const ControllerEndpointTarget &,
+      const std::string &, const std::string &, const std::string &,
+      const std::string &,
+      const std::vector<std::pair<std::string, std::string>> &) const;
+  InteractionStreamingUpstreamConnection
+  OpenWithDispatch(const PlaneInteractionResolution &,
+                   const ControllerEndpointTarget &, const std::string &,
+                   const std::string &) const;
 };
 
 }  // namespace naim::controller

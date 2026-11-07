@@ -110,6 +110,7 @@ struct InteractionSegmentSummary {
   nlohmann::json model_metrics = nullptr;
   int stream_first_delta_ms = 0;
   bool marker_seen = false;
+  int dispatch_queue_wait_ms = 0;
 };
 
 struct StreamedInteractionSegmentResult {
@@ -170,6 +171,8 @@ struct InteractionRequestContext {
   nlohmann::json session_context_state = nlohmann::json::object();
   bool session_restored_from_archive = false;
   bool persist_conversation = true;
+  bool interactive_dispatch = false;
+  int dispatch_timeout_ms = 90000;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =
