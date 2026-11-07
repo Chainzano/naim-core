@@ -408,10 +408,6 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
     };
   }
 
-  if (original_payload.contains("cache_prompt") &&
-      !original_payload.at("cache_prompt").is_boolean())
-    return InteractionValidationError{"invalid_cache_prompt",
-                                      "cache_prompt must be boolean", false};
   try {
     ProvidedContextPolicy{}.Validate(original_payload);
   } catch (const std::invalid_argument &error) {

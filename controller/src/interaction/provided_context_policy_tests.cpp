@@ -41,14 +41,6 @@ int provided_context_policy_tests() {
   policy.Validate(json{{"messages", json::array()}});
   auto payload = Request();
   policy.Validate(payload);
-  for (const bool enabled : {false, true}) {
-    auto cached = payload;
-    cached["cache_prompt"] = enabled;
-    policy.Validate(cached);
-  }
-  auto invalid_cache = payload;
-  invalid_cache["cache_prompt"] = "true";
-  Rejected(invalid_cache);
   for (const auto *field : {"store", "auto_skills", "web_lookup_disabled"}) {
     auto invalid = payload;
     invalid.erase(field);

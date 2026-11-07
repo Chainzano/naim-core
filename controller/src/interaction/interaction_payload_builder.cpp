@@ -157,8 +157,6 @@ std::string BuildInteractionUpstreamBodyPayload(
       payload["preferred_language"] = *preferred_language;
     }
   }
-  if (resolution.desired_state.inference.runtime_engine != "llama.cpp")
-    payload.erase("cache_prompt");
   payload.erase("context_mode");
   payload.erase("store");
   payload.erase("auto_skills");

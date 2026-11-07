@@ -588,11 +588,13 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
          json::array({{{"type", "image_url"},
                        {"image_url",
                         {{"url", "data:image/png;base64,aW1hZ2U="}}}}})}}});
-  const json payload{
-      {"cache_prompt", true},   {"context_mode", "provided_only"},
-      {"messages", messages},   {"store", false},
-      {"auto_skills", false},   {"web_lookup_disabled", true},
-      {"tools", json::array()}, {"max_tokens", 2048}};
+  const json payload{{"context_mode", "provided_only"},
+                     {"messages", messages},
+                     {"store", false},
+                     {"auto_skills", false},
+                     {"web_lookup_disabled", true},
+                     {"tools", json::array()},
+                     {"max_tokens", 2048}};
   const auto policy =
       naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
           resolution.desired_state, payload);
@@ -623,24 +625,6 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
 }  // namespace
 
 int interaction_completion_policy_support_tests() {
-  {
-    naim::controller::PlaneInteractionResolution resolution;
-    naim::controller::ResolvedInteractionPolicy policy;
-    const nlohmann::json request{{"messages", nlohmann::json::array()},
-                                 {"cache_prompt", true}};
-    const auto llama = nlohmann::json::parse(
-        naim::controller::BuildInteractionUpstreamBodyPayload(
-            resolution, request, false, policy, false));
-    Expect(llama.at("cache_prompt") == true,
-           "Prompt cache was lost before llama.cpp");
-    resolution.desired_state.inference.runtime_engine = "vllm";
-    const auto other = nlohmann::json::parse(
-        naim::controller::BuildInteractionUpstreamBodyPayload(
-            resolution, request, false, policy, false));
-    Expect(!other.contains("cache_prompt"),
-           "A llama-specific cache option reached another engine");
-  }
-
   TestProvidedTranscriptKeepsRolesAndOneInference();
   TestNormalizesConfiguredPolicy();
   TestLargeThinkingBudget();
