@@ -9,6 +9,7 @@
 #include <rocksdb/db.h>
 #include <rocksdb/filter_policy.h>
 #include <rocksdb/iterator.h>
+#include <rocksdb/merge_operator.h>
 #include <rocksdb/options.h>
 #include <rocksdb/slice_transform.h>
 #include <rocksdb/table.h>
@@ -24,6 +25,45 @@ constexpr std::size_t kRetrievalPrefixLength = 134;
 constexpr const char* kStorageCompressionProfileKey =
     "meta:storage_compression_profile";
 constexpr const char* kStorageCompressionProfile = "lz4-zstd1-v1";
+
+bool IsUsageUpdate(const std::string &key, const nlohmann::json &value) {
+  return key.starts_with("heads:") && value.is_object() && value.size() == 1 &&
+         value.contains("updated_at_utc") &&
+         value.at("updated_at_utc").is_number_integer() &&
+         value.at("updated_at_utc") >= 0;
+}
+
+class HeadUsageMergeOperator final : public rocksdb::AssociativeMergeOperator {
+public:
+  bool Merge(const rocksdb::Slice &key, const rocksdb::Slice *existing,
+             const rocksdb::Slice &operand, std::string *output,
+             rocksdb::Logger *) const override {
+    try {
+      const auto update = nlohmann::json::parse(operand.ToString());
+      if (!IsUsageUpdate(key.ToString(), update))
+        return false;
+      auto head = existing ? nlohmann::json::parse(existing->ToString())
+                           : nlohmann::json::object();
+      if (!head.is_object())
+        return false;
+      if (head.contains("updated_at_utc") &&
+          (!head.at("updated_at_utc").is_number_integer() ||
+           head.at("updated_at_utc") < 0))
+        return false;
+      if (!head.contains("updated_at_utc") ||
+          head.at("updated_at_utc") < update.at("updated_at_utc")) {
+        head["updated_at_utc"] = update.at("updated_at_utc");
+      }
+      *output = head.dump();
+      return true;
+    } catch (...) {
+      // RocksDB callbacks must not propagate exceptions.
+      return false;
+    }
+  }
+
+  const char *Name() const override { return "naim.HeadUsageMergeOperator.v1"; }
+};
 
 int ReadBoundedInt(
     const char* name,
@@ -231,6 +271,10 @@ void RocksDbJsonRepository::Open() {
   descriptors.reserve(column_family_names.size());
   for (const auto& name : column_family_names) {
     rocksdb::ColumnFamilyOptions column_options(options);
+    if (name == rocksdb::kDefaultColumnFamilyName) {
+      column_options.merge_operator =
+          std::make_shared<HeadUsageMergeOperator>();
+    }
     if (name == kRetrievalColumnFamily) {
       column_options.prefix_extractor.reset(
           rocksdb::NewFixedPrefixTransform(kRetrievalPrefixLength));
@@ -401,6 +445,18 @@ void RocksDbJsonRepository::PutJson(
 
 void RocksDbJsonRepository::MergeJson(const std::string &key, const nlohmann::json &value) {
   RequireWritable();
+  if (!IsUsageUpdate(key, value)) {
+    throw std::invalid_argument(
+        "knowledge merge requires a head usage timestamp");
+  }
+  const auto head = GetJson(key);
+  if (!head || !head->is_object() || !head->contains("head_block_id"))
+    return;
+  if (head->contains("updated_at_utc") &&
+      (!head->at("updated_at_utc").is_number_integer() ||
+       head->at("updated_at_utc") < 0)) {
+    throw std::runtime_error("knowledge head usage timestamp is invalid");
+  }
   CheckStatus(db_->Merge(rocksdb::WriteOptions{}, key, value.dump()), "rocksdb merge " + key);
 }
 
