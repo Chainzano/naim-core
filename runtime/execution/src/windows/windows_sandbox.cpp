@@ -22,8 +22,11 @@ bool same_path(const std::filesystem::path &left,
                const std::filesystem::path &right) {
   return within(left, right) && within(right, left);
 }
+// A folder that is not propagated gets a non-inheritable entry for that folder
+// only. SetSecurityInfo would also update every child object below it, which
+// for an ancestor means unrelated repositories and user data.
 void capability(HANDLE file, PSID sid, DWORD access, bool inherit,
-                bool revoke = false) {
+                bool revoke = false, bool propagate = true) {
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   PACL previous = nullptr;
   const auto queried =
@@ -53,6 +56,20 @@ void capability(HANDLE file, PSID sid, DWORD access, bool inherit,
   if (composed != ERROR_SUCCESS)
     win::fail("Task runtime ACL could not be composed", composed);
   Guard next_guard{next};
+  if (!propagate) {
+    constexpr SECURITY_DESCRIPTOR_CONTROL kept =
+        SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED;
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    SECURITY_DESCRIPTOR written{};
+    if (!GetSecurityDescriptorControl(descriptor, &control, &revision) ||
+        !InitializeSecurityDescriptor(&written, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&written, TRUE, next, FALSE) ||
+        !SetSecurityDescriptorControl(&written, kept, control & kept) ||
+        !SetKernelObjectSecurity(file, DACL_SECURITY_INFORMATION, &written))
+      win::fail("Task runtime access could not be set");
+    return;
+  }
   const auto changed =
       SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
                       nullptr, next, nullptr);
@@ -204,14 +221,13 @@ struct WindowsSandbox::Impl {
   }
   void grant(const std::filesystem::path &path, DWORD access, bool inherit,
              bool low, bool ancestor = false) {
-    // SetSecurityInfo does not propagate ACEs when the handle was opened with
-    // MAXIMUM_ALLOWED. Traversal-only ancestor grants must never walk unrelated
-    // repositories or user data below those ancestors.
+    // Request no access that share modes check. A process whose current
+    // folder is an ancestor holds a handle without delete sharing, so an open
+    // that includes DELETE (for example MAXIMUM_ALLOWED) fails with error 32.
     win::Handle file(CreateFileW(
         path.c_str(),
-        ancestor ? MAXIMUM_ALLOWED
-                 : READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES |
-                       (low ? WRITE_OWNER : 0),
+        READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES |
+            (low ? WRITE_OWNER : 0),
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
@@ -262,7 +278,7 @@ struct WindowsSandbox::Impl {
     LocalFree(inherited_descriptor);
     if (inherited_access && !low)
       return;
-    capability(file.get(), sid, access, inherit);
+    capability(file.get(), sid, access, inherit, false, !ancestor);
     resources.push_back({path, id, !ancestor});
     if (low)
       low_integrity(file.get());
@@ -327,15 +343,13 @@ struct WindowsSandbox::Impl {
         try {
           win::Handle file(CreateFileW(
               resource->path.c_str(),
-              resource->propagate
-                  ? READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES
-                  : MAXIMUM_ALLOWED,
+              READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
               OPEN_EXISTING,
               FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
               nullptr));
           if (file && win::identity(file.get()) == resource->identity)
-            capability(file.get(), sid, 0, false, true);
+            capability(file.get(), sid, 0, false, true, resource->propagate);
         } catch (...) {
         }
       }
