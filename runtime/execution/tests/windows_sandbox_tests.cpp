@@ -2,6 +2,7 @@
 #include "naim/execution/detail/windows_support.h"
 #include "naim/execution/task_files.h"
 #include "naim/execution/windows_sandbox.h"
+#include <aclapi.h>
 #include <iostream>
 #include <stdexcept>
 #include <winsock2.h>
@@ -50,10 +51,50 @@ std::pair<ProcessState, std::string> run(WindowsSandbox &sandbox,
         "An AppContainer process did not reach a real terminal state");
   return {state, output};
 }
+WORD entry_count(const std::filesystem::path &path) {
+  PACL acl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  const auto status = GetNamedSecurityInfoW(
+      path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+      nullptr, &acl, nullptr, &descriptor);
+  expect(status == ERROR_SUCCESS && acl, "Cannot read the parent folder ACL");
+  const auto count = acl->AceCount;
+  LocalFree(descriptor);
+  return count;
+}
+// A process whose current folder is a parent of the runtime folder holds a
+// handle without delete sharing. Grants and revocations must still succeed.
+void check_parent_in_use(const std::filesystem::path &root) {
+  const auto before = entry_count(root);
+  const auto previous = std::filesystem::current_path();
+  std::filesystem::current_path(root);
+  struct Restore {
+    std::filesystem::path value;
+    ~Restore() {
+      std::error_code ignored;
+      std::filesystem::current_path(value, ignored);
+    }
+  } restore{previous};
+  {
+    WindowsSandbox parent(
+        scope(root, "parent-task", ProcessResourceAccess::Observe));
+    const auto read =
+        run(parent, root, "parent-task",
+            {"read", win::utf8((parent.Workspace() / "source.txt").native())});
+    expect(read.first.exit_code == 0 &&
+               read.second.find("allowed bytes") != std::string::npos,
+           "A task did not start while its parent was a current folder");
+    expect(entry_count(root) > before,
+           "The task got no traversal entry on its parent folder");
+  }
+  expect(entry_count(root) == before,
+         "The task kept its traversal entry on its parent folder");
+}
 void check(const std::filesystem::path &root,
            const std::filesystem::path &probe) {
   win::private_directory(root / "runtime");
   std::filesystem::copy_file(probe, root / "runtime/probe.exe");
+  check_parent_in_use(root);
   TaskFile::write(root, "secret", "private Head value", {});
   WindowsSandbox change(
       scope(root, "change-task", ProcessResourceAccess::Change));
@@ -148,9 +189,9 @@ void check(const std::filesystem::path &root,
   expect(network.first.exit_code == 5 &&
              network.second.find("DENIED") != std::string::npos,
          "An AppContainer connected to a host loopback listener");
-  std::cout << "Windows AppContainer: private copy read/write, real token, "
-               "Head isolation, observe-only access, task separation and "
-               "denied loopback PASS\n";
+  std::cout << "Windows AppContainer: parent folder in use, private copy "
+               "read/write, real token, Head isolation, observe-only access, "
+               "task separation and denied loopback PASS\n";
 }
 } // namespace
 int main(int argc, char **argv) {
