@@ -779,6 +779,43 @@ void TestStorageRelativeTransferTicket() {
          "a disconnected source obtained a storage transfer ticket");
 }
 
+void TestExpiredTicketsAreRemoved() {
+  const auto db = MakeTempDbPath("expired-tickets");
+  naim::ControllerStore store(db);
+  store.Initialize();
+  const auto transfer = [](const std::string &id, const std::string &expires_at) {
+    naim::FileTransferTicketRecord ticket;
+    ticket.ticket_id = id;
+    ticket.source_node_name = "store01";
+    ticket.requester_node_name = "worker";
+    ticket.expires_at = expires_at;
+    return ticket;
+  };
+  const auto upload = [](const std::string &id, const std::string &expires_at) {
+    naim::FileUploadTicketRecord ticket;
+    ticket.ticket_id = id;
+    ticket.target_node_name = "store01";
+    ticket.uploader_node_name = "worker";
+    ticket.target_relative_path = "training/a.bin";
+    ticket.expires_at = expires_at;
+    return ticket;
+  };
+  store.InsertFileTransferTicket(transfer("old-transfer", "2000-01-01 00:00:00"));
+  store.InsertFileTransferTicket(transfer("live-transfer", "2999-01-01 00:00:00"));
+  store.InsertFileTransferTicket(transfer("new-transfer", "2999-01-01 00:00:00"));
+  Expect(!store.LoadFileTransferTicket("old-transfer") &&
+             store.LoadFileTransferTicket("live-transfer") &&
+             store.LoadFileTransferTicket("new-transfer"),
+         "a new transfer ticket did not remove only the expired tickets");
+  store.InsertFileUploadTicket(upload("old-upload", "2000-01-01 00:00:00"));
+  store.InsertFileUploadTicket(upload("live-upload", "2999-01-01 00:00:00"));
+  store.InsertFileUploadTicket(upload("new-upload", "2999-01-01 00:00:00"));
+  Expect(!store.LoadFileUploadTicket("old-upload") &&
+             store.LoadFileUploadTicket("live-upload") &&
+             store.LoadFileUploadTicket("new-upload"),
+         "a new upload ticket did not remove only the expired tickets");
+}
+
 void TestEmptyFileUploadTicket() {
   const auto db = MakeTempDbPath("empty-file-upload");
   const auto keys = naim::GenerateSigningKeypair();
@@ -957,6 +994,7 @@ int hostd_http_service_tests() {
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
   TestEmptyFileUploadTicket();
+  TestExpiredTicketsAreRemoved();
   TestStorageRelativeTransferTicket();
   TestTrainingBudgetRequiresClaimedBoundEncryptedSession();
   TestLongPollResponseUsesOriginalSessionToken();
