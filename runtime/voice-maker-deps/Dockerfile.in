@@ -29,7 +29,6 @@ ARG NAIM_TORCH_CPU_PACKAGES="torch==2.10.0 torchaudio==2.10.0"
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
-COPY runtime/voice-maker-deps/voice_maker_deps_contract.py /runtime/voice-maker-deps/voice_maker_deps_contract.py
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
@@ -39,9 +38,11 @@ RUN apt-get update \
       python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-# Dependency validation is a copied script: shell heredocs cannot be continued
-# across Dockerfile line breaks, so the parser would treat the Python body as
-# unknown instructions.
+# Layer order: the PyTorch layer is the largest. It changes only when the
+# PyTorch pins or install-torch-backend.sh change. A change to the vLLM,
+# vLLM-Omni, or contract lines below rebuilds and uploads only the later,
+# smaller layers. The two files in /tmp carry the PyTorch selection to the
+# next layer.
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=bind,source=runtime/voice-maker-deps/wheelhouse,target=/runtime/voice-maker-deps/wheelhouse,ro \
     set -eu; \
@@ -52,10 +53,19 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
     esac; \
     if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi; \
+    export NAIM_TORCH_PACKAGES; \
+    printf '%s\n' "${NAIM_TORCH_PACKAGES}" > /tmp/voice-maker-torch-packages.txt; \
     NAIM_TORCH_FIND_LINKS="${VOICE_MAKER_PIP_FIND_LINKS}" \
        NAIM_TORCH_NO_INDEX="${VOICE_MAKER_TORCH_NO_INDEX:-${VOICE_MAKER_PIP_NO_INDEX}}" \
        bash /runtime/validation/install-torch-backend.sh; \
-    python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/voice-maker-torch-constraints.txt").write_text("".join(f"{name}=={m.version(name)}\n" for name in ("torch", "torchaudio")))'; \
+    python3 -c 'import importlib.metadata as m, pathlib; pathlib.Path("/tmp/voice-maker-torch-constraints.txt").write_text("".join(f"{name}=={m.version(name)}\n" for name in ("torch", "torchaudio")))'
+
+# vLLM, vLLM-Omni, and the small packages, pinned to the PyTorch layer.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=bind,source=runtime/voice-maker-deps/wheelhouse,target=/runtime/voice-maker-deps/wheelhouse,ro \
+    set -eu; \
+    NAIM_TORCH_PACKAGES="$(cat /tmp/voice-maker-torch-packages.txt)"; \
+    export NAIM_TORCH_PACKAGES; \
     export PIP_CONSTRAINT=/tmp/voice-maker-torch-constraints.txt; \
     pip_args=(--break-system-packages --prefer-binary --retries 20 --timeout 180); \
     if [[ -n "${VOICE_MAKER_PIP_FIND_LINKS}" && -d "${VOICE_MAKER_PIP_FIND_LINKS}" ]] \
@@ -83,5 +93,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
       echo "Voice Maker needs vLLM: set VLLM_BACKEND_WHEEL for backend '${NAIM_RUNTIME_BACKEND}'." >&2; \
       exit 1; \
     fi; \
-    NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh; \
+    NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh
+
+# Dependency validation is a copied script: shell heredocs cannot be continued
+# across Dockerfile line breaks, so the parser would treat the Python body as
+# unknown instructions. It is copied last, so a contract change does not
+# rebuild the package layers.
+COPY runtime/voice-maker-deps/voice_maker_deps_contract.py /runtime/voice-maker-deps/voice_maker_deps_contract.py
+RUN set -eu; \
     python3 /runtime/voice-maker-deps/voice_maker_deps_contract.py

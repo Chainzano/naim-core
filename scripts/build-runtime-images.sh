@@ -10,6 +10,7 @@ skip_training="no"
 skip_vllm="no"
 inference_only="no"
 full_release="no"
+dependencies_only="no"
 while [[ "${1:-}" == --* ]]; do
   case "${1:-}" in
     --full-release)
@@ -30,6 +31,11 @@ while [[ "${1:-}" == --* ]]; do
       ;;
     --skip-vllm)
       skip_vllm="yes"
+      shift
+      ;;
+    --dependencies-only)
+      # Builds the base, GPU base, and Python dependency images only.
+      dependencies_only="yes"
       shift
       ;;
     *)
@@ -736,6 +742,18 @@ build_runtime_image \
   -f "${image_context}/runtime/gpu-base/Dockerfile" \
   -t "${gpu_base_tag}" \
   "${image_context}"
+
+if [[ "${dependencies_only}" == yes ]]; then
+  if [[ "${skip_vllm}" != yes ]]; then
+    build_vllm_deps_image
+  fi
+  build_voice_maker_deps_image
+  if [[ "${skip_training}" != yes ]]; then
+    build_training_deps_image
+  fi
+  echo "dependency images ready: vllm=${vllm_deps_tag} voice-maker=${voice_maker_deps_tag} training=${training_deps_tag} backend=${runtime_backend}"
+  exit 0
+fi
 
 echo "building ${controller_tag}"
 build_runtime_image \

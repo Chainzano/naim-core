@@ -12,6 +12,34 @@ REPO = Path(__file__).resolve().parents[1]
 RECIPE = REPO / "runtime/voice-maker-deps/Dockerfile.in"
 
 
+def recipe_shell():
+    """Join the package RUN layers of the recipe into one shell script.
+
+    The recipe installs PyTorch and the vLLM packages in separate layers. The
+    layers run in order, so the joined script has the same effect. Mount
+    options and the apt layer are not part of the test.
+    """
+    instructions, current = [], ""
+    for line in RECIPE.read_text().splitlines():
+        if not current and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        if line.endswith("\\"):
+            current += line[:-1]
+            continue
+        instructions.append(current + line)
+        current = ""
+    bodies = []
+    for instruction in instructions:
+        if not instruction.startswith("RUN "):
+            continue
+        body = instruction[4:].strip()
+        while body.startswith("--mount="):
+            body = body.split(None, 1)[1]
+        if "apt-get" not in body:
+            bodies.append(body)
+    return "\n".join(bodies)
+
+
 class VoiceMakerDependencyInstallTests(unittest.TestCase):
     def run_recipe(self, backend="cuda", offline=False, fail_extra=False,
                    fail_torch=False, local_vllm=False):
@@ -56,11 +84,11 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
                 "    raise SystemExit(23 if os.environ['FAIL_EXTRA']=='1' else 0)\n"
                 "os.execv(sys.executable,[sys.executable]+sys.argv[1:])\n")
             python.chmod(0o755)
-            body = "set -eu; " + RECIPE.read_text().split("    set -eu; \\\n", 1)[1]
-            body = body.replace("\\\n", "")
+            body = recipe_shell()
             body = body.replace("/runtime/validation/install-torch-backend.sh", str(installer))
             body = body.replace("/runtime/voice-maker-deps/voice_maker_deps_contract.py", str(contract))
             body = body.replace("/tmp/voice-maker-torch-constraints.txt", str(constraint))
+            body = body.replace("/tmp/voice-maker-torch-packages.txt", str(root / "packages.txt"))
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                        PYTHONPATH=str(root), CALLS=str(record),
                        NAIM_RUNTIME_BACKEND=backend, NAIM_TORCH_PACKAGES="",
