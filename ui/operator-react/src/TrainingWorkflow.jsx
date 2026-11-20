@@ -172,7 +172,7 @@ export function WorkflowResults({ run }) {
     <p>{summary}</p>
     <TrainingArtifactResults outputs={outputs} />
     {stages.filter(stage => actionType(stage) === "select_result" && stage.result?.trial_selection?.baseline).map(stage => <p key={stage.key}>The initial reader was kept. The measured trials did not improve its eligible development score.</p>)}
-    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><Link to="/models">Open Model Library</Link></article>)}
+    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={publicPath("/models")}>Open Model Library</a></article>)}
     {goals.map((s) => <p key={s.key}>{s.label}: <strong>{s.result.goal.passed ? "Met" : "Not met"}</strong> · {s.result.goal.actual} / target {s.result.goal.target}</p>)}
     {stages.filter(stage => stage.result?.checkpoint_comparison).map(stage => {
       const comparison = stage.result.checkpoint_comparison;
