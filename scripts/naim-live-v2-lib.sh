@@ -188,6 +188,7 @@ naim_live_seed_admin_session() {
   local db_path="$1"
   local token="$2"
   python3 - "$db_path" "$token" <<'PYJSON'
+import hashlib
 import sqlite3
 import sys
 
@@ -195,20 +196,20 @@ db_path, token = sys.argv[1:3]
 conn = sqlite3.connect(db_path)
 try:
     conn.execute(
-        "INSERT OR IGNORE INTO users(id, username, role, password_hash) VALUES (1, 'live-admin', 'admin', '')"
+        "INSERT OR IGNORE INTO users(id, username, role) VALUES (1, 'live-admin', 'admin')"
     )
     conn.execute(
         """
-        INSERT INTO auth_sessions(token, user_id, session_kind, plane_name, expires_at, last_used_at)
+        INSERT INTO auth_sessions(token_hash, user_id, session_kind, plane_name, expires_at, last_used_at)
         VALUES (?, 1, 'web', '', datetime('now', '+1 day'), datetime('now'))
-        ON CONFLICT(token) DO UPDATE SET
+        ON CONFLICT(token_hash) DO UPDATE SET
           user_id=excluded.user_id,
           session_kind=excluded.session_kind,
           plane_name=excluded.plane_name,
           expires_at=excluded.expires_at,
           last_used_at=excluded.last_used_at
         """,
-        (token,),
+        (hashlib.sha256(token.encode()).hexdigest(),),
     )
     conn.commit()
 finally:

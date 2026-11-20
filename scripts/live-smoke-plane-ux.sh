@@ -22,17 +22,17 @@ ssh_buildhost() {
 
 create_token() {
   ssh_main "sudo -n python3 - <<'PY'
-import datetime, secrets, sqlite3
+import datetime, hashlib, secrets, sqlite3
 token = 'codex-ux-plane-smoke-' + secrets.token_urlsafe(32)
 expires = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=2)).strftime('%Y-%m-%d %H:%M:%S')
 con = sqlite3.connect('${CONTROLLER_DB}')
 con.execute(
-    'insert or ignore into users(id, username, role, password_hash) values (?, ?, ?, ?)',
-    (1, 'codex-live-admin', 'admin', ''),
+    'insert or ignore into users(id, username, role) values (?, ?, ?)',
+    (1, 'codex-live-admin', 'admin'),
 )
 con.execute(
-    'insert into auth_sessions(token, user_id, session_kind, plane_name, expires_at, last_used_at) values (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)',
-    (token, 1, 'web', '', expires),
+    'insert into auth_sessions(token_hash, user_id, session_kind, plane_name, expires_at, last_used_at) values (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)',
+    (hashlib.sha256(token.encode()).hexdigest(), 1, 'web', '', expires),
 )
 con.commit()
 con.close()
@@ -46,11 +46,11 @@ revoke_token() {
     return 0
   fi
   ssh_main "sudo -n python3 - <<'PY'
-import datetime, sqlite3
+import datetime, hashlib, sqlite3
 token = '''${token}'''
 revoked_at = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
 con = sqlite3.connect('${CONTROLLER_DB}')
-con.execute('update auth_sessions set revoked_at=? where token=?', (revoked_at, token))
+con.execute('update auth_sessions set revoked_at=? where token_hash=?', (revoked_at, hashlib.sha256(token.encode()).hexdigest()))
 con.commit()
 con.close()
 PY" >/dev/null || true
