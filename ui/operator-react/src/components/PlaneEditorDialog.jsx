@@ -1,5 +1,7 @@
 import { CHAT_LANGUAGE_OPTIONS } from "../app/constants.js";
-import { PlaneV2FormBuilder, buildNewPlaneFormState, validatePlaneV2Form } from "../planeV2Form.jsx";
+import { PlaneV2FormBuilder } from "../planeEditor/PlaneV2FormBuilder.jsx";
+import { buildNewPlaneFormState } from "../planeEditor/formState.js";
+import { validatePlaneV2Form } from "../planeEditor/validation.js";
 import { ActionIcon } from "./ActionIcon.jsx";
 
 export function PlaneEditorDialog({

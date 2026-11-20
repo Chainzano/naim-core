@@ -4,7 +4,10 @@ import { DELEGATION_DISABLED_REPROBE_MS, DELEGATION_TASKS_PATH, delegationPollMs
 import { areKnowledgeGraphsEqual, normalizeKnowledgeResults, summarizeKnowledgeGraph } from "../knowledgeVault.js";
 import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, countModelsUsedByRunningPlanes, defaultModelDownloadTarget, detectModelSourceFormat, eligibleModelStorageNodes, formatModelLibraryDisplayName, normalizeModelDownloadSourceUrls, normalizeModelLibraryItemQuantization, normalizeModelLibraryJobKind } from "../modelLibrary.js";
 import { formatPlaneDashboardSkillsSummary } from "../planeSkills.js";
-import { buildDesiredStateV2FromForm, buildHostNodeOptions, buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2, isDesiredStateV2, validatePlaneV2Form } from "../planeV2Form.jsx";
+import { buildDesiredStateV2FromForm } from "../planeEditor/desiredState.js";
+import { buildHostNodeOptions } from "../planeEditor/formHelpers.js";
+import { buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2, isDesiredStateV2 } from "../planeEditor/formState.js";
+import { validatePlaneV2Form } from "../planeEditor/validation.js";
 import { publicPath, stripPublicBasePath } from "../publicPath.js";
 import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, formatSkillGroupPath, isBuiltinSkillsFactoryGroupPath } from "../skillsFactory.js";
 import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload } from "../telemetryHostObservations.js";

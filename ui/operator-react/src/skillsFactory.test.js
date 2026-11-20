@@ -2,16 +2,11 @@ import { describe, expect, it } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import {
-  buildDesiredStateV2FromForm,
-  buildHostNodeOptions,
-  buildNewPlaneFormState,
-  buildNewPlaneFormStateWithNodes,
-  buildPlaneFormStateFromDesiredStateV2,
-  chooseDefaultPlaneNode,
-  updatePlaneDialogForm,
-  validatePlaneV2Form,
-} from "./planeV2Form.jsx";
+import { buildDesiredStateV2FromForm } from "./planeEditor/desiredState.js";
+import { buildHostNodeOptions, chooseDefaultPlaneNode } from "./planeEditor/formHelpers.js";
+import { buildNewPlaneFormState, buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2 } from "./planeEditor/formState.js";
+import { updatePlaneDialogForm } from "./planeEditor/controls.jsx";
+import { validatePlaneV2Form } from "./planeEditor/validation.js";
 import { PlaneEditorDialog } from "./components/PlaneEditorDialog.jsx";
 import {
   buildSkillsFactoryGroupTree,
