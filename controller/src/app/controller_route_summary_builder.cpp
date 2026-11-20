@@ -17,10 +17,6 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                            "/api/v1/bundles/apply",
                        });
   AppendRoutes(routes, {
-                           "/api/v1/protocols",
-                           "/api/v1/protocols/<protocol_id>",
-                       });
-  AppendRoutes(routes, {
                            "/api/v1/model-library",
                            "/api/v1/model-library/huggingface-auth",
                            "/api/v1/model-library/download",
@@ -28,7 +24,6 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                            "/api/v1/model-library/jobs/resume",
                            "/api/v1/model-library/jobs/hide",
                            "/api/v1/model-library/jobs[DELETE]",
-                           "/api/v1/model-library/skills-factory-worker",
                        });
   AppendRoutes(routes, {
                            "/api/v1/training/presets",
