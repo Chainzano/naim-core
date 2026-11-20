@@ -394,6 +394,13 @@ void McpKeys::FinishRequest(const std::string &key, const std::string &id,
   q.BindText(3, response.dump());
   q.StepDone();
 }
+void McpKeys::ReleaseRequest(const std::string &key, const std::string &id) {
+  Statement q(db_.get(), "DELETE FROM mcp_requests WHERE key_id=?1 AND "
+                         "request_id=?2 AND state='pending'");
+  q.BindText(1, key);
+  q.BindText(2, id);
+  q.StepDone();
+}
 void McpKeys::OwnDraft(const std::string &id, const std::string &key,
                        int owner) {
   Statement q(

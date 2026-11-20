@@ -16,6 +16,13 @@
       header_up X-Forwarded-Host {host}
     }
 
+    # The controller sets NAIM_MCP_UPSTREAM only when it runs the MCP adapter.
+    @mcp_off {
+      path /mcp
+      expression `{env.NAIM_MCP_UPSTREAM} == ""`
+    }
+    respond @mcp_off "MCP is not enabled on this NAIM installation" 503
+
     @mcp path /mcp
     reverse_proxy @mcp {$NAIM_MCP_UPSTREAM:naim-mcp:18085}
 

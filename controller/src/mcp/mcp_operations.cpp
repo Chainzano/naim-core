@@ -97,6 +97,46 @@ Json Op(const char *id, const char *module, const char *method,
         }
       }
     }
+    if (name == "models.download") {
+      field("source_type", "string",
+            "huggingface_repo imports a repository as one model directory. "
+            "Omit it for direct file URLs in source_urls.",
+            false);
+      field("source_repo", "string",
+            "Hugging Face repository, owner/name. A gated repository needs "
+            "the token saved in NAIM Settings and accepted terms.",
+            false);
+      field("source_revision", "string", "Branch, tag or commit. Default: main.",
+            false);
+      field("source_urls", "array", "Direct file URLs to import.", false);
+      fields["source_urls"]["items"] = {{"type", "string"}};
+      field("format", "string",
+            "Output format: gguf, or model-directory to keep a vLLM model "
+            "directory unchanged.",
+            false);
+      field("target_node_name", "string",
+            "Registered node for the files; omit to use the storage node.",
+            false);
+      field("target_subdir", "string",
+            "Folder under the model directory; default is the repository name.",
+            false);
+      field("model_id", "string", "Optional catalog id for the new model.",
+            false);
+    }
+    if (name == "models.quantize") {
+      field("source_path", "string", "Model path from models.list.");
+      field("quantization", "string",
+            "GGUF type such as Q8_0 or Q4_K_M, or vllm_fp8_scales.");
+      field("target_node_name", "string", "Worker node for the job.", false);
+    }
+    if (name == "models.jobs.stop" || name == "models.jobs.resume" ||
+        name == "models.jobs.hide")
+      field("job_id", "string", "Job id from models.jobs.");
+    if (name == "planes.update")
+      field("patch", "object",
+            "JSON merge patch for desired_state_v2 from planes.get. Send only "
+            "changed fields; null removes a field. Example: "
+            "{\"runtime\":{\"engine\":\"vllm\"}}.");
     if (name == "models.update" || name == "models.delete")
       field("model_id", "string", "Stable id from models.list.");
     if (name == "models.update") {
@@ -225,7 +265,13 @@ bool Sensitive(std::string name) {
       name == "max_new_tokens" || name == "input_tokens" ||
       name == "output_tokens" || name == "total_tokens" ||
       name == "tokens_per_second" || name == "token_count" ||
-      name == "num_tokens" || name == "ctc_beam_tokens";
+      name == "num_tokens" || name == "ctc_beam_tokens" ||
+      // Plane desired state limits, not credentials.
+      name == "max_prompt_tokens" || name == "token_budget" ||
+      name == "max_num_batched_tokens" ||
+      name == "max_total_completion_tokens" ||
+      name == "num_speculative_tokens" ||
+      name == "knowledge_context_token_budget";
   return (!public_token_field && name.find("token") != std::string::npos) ||
          name.find("secret") != std::string::npos ||
          name.find("password") != std::string::npos ||
@@ -273,6 +319,13 @@ Json McpOperationCatalog() {
        Op("planes.list", "planes", "GET", "/api/v1/planes", "List planes."),
        Op("planes.read", "planes", "GET", "/api/v1/planes/{id}/dashboard",
           "Plane state and resources."),
+       Op("planes.get", "planes", "GET", "/api/v1/planes/{id}",
+          "Plane desired state (desired_state_v2): model, runtime engine, "
+          "features and placement. Credentials are hidden."),
+       Op("planes.update", "planes", "PATCH", "/api/v1/planes/{id}",
+          "Change a plane with a JSON merge patch on desired_state_v2. Read "
+          "planes.get first. Hidden credentials stay unchanged.",
+          true, true),
        Op("planes.create", "planes", "POST", "/api/v1/planes",
           "Create a plane from a desired state.", true, true),
        Op("planes.start", "planes", "POST", "/api/v1/planes/{id}/start",
@@ -285,6 +338,18 @@ Json McpOperationCatalog() {
           "Models, sizes, quantization and storage references."),
        Op("models.jobs", "models", "GET", "/api/v1/model-library/jobs",
           "Model import and quantization jobs."),
+       Op("models.jobs.stop", "models", "POST",
+          "/api/v1/model-library/jobs/stop", "Stop a model job.", true, true),
+       Op("models.jobs.resume", "models", "POST",
+          "/api/v1/model-library/jobs/resume", "Resume a stopped model job.",
+          true, true),
+       Op("models.jobs.hide", "models", "POST",
+          "/api/v1/model-library/jobs/hide",
+          "Hide a finished model job from the list.", true, true),
+       Op("models.huggingface.status", "models", "GET",
+          "/api/v1/model-library/huggingface-auth",
+          "Hugging Face account that NAIM uses for gated downloads. The token "
+          "itself is never returned."),
        Op("models.download", "models", "POST", "/api/v1/model-library/download",
           "Import model files to managed storage.", true, true),
        Op("models.quantize", "models", "POST", "/api/v1/model-library/quantize",

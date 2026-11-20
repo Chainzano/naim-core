@@ -44,6 +44,18 @@ Check `partial`, `warnings`, and `index_links.state` before treating a graph as
 complete. Continue with the returned cursor and snapshot, or refresh when the
 snapshot changes. Index construction does not add canonical relations.
 
+## Models and planes
+
+Check `models.huggingface.status` before a gated Hugging Face download. If no
+account is connected, or the account has not accepted the model terms, ask the
+user to do that in NAIM Settings and on the Hugging Face site. Start the import
+with `models.download` and follow it with `models.jobs`.
+
+Read the plane with `planes.get` before a change. Send only the changed fields
+of `desired_state_v2` to `planes.update` as a JSON merge patch. Hidden
+credentials stay unchanged. A vLLM model directory needs `runtime.engine` set to
+`vllm` and a `model-directory` format in the model materialization.
+
 ## Choose and execute work
 
 Use current NAIM state, resources and permissions to choose operations. A skill

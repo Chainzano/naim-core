@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -128,24 +129,80 @@ void SaveStateJson(const std::string& web_ui_root, const json& state) {
   WriteTextFile(StatePath(web_ui_root), state.dump(2) + "\n");
 }
 
+// The private MCP adapter that runs next to the Web UI. NAIM_MCP_IMAGE turns
+// it on; NAIM_PUBLIC_URL gives the host and origin that clients use.
+struct McpSidecar {
+  std::string image;
+  std::string allowed_hosts;
+  std::string allowed_origins;
+};
+
+std::optional<McpSidecar> ResolveMcpSidecar() {
+  const char* image = std::getenv("NAIM_MCP_IMAGE");
+  if (image == nullptr || *image == '\0') {
+    return std::nullopt;
+  }
+  McpSidecar sidecar{image, "localhost,127.0.0.1", ""};
+  const char* public_url = std::getenv("NAIM_PUBLIC_URL");
+  const std::string url = public_url != nullptr ? public_url : "";
+  const auto scheme_end = url.find("://");
+  if (scheme_end != std::string::npos) {
+    const std::string origin = url.substr(0, url.find('/', scheme_end + 3));
+    const std::string authority = origin.substr(scheme_end + 3);
+    const std::string host = authority.substr(0, authority.find(':'));
+    if (!host.empty()) {
+      sidecar.allowed_hosts = host + "," + sidecar.allowed_hosts;
+      sidecar.allowed_origins = origin;
+    }
+  }
+  return sidecar;
+}
+
 std::string RenderComposeYaml(
     const std::string& image,
     int listen_port,
-    const std::string& controller_upstream) {
+    const std::string& controller_upstream,
+    const std::optional<McpSidecar>& mcp) {
+  const std::string logging = naim::RenderContainerLoggingYaml(
+      naim::ResolveContainerLoggingConfig(), "    ");
   std::ostringstream out;
   out << "services:\n";
   out << "  naim-web-ui:\n";
   out << "    image: " << json(image).dump() << "\n";
   out << "    container_name: naim-web-ui\n";
   out << "    restart: unless-stopped\n";
-  out << naim::RenderContainerLoggingYaml(
-      naim::ResolveContainerLoggingConfig(), "    ");
+  out << logging;
   out << "    environment:\n";
   out << "      NAIM_CONTROLLER_UPSTREAM: " << json(controller_upstream).dump() << "\n";
+  if (mcp.has_value()) {
+    out << "      NAIM_MCP_UPSTREAM: \"naim-mcp:18085\"\n";
+  }
   out << "    security_opt:\n";
   out << "      - no-new-privileges:true\n";
   out << "    ports:\n";
   out << "      - \"" << listen_port << ":8080\"\n";
+  out << "    extra_hosts:\n";
+  out << "      - \"host.docker.internal:host-gateway\"\n";
+  if (!mcp.has_value()) {
+    return out.str();
+  }
+  out << "  naim-mcp:\n";
+  out << "    image: " << json(mcp->image).dump() << "\n";
+  out << "    container_name: naim-mcp\n";
+  out << "    restart: unless-stopped\n";
+  out << logging;
+  out << "    environment:\n";
+  out << "      NAIM_CONTROLLER_UPSTREAM: " << json(controller_upstream).dump() << "\n";
+  out << "      NAIM_MCP_ALLOWED_HOSTS: " << json(mcp->allowed_hosts).dump() << "\n";
+  out << "      NAIM_MCP_ALLOWED_ORIGINS: " << json(mcp->allowed_origins).dump() << "\n";
+  out << "    read_only: true\n";
+  out << "    cap_drop:\n";
+  out << "      - ALL\n";
+  out << "    security_opt:\n";
+  out << "      - no-new-privileges:true\n";
+  // Loopback only: local clients and SSH tunnels on the controller host.
+  out << "    ports:\n";
+  out << "      - \"127.0.0.1:18085:18085\"\n";
   out << "    extra_hosts:\n";
   out << "      - \"host.docker.internal:host-gateway\"\n";
   return out.str();
@@ -216,15 +273,18 @@ int WebUiService::Ensure(
   const std::string effective_controller_upstream =
       NormalizeControllerUpstreamForCompose(controller_upstream, compose_mode);
   const std::string compose_path = ComposePath(web_ui_root);
+  const auto mcp = ResolveMcpSidecar();
 
   WriteTextFile(
       compose_path,
-      RenderComposeYaml(image, listen_port, effective_controller_upstream));
+      RenderComposeYaml(image, listen_port, effective_controller_upstream, mcp));
 
   json state{
       {"image", image},
       {"listen_port", listen_port},
       {"controller_upstream", effective_controller_upstream},
+      {"mcp_image", mcp.has_value() ? mcp->image : ""},
+      {"mcp_allowed_hosts", mcp.has_value() ? mcp->allowed_hosts : ""},
       {"requested_controller_upstream", controller_upstream},
       {"compose_path", compose_path},
       {"web_ui_root", web_ui_root},
@@ -234,7 +294,8 @@ int WebUiService::Ensure(
   };
   if (compose_mode == WebUiComposeMode::Exec) {
     RunCommandOrThrow(
-        ResolvedComposeCommand() + " -f " + ShellQuote(compose_path) + " up -d");
+        ResolvedComposeCommand() + " -f " + ShellQuote(compose_path) +
+        " up -d --remove-orphans");
     state["running"] = true;
     state["status"] = "running";
   }
@@ -260,6 +321,7 @@ int WebUiService::Ensure(
   std::cout << "image=" << image << "\n";
   std::cout << "listen_port=" << listen_port << "\n";
   std::cout << "controller_upstream=" << effective_controller_upstream << "\n";
+  std::cout << "mcp=" << (mcp.has_value() ? mcp->image : "off") << "\n";
   if (effective_controller_upstream != controller_upstream) {
     std::cout << "requested_controller_upstream=" << controller_upstream << "\n";
   }
@@ -284,6 +346,8 @@ int WebUiService::ShowStatus(const std::string& web_ui_root) const {
     std::cout << "  listen_port=" << state.value("listen_port", DefaultWebUiPort()) << "\n";
     std::cout << "  controller_upstream="
               << state.value("controller_upstream", DefaultControllerUpstream()) << "\n";
+    const std::string mcp_image = state.value("mcp_image", std::string{});
+    std::cout << "  mcp=" << (mcp_image.empty() ? "off" : mcp_image) << "\n";
     std::cout << "  status=" << state.value("status", std::string("unknown")) << "\n";
   }
   return 0;
