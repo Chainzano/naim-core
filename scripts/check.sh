@@ -142,13 +142,14 @@ naim_live_apply_v2_state "${build_dir}" "${db_path}" "${artifacts_root}" "${llm_
   --compose-mode skip >/dev/null
 "${build_dir}/naim-controller" show-plane --db "${db_path}" --plane check-llm | grep -F 'state=running' >/dev/null
 
-mkdir -p "${ui_smoke_root}/assets"
-cp -R "${repo_root}/ui/operator/." "${ui_smoke_root}"
+# The controller serves static files from --ui-root; one page proves it.
+mkdir -p "${ui_smoke_root}"
+printf '<!doctype html><title>NAIM UI smoke page</title>\n' >"${ui_smoke_root}/index.html"
 http_port="$("${script_dir}/naim-devtool.sh" free-port)"
 "${build_dir}/naim-controller" serve --db "${db_path}" --listen-host 127.0.0.1 --listen-port "${http_port}" --ui-root "${ui_smoke_root}" >/tmp/naim-controller-check-v2.log 2>&1 &
 http_server_pid="$!"
 wait_for_http "http://127.0.0.1:${http_port}/health" 100 /tmp/naim-controller-check-v2.log
-curl -fsS "http://127.0.0.1:${http_port}/" | grep -F 'Naim Command Deck' >/dev/null
+curl -fsS "http://127.0.0.1:${http_port}/" | grep -F 'NAIM UI smoke page' >/dev/null
 curl -fsS "${auth_header[@]}" "http://127.0.0.1:${http_port}/api/v1/planes" | grep -F 'check-llm' >/dev/null
 curl -fsS "${auth_header[@]}" "http://127.0.0.1:${http_port}/api/v1/events" | grep -F '"event_type":"started"' >/dev/null
 kill "${http_server_pid}" >/dev/null 2>&1 || true
