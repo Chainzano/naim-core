@@ -8,6 +8,7 @@ execution or establish the quality of a model or a Training workflow.
 import argparse
 import base64
 import contextlib
+import hashlib
 import http.server
 import json
 import os
@@ -155,10 +156,12 @@ def seed(database):
         connection.execute("INSERT INTO users(id,username,role) VALUES(1,'test-admin','admin')")
         connection.execute("INSERT INTO users(id,username,role) VALUES(2,'test-user','viewer')")
         for owner in [1, 2]:
+            # The controller stores only the SHA-256 hash of a session token.
+            token = "synthetic-session-" + str(owner)
             connection.execute(
-                "INSERT INTO auth_sessions(token,user_id,session_kind,expires_at) "
+                "INSERT INTO auth_sessions(token_hash,user_id,session_kind,expires_at) "
                 "VALUES(?,?,'web','2099-01-01 00:00:00')",
-                ("synthetic-session-" + str(owner), owner),
+                (hashlib.sha256(token.encode()).hexdigest(), owner),
             )
 
 

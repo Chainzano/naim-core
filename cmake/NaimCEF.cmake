@@ -29,21 +29,42 @@ function(naim_configure_cef_support)
     set(_naim_cef_archive_dir "${CMAKE_BINARY_DIR}/_deps/cef")
     set(_naim_cef_archive "${_naim_cef_archive_dir}/cef-binary-distribution.archive")
     set(_naim_cef_extract_dir "${_naim_cef_archive_dir}/unpacked")
+    # NAIM_CEF_CACHE_DIR keeps verified archives by SHA256, so new build
+    # directories on the same builder do not download CEF again.
+    string(TOLOWER "${NAIM_CEF_DOWNLOAD_SHA256}" _naim_cef_expected_sha256)
+    if(DEFINED ENV{NAIM_CEF_CACHE_DIR} AND NOT "$ENV{NAIM_CEF_CACHE_DIR}" STREQUAL "")
+      set(_naim_cef_archive "$ENV{NAIM_CEF_CACHE_DIR}/${_naim_cef_expected_sha256}.archive")
+      file(MAKE_DIRECTORY "$ENV{NAIM_CEF_CACHE_DIR}")
+    endif()
     file(MAKE_DIRECTORY "${_naim_cef_archive_dir}")
-    message(STATUS "Downloading CEF binary distribution from ${NAIM_CEF_DOWNLOAD_URL}")
-    file(
-      DOWNLOAD
-      "${NAIM_CEF_DOWNLOAD_URL}"
-      "${_naim_cef_archive}"
-      SHOW_PROGRESS
-      STATUS _naim_cef_download_status
-      TLS_VERIFY ON
-      EXPECTED_HASH "SHA256=${NAIM_CEF_DOWNLOAD_SHA256}"
-    )
-    list(GET _naim_cef_download_status 0 _naim_cef_download_code)
-    list(GET _naim_cef_download_status 1 _naim_cef_download_message)
-    if(NOT _naim_cef_download_code EQUAL 0)
-      message(FATAL_ERROR "Failed to download CEF binary distribution: ${_naim_cef_download_message}")
+    set(_naim_cef_archive_sha256 "")
+    if(EXISTS "${_naim_cef_archive}")
+      file(SHA256 "${_naim_cef_archive}" _naim_cef_archive_sha256)
+    endif()
+    if(_naim_cef_archive_sha256 STREQUAL _naim_cef_expected_sha256)
+      message(STATUS "Using verified CEF binary distribution archive ${_naim_cef_archive}")
+    else()
+      # Concurrent configures write to their own partial file; the rename to
+      # the final name is atomic.
+      string(RANDOM LENGTH 12 _naim_cef_download_suffix)
+      set(_naim_cef_partial_archive "${_naim_cef_archive}.${_naim_cef_download_suffix}.partial")
+      message(STATUS "Downloading CEF binary distribution from ${NAIM_CEF_DOWNLOAD_URL}")
+      file(
+        DOWNLOAD
+        "${NAIM_CEF_DOWNLOAD_URL}"
+        "${_naim_cef_partial_archive}"
+        SHOW_PROGRESS
+        STATUS _naim_cef_download_status
+        TLS_VERIFY ON
+        EXPECTED_HASH "SHA256=${NAIM_CEF_DOWNLOAD_SHA256}"
+      )
+      list(GET _naim_cef_download_status 0 _naim_cef_download_code)
+      list(GET _naim_cef_download_status 1 _naim_cef_download_message)
+      if(NOT _naim_cef_download_code EQUAL 0)
+        file(REMOVE "${_naim_cef_partial_archive}")
+        message(FATAL_ERROR "Failed to download CEF binary distribution: ${_naim_cef_download_message}")
+      endif()
+      file(RENAME "${_naim_cef_partial_archive}" "${_naim_cef_archive}")
     endif()
 
     file(REMOVE_RECURSE "${_naim_cef_extract_dir}")
