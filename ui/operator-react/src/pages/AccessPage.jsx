@@ -3,19 +3,17 @@ import { formatTimestamp } from "../app/format.js";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { EmptyState } from "../components/common.jsx";
 import McpSettings from "../McpSettings.jsx";
+import { UserAdminSection } from "./access/UserAdminSection.jsx";
 import { UserStorageSection } from "./access/UserStorageSection.jsx";
 
 function ProfileSection() {
   const {
     accessBusy,
     accessError,
-    adminInvites,
     authState,
     handleAddSshKey,
-    handleCreateInvite,
     handleDeleteSshKey,
     handleLogout,
-    handleRevokeInvite,
     refreshAccessData,
     setSshKeyForm,
     sshKeyForm,
@@ -63,64 +61,10 @@ function ProfileSection() {
           </div>
         </section>
 
-        {authState.user?.role === "admin" ? (
-          <section className="subpanel">
-            <div className="subpanel-header">
-              <h3>Registration invites</h3>
-              <span className="subpanel-meta">One-time links valid for one hour</span>
-            </div>
-            <div className="toolbar">
-              <button
-                className="ghost-button"
-                type="button"
-                disabled={accessBusy !== ""}
-                onClick={handleCreateInvite}
-              >
-                Create invite
-              </button>
-            </div>
-            <div className="list-column">
-              {adminInvites.length === 0 ? (
-                <EmptyState title="No active invites" detail="Create a one-time link for a new user." />
-              ) : (
-                adminInvites.map((invite) => (
-                  <article className="list-card" key={invite.id}>
-                    <div className="card-row">
-                      <strong>Invite #{invite.id}</strong>
-                      <span className="tag">{formatTimestamp(invite.expires_at)}</span>
-                    </div>
-                    <div className="list-detail">
-                      <div>{invite.registration_url}</div>
-                      <div>expires {formatTimestamp(invite.expires_at)}</div>
-                    </div>
-                    <div className="toolbar">
-                      <button
-                        className="ghost-button compact-button"
-                        type="button"
-                        onClick={() => navigator.clipboard?.writeText(invite.registration_url || "")}
-                      >
-                        Copy
-                      </button>
-                      <button
-                        className="ghost-button compact-button danger-button"
-                        type="button"
-                        disabled={accessBusy !== ""}
-                        onClick={() => handleRevokeInvite(invite.id)}
-                      >
-                        Revoke
-                      </button>
-                    </div>
-                  </article>
-                ))
-              )}
-            </div>
-          </section>
-        ) : null}
-
         <section className="subpanel">
           <div className="subpanel-header">
             <h3>SSH public keys</h3>
-            <span className="subpanel-meta">Used for protected plane API access</span>
+            <span className="subpanel-meta">Used for SSH challenge sign-in</span>
           </div>
           <form className="list-card access-form-card" onSubmit={handleAddSshKey}>
             <label className="field-label" htmlFor="ssh-key-label">Label</label>
@@ -197,11 +141,16 @@ function AccessKeysSection() {
 }
 
 // Sections of the Access page in display order. Add a section here to extend the
-// page, for example sessions, passkeys or user administration. `visible` gets the
-// signed-in user and hides a section that the user cannot use.
+// page. `visible` gets the signed-in user and hides a section that the user cannot use.
 export const ACCESS_SECTIONS = [
   { id: "access-profile", label: "Profile", Component: ProfileSection },
   { id: "access-keys", label: "Access keys", Component: AccessKeysSection },
+  {
+    id: "access-users",
+    label: "Users",
+    Component: UserAdminSection,
+    visible: (user) => user?.role === "admin",
+  },
   { id: "access-secured-users", label: "Secured Connection users", Component: UserStorageSection },
 ];
 

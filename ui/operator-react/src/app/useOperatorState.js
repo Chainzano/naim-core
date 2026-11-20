@@ -138,10 +138,11 @@ export function useOperatorState() {
   const [authError, setAuthError] = useState("");
   const [authForm, setAuthForm] = useState({
     username: "",
-    password: "",
     inviteToken: initialInviteToken,
   });
-  const [adminInvites, setAdminInvites] = useState([]);
+  // The invite of the registration page: null before the lookup, then
+  // { valid, kind, username }. A recovery invite names its user.
+  const [inviteLookup, setInviteLookup] = useState(null);
   const [sshKeys, setSshKeys] = useState([]);
   const [userStorage, setUserStorage] = useState({ items: [], authLog: [], search: "" });
   const [accessBusy, setAccessBusy] = useState("");
@@ -368,7 +369,6 @@ export function useOperatorState() {
       authenticated: false,
       user: null,
     }));
-    setAdminInvites([]);
     setSshKeys([]);
     setAuthError("");
   }
@@ -397,14 +397,8 @@ export function useOperatorState() {
       return;
     }
     try {
-      const [sshKeysPayload, invitesPayload] = await Promise.all([
-        fetchJson("/api/v1/auth/ssh-keys"),
-        authState.user?.role === "admin"
-          ? fetchJson("/api/v1/auth/invites")
-          : Promise.resolve({ items: [] }),
-      ]);
+      const sshKeysPayload = await fetchJson("/api/v1/auth/ssh-keys");
       setSshKeys(Array.isArray(sshKeysPayload.items) ? sshKeysPayload.items : []);
-      setAdminInvites(Array.isArray(invitesPayload.items) ? invitesPayload.items : []);
       if (authState.user?.role === "admin") {
         const [userStoragePayload, userStorageLogPayload] = await Promise.all([
           fetchJson(userStoragePath()),
@@ -1030,7 +1024,6 @@ export function useOperatorState() {
     event.preventDefault();
     await completeAuthentication("bootstrap", {
       username: authForm.username.trim(),
-      password: authForm.password,
     });
   }
   async function handleLoginSubmit(event) {
@@ -1041,10 +1034,11 @@ export function useOperatorState() {
   }
   async function handleRegisterSubmit(event) {
     event.preventDefault();
+    // A recovery invite adds a passkey to the user of the invite; the controller
+    // ignores a username for it.
     await completeAuthentication("register", {
       invite_token: authForm.inviteToken.trim(),
-      username: authForm.username.trim(),
-      password: authForm.password,
+      ...(inviteLookup?.kind === "recovery" ? {} : { username: authForm.username.trim() }),
     });
   }
   async function handleLogout() {
@@ -1056,36 +1050,6 @@ export function useOperatorState() {
     } finally {
       setAccessBusy("");
       handleUnauthorized();
-    }
-  }
-  async function handleCreateInvite() {
-    setAccessBusy("create-invite");
-    try {
-      await fetchJson("/api/v1/auth/invites", { method: "POST" });
-      await refreshAccessData();
-    } catch (error) {
-      if (error?.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      setAccessError(error.message || String(error));
-    } finally {
-      setAccessBusy("");
-    }
-  }
-  async function handleRevokeInvite(inviteId) {
-    setAccessBusy(`revoke-invite:${inviteId}`);
-    try {
-      await fetchJson(`/api/v1/auth/invites/${inviteId}`, { method: "DELETE" });
-      await refreshAccessData();
-    } catch (error) {
-      if (error?.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      setAccessError(error.message || String(error));
-    } finally {
-      setAccessBusy("");
     }
   }
   async function handleAddSshKey(event) {
@@ -1894,6 +1858,33 @@ export function useOperatorState() {
       setChatBusy(false);
     }
   }
+  useEffect(() => {
+    const token = authForm.inviteToken.trim();
+    if (authMode !== "register" || !token) {
+      setInviteLookup(null);
+      return undefined;
+    }
+    let cancelled = false;
+    // The operator can type the token, so wait until the input is stable.
+    const timer = window.setTimeout(() => {
+      fetchJson(`/api/v1/auth/invite/${encodeURIComponent(token)}`)
+        .then((payload) => ({
+          valid: payload.valid === true,
+          kind: payload.invite?.kind || "registration",
+          username: payload.invite?.username || "",
+        }))
+        .catch((error) => (error?.status === 404 ? { valid: false, kind: "", username: "" } : null))
+        .then((lookup) => {
+          if (!cancelled) {
+            setInviteLookup(lookup);
+          }
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [authMode, authForm.inviteToken]);
   useEffect(() => {
     refreshAuthState()
       .then((nextAuth) => {
@@ -3211,7 +3202,6 @@ export function useOperatorState() {
   ]);
   useEffect(() => {
     if (!authState.authenticated) {
-      setAdminInvites([]);
       setSshKeys([]);
       return;
     }
@@ -3273,7 +3263,6 @@ export function useOperatorState() {
     activeModelJobs,
     activeTrainingJobCount,
     activeQuantizationJobs,
-    adminInvites,
     alertItems,
     alertSummary,
     apiError,
@@ -3326,14 +3315,13 @@ export function useOperatorState() {
     handleAddUserStorageUser,
     handleBootstrapSubmit,
     handleChatInputKeyDown,
-    handleCreateInvite,
     handleDeleteSshKey,
     handleDeleteUserStorageUser,
     handleLoginSubmit,
     handleLogout,
     handleModelLibraryScroll,
     handleRegisterSubmit,
-    handleRevokeInvite,
+    handleUnauthorized,
     hasMoreModelItems,
     hideModelLibraryJob,
     hostObservations,
@@ -3349,6 +3337,7 @@ export function useOperatorState() {
     interactionReady,
     interactionSplitRef,
     interactionStatus,
+    inviteLookup,
     isAutoStorageRole,
     isKnowledgeVaultSelectedForHost,
     isKnowledgeVaultServiceActive,
@@ -3423,6 +3412,7 @@ export function useOperatorState() {
     readyNodes,
     rebalanceItems,
     refreshAccessData,
+    refreshAuthState,
     refreshAll,
     refreshKnowledgeVaultGraph,
     refreshModelLibrary,

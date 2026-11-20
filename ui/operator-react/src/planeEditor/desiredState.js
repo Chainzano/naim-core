@@ -48,7 +48,7 @@ export function buildDesiredStateV2FromForm(form) {
     version: 2,
     plane_name: planeName,
     plane_mode: form.planeMode,
-    protected: Boolean(form.protectedPlane || form.securedConnectionEnabled),
+    protected: Boolean(form.skipKnowledgeMerge || form.securedConnectionEnabled),
     runtime: {
       engine: form.planeMode === "compute" ? "custom" : form.runtimeEngine || "llama.cpp",
       gpu_backend: form.gpuBackend || "cuda",

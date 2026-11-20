@@ -9,6 +9,16 @@ export class HttpError extends Error {
   }
 }
 
+// A 403 means that the credential is valid but does not have the permission for the
+// route. It is not a sign-out, so the message tells that the permission is missing.
+export function httpErrorMessage(status, payload, statusText = "") {
+  const detail = payload?.error?.message || payload?.message || "";
+  if (status === 403) {
+    return detail ? `Permission denied: ${detail}` : "Permission denied for this action.";
+  }
+  return detail || payload?.status || statusText;
+}
+
 export function fetchJson(path, init = {}) {
   // Every string body in this UI is JSON; the controller rejects other types.
   const jsonBody = typeof init.body === "string" ? { "Content-Type": "application/json" } : {};
@@ -22,12 +32,11 @@ export function fetchJson(path, init = {}) {
   }).then(async (response) => {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const message =
-        payload?.error?.message ||
-        payload?.message ||
-        payload?.status ||
-        response.statusText;
-      throw new HttpError(response.status, message, payload);
+      throw new HttpError(
+        response.status,
+        httpErrorMessage(response.status, payload, response.statusText),
+        payload,
+      );
     }
     return payload;
   });

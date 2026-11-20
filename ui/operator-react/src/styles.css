@@ -3039,3 +3039,18 @@ a.side-menu-item { text-decoration:none; }
 .plane-skills-panel { display:grid; gap:16px; }
 a.ghost-button { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; }
 @media (min-width:1201px) { .main-grid:not(.is-navigation-collapsed) .side-menu-item { min-height:56px; padding-block:8px; } }
+
+/* Access page: user administration and one-time invite links. */
+.access-one-time-link { display:grid; gap:10px; padding:14px; border:1px solid var(--blue); border-radius:var(--radius-md); }
+.access-one-time-link p { margin:0; color:var(--text-dim); }
+.access-one-time-link code { overflow-wrap:anywhere; user-select:all; font-family:var(--font-mono); }
+.user-admin-card.is-selected { border-color:var(--blue); }
+.user-admin-facts { display:flex; flex-wrap:wrap; gap:8px 24px; margin:0; }
+.user-admin-facts dt { color:var(--text-muted); font-size:.75rem; margin-block-end:2px; }
+.user-admin-facts dd { margin:0; font-size:.85rem; font-variant-numeric:tabular-nums; }
+.user-admin-actions, #access-user-detail > .toolbar { justify-content:flex-start; }
+.user-admin-actions select { min-height:40px; width:auto; }
+.user-admin-detail-grid { margin-block-start:14px; }
+.user-admin-detail-grid .list-column { align-content:start; }
+.user-admin-detail-grid h4 { margin:0; }
+#access-user-detail { margin-block-start:14px; }
