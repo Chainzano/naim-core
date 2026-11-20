@@ -658,7 +658,10 @@ AuthSupportService::AuthenticateControllerServiceAccount(
     system_user.role = "service";
     service_user = std::move(system_user);
   }
-  if (!service_user.has_value()) {
+  if (!service_user.has_value() ||
+      (account->owner_user_id > 0 &&
+       !naim::controller::OwnerRoleAllowsScope(service_user->role,
+                                               required_scope))) {
     return std::nullopt;
   }
   store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
@@ -705,7 +708,10 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
       system_user.role = "service";
       service_user = std::move(system_user);
     }
-    if (!service_user.has_value())
+    if (!service_user.has_value() ||
+        (account->owner_user_id > 0 &&
+         !naim::controller::OwnerRoleAllowsScope(service_user->role,
+                                                 "plane:access")))
       return std::nullopt;
     store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
     naim::AuthSessionRecord session;
