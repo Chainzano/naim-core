@@ -840,6 +840,17 @@ std::vector<HostAssignment> WithInteractionDirectProxyTokens(
   return result;
 }
 
+// An expired ticket cannot be validated again. Each insert removes a bounded
+// number of expired tickets, so the table does not grow without limit.
+void DeleteExpiredTickets(sqlite3 *db, const std::string &table) {
+  SqliteStatement statement(
+      db, "DELETE FROM " + table + " WHERE rowid IN (SELECT rowid FROM " +
+              table +
+              " WHERE expires_at < strftime('%Y-%m-%d %H:%M:%S', 'now')"
+              " LIMIT 1000);");
+  statement.StepDone();
+}
+
 } // namespace
 
 ControllerStore::ControllerStore(std::string db_path)
@@ -1090,6 +1101,7 @@ void ControllerStore::InsertFileTransferTicket(
        }))))
     throw std::invalid_argument("A file ticket needs exactly one real worker or controller requester.");
 
+  DeleteExpiredTickets(AsSqlite(db_), "file_transfer_tickets");
   SqliteStatement statement(AsSqlite(db_),
                             "INSERT INTO file_transfer_tickets("
                             "ticket_id, source_node_name, requester_node_name, "
@@ -1145,6 +1157,7 @@ bool ControllerStore::MarkFileTransferTicketValidated(
 
 void ControllerStore::InsertFileUploadTicket(
     const FileUploadTicketRecord &ticket) {
+  DeleteExpiredTickets(AsSqlite(db_), "file_upload_tickets");
   SqliteStatement statement(
       AsSqlite(db_),
       "INSERT INTO file_upload_tickets("

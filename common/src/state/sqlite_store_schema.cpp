@@ -581,6 +581,12 @@ void InitializeSchema(
       ");");
   EnsureColumn(db, "file_upload_tickets", "purpose",
                "purpose TEXT NOT NULL DEFAULT 'file'");
+  Exec(db,
+       "CREATE INDEX IF NOT EXISTS idx_file_transfer_tickets_expiry "
+       "ON file_transfer_tickets(expires_at);");
+  Exec(db,
+       "CREATE INDEX IF NOT EXISTS idx_file_upload_tickets_expiry "
+       "ON file_upload_tickets(expires_at);");
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS interaction_sessions("
