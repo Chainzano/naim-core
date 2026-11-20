@@ -4,7 +4,8 @@
 namespace naim::infer::prewarm_support {
 
 nlohmann::json BuildPrewarmRequests(const nlohmann::json& profile,
-                                   const std::string& model_id) {
+                                   const std::string& model_id,
+                                   bool tool_calls_enabled) {
   using nlohmann::json;
   if (model_id.empty() || !profile.is_object() || profile.value("version", 0) != 1 ||
       !profile.contains("requests") || !profile.at("requests").is_array() ||
@@ -22,6 +23,10 @@ nlohmann::json BuildPrewarmRequests(const nlohmann::json& profile,
       throw std::runtime_error("inference prewarm request exceeds its bounds");
     body["model"] = model_id;
     body["stream"] = false;
+    if (!tool_calls_enabled) {
+      for (const auto* field : {"tools", "tool_choice", "parallel_tool_calls"})
+        body.erase(field);
+    }
   }
   return requests;
 }
