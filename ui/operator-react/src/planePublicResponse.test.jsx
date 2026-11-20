@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildNewPlaneFormState,
-  buildDesiredStateV2FromForm,
-  buildPlaneFormStateFromDesiredStateV2,
-  validatePlaneV2Form,
-} from "./planeV2Form.jsx";
+import { buildNewPlaneFormState, buildPlaneFormStateFromDesiredStateV2 } from "./planeEditor/formState.js";
+import { buildDesiredStateV2FromForm } from "./planeEditor/desiredState.js";
+import { validatePlaneV2Form } from "./planeEditor/validation.js";
 
 const featureFields = [
   ["responseStreamingEnabled", "response_streaming_enabled", true, "Response streaming"],

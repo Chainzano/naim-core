@@ -21,7 +21,7 @@ test("opening the editor stops hidden history and job streams, and History refre
     }
     return json({ items: [], nodes: [], jobs: [], observations: [], events: [], plans: [], drafts: [], artifacts: [], datasets: [], models: [] });
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.locator(".training-run-list").getByRole("button").click();
   await expect(page.getByRole("region", { name: "Run activity", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New run", exact: true }).click();
@@ -57,7 +57,7 @@ test("an open graph uses one snapshot and does not load editor resources", async
     }
     return json({items:[],nodes:[],jobs:[],observations:[],events:[],plans:[],drafts:[],artifacts:[],datasets:[],models:[]});
   });
-  await page.goto("/?page=models&tab=training&run=selected-graph");
+  await page.goto("/training?run=selected-graph");
   await expect(page.getByRole("button",{name:"Steps",exact:true})).toBeVisible();
   expect(snapshots).toBe(1);
   expect(details).toBe(0);
@@ -86,7 +86,7 @@ test("slow background job summaries cannot overlap", async ({page}) => {
     }
     return json({runs:[],items:[],nodes:[],jobs:[],observations:[],events:[],plans:[],drafts:[],artifacts:[],datasets:[],models:[]});
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await expect(page.getByRole("heading",{name:"Training runs",exact:true})).toBeVisible();
   await page.clock.fastForward(5000);
   await expect.poll(()=>calls).toBe(2);

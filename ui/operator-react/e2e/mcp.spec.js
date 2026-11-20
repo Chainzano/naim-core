@@ -35,7 +35,7 @@ async function fixture(page, role = "admin") {
     return json({ items: [], nodes: [], planes: [], observations: [], events: [], jobs: [], presets: [] });
   });
   await page.addInitScript(axe.source);
-  await page.goto("/?page=settings&section=mcp");
+  await page.goto("/access#access-keys");
   await expect(page.getByRole("heading", { name: "MCP connections" })).toBeVisible();
   return { keys, changes };
 }

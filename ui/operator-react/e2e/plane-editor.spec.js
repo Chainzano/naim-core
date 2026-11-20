@@ -5,7 +5,10 @@ async function capturePrism(page, name) {
   const { mkdir } = await import("node:fs/promises");
   await mkdir(process.env.NAIM_PRISM_GALLERY, { recursive:true });
   const size = page.viewportSize();
-  await page.screenshot({ path:`${process.env.NAIM_PRISM_GALLERY}/${test.info().project.name}-${size.width}-${name}.png`, fullPage:!(await page.getByRole("dialog").count()) });
+  const fullPage = !(await page.getByRole("dialog").count());
+  // A full-page capture records the sticky navigation rail at the scroll position.
+  if (fullPage) await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path:`${process.env.NAIM_PRISM_GALLERY}/${test.info().project.name}-${size.width}-${name}.png`, fullPage });
 }
 
 const LONG_SOURCE_PATH =
@@ -243,6 +246,8 @@ async function mockApi(page, overrides = {}) {
         contentType: "application/json",
         body: JSON.stringify(payload),
       });
+    if (path.endsWith("/mcp/catalog")) return json({ modules: { system: "System and nodes", planes: "Planes" }, owner_user_id: 1, owner_role: "admin" });
+    if (path.endsWith("/mcp/keys")) return json({ keys: [] });
 
     if (path === "/api/v1/events/stream" || path === "/api/v1/live/stream") {
       return route.fulfill({
@@ -261,8 +266,12 @@ async function mockApi(page, overrides = {}) {
     if (path === "/api/v1/auth/ssh-keys" || path === "/api/v1/auth/invites") {
       return json({ items: [] });
     }
+    if (overrides.handle) {
+      const handled = overrides.handle(route, path, json);
+      if (handled !== undefined) return handled;
+    }
     if (path === "/api/v1/planes") {
-      return json({ items: [] });
+      return json({ items: overrides.planes || [] });
     }
     if (path === "/api/v1/dashboard") {
       return json({
@@ -384,20 +393,27 @@ async function mockApi(page, overrides = {}) {
   });
 }
 
-async function openNewPlaneDialog(page, viewport) {
+async function openNewPlaneEditor(page, viewport) {
   await page.setViewportSize(viewport);
   await mockApi(page);
-  await page.goto("/?page=dashboard");
+  await page.goto("/");
   const newPlaneButton = page.getByRole("button", { name: "New plane" }).first();
   await expect(newPlaneButton).toBeVisible();
   await newPlaneButton.click();
-  await expect(page.getByRole("dialog", { name: "New plane" })).toBeVisible();
+  await expect(page).toHaveURL(/\/planes\/new$/);
+  await expect(page.getByRole("heading", { name: "New plane", exact: true })).toBeVisible();
+}
+
+async function openEditorStep(page, label) {
+  const steps = page.getByRole("navigation", { name: "Plane editor steps" });
+  await steps.getByRole("button", { name: label, exact: true }).click();
+  await expect(steps.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "step");
 }
 
 async function expectNoHorizontalOverflow(page) {
   const overflow = await page.evaluate(() => {
     const doc = document.documentElement;
-    const modal = document.querySelector(".plane-editor-modal");
+    const modal = document.querySelector(".plane-editor-page");
     return {
       documentOverflow: doc.scrollWidth - window.innerWidth,
       modalOverflow: modal ? modal.scrollWidth - modal.clientWidth : 0,
@@ -543,33 +559,37 @@ const viewports = [
 ];
 
 const mainPageSmokeCases = [
-  ["dashboard", "Fleet overview"],
-  ["planes", "Plane registry"],
-  ["models", "Model Library"],
-  ["knowledge-vault", "Canonical Knowledge Vault"],
-  ["skills-factory", "Global skill catalog"],
-  ["access", "User profile"],
-  ["user-storage", "SSH identities"],
+  ["/", "Fleet overview"],
+  ["/planes", "Plane registry"],
+  ["/models", "Model Library"],
+  ["/models/add", "Add model"],
+  ["/nodes", "Naim nodes"],
+  ["/nodes/diagnostics", "Node diagnostics"],
+  ["/knowledge", "Canonical Knowledge Vault"],
+  ["/skills", "Global skill catalog"],
+  ["/access", "User profile"],
+  ["/settings/training", "Executors and access"],
 ];
 
-test("dashboard renders host roles, capacity, LAN peers, and node overview", async ({ page }) => {
+test("nodes page renders host roles, capacity, LAN peers, and node overview", async ({ page }) => {
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await mockApi(page);
-  await page.goto("/?page=dashboard");
+  await page.goto("/nodes/diagnostics");
 
   await expect(page.getByRole("heading", { name: "LAN peer links" })).toBeVisible();
   await expect(page.getByText("2 direct / 0 partial / 0 stale")).toBeVisible();
+  await page.getByRole("navigation", { name: "Nodes sections" }).getByRole("link", { name: "Nodes", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Naim nodes" })).toBeVisible();
 
-  const hpcCard = page.locator(".dashboard-hosts-panel .node-card").filter({ hasText: "buildhost" }).first();
+  const hpcCard = page.locator(".node-card").filter({ hasText: "buildhost" }).first();
   await expect(hpcCard.locator(".role-badges .tag", { hasText: "worker" })).toBeVisible();
   await expect(hpcCard.getByText("GPU count")).toBeVisible();
   await expect(hpcCard.getByText("LAN peers")).toBeVisible();
   await expect(hpcCard.getByText("1/1 direct")).toBeVisible();
 
-  const storageCard = page.locator(".dashboard-hosts-panel .node-card").filter({ hasText: "store01" }).first();
+  const storageCard = page.locator(".node-card").filter({ hasText: "store01" }).first();
   await expect(storageCard.locator(".role-badges .tag", { hasText: "storage" })).toBeVisible();
   await expect(storageCard).toContainText(/1[5-7] TB free/);
 
@@ -577,6 +597,7 @@ test("dashboard renders host roles, capacity, LAN peers, and node overview", asy
   await hpcCard.getByRole("button", { name: /open node overview/i }).click();
   const overviewDialog = page.getByRole("dialog", { name: /node overview buildhost/i });
   await expect(overviewDialog).toBeVisible();
+  await expect(page).toHaveURL(/\/nodes\/buildhost$/);
   await expect(overviewDialog.getByText("Runtime", { exact: true })).toBeVisible();
   await expect(overviewDialog.getByText("running", { exact: true })).toBeVisible();
   await expect(overviewDialog.getByText("0 ms", { exact: true }).first()).toBeVisible();
@@ -589,11 +610,12 @@ for (const viewport of viewports) {
   test(`new plane editor remains readable at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
-    await openNewPlaneDialog(page, viewport);
+    await openNewPlaneEditor(page, viewport);
     await expectNoHorizontalOverflow(page);
     await expectNoCollapsedPlaneFields(page);
 
     await capturePrism(page, "plane-editor");
+    await openEditorStep(page, "Advanced");
     await page.getByText("Generated JSON", { exact: true }).click();
     await expect(page.locator("#plane-editor-json")).toBeVisible();
     await expect(page.getByRole("button", { name: "Apply lt-cypher-ai preset" })).toHaveCount(0);
@@ -611,7 +633,7 @@ for (const viewport of [
   }, testInfo) => {
     await page.setViewportSize(viewport);
     await mockApi(page);
-    await page.goto("/?page=knowledge-vault");
+    await page.goto("/knowledge");
 
     await expect(page.getByRole("heading", { name: "Canonical Knowledge Vault" })).toBeVisible();
     const loadedRecordsCard = page.locator(".knowledge-vault-overview-grid .summary-card").filter({
@@ -644,9 +666,9 @@ for (const viewport of [
       },
     });
 
-    for (const [pageName, heading] of mainPageSmokeCases) {
-      await page.goto(`/?page=${pageName}`);
-      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+    for (const [path, heading] of mainPageSmokeCases) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
       await expectNoPageHorizontalOverflow(page);
     }
   });
@@ -665,7 +687,7 @@ for (const viewport of viewports) {
         jobs: modelLibraryStressJobs,
       },
     });
-    await page.goto("/?page=models");
+    await page.goto("/models");
 
     await expect(page.getByRole("heading", { name: "Model Library" })).toBeVisible();
     await expect(page.getByText("Loaded 4 of 4")).toBeVisible();
@@ -690,6 +712,8 @@ for (const viewport of viewports) {
     await expect(page.getByText(/39 GB \/ 156 GB/)).toBeVisible();
     await capturePrism(page, "downloads");
     await expect(page.getByText("HTTP 403 while fetching shard")).toBeVisible();
+    await page.getByRole("link", { name: "Add model", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Add model", exact: true })).toBeVisible();
     await expect(page.getByLabel("Storage node")).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
     await expectNoCollapsedModelLibraryControls(page);
@@ -698,8 +722,18 @@ for (const viewport of viewports) {
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`response features remain independent at ${viewport.width}px`, async ({ page, browserName }) => {
-    await openNewPlaneDialog(page, viewport);
-    await page.getByText("Interaction defaults", { exact: true }).click();
+    await openNewPlaneEditor(page, viewport);
+    const openInteraction = async () => {
+      await openEditorStep(page, "Features");
+      await page.getByText("Interaction defaults", { exact: true }).click();
+    };
+    const setParser = async (value) => {
+      await openEditorStep(page, "Advanced");
+      await page.getByText("Runtime tuning", { exact: true }).click();
+      await page.getByRole("textbox", { name: /^Reasoning parser/ }).fill(value);
+      await openInteraction();
+    };
+    await openInteraction();
     const streaming = page.getByRole("checkbox", { name: "Response streaming", exact: true });
     const actions = page.getByRole("checkbox", { name: "Action explanations", exact: true });
     const thinking = page.getByRole("checkbox", { name: "Thinking", exact: true });
@@ -756,15 +790,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(thinking).toHaveAttribute("aria-invalid", "true");
     await expect(thinking).toHaveAccessibleDescription(/Public-v1 thinking requires a runtime reasoning parser/);
     await expect(summaries).toHaveAccessibleDescription(/Select vLLM and set Reasoning parser/);
+    await openEditorStep(page, "Model and engine");
     await page.getByLabel("Runtime engine", { exact: false }).selectOption("vllm");
-    await page.getByText("Runtime tuning", { exact: true }).click();
-    const parser = page.getByRole("textbox", { name: /^Reasoning parser/ });
-    await parser.fill("configured-parser");
+    await setParser("configured-parser");
     await expect(thinking).not.toHaveAttribute("aria-invalid");
     await expect(summaries).not.toHaveAttribute("aria-invalid");
-    await parser.fill("   ");
+    await setParser("   ");
     await expect(summaries).toHaveAttribute("aria-invalid", "true");
-    await parser.fill("configured-parser");
+    await setParser("configured-parser");
     await thinking.uncheck();
     await expect(summaries).toBeChecked();
     await expect(summaries).toHaveAccessibleDescription(/Reasoning summaries require thinking/);
@@ -773,6 +806,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await streaming.uncheck();
     await expectNoHorizontalOverflow(page);
 
+    await openEditorStep(page, "Advanced");
     await page.getByText("Generated JSON", { exact: true }).click();
     const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
     expect(state.interaction).toMatchObject({
@@ -794,7 +828,7 @@ test("large model catalog keeps every action inside its row", async ({ page }) =
   const samples = inventory.length ? inventory : modelLibraryStressItems;
   const items = Array.from({ length: 40 }, (_, index) => ({ ...samples[index % samples.length], path: `${samples[index % samples.length].path}-${index}`, name: `${samples[index % samples.length].name} · ${index}`, referenced_by: ["maglev-production-service-on-gpu01", "speech-training-on-buildhost"] }));
   await mockApi(page, { modelLibrary: { items, roots: [], nodes: hostdHosts, jobs: [] } });
-  await page.goto("/?page=models");
+  await page.goto("/models");
   await expect(page.getByText("Loaded 24 of 40")).toBeVisible();
   const list = page.locator(".models-catalog-panel .model-library-list");
   if (process.env.NAIM_CATALOG_BEFORE) await page.screenshot({path:process.env.NAIM_CATALOG_BEFORE});
@@ -811,5 +845,171 @@ test("large model catalog keeps every action inside its row", async ({ page }) =
     await expect(action).toBeVisible();
   }
   await list.evaluate(list => { list.scrollTop = 0; });
+  // Above 1200 px the sticky rail stays in view and starts level with the page.
+  if (page.viewportSize().width > 1200) {
+    const railTop = () => page.evaluate(() => [".side-menu", ".page-column"].map((selector) => document.querySelector(selector).getBoundingClientRect().top));
+    const [scrolledRail] = await railTop();
+    expect(scrolledRail).toBeGreaterThanOrEqual(0);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const [rail, content] = await railTop();
+    expect(Math.abs(rail - content)).toBeLessThanOrEqual(1);
+  }
   await capturePrism(page,"catalog-40-models");
+});
+
+const alphaPlane = { name: "alpha", state: "stopped", plane_mode: "llm", generation: 2, applied_generation: 2 };
+const alphaDetail = {
+  name: "alpha",
+  plane_name: "alpha",
+  state: "stopped",
+  desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm" },
+};
+
+function alphaRoutes(route, path, json) {
+  if (path === "/api/v1/planes/alpha") return json(alphaDetail);
+  return undefined;
+}
+
+test("plane detail has its own URL and unknown planes show a clear state", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApi(page, { planes: [alphaPlane], handle: alphaRoutes });
+  await page.goto("/planes");
+  await page.getByRole("button", { name: /^plane alpha/ }).click();
+  await expect(page).toHaveURL(/\/planes\/alpha$/);
+  await expect(page.getByRole("heading", { name: "alpha", exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("link", { name: "All planes", exact: true }).click();
+  await expect(page).toHaveURL(/\/planes$/);
+  await page.goto("/planes/missing");
+  await expect(page.getByText("Plane not found")).toBeVisible();
+});
+
+test("plane editor moves through steps and the model action opens the model step", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockApi(page, { planes: [alphaPlane], handle: alphaRoutes });
+  await page.goto("/planes");
+  await page.getByRole("button", { name: "Change model or engine of plane alpha", exact: true }).click();
+  await expect(page).toHaveURL(/\/planes\/alpha\/edit\?step=model$/);
+  await expect(page.getByRole("heading", { name: "Edit plane alpha", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Model and engine", exact: true })).toHaveAttribute("aria-current", "step");
+  await expect(page.getByLabel("Runtime engine", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(page).toHaveURL(/step=features/);
+  await expect(page.getByText("Plane-wide capabilities and protection flags.")).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/step=basics/);
+  await expect(page.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page).toHaveURL(/\/planes\/alpha$/);
+});
+
+test("a library model opens the plane editor with the model selected", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApi(page, { planes: [alphaPlane], handle: alphaRoutes });
+  await page.goto("/models");
+  const card = page.locator(".models-catalog-panel .list-card").first();
+  await card.getByRole("button", { name: "Use in plane", exact: true }).click();
+  await card.getByRole("combobox").selectOption("");
+  await card.getByRole("button", { name: "Open editor", exact: true }).click();
+  await expect(page).toHaveURL(/\/planes\/new\?step=model&model=/);
+  await expect(page.getByRole("button", { name: "Model and engine", exact: true })).toHaveAttribute("aria-current", "step");
+  await page.getByRole("button", { name: "Advanced", exact: true }).click();
+  await page.getByText("Generated JSON", { exact: true }).click();
+  await expect(page.locator("#plane-editor-json")).toContainText(LONG_SOURCE_PATH);
+});
+
+test("Add model checks a repository and queues the selected quantization", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  let queued = null;
+  await page.route("https://huggingface.co/api/models/**", (route) => route.fulfill({
+    contentType: "application/json",
+    headers: { "Access-Control-Allow-Origin": "*" },
+    body: JSON.stringify({ gated: "manual", private: false, siblings: [
+      { rfilename: "README.md" },
+      { rfilename: "Fixture-8B-Q4_K_M.gguf", size: 4_900_000_000 },
+      { rfilename: "Fixture-8B-Q8_0.gguf", size: 8_500_000_000 },
+    ] }),
+  }));
+  await mockApi(page, {
+    modelLibrary: {
+      items: [modelLibraryItem],
+      roots: [],
+      nodes: [
+        { node_name: "store01", role_eligible: true, registration_state: "registered", session_state: "connected", storage_root: "/naim/storage" },
+        { node_name: "storage2", role_eligible: true, registration_state: "registered", session_state: "connected", storage_root: "/naim/archive" },
+      ],
+      jobs: [],
+    },
+    handle: (route, path, json) => {
+      if (path === "/api/v1/model-library/download" && route.request().method() === "POST") {
+        queued = route.request().postDataJSON();
+        return json({ job: { id: "job-1" } });
+      }
+      return undefined;
+    },
+  });
+  await page.goto("/models");
+  await page.getByRole("link", { name: "Add model", exact: true }).click();
+  await page.getByRole("textbox", { name: "Hugging Face repository" }).fill("https://huggingface.co/fixture/Fixture-8B-GGUF");
+  await expect(page.getByText(/Gated repository/)).toBeVisible();
+  await capturePrism(page, "add-model");
+  await page.getByRole("radio", { name: /Q4_K_M/ }).check();
+  await expect(page.getByLabel("Model id")).toHaveValue("Fixture-8B-GGUF-Q4_K_M");
+  await expect(page.getByLabel("Folder in the Model Library")).toHaveValue("fixture/Fixture-8B-GGUF/Q4_K_M");
+  await expect(page.getByLabel("Storage node")).toHaveValue("store01");
+  await page.getByRole("button", { name: "Queue download", exact: true }).click();
+  await expect(page).toHaveURL(/\/models\?tab=downloads$/);
+  expect(queued).toMatchObject({
+    model_id: "Fixture-8B-GGUF-Q4_K_M",
+    target_node_name: "store01",
+    target_subdir: "fixture/Fixture-8B-GGUF/Q4_K_M",
+    format: "gguf",
+    source_urls: ["https://huggingface.co/fixture/Fixture-8B-GGUF/resolve/main/Fixture-8B-Q4_K_M.gguf"],
+  });
+});
+
+test("a failed action asks in an app dialog and reports the error in the banner", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let dialogs = 0;
+  page.on("dialog", (dialog) => { dialogs += 1; dialog.dismiss(); });
+  await mockApi(page, {
+    handle: (route, path) => {
+      if (path === "/api/v1/model-library" && route.request().method() === "DELETE") {
+        return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ message: "Model is used by a running plane" }) });
+      }
+      return undefined;
+    },
+  });
+  await page.goto("/models");
+  await page.locator(".models-catalog-panel .list-card").first().getByRole("button", { name: "Delete", exact: true }).click();
+  const confirmDialog = page.getByRole("dialog", { name: "Confirm action" });
+  await expect(confirmDialog).toBeVisible();
+  await capturePrism(page, "confirm-dialog");
+  await confirmDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Model is used by a running plane" })).toBeVisible();
+  await capturePrism(page, "error-banner");
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Model is used by a running plane" })).toHaveCount(0);
+  expect(dialogs).toBe(0);
+});
+
+test("administrators reset node onboarding from the node page", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let reset = 0;
+  await mockApi(page, {
+    handle: (route, path, json) => {
+      if (path === "/api/v1/hostd/hosts/buildhost/reset-onboarding") {
+        reset += 1;
+        return json({ node_name: "buildhost", onboarding_key: "fixture-onboarding-key-not-real" });
+      }
+      return undefined;
+    },
+  });
+  await page.goto("/nodes/buildhost");
+  const overview = page.getByRole("dialog", { name: /node overview buildhost/i });
+  await overview.getByRole("button", { name: "Reset onboarding", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reset onboarding of node buildhost" }).getByRole("button", { name: "Reset onboarding", exact: true }).click();
+  await expect(overview.getByText("fixture-onboarding-key-not-real")).toBeVisible();
+  expect(reset).toBe(1);
 });
