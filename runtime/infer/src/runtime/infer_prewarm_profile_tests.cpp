@@ -19,6 +19,16 @@ int infer_prewarm_profile_tests() {
     catch (const std::exception&) { rejected = true; }
     expect(rejected);
   };
+  json chat = {{"version", 1}, {"requests", json::array({{
+      {"path", "/v1/chat/completions"},
+      {"body", {{"messages", json::array({{{"role", "user"}, {"content", "0"}}})},
+                {"tools", json::array({{{"type", "function"}}})},
+                {"tool_choice", "required"}, {"parallel_tool_calls", false},
+                {"max_tokens", 8}}}}})}};
+  expect(BuildPrewarmRequests(chat, "active-model")[0]["body"].contains("tools"));
+  const auto plain = BuildPrewarmRequests(chat, "active-model", false)[0]["body"];
+  expect(!plain.contains("tools") && !plain.contains("tool_choice") &&
+         !plain.contains("parallel_tool_calls") && plain.contains("messages"));
   rejects(json::object());
   auto bad = profile; bad["requests"] = json::array(); rejects(bad);
   bad = profile; bad["requests"][0]["path"] = "/v1/admin/delete"; rejects(bad);

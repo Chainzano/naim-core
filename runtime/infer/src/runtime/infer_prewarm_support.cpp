@@ -288,7 +288,13 @@ bool PrewarmBaseUrlImpl(const RuntimeConfig &config,
     std::ifstream input(profile_path);
     if (!input)
       throw std::runtime_error("inference prewarm profile is unavailable");
-    const auto requests = BuildPrewarmRequests(json::parse(input), model_id);
+    // llama.cpp serves tool calls through its chat template; vLLM needs an
+    // explicit tool call parser.
+    const bool tool_calls_enabled =
+        config.runtime_engine != "vllm" ||
+        (config.enable_auto_tool_choice && !config.tool_call_parser.empty());
+    const auto requests =
+        BuildPrewarmRequests(json::parse(input), model_id, tool_calls_enabled);
     std::size_t index = 0;
     for (const auto& request : requests) {
       const auto started = std::chrono::steady_clock::now();
