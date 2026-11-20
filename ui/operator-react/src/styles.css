@@ -2990,7 +2990,7 @@ a.side-menu-item { text-decoration:none; }
 .primary-action { border-color:var(--blue); }
 
 /* Overview summary. */
-.overview-summary-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap:12px; }
+.overview-summary-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap:12px; }
 .overview-summary-link { display:grid; gap:6px; padding:14px; color:inherit; text-decoration:none; background:var(--card-surface); }
 .overview-summary-link:hover { background:var(--bg-2); }
 .overview-summary-link:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
@@ -3037,3 +3037,5 @@ a.side-menu-item { text-decoration:none; }
 .one-time-secret { display:block; margin-block-start:8px; overflow-wrap:anywhere; user-select:all; }
 .plane-skills-select { display:grid; gap:6px; max-width:360px; }
 .plane-skills-panel { display:grid; gap:16px; }
+a.ghost-button { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; }
+@media (min-width:1201px) { .main-grid:not(.is-navigation-collapsed) .side-menu-item { min-height:56px; padding-block:8px; } }
