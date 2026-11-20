@@ -17,7 +17,7 @@ export function FeatureTogglesSection() {
     <>
       <SectionHeader
         title="Features"
-        description="Plane-wide capabilities and protection flags."
+        description="Plane-wide capabilities and the knowledge merge setting."
       />
       <div className="plane-features-grid">
         <FeatureToggle
@@ -105,12 +105,12 @@ export function FeatureTogglesSection() {
           onToggle={toggleFeature("securedConnectionEnabled")}
         />
         <FeatureToggle
-          title="Protected Plane"
-          info={FIELD_INFO.protectedPlane}
-          active={form.protectedPlane || form.securedConnectionEnabled}
+          title="Skip knowledge merge"
+          info={FIELD_INFO.skipKnowledgeMerge}
+          active={form.skipKnowledgeMerge || form.securedConnectionEnabled}
           disabled={form.securedConnectionEnabled}
           disabledLabel="Secured"
-          onToggle={toggleFeature("protectedPlane")}
+          onToggle={toggleFeature("skipKnowledgeMerge")}
         />
       </div>
       <KnowledgeBaseSelectorModal

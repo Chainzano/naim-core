@@ -11,21 +11,28 @@ export function AuthShell() {
     handleLoginSubmit,
     handleRegisterSubmit,
     initialInviteToken,
+    inviteLookup,
     setAuthForm,
     setAuthMode,
   } = useOperator();
   const isBootstrap = authMode === "bootstrap";
   const isRegister = authMode === "register";
+  const isRecovery = isRegister && inviteLookup?.kind === "recovery";
+  const inviteInvalid = isRegister && inviteLookup?.valid === false;
   const title = isBootstrap
     ? "Create the first admin"
-    : isRegister
-      ? "Complete invite registration"
-      : "Sign in with a passkey";
+    : isRecovery
+      ? "Recover account access"
+      : isRegister
+        ? "Complete invite registration"
+        : "Sign in with a passkey";
   const detail = isBootstrap
-    ? "The controller has no users yet. Create the initial admin and register a WebAuthn credential."
-    : isRegister
-      ? "Finish account activation from a one-time invite link. Password is stored only for enrollment; future login uses WebAuthn."
-      : "Enter your username and continue with WebAuthn authentication.";
+    ? "The controller has no users yet. Create the first administrator and register a passkey."
+    : isRecovery
+      ? `Register a new passkey for the user ${inviteLookup.username}. The earlier passkeys stay until an administrator removes them.`
+      : isRegister
+        ? "Register a passkey with a one-time invite link. You sign in with this passkey."
+        : "Enter your username and continue with your passkey.";
   return (
     <div className="app-shell auth-shell">
       <div className="starfield" aria-hidden="true" />
@@ -39,7 +46,7 @@ export function AuthShell() {
             </div>
           </div>
           <div className="page-copy">{detail}</div>
-          {authError ? <div className="error-banner">{authError}</div> : null}
+          {authError ? <div className="error-banner" role="alert">{authError}</div> : null}
           <form
             className="auth-form"
             onSubmit={
@@ -65,36 +72,38 @@ export function AuthShell() {
                 />
               </>
             ) : null}
-            <label className="field-label" htmlFor="auth-username">Username</label>
-            <input
-              id="auth-username"
-              className="text-input"
-              type="text"
-              value={authForm.username}
-              onChange={(event) =>
-                setAuthForm((current) => ({ ...current, username: event.target.value }))
-              }
-              autoComplete="username webauthn"
-              spellCheck="false"
-            />
-            {isBootstrap || isRegister ? (
+            {inviteInvalid ? (
+              <div className="error-banner" role="alert">
+                The invite is missing, expired, revoked or already used. Ask an administrator for a new link.
+              </div>
+            ) : null}
+            {isRecovery ? null : (
               <>
-                <label className="field-label" htmlFor="auth-password">Password</label>
+                <label className="field-label" htmlFor="auth-username">Username</label>
                 <input
-                  id="auth-password"
+                  id="auth-username"
                   className="text-input"
-                  type="password"
-                  value={authForm.password}
+                  type="text"
+                  value={authForm.username}
                   onChange={(event) =>
-                    setAuthForm((current) => ({ ...current, password: event.target.value }))
+                    setAuthForm((current) => ({ ...current, username: event.target.value }))
                   }
-                  autoComplete="new-password"
+                  autoComplete="username webauthn"
+                  spellCheck="false"
                 />
               </>
-            ) : null}
+            )}
             <div className="toolbar">
-              <button className="ghost-button" type="submit" disabled={authBusy}>
-                {authBusy ? "Working..." : isBootstrap ? "Create admin" : isRegister ? "Register user" : "Continue"}
+              <button className="ghost-button" type="submit" disabled={authBusy || inviteInvalid}>
+                {authBusy
+                  ? "Working..."
+                  : isBootstrap
+                    ? "Create admin"
+                    : isRecovery
+                      ? "Register passkey"
+                      : isRegister
+                        ? "Register user"
+                        : "Continue"}
               </button>
               {!isBootstrap ? (
                 <button

@@ -61,7 +61,7 @@ export function buildNewPlaneFormState() {
     securedConnectionUserIds: [],
     maglevServiceEnabled: false,
     planeMode: "llm",
-    protectedPlane: false,
+    skipKnowledgeMerge: false,
     factorySkillIds: [],
     modelSourceType: "library",
     modelRef: "",
@@ -337,7 +337,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       ? securedConnection.user_ids.filter((item) => typeof item === "string" && item)
       : [],
     planeMode: value?.plane_mode || defaults.planeMode,
-    protectedPlane: Boolean(value?.protected),
+    skipKnowledgeMerge: Boolean(value?.protected),
     factorySkillIds: Array.isArray(value?.skills?.factory_skill_ids)
       ? value.skills.factory_skill_ids.filter((item) => typeof item === "string" && item)
       : [],

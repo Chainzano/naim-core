@@ -895,7 +895,7 @@ test("plane editor moves through steps and the model action opens the model step
   await expect(page.getByLabel("Runtime engine", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page).toHaveURL(/step=features/);
-  await expect(page.getByText("Plane-wide capabilities and protection flags.")).toBeVisible();
+  await expect(page.getByText("Plane-wide capabilities and the knowledge merge setting.")).toBeVisible();
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page).toHaveURL(/step=basics/);
