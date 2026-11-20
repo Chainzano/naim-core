@@ -960,8 +960,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
              {"message", "source_url or source_urls is required"}},
         {});
   }
-  const bool tts_bundle = desired_output_format == "tts/omnivoice" ||
-                          desired_output_format == "tts/qwen3-tts";
+  const bool tts_bundle = desired_output_format == "tts/qwen3-tts";
   if (detected_source_format == "unknown" && !tts_bundle) {
     return support_.build_json_response(
         400,
@@ -975,7 +974,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
-             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/qwen3-tts, tts/omnivoice, or source"}},
+             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/qwen3-tts, or source"}},
         {});
   }
   if (detected_source_format == "gguf" && desired_output_format != "gguf" &&
@@ -1743,8 +1742,7 @@ std::string ModelLibraryService::FilenameFromUrl(
 std::string ModelLibraryService::TargetFilenameFromUrl(
     const std::string& source_url,
     const std::string& desired_output_format) {
-  if (desired_output_format != "tts/omnivoice" &&
-      desired_output_format != "tts/qwen3-tts") {
+  if (desired_output_format != "tts/qwen3-tts") {
     return FilenameFromUrl(source_url);
   }
   std::string trimmed = source_url;
@@ -1764,12 +1762,12 @@ std::string ModelLibraryService::TargetFilenameFromUrl(
   std::filesystem::path relative(filename);
   if (relative.empty() || relative.is_absolute()) {
     throw std::runtime_error(
-        "failed to infer safe OmniVoice target filename from URL: " + source_url);
+        "failed to infer safe TTS target filename from URL: " + source_url);
   }
   for (const auto& part : relative) {
     if (part == "." || part == "..") {
       throw std::runtime_error(
-          "failed to infer safe OmniVoice target filename from URL: " + source_url);
+          "failed to infer safe TTS target filename from URL: " + source_url);
     }
   }
   return relative.generic_string();

@@ -4,7 +4,6 @@ export const MODEL_LIBRARY_FORMAT_OPTIONS = [
   { value: "safetensors", label: "safetensors" },
   { value: "model-directory", label: "Model directory" },
   { value: "tts/qwen3-tts", label: "Qwen3-TTS" },
-  { value: "tts/omnivoice", label: "OmniVoice TTS" },
 ];
 
 export const MODEL_LIBRARY_GGUF_QUANTIZATIONS = [

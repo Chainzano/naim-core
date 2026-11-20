@@ -2969,3 +2969,73 @@ button:disabled { cursor:default; }
 .model-library-facts > div { min-width:0; }
 .model-library-facts dt { color:var(--text-muted); font-size:.75rem; margin-block-end:4px; }
 .model-library-facts dd { margin:0; color:var(--text); font-size:.85rem; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+
+/* Route pages: page column, section tabs, notices and dialogs. */
+.page-column, .page-stack { display:grid; gap:16px; min-width:0; align-content:start; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
+a.side-menu-item { text-decoration:none; }
+.notice-banner { display:flex; align-items:center; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
+.success-banner { border-radius:var(--radius-md); border:1px solid rgba(90, 220, 160, 0.28); background:rgba(8, 44, 32, 0.64); padding:14px; }
+.page-tabs { display:flex; flex-wrap:wrap; gap:4px; margin-block:4px 12px; border-block-end:1px solid var(--panel-border); }
+.tab-link { display:inline-flex; align-items:center; min-height:44px; padding:10px 14px; color:var(--text-dim); text-decoration:none; border-block-end:2px solid transparent; }
+.tab-link:hover { color:var(--text); }
+.tab-link.active, .tab-link[aria-current="page"] { color:var(--text); border-block-end-color:var(--blue); }
+.tab-link:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+.feedback-dialog { width:min(520px, calc(100vw - 32px)); max-width:none; color:var(--text); }
+.feedback-dialog::backdrop { background:rgba(2, 8, 18, 0.72); }
+.feedback-dialog form { display:grid; gap:14px; }
+.feedback-dialog h2 { margin:0; font-size:1.2rem; }
+.feedback-dialog-message { margin:0; color:var(--text-dim); overflow-wrap:anywhere; }
+.feedback-dialog .toolbar { justify-content:flex-end; }
+.primary-action { border-color:var(--blue); }
+
+/* Overview summary. */
+.overview-summary-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap:12px; }
+.overview-summary-link { display:grid; gap:6px; padding:14px; color:inherit; text-decoration:none; background:var(--card-surface); }
+.overview-summary-link:hover { background:var(--bg-2); }
+.overview-summary-link:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
+.overview-summary-link > span { color:var(--text-dim); font-size:.84rem; text-transform:uppercase; letter-spacing:.06em; }
+.overview-summary-value { display:flex; align-items:center; gap:8px; font-size:1.1rem; overflow-wrap:anywhere; }
+.overview-attention-list { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+.overview-attention-list li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+
+/* Plane pages. */
+.plane-detail-page, .plane-editor-page { display:grid; gap:16px; min-width:0; }
+.plane-detail-page .dashboard-plane-detail-scroll { max-height:none; overflow:visible; padding-right:0; }
+.plane-editor-steps ol { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; }
+.plane-editor-step { width:100%; min-height:56px; display:flex; align-items:flex-start; gap:10px; padding:10px 12px; text-align:left; font:inherit; color:var(--text-dim); background:var(--card-surface); border:1px solid var(--panel-border); border-radius:var(--radius-md); cursor:pointer; }
+.plane-editor-step:hover { color:var(--text); }
+.plane-editor-step.is-active { color:var(--text); border-color:var(--blue); }
+.plane-editor-step-number { display:grid; place-items:center; flex-shrink:0; width:24px; height:24px; border:1px solid currentColor; border-radius:50%; font-size:.8rem; }
+.plane-editor-step-copy { display:grid; gap:2px; min-width:0; }
+.plane-editor-step-title { font-weight:600; }
+.plane-editor-step-meta { font-size:.75rem; color:var(--text-muted); }
+.plane-editor-page .plane-form-builder, .plane-editor-page .plane-advanced-section, .plane-editor-page .field-label { min-width:0; max-width:100%; }
+.plane-editor-actions { position:sticky; bottom:0; z-index:2; justify-content:flex-end; flex-wrap:wrap; margin:0 -20px -20px; padding:12px 20px; background:var(--bg-1); border-block-start:1px solid var(--panel-border); }
+@media (min-width:761px) {
+  .plane-editor-page .plane-form-grid { grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+  .plane-editor-page .plane-features-grid { grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+}
+@media (max-width:860px) { .plane-editor-steps ol { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+@media (max-width:640px) {
+  .plane-editor-step-meta { display:none; }
+  .plane-editor-actions { margin:0 -16px -18px; padding:12px 16px; }
+}
+
+/* Models, nodes, knowledge and skills. */
+.use-in-plane { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.use-in-plane .text-input { width:auto; min-width:160px; }
+.add-model-form { display:grid; gap:12px; max-width:760px; }
+.add-model-form .subpanel { display:grid; gap:8px; }
+.add-model-source, .add-model-variants { display:grid; gap:4px; margin:0; padding:0; border:0; }
+.radio-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:44px; }
+.radio-row small { margin-inline-start:auto; overflow-wrap:anywhere; }
+.add-model-token summary { display:flex; align-items:center; min-height:44px; cursor:pointer; }
+.knowledge-service-list { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
+.knowledge-service-list li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+.node-access-actions .toolbar { flex-wrap:wrap; }
+.one-time-secret { display:block; margin-block-start:8px; overflow-wrap:anywhere; user-select:all; }
+.plane-skills-select { display:grid; gap:6px; max-width:360px; }
+.plane-skills-panel { display:grid; gap:16px; }
+a.ghost-button { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; }
+@media (min-width:1201px) { .main-grid:not(.is-navigation-collapsed) .side-menu-item { min-height:56px; padding-block:8px; } }

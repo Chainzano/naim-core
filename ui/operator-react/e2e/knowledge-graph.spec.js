@@ -93,7 +93,7 @@ test("knowledge graph supports search, keyboard selection, expansion and categor
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await fixtures(page);
-  await page.goto("/?page=knowledge-vault");
+  await page.goto("/knowledge");
   await expect(page.locator(".knowledge-graph-status")).toContainText(
     "18 records",
   );
@@ -154,7 +154,7 @@ test("knowledge graph respects reduced motion and survives empty search", async 
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await fixtures(page);
-  await page.goto("/?page=knowledge-vault");
+  await page.goto("/knowledge");
   await expect(page.getByLabel("Animate layout")).not.toBeChecked();
   await page.getByLabel("Find records").fill("no matching record");
   await expect(page.locator(".knowledge-graph-empty")).toContainText(
@@ -200,7 +200,7 @@ test("observed retrieval supports pause, request selection, replay, and trace ga
       }),
     });
   });
-  await page.goto("/?page=knowledge-vault");
+  await page.goto("/knowledge");
   const activity = page.getByRole("region", { name: "Retrieval activity" });
   await expect(activity).toContainText("5 retained events");
   await expect(activity).toContainText("Some activity is missing");
@@ -257,7 +257,7 @@ test("knowledge graph keeps search and details available without WebGL", async (
     };
   });
   await fixtures(page);
-  await page.goto("/?page=knowledge-vault");
+  await page.goto("/knowledge");
   await expect(page.getByTestId("knowledge-graph-fallback")).toContainText(
     "record list",
   );

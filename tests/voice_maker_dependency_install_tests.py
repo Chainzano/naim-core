@@ -35,8 +35,7 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
                 "import json,os,sys\n"
                 "row = {'event':sys.argv[1], "
                 "'offline':os.environ.get('NAIM_TORCH_NO_INDEX'), "
-                "'validate':os.environ.get('NAIM_TORCH_VALIDATE_ONLY'), "
-                "'bundled':os.environ.get('NAIM_VOICE_MAKER_VLLM_BUNDLED')}\n"
+                "'validate':os.environ.get('NAIM_TORCH_VALIDATE_ONLY')}\n"
                 "with open(os.environ['CALLS'],'a') as f: f.write(json.dumps(row)+'\\n')\n"
                 "if row['event']=='torch' and row['validate']!='1' and "
                 "os.environ['FAIL_TORCH']=='1': raise SystemExit(17)\n")
@@ -83,10 +82,7 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
             return result, calls
 
     def test_torch_cache_does_not_disable_extra_index(self):
-        for backend, local, bundled in [("cuda", False, "1"),
-                                         ("rocm", False, "0"),
-                                         ("vulkan", False, "0"),
-                                         ("vulkan", True, "1")]:
+        for backend, local in [("cuda", False), ("vulkan", True)]:
             with self.subTest(backend=backend, local=local):
                 result, calls = self.run_recipe(backend=backend, local_vllm=local)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -94,11 +90,19 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
                                  ["torch", "pip", "torch", "contract"])
                 self.assertEqual(calls[0]["offline"], "1")
                 self.assertNotIn("--no-index", calls[1]["args"])
-                version = {"cuda": "2.11.0+cu130", "rocm": "2.10.0+rocm7.1"}.get(backend, "2.10.0")
+                version = {"cuda": "2.11.0+cu130"}.get(backend, "2.10.0")
                 self.assertEqual(calls[1]["constraints"],
                                  f"torch=={version}\ntorchaudio=={version}\n")
                 self.assertEqual(calls[2]["validate"], "1")
-                self.assertEqual(calls[3]["bundled"], bundled)
+
+    def test_backend_without_vllm_fails_before_extras(self):
+        # Voice Maker runs Qwen3-TTS on vLLM-Omni; there is no fallback engine.
+        for backend in ("rocm", "vulkan"):
+            with self.subTest(backend=backend):
+                result, calls = self.run_recipe(backend=backend, local_vllm=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Voice Maker needs vLLM", result.stderr)
+                self.assertEqual([row["event"] for row in calls], ["torch"])
 
     def test_explicit_full_offline_is_preserved(self):
         result, calls = self.run_recipe(offline=True)

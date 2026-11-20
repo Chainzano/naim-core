@@ -18,9 +18,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERVER_PATH = REPO_ROOT / "runtime" / "voice-maker" / "server.py"
 
 
-def load_server(model_path, *, fake=False, prewarm=True, engine="omnivoice"):
+def load_server(model_path, *, fake=False, prewarm=True, engine="qwen3-tts-vllm-omni"):
     os.environ["NAIM_VOICE_MAKER_ENGINE"] = engine
-    os.environ["OMNIVOICE_MODEL_PATH"] = str(model_path)
     os.environ["QWEN3_TTS_MODEL_PATH"] = str(model_path)
     os.environ["NAIM_VOICE_MAKER_LANGUAGE"] = "ru"
     os.environ["NAIM_VOICE_MAKER_FAKE"] = "1" if fake else "0"
@@ -375,7 +374,7 @@ class VoiceMakerServerTests(unittest.TestCase):
                 server_module._missing_voice_profiles,
                 ["female-bright-v2-ru", "female-bright-v2-en", "female-bright-v2-de"],
             )
-            ready, detail, _device = server_module._readiness_probe(load_model=False)
+            ready, detail, _device = server_module._readiness_probe()
             self.assertTrue(ready)
             self.assertIn("Missing voice profiles", detail)
 
@@ -527,47 +526,27 @@ class VoiceMakerServerTests(unittest.TestCase):
 
     def test_disabled_prewarm_is_ready_without_warmup(self):
         with tempfile.TemporaryDirectory() as temp:
-            model_dir = pathlib.Path(temp) / "omnivoice"
+            model_dir = pathlib.Path(temp) / "qwen3-tts"
             model_dir.mkdir()
             (model_dir / "model.safetensors").write_bytes(b"test")
             server_module = load_server(model_dir, prewarm=False)
-            server_module._probe_required_device = lambda: "cuda"
 
-            ready, detail, device = server_module._readiness_probe(load_model=False)
+            class Healthy:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            server_module._backend_request = lambda *_args, **_kwargs: Healthy()
+
+            ready, detail, device = server_module._readiness_probe()
 
             self.assertTrue(ready)
             self.assertEqual(detail, "")
-            self.assertEqual(device, "cuda")
-
-    def test_generation_defaults_are_fast_and_deterministic(self):
-        with tempfile.TemporaryDirectory() as temp:
-            server_module = load_server(pathlib.Path(temp), fake=True, prewarm=False)
-
-            kwargs = server_module._generation_kwargs({}, "hello")
-            config = server_module._generation_config_payload({})
-
-            self.assertEqual(kwargs["num_step"], 8)
-            self.assertEqual(kwargs["position_temperature"], 0.0)
-            self.assertEqual(kwargs["class_temperature"], 0.0)
-            self.assertEqual(config["num_step"], 8)
-            self.assertEqual(config["position_temperature"], 0.0)
-            self.assertEqual(config["class_temperature"], 0.0)
-
-    def test_request_can_override_generation_defaults(self):
-        with tempfile.TemporaryDirectory() as temp:
-            server_module = load_server(pathlib.Path(temp), fake=True, prewarm=False)
-            payload = {
-                "num_step": 24,
-                "position_temperature": 1.25,
-                "class_temperature": 0.5,
-            }
-
-            kwargs = server_module._generation_kwargs(payload, "hello")
-            config = server_module._generation_config_payload(payload)
-
-            for key, value in payload.items():
-                self.assertEqual(kwargs[key], value)
-                self.assertEqual(config[key], value)
+            self.assertEqual(device, "cuda:0")
 
     def test_synthesis_text_normalizes_time_date_and_numbers(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -598,12 +577,12 @@ class VoiceMakerServerTests(unittest.TestCase):
 
     def test_request_validation_does_not_poison_runtime_readiness(self):
         with tempfile.TemporaryDirectory() as temp:
-            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+            server_module = load_server(pathlib.Path(temp) / "missing-model")
 
             def reject_request(_payload, _text):
                 raise ValueError("unsupported voice instruction")
 
-            server_module._generate_samples = reject_request
+            server_module._qwen_synthesize_pcm = reject_request
             server_module._model_error = None
             with self.assertRaisesRegex(ValueError, "unsupported voice instruction"):
                 server_module._synthesize({"text": "hello", "format": "pcm_s16le"})
@@ -611,9 +590,11 @@ class VoiceMakerServerTests(unittest.TestCase):
 
     def test_successful_generation_clears_a_transient_model_error(self):
         with tempfile.TemporaryDirectory() as temp:
-            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+            server_module = load_server(pathlib.Path(temp) / "missing-model")
             server_module._model_error = "transient generation failure"
-            server_module._generate_samples = lambda _payload, _text: ([0.0] * 240, 24000)
+            server_module._qwen_synthesize_pcm = lambda _payload, _text: (
+                b"\x00\x00" * 240, 24000, 5, "female-bright-v2"
+            )
 
             response = server_module._synthesize(
                 {"text": "hello", "format": "pcm_s16le"}
@@ -624,19 +605,19 @@ class VoiceMakerServerTests(unittest.TestCase):
 
     def test_runtime_generation_failure_degrades_readiness(self):
         with tempfile.TemporaryDirectory() as temp:
-            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+            server_module = load_server(pathlib.Path(temp) / "missing-model")
 
             def fail_runtime(_payload, _text):
                 raise RuntimeError("CUDA execution failed")
 
-            server_module._generate_samples = fail_runtime
+            server_module._qwen_synthesize_pcm = fail_runtime
             with self.assertRaisesRegex(RuntimeError, "CUDA execution failed"):
                 server_module._synthesize({"text": "hello", "format": "pcm_s16le"})
             self.assertEqual(server_module._model_error, "CUDA execution failed")
 
     def test_viseme_timeline_is_bounded_and_uses_audio_duration(self):
         with tempfile.TemporaryDirectory() as temp:
-            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+            server_module = load_server(pathlib.Path(temp) / "missing-model")
             samples = [0.0] * 24000
             timeline = server_module._viseme_timeline(
                 {"language": "ru"}, "Здравствуй!", samples, 24000, 125
@@ -670,10 +651,10 @@ class VoiceMakerServerTests(unittest.TestCase):
 
     def test_missing_model_reports_degraded_health(self):
         with tempfile.TemporaryDirectory() as temp:
-            missing_model = pathlib.Path(temp) / "missing-omnivoice"
+            missing_model = pathlib.Path(temp) / "missing-model"
             server_module = load_server(missing_model)
 
-            ready, detail, _ = server_module._readiness_probe(load_model=False)
+            ready, detail, _ = server_module._readiness_probe()
             self.assertFalse(ready)
             self.assertIn("Voice Maker model path does not exist", detail)
 
@@ -699,12 +680,12 @@ class VoiceMakerServerTests(unittest.TestCase):
 
     def test_existing_model_directory_without_weights_reports_degraded_health(self):
         with tempfile.TemporaryDirectory() as temp:
-            model_dir = pathlib.Path(temp) / "omnivoice"
+            model_dir = pathlib.Path(temp) / "qwen3-tts"
             model_dir.mkdir()
             (model_dir / "config.json").write_text("{}", encoding="utf-8")
             server_module = load_server(model_dir)
 
-            ready, detail, _ = server_module._readiness_probe(load_model=False)
+            ready, detail, _ = server_module._readiness_probe()
             self.assertFalse(ready)
             self.assertIn("model.safetensors", detail)
 

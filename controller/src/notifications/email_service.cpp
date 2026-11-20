@@ -453,9 +453,12 @@ void EmailService::Collect() {
         const auto run_id = Text(events.raw(), 6);
         event["run"] = run_id;
         const char *base = std::getenv("NAIM_PUBLIC_URL");
-        if (base && std::string(base).starts_with("https://"))
-          event["run_url"] =
-              std::string(base) + "?page=models&tab=training&run=" + run_id;
+        if (base && std::string(base).starts_with("https://")) {
+          std::string root(base);
+          while (root.ends_with('/'))
+            root.pop_back();
+          event["run_url"] = root + "/training?run=" + run_id;
+        }
       }
       const auto delivery_id = "naim-event-" + std::to_string(owner) + "-" +
                                std::to_string(cursor) + "-" +

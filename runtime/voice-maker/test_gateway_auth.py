@@ -204,19 +204,6 @@ class VoiceServiceAuthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await response.json())["cues"][0]["phoneme"], "a")
         self.assertEqual(self.alignments, [payload])
 
-    async def test_non_qwen_has_no_unrelated_ws_backend_and_keeps_http(self):
-        with patch.dict(os.environ, {"NAIM_VOICE_MAKER_ENGINE": "omnivoice"}):
-            with self.assertRaises(WSServerHandshakeError) as error:
-                await self.client.ws_connect(self.server.make_url("/v1/audio/speech/stream"),
-                                             headers={"Authorization": "Bearer " + TOKEN})
-            self.assertEqual(error.exception.status, 501)
-            self.assertEqual(self.captures, [])
-            async with self.client.post(self.server.make_url("/v1/audio/speech"),
-                                        json={"input": "Synthetic"},
-                                        headers={"Authorization": "Bearer " + TOKEN}) as response:
-                self.assertEqual(response.status, 200)
-                self.assertEqual(await response.read(), b"\x00\xff\x01\x80")
-
     async def test_ws_redirects_cannot_leave_either_fixed_voice_hop(self):
         contacts = []
         async def unrelated(request):
@@ -331,7 +318,7 @@ class VoiceStartupTests(unittest.TestCase):
             key = Path(root) / "key"
             key.write_text(TOKEN)
             key.chmod(0o600)
-            for engine in ("omnivoice", "qwen3-tts-vllm-omni"):
+            for engine in ("qwen3-tts-vllm-omni",):
                 calls.clear()
                 with patch.dict(os.environ, {}, clear=True), \
                      patch.object(entrypoint, "ENGINE", engine), \
@@ -341,7 +328,7 @@ class VoiceStartupTests(unittest.TestCase):
                      patch.object(entrypoint.subprocess, "Popen", Process), \
                      patch.object(entrypoint.signal, "signal"):
                     self.assertEqual(entrypoint.main(), 3)
-                self.assertEqual(len(calls), 2 if engine == "omnivoice" else 3)
+                self.assertEqual(len(calls), 3)
                 server, edge = calls[-2:]
                 self.assertEqual(server[0][-1], entrypoint.SERVER)
                 self.assertEqual(server[1]["env"]["HOST"], "127.0.0.1")

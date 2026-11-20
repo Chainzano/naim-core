@@ -342,8 +342,8 @@ public:
         q.BindText(3, severity);
         q.BindText(4, run.value("output_name", std::string{}) + ": " + message);
         q.BindText(5, Json{{"run_id", run.at("id")},
-                           {"path", "?page=models&tab=training&run=" +
-                                        run.at("id").get<std::string>()}}
+                           {"path",
+                            "/training?run=" + run.at("id").get<std::string>()}}
                           .dump());
         q.StepDone();
       }

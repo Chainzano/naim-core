@@ -1,6 +1,7 @@
 import { withResources } from "./trainingParameterResources.js";
 import TrainingRecoverySource, { TrainingExecutorVersion, TrainingAttemptSource, recoverySourceKey } from "./TrainingRecoverySource.jsx";
 import { createPortal } from "react-dom";
+import { Link, useNavigate } from "react-router";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cudaTrainingNodes } from "./trainingNodeResources.js";
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges } from "@xyflow/react";
@@ -22,7 +23,6 @@ import { WorkflowFieldType, WorkflowLegend, WorkflowStatus, WorkflowType } from 
 export { workflowOutputs } from "./trainingWorkflowTypes.js";
 
 const TrainingPlanGenerator = React.lazy(() => import("./TrainingPlanGenerator.jsx"));
-const TrainingExecutors = React.lazy(() => import("./TrainingExecutors.jsx"));
 const ExecutorParameters = React.lazy(() => import("./ExecutorParameters.jsx"));
 
 const send = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -172,7 +172,7 @@ export function WorkflowResults({ run }) {
     <p>{summary}</p>
     <TrainingArtifactResults outputs={outputs} />
     {stages.filter(stage => actionType(stage) === "select_result" && stage.result?.trial_selection?.baseline).map(stage => <p key={stage.key}>The initial reader was kept. The measured trials did not improve its eligible development score.</p>)}
-    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
+    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={publicPath("/models")}>Open Model Library</a></article>)}
     {goals.map((s) => <p key={s.key}>{s.label}: <strong>{s.result.goal.passed ? "Met" : "Not met"}</strong> · {s.result.goal.actual} / target {s.result.goal.target}</p>)}
     {stages.filter(stage => stage.result?.checkpoint_comparison).map(stage => {
       const comparison = stage.result.checkpoint_comparison;
@@ -191,7 +191,7 @@ export function WorkflowResults({ run }) {
 export default function TrainingWorkflow({ canManage = true, canRegister = false, fetchJson, path, nodes = [], models = [], jobs = [], observations = [], runId = "", initialRun = null, onReady, onStarted }) {
   const instanceId = useId().replaceAll(":", "");
   const fieldId = key => `${instanceId}-${key}`;
-  const [showExecutors, setShowExecutors] = useState(false);
+  const navigate = useNavigate();
   const [resources, setResources] = useState({ datasets: [], models: [] });
   const [definitions, setDefinitions] = useState(() => initialRun?.catalogue?.blocks || []); const [draft, setDraft] = useState(() => initialRun ? { graph: initialRun.graph, output_name: initialRun.output_name } : null); const [drafts, setDrafts] = useState([]);
   const [followActive, setFollowActive] = useState(true);
@@ -474,8 +474,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
     (report.storage_publication.status === "failed" ||
       (report.compute_status === "completed" && report.storage_publication.status === "publishing"));
   const content = <section className={`wf-workspace ${expanded ? "wf-expanded" : ""}`} aria-label="Training workflow">
-    <header className="wf-header"><div><span className="section-label">Training plan</span><h3>{run ? run.output_name : runId ? "Training workflow" : "Build a training workflow"}</h3><p className="list-detail">{runId ? "Follow actions, results and recovery in this experiment." : "Connect actions. Set limits. Follow the complete experiment."}</p></div><div className="toolbar">{!runId && <button type="button" className="ghost-button" aria-expanded={showExecutors} onClick={() => setShowExecutors(value => !value)}>Manage executors</button>}<button ref={expandButton} type="button" className="ghost-button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Exit expanded view" : "Expand editor"}</button><a className="ghost-button" href={`${publicPath("/")}?page=settings#email-heading`} onClick={(event) => { if (!readOnly) { event.preventDefault(); act(async () => { await flush(); window.location.href = `${publicPath("/")}?page=settings#email-heading`; }); } }}>Email settings</a></div></header>
-    {showExecutors && <React.Suspense fallback={<p role="status">Loading executors…</p>}><TrainingExecutors fetchJson={fetchJson} path={path} canRegister={canRegister} Help={FieldHelp} onRegistered={async () => { setDefinitions((await fetchJson(path("blocks"))).blocks); setResources({ datasets:[], models:[], artifacts:[], ...await fetchJson(path("resources")) }); }} /></React.Suspense>}
+    <header className="wf-header"><div><span className="section-label">Training plan</span><h3>{run ? run.output_name : runId ? "Training workflow" : "Build a training workflow"}</h3><p className="list-detail">{runId ? "Follow actions, results and recovery in this experiment." : "Connect actions. Set limits. Follow the complete experiment."}</p></div><div className="toolbar">{!runId && <Link className="ghost-button" to="/settings/training">Training settings</Link>}<button ref={expandButton} type="button" className="ghost-button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Exit expanded view" : "Expand editor"}</button><a className="ghost-button" href={publicPath("/settings#email-heading")} onClick={(event) => { event.preventDefault(); act(async () => { if (!readOnly) await flush(); navigate("/settings#email-heading"); }); }}>Email settings</a></div></header>
     {snapshotError && <div className="error-banner" role="alert">Run status: {snapshotError}. The next read will retry.</div>}
     {error && <div className="error-banner" role="alert">{error}<button type="button" className="ghost-button" onClick={() => setError("")}>Dismiss</button></div>}
     {runId && !run && <p role="status">Loading run workflow…</p>}

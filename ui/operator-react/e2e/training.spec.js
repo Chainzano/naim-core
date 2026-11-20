@@ -88,8 +88,7 @@ test("run status checkboxes and name search combine while progress updates in th
     return json({ items: [], nodes: [], presets: [], observations: [], events: [], jobs: [] });
   });
   await page.addInitScript(axe.source);
-  await page.goto("/?page=models");
-  await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.goto("/training");
   await expect(page.getByRole("heading", { name: "New training run" })).not.toBeVisible();
   await expect(page.getByRole("button", { name: "Job setup", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "New run", exact: true }).click();
@@ -181,8 +180,7 @@ test("one cycle retains prepared data, stage attempts and pending device checks"
     return json({ items: [], nodes: [], groups: [], presets: [], observations: [], events: [] });
   });
   await page.addInitScript(axe.source);
-  await page.goto("/?page=models");
-  await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.goto("/training");
   await expect(page.locator(".training-run-list article")).toHaveCount(1);
   await page.getByRole("button", { name: /Mixed speech cycle/ }).click();
   const cycle = page.getByRole("region", { name: "Training cycle", exact: true });

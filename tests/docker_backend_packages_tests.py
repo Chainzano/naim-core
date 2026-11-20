@@ -201,9 +201,6 @@ class DockerBackendPackagesTests(unittest.TestCase):
         self.assertIn("cpu|vulkan) torch_index=", installer)
         self.assertNotIn("explicitly supported Vulkan implementation", installer)
 
-        server = read("runtime/voice-maker/server.py")
-        self.assertIn('if REQUIRED_DEVICE in ("vulkan", "cpu"):', server)
-
     def test_downstream_images_do_not_reinstall_base_packages(self):
         for relative in DOWNSTREAM_APT_IMAGES:
             with self.subTest(relative=relative):
@@ -237,13 +234,13 @@ class DockerBackendPackagesTests(unittest.TestCase):
                 f"voice-maker-deps: backend {branch!r} must resolve to {packages}",
             )
 
-        # vLLM is bundled conditionally: from the wheelhouse when a backend
-        # wheel is provided, from the pip index on CUDA, not at all otherwise.
+        # vLLM comes from the wheelhouse when a backend wheel is provided and
+        # from the pip index on CUDA; other backends fail the build.
         self.assertIn('"${VOICE_MAKER_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}"', text)
         self.assertIn('elif [[ "${NAIM_RUNTIME_BACKEND}" == "cuda" ]]', text)
         self.assertIn('"vllm==${VLLM_VERSION}"', text)
-        self.assertIn("vLLM is not bundled for backend", text)
-        self.assertIn('git+https://github.com/k2-fsa/OmniVoice.git', text)
+        self.assertIn("Voice Maker needs vLLM", text)
+        self.assertNotIn("OmniVoice", text)
 
         # Dependency validation lives in a copied script (no shell heredocs).
         self.assertIn(
@@ -255,13 +252,12 @@ class DockerBackendPackagesTests(unittest.TestCase):
         contract = read("runtime/voice-maker-deps/voice_maker_deps_contract.py")
         for fragment in (
             "import torch",
-            "import omnivoice",
             "import vllm",
-            "import vllm_omni",
-            "NAIM_VOICE_MAKER_VLLM_BUNDLED",
+            '"vllm_omni"',
             "importlib.util.find_spec",
         ):
             self.assertIn(fragment, contract)
+        self.assertNotIn("omnivoice", contract)
 
         build_script = read("scripts/build-runtime-images.sh")
         self.assertIn(

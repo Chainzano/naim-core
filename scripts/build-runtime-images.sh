@@ -776,9 +776,8 @@ fi
 
 # vllm-python-deps needs a backend-specific vLLM wheel for non-CUDA backends
 # (VLLM_BACKEND_WHEEL). Local builds without such a wheel skip the vLLM chain
-# (deps and the vLLM runtime image); Voice Maker still builds and falls back
-# to the omnivoice engine. Release builds keep the chain mandatory and fail
-# loudly instead.
+# (deps, the vLLM runtime image and Voice Maker, which runs Qwen3-TTS on
+# vLLM-Omni). Release builds keep the chain mandatory and fail loudly instead.
 if [[ "${skip_vllm}" == yes ]]; then
     echo "Skipping ${vllm_tag} and ${vllm_deps_tag}: --skip-vllm"
 elif [[ "${full_release}" == yes ]] || vllm_chain_available; then
@@ -867,10 +866,13 @@ else
     echo "Skipping ${voice_module_tag}: Dockerfile not found"
 fi
 
-# Voice Maker is independent of the vLLM chain: the dependency image builds on
-# the backend GPU base and bundles vLLM only when the backend provides it.
-# Without a vLLM wheel it falls back to the omnivoice TTS engine at startup.
-if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
+# Voice Maker runs Qwen3-TTS on vLLM-Omni, so it needs the same vLLM chain as
+# the vLLM runtime image.
+if [[ "${skip_vllm}" == yes ]]; then
+    echo "Skipping ${voice_maker_tag}: --skip-vllm"
+elif [[ "${full_release}" != yes ]] && ! vllm_chain_available; then
+    echo "Skipping ${voice_maker_tag}: ${runtime_backend} needs a vLLM wheel in the wheelhouse"
+elif [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
     build_voice_maker_deps_image
     voice_maker_build_args=(--build-arg "VOICE_MAKER_DEPS_IMAGE=${voice_maker_deps_tag}")
     echo "building ${voice_maker_tag}"

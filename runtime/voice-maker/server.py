@@ -21,11 +21,9 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", os.environ.get("NAIM_VOICE_MAKER_PORT", "18150")))
 ENGINE = os.environ.get("NAIM_VOICE_MAKER_ENGINE", "qwen3-tts-vllm-omni").strip().lower()
 QWEN_ENGINE_NAMES = {"qwen3-tts", "qwen3-tts-vllm-omni", "qwen3_tts_vllm_omni"}
-QWEN_ENGINE = ENGINE in QWEN_ENGINE_NAMES
-MODEL_PATH = os.environ.get(
-    "QWEN3_TTS_MODEL_PATH" if QWEN_ENGINE else "OMNIVOICE_MODEL_PATH",
-    "/models/qwen3-tts" if QWEN_ENGINE else "/models/omnivoice",
-)
+if ENGINE not in QWEN_ENGINE_NAMES:
+    raise ValueError("NAIM_VOICE_MAKER_ENGINE must be qwen3-tts-vllm-omni")
+MODEL_PATH = os.environ.get("QWEN3_TTS_MODEL_PATH", "/models/qwen3-tts")
 BACKEND_URL = os.environ.get("QWEN3_TTS_BACKEND_URL", "http://127.0.0.1:18151").rstrip("/")
 DEFAULT_VOICE_PROFILE = os.environ.get("QWEN3_TTS_VOICE_PROFILE", "female-bright-v2").strip()
 SUPPORTED_LANGUAGES = tuple(
@@ -34,18 +32,10 @@ SUPPORTED_LANGUAGES = tuple(
     if item.strip()
 )
 QWEN_SAMPLE_RATE = int(os.environ.get("QWEN3_TTS_SAMPLE_RATE", "24000"))
-DEFAULT_LANGUAGE = os.environ.get(
-    "NAIM_VOICE_MAKER_LANGUAGE", os.environ.get("OMNIVOICE_LANGUAGE", "auto")
-)
-DEFAULT_VOICE_MODE = os.environ.get("OMNIVOICE_VOICE_MODE", "design")
-DEFAULT_INSTRUCT = os.environ.get("OMNIVOICE_INSTRUCT", "female, moderate pitch")
-DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "pcm_s16le")
-DEFAULT_NUM_STEP = int(os.environ.get("OMNIVOICE_NUM_STEP", "8"))
-DEFAULT_POSITION_TEMPERATURE = float(os.environ.get("OMNIVOICE_POSITION_TEMPERATURE", "0.0"))
-DEFAULT_CLASS_TEMPERATURE = float(os.environ.get("OMNIVOICE_CLASS_TEMPERATURE", "0.0"))
-DEFAULT_NORMALIZE_TEXT = os.environ.get("OMNIVOICE_NORMALIZE_TEXT", "1") != "0"
+DEFAULT_LANGUAGE = os.environ.get("NAIM_VOICE_MAKER_LANGUAGE", "auto")
+DEFAULT_FORMAT = os.environ.get("NAIM_VOICE_MAKER_OUTPUT_FORMAT", "pcm_s16le")
+DEFAULT_NORMALIZE_TEXT = os.environ.get("NAIM_VOICE_MAKER_NORMALIZE_TEXT", "1") != "0"
 REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
-TORCH_DTYPE = os.environ.get("NAIM_VOICE_MAKER_TORCH_DTYPE", "auto").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
 PREWARM = os.environ.get("NAIM_VOICE_MAKER_PREWARM", "1") != "0"
 PREWARM_PROFILE = os.environ.get(
@@ -68,13 +58,8 @@ MAX_PROFILE_UPLOAD_BYTES = int(
     os.environ.get("NAIM_VOICE_MAKER_MAX_PROFILE_UPLOAD_BYTES", str(12 * 1024 * 1024))
 )
 
-_model = None
 _model_error = None
 _model_device = None
-_model_dtype = None
-_model_dtype_override = None
-_model_lock = threading.RLock()
-_generation_lock = threading.Lock()
 _warmup_lock = threading.Lock()
 _warmup_state = "disabled" if not PREWARM else "pending"
 _warmup_duration_ms = None
@@ -100,7 +85,7 @@ _runtime_versions_cache = None
 
 
 def _engine_name():
-    return "qwen3-tts-vllm-omni" if QWEN_ENGINE else "omnivoice"
+    return "qwen3-tts-vllm-omni"
 
 
 def _package_version(name):
@@ -168,7 +153,7 @@ def _language_code(value):
     code = str(value or "").strip().lower().replace("_", "-").split("-", 1)[0]
     if code in ("", "auto"):
         raise ValueError("voice synthesis requires an explicit language: ru, en, or de")
-    if QWEN_ENGINE and code not in SUPPORTED_LANGUAGES:
+    if code not in SUPPORTED_LANGUAGES:
         raise ValueError(
             "unsupported Qwen3-TTS language: " + code + "; expected " + ", ".join(SUPPORTED_LANGUAGES)
         )
@@ -352,9 +337,8 @@ def _model_artifact_present(model_path):
     return False
 
 
-def _readiness_probe(load_model=False):
+def _readiness_probe():
     global _backend_ready
-    ready = False
     detail = ""
     device = _model_device
     if FAKE_MODE:
@@ -371,38 +355,21 @@ def _readiness_probe(load_model=False):
         )
     if _model_error is not None:
         return False, _model_error, device
-    if QWEN_ENGINE:
-        try:
-            with _backend_request("/health", timeout=3) as response:
-                _backend_ready = 200 <= response.status < 300
-            if not _backend_ready:
-                return False, "Qwen3-TTS backend health check failed", device
-            if PREWARM and _warmup_state == "awaiting_profiles":
-                return True, _warmup_error or "Voice profiles are not provisioned", device
-            if PREWARM and _warmup_state != "ready":
-                if _warmup_state == "failed":
-                    return False, _warmup_error or "Voice Maker prewarm failed", device
-                return False, "Voice Maker prewarm is " + _warmup_state, device
-            return True, "", "cuda:0" if REQUIRED_DEVICE in ("cuda", "gpu", "rocm") else REQUIRED_DEVICE
-        except Exception as error:
-            _backend_ready = False
-            return False, str(error), device
-    if PREWARM and _warmup_state != "ready":
-        if _warmup_state == "failed":
-            return False, _warmup_error or "Voice Maker prewarm failed", device
-        return False, "Voice Maker prewarm is " + _warmup_state, device
-    if load_model:
-        try:
-            _load_model()
-            return True, "", _model_device
-        except Exception as error:
-            return False, str(error), _model_device
     try:
-        device = _probe_required_device()
-        ready = True
+        with _backend_request("/health", timeout=3) as response:
+            _backend_ready = 200 <= response.status < 300
+        if not _backend_ready:
+            return False, "Qwen3-TTS backend health check failed", device
+        if PREWARM and _warmup_state == "awaiting_profiles":
+            return True, _warmup_error or "Voice profiles are not provisioned", device
+        if PREWARM and _warmup_state != "ready":
+            if _warmup_state == "failed":
+                return False, _warmup_error or "Voice Maker prewarm failed", device
+            return False, "Voice Maker prewarm is " + _warmup_state, device
+        return True, "", "cuda:0" if REQUIRED_DEVICE in ("cuda", "gpu", "rocm") else REQUIRED_DEVICE
     except Exception as error:
-        detail = str(error)
-    return ready, detail, device
+        _backend_ready = False
+        return False, str(error), device
 
 
 def _payload_bool(payload, key, fallback):
@@ -472,9 +439,8 @@ def _write_status(status, ready, detail=""):
         "model_path": MODEL_PATH,
         "required_device": REQUIRED_DEVICE,
         "device": _model_device,
-        "dtype": _model_dtype,
         "fake": FAKE_MODE,
-        "loaded": _backend_ready if QWEN_ENGINE else _model is not None,
+        "loaded": _backend_ready,
         "prewarm": PREWARM,
         "prewarm_profile": PREWARM_PROFILE,
         "warmed": not PREWARM or _warmup_state == "ready",
@@ -483,14 +449,9 @@ def _write_status(status, ready, detail=""):
         "warmup_error": _warmup_error,
         "warmup_steps": list(_warmup_steps),
         "missing_voice_profiles": list(_missing_voice_profiles),
-        "generation_defaults": {
-            "num_step": DEFAULT_NUM_STEP,
-            "position_temperature": DEFAULT_POSITION_TEMPERATURE,
-            "class_temperature": DEFAULT_CLASS_TEMPERATURE,
-            "normalize_text": DEFAULT_NORMALIZE_TEXT,
-        },
-        "voice_profile": DEFAULT_VOICE_PROFILE if QWEN_ENGINE else None,
-        "supported_languages": list(SUPPORTED_LANGUAGES) if QWEN_ENGINE else [],
+        "generation_defaults": {"normalize_text": DEFAULT_NORMALIZE_TEXT},
+        "voice_profile": DEFAULT_VOICE_PROFILE,
+        "supported_languages": list(SUPPORTED_LANGUAGES),
         "detail": detail,
         "runtime_versions": _runtime_versions(),
         "runtime_metrics": _runtime_metrics_snapshot(),
@@ -508,7 +469,6 @@ def _consume_qwen_warmup_stream(text, language):
     compatibility_payload = {
         "language": language,
         "voice": DEFAULT_VOICE_PROFILE,
-        "style": DEFAULT_INSTRUCT,
     }
     backend_payload = _qwen_payload(
         compatibility_payload,
@@ -531,17 +491,10 @@ def _consume_qwen_warmup_stream(text, language):
 
 def _run_prewarm_step(name, text, language):
     started = time.monotonic()
-    if QWEN_ENGINE and not FAKE_MODE:
+    if not FAKE_MODE:
         result = _consume_qwen_warmup_stream(text, language)
     else:
-        result = _synthesize(
-            {
-                "text": text,
-                "language": language,
-                "format": "pcm_s16le",
-                "instruct": DEFAULT_INSTRUCT,
-            }
-        )
+        result = _synthesize({"text": text, "language": language, "format": "pcm_s16le"})
     return {
         "name": name,
         "status": "ok",
@@ -564,7 +517,7 @@ def _run_prewarm():
     started = time.monotonic()
     _write_status("warming", False)
     try:
-        if QWEN_ENGINE and not FAKE_MODE:
+        if not FAKE_MODE:
             _missing_voice_profiles = _missing_qwen_voice_profiles()
             if _missing_voice_profiles:
                 detail = "Missing voice profiles: " + ", ".join(_missing_voice_profiles)
@@ -833,186 +786,6 @@ def _viseme_timeline(payload, text, samples, sample_rate, offset_ms=0):
     }
 
 
-def _dtype_name(dtype):
-    if dtype is None:
-        return None
-    return str(dtype).replace("torch.", "")
-
-
-def _torch_dtype(torch, default_dtype):
-    requested = _model_dtype_override or TORCH_DTYPE
-    if requested in ("", "auto"):
-        return default_dtype
-    if requested in ("float16", "fp16", "half"):
-        return torch.float16
-    if requested in ("bfloat16", "bf16"):
-        return torch.bfloat16
-    if requested in ("float32", "fp32", "full"):
-        return torch.float32
-    raise RuntimeError(
-        "Unsupported NAIM_VOICE_MAKER_TORCH_DTYPE="
-        + requested
-        + "; expected auto, float16, bfloat16, or float32."
-    )
-
-
-def _select_device(torch):
-    if REQUIRED_DEVICE in ("cuda", "gpu", "rocm"):
-        if torch.cuda.is_available():
-            return "cuda:0", _torch_dtype(torch, torch.float16)
-        raise RuntimeError(
-            "Voice Maker requires CUDA/ROCm GPU access through torch.cuda; "
-            "CPU fallback is disabled."
-        )
-
-    if REQUIRED_DEVICE in ("vulkan", "cpu"):
-        # PyTorch has no Vulkan backend, so Vulkan images resolve to the CPU
-        # PyTorch build (the native inference engines use Vulkan directly).
-        return "cpu", _torch_dtype(torch, torch.float32)
-
-    raise RuntimeError(
-        "Unsupported NAIM_VOICE_MAKER_REQUIRED_DEVICE="
-        + REQUIRED_DEVICE
-        + "; expected cuda, rocm, gpu, vulkan, or cpu."
-    )
-
-
-def _probe_required_device():
-    if FAKE_MODE:
-        return None
-    import torch
-
-    device, _ = _select_device(torch)
-    return device
-
-
-def _load_model():
-    global _model, _model_error, _model_device, _model_dtype
-    if FAKE_MODE:
-        return None
-    with _model_lock:
-        if _model is not None:
-            return _model
-        if not MODEL_PATH or not os.path.exists(MODEL_PATH):
-            _model_error = "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH
-            raise RuntimeError(_model_error)
-        try:
-            import torch
-            from omnivoice import OmniVoice
-
-            device, dtype = _select_device(torch)
-
-            _model = OmniVoice.from_pretrained(MODEL_PATH, device_map=device, dtype=dtype)
-            _model_device = device
-            _model_dtype = _dtype_name(dtype)
-            _model_error = None
-            return _model
-        except Exception as error:
-            _model_error = str(error)
-            raise
-
-
-def _clear_loaded_model(error=None):
-    global _model, _model_error, _model_device, _model_dtype
-    with _model_lock:
-        _model = None
-        _model_device = None
-        _model_dtype = None
-        _model_error = str(error) if error is not None else None
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
-
-
-def _looks_like_dtype_mismatch(error):
-    message = str(error).lower()
-    return "same dtype" in message or (
-        "mat1" in message and "mat2" in message and "dtype" in message
-    )
-
-
-def _enable_dtype_fallback(torch):
-    global _model_dtype_override
-    if _model_dtype_override in ("float32", "fp32", "full"):
-        return False
-    if TORCH_DTYPE not in ("", "auto", "float16", "fp16", "half", "bfloat16", "bf16"):
-        return False
-    _model_dtype_override = "float32"
-    _clear_loaded_model("retrying with float32 after dtype mismatch")
-    return True
-
-
-def _generation_kwargs(payload, text):
-    kwargs = {"text": text}
-    voice = payload.get("voice") if isinstance(payload.get("voice"), dict) else {}
-    ref_audio = voice.get("reference_audio_path") or payload.get("ref_audio")
-    ref_text = voice.get("reference_text") or payload.get("ref_text")
-    instruct = voice.get("instruct") or payload.get("instruct") or DEFAULT_INSTRUCT
-    if ref_audio:
-        kwargs["ref_audio"] = ref_audio
-        if ref_text:
-            kwargs["ref_text"] = ref_text
-    elif DEFAULT_VOICE_MODE == "design" and instruct:
-        kwargs["instruct"] = instruct
-    for key in (
-        "speed",
-        "duration",
-        "num_step",
-        "guidance_scale",
-        "t_shift",
-        "denoise",
-        "postprocess_output",
-        "layer_penalty_factor",
-        "position_temperature",
-        "class_temperature",
-        "audio_chunk_duration",
-        "audio_chunk_threshold",
-        "language",
-    ):
-        if key in payload:
-            kwargs[key] = payload[key]
-    kwargs.setdefault("num_step", DEFAULT_NUM_STEP)
-    kwargs.setdefault("position_temperature", DEFAULT_POSITION_TEMPERATURE)
-    kwargs.setdefault("class_temperature", DEFAULT_CLASS_TEMPERATURE)
-    return kwargs
-
-
-def _generation_config_payload(payload):
-    keys = {
-        "num_step",
-        "guidance_scale",
-        "t_shift",
-        "denoise",
-        "postprocess_output",
-        "layer_penalty_factor",
-        "position_temperature",
-        "class_temperature",
-        "audio_chunk_duration",
-        "audio_chunk_threshold",
-    }
-    result = {key: payload[key] for key in keys if key in payload}
-    result.setdefault("num_step", DEFAULT_NUM_STEP)
-    result.setdefault("position_temperature", DEFAULT_POSITION_TEMPERATURE)
-    result.setdefault("class_temperature", DEFAULT_CLASS_TEMPERATURE)
-    return result
-
-
-def _generate_samples(payload, text):
-    if FAKE_MODE:
-        samples, sample_rate = _fake_audio(text)
-        return samples, sample_rate
-
-    model = _load_model()
-    kwargs = _generation_kwargs(payload, text)
-    with _generation_lock:
-        generated = model.generate(**kwargs)
-    return generated[0], 24000
-
-
 def _qwen_synthesize_pcm(payload, text):
     started = time.monotonic()
     request_payload = _qwen_payload(payload, text, False)
@@ -1033,8 +806,6 @@ def _proxy_openai_speech(handler, payload, queue_wait_ms=0):
     audio_bytes = 0
     metric_status = "error"
     headers_sent = False
-    if not QWEN_ENGINE:
-        raise ValueError("OpenAI speech API requires the Qwen3-TTS engine")
     text = str(payload.get("input") or payload.get("text") or "").strip()
     if not text:
         raise ValueError("input is required")
@@ -1144,7 +915,7 @@ def _synthesize(payload):
     synthesis_text = _synthesis_text(payload, text)
 
     started = time.monotonic()
-    if QWEN_ENGINE and not FAKE_MODE:
+    if not FAKE_MODE:
         try:
             pcm, sample_rate, duration_ms, voice_profile = _qwen_synthesize_pcm(
                 payload, synthesis_text
@@ -1172,28 +943,7 @@ def _synthesize(payload):
                 "audio_bytes": len(audio),
             },
         }
-    try:
-        samples, sample_rate = _generate_samples(payload, synthesis_text)
-    except ValueError:
-        raise
-    except Exception as error:
-        if not FAKE_MODE and _looks_like_dtype_mismatch(error):
-            import torch
-
-            if _enable_dtype_fallback(torch):
-                try:
-                    samples, sample_rate = _generate_samples(payload, synthesis_text)
-                except Exception as retry_error:
-                    _model_error = str(retry_error)
-                    raise
-            else:
-                _model_error = str(error)
-                raise
-        else:
-            _model_error = str(error)
-            raise
-
-    _model_error = None
+    samples, sample_rate = _fake_audio(synthesis_text)
     audio = _audio_bytes_for_format(samples, sample_rate, output_format)
     duration_ms = int((time.monotonic() - started) * 1000)
     return {
@@ -1215,7 +965,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/health":
-            ready, detail, device = _readiness_probe(load_model=False)
+            ready, detail, device = _readiness_probe()
             _json_response(
                 self,
                 200 if ready else 503,
@@ -1225,10 +975,9 @@ class Handler(BaseHTTPRequestHandler):
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
                     "device": device,
-                    "dtype": _model_dtype,
                     "ready": ready,
                     "fake": FAKE_MODE,
-                    "loaded": _backend_ready if QWEN_ENGINE else _model is not None,
+                    "loaded": _backend_ready,
                     "prewarm": PREWARM,
                     "prewarm_profile": PREWARM_PROFILE,
                     "warmed": not PREWARM or _warmup_state == "ready",
@@ -1244,7 +993,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if self.path.split("?", 1)[0] == "/v1/status":
-            ready, detail, device = _readiness_probe(load_model=False)
+            ready, detail, device = _readiness_probe()
             _json_response(
                 self,
                 200,
@@ -1254,10 +1003,8 @@ class Handler(BaseHTTPRequestHandler):
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
                     "device": device,
-                    "dtype": _model_dtype,
-                    "dtype_policy": TORCH_DTYPE,
                     "ready": ready,
-                    "loaded": _backend_ready if QWEN_ENGINE else _model is not None,
+                    "loaded": _backend_ready,
                     "prewarm": PREWARM,
                     "prewarm_profile": PREWARM_PROFILE,
                     "warmed": not PREWARM or _warmup_state == "ready",
@@ -1270,16 +1017,15 @@ class Handler(BaseHTTPRequestHandler):
                     "detail": detail,
                     "error": _model_error or (detail if not ready else None),
                     "language": DEFAULT_LANGUAGE,
-                    "voice_mode": DEFAULT_VOICE_MODE,
                     "format": DEFAULT_FORMAT,
-                    "voice_profile": DEFAULT_VOICE_PROFILE if QWEN_ENGINE else None,
-                    "supported_languages": list(SUPPORTED_LANGUAGES) if QWEN_ENGINE else [],
+                    "voice_profile": DEFAULT_VOICE_PROFILE,
+                    "supported_languages": list(SUPPORTED_LANGUAGES),
                     "runtime_versions": _runtime_versions(),
                     "runtime_metrics": _runtime_metrics_snapshot(),
                 },
             )
             return
-        if self.path.split("?", 1)[0] == "/v1/audio/voices" and QWEN_ENGINE:
+        if self.path.split("?", 1)[0] == "/v1/audio/voices":
             try:
                 payload = _list_backend_voices()
                 _json_response(self, 200, payload)
@@ -1307,8 +1053,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.rfile.read(length)
             if route == "/v1/audio/voices":
-                if not QWEN_ENGINE:
-                    raise ValueError("voice profile management requires the Qwen3-TTS engine")
                 content_type = self.headers.get("Content-Type", "application/octet-stream")
                 with _backend_raw_request(route, body, content_type) as response:
                     response_body = response.read()
@@ -1366,7 +1110,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         prefix = "/v1/audio/voices/"
         route = self.path.split("?", 1)[0]
-        if not QWEN_ENGINE or not route.startswith(prefix):
+        if not route.startswith(prefix):
             _json_response(self, 404, {"status": "error", "message": "not found"})
             return
         name = urllib.parse.unquote(route[len(prefix):])
@@ -1403,6 +1147,6 @@ if __name__ == "__main__":
         _write_status("starting", False)
         _start_prewarm()
     else:
-        ready, detail, _ = _readiness_probe(load_model=False)
+        ready, detail, _ = _readiness_probe()
         _write_status("running" if ready else "degraded", ready, detail)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

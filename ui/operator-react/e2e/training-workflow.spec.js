@@ -16,7 +16,7 @@ test("remote check selects its own node and GPU without a local worker registrat
   const state = await fixture(page,"training_operator",[operation]);
   state.drafts.push({id:"remote-check",revision:1,output_name:"Remote check · interface fixture",gpu_budget_hours:.1,
     graph:{nodes:[{id:"target",type:operation.type,position:{x:0,y:0},settings:{node_name:"",gpu_ids:[]}}],edges:[]}});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("remote-check");
   const node = page.getByRole("combobox",{name:"Target node · GX checks",exact:true});
@@ -38,9 +38,9 @@ test("administrator can refresh approved controller check methods", async ({page
   const fingerprint = "b".repeat(64); let refreshed=0;
   await page.route("**/api/v1/training/controller-links",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({peers:[{identity:{fingerprint},name:"Trusted GX",endpoint:"https://gx.example",active:true,policy:{nodes:["gx-private"],runtimes:[{}]}}]})}));
   await page.route(`**/api/v1/training/controller-links/${fingerprint}/check`,route=>{refreshed++;return route.fulfill({contentType:"application/json",body:JSON.stringify({connection:{nodes:[{}],runtimes:[{}]}})});});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
-  await page.getByRole("button",{name:"Manage executors",exact:true}).click();
+  await page.getByRole("link", { name: "Training settings", exact: true }).click();
   await page.getByText("Checks on another controller",{exact:true}).click();
   await page.getByRole("button",{name:"Refresh check methods",exact:true}).click();
   await expect.poll(()=>refreshed).toBe(1);
@@ -64,7 +64,7 @@ test("dependent method settings select the matching quality measure and directio
   const state=await fixture(page,"training_operator",[operation]);
   state.drafts.push({id:"dependent-settings",revision:1,output_name:"Dependent method settings · interface fixture",gpu_budget_hours:0,
     graph:{nodes:[{id:"method",type:operation.type,position:{x:0,y:0},settings:{parameters:operation.fields[0].default}}],edges:[]}});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("dependent-settings");
   await page.getByRole("combobox",{name:/^Task/}).selectOption({label:"regression"});
@@ -86,7 +86,7 @@ test("workspace release selects a completed run without a native image", async (
   await page.route("**/api/v1/training/resources",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({completed_runs:[{id:"completed-source",name:"Checked speech sample"}]})}));
   state.drafts.push({id:"workspace-maintenance",revision:1,output_name:"Release checked working copies · interface fixture",gpu_budget_hours:0,
     graph:{nodes:[{id:"release",type:release.type,settings:{enabled:true,options:{source_run:""}},position:{x:0,y:0}}],edges:[]}});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("workspace-maintenance");
   const enabled=page.getByRole("checkbox",{name:"Release local working copies",exact:true});
@@ -112,7 +112,7 @@ test("workspace release shows verified progress and preserved attempts", async (
   const graph={nodes:[{id:"release",type:release.type,settings:{},position:{x:0,y:0}}],edges:[]};
   state.runs.push({id:"workspace-progress",kind:"run",output_name:"Checked file release · interface fixture",status:"running",graph,budget:{limit_hours:0},
     stages:[{key:"release",label:release.label,status:"running",release_progress:{completed:2,total:3,retained:1}}]});
-  await page.goto("/?page=models&tab=training&run=workspace-progress");
+  await page.goto("/training?run=workspace-progress");
   const progress=page.getByRole("region",{name:"Workspace release progress",exact:true});
   await expect(progress).toContainText("2 of 3 workspaces released. 1 attempts kept for recovery.");
   await expect(progress.getByRole("progressbar",{name:"Workspace release",exact:true})).toHaveAttribute("value","2");
@@ -135,7 +135,7 @@ test("action settings select recorded sources on the execution node without ente
   await page.route("**/api/v1/training/resources",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({
     native_sources:[{id:"native-copy:storage",name:"English speech",node_name:"store01"},
       {id:"native-copy:compute",name:"English speech",node_name:"buildhost"}],datasets:[],models:[]})}));
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByRole("button",{name:"Create empty workflow",exact:true}).click();
   await page.getByRole("button",{name:"Add action",exact:true}).click();
@@ -161,7 +161,7 @@ test("operator edits record file patterns by source split", async ({page},testIn
   const state=await fixture(page,"training_operator",[source]);
   state.drafts.push({id:"record-patterns",revision:1,output_name:"Record file selection · interface fixture",gpu_budget_hours:0,
     graph:{nodes:[{id:"prepare",type:source.type,position:{x:0,y:0},settings:{parameters:{record_files:{train:["records/train-*.jsonl"]}}}}],edges:[]}});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("record-patterns");
   const pattern=page.locator('input[id$="record_files_train_0"]');
@@ -187,7 +187,7 @@ test("operator builds a custom workflow without a model-specific template or GPU
     await plansReady;
     await route.fulfill({contentType:"application/json",body:JSON.stringify({plans:[]})});
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await expect(page.getByRole("status").filter({hasText:"Loading workflow templates…"})).toBeVisible();
   await expect(page.getByText("No plan templates are registered.",{exact:false})).toHaveCount(0);
@@ -229,7 +229,7 @@ test("operator can connect several artifacts to one declared input and remove on
     graph:{nodes:[{id:"first",type:source.type,label:"First source",position:{x:0,y:0},settings:{}},
       {id:"second",type:source.type,label:"Second source",position:{x:0,y:260},settings:{}},
       {id:"combine",type:target.type,position:{x:380,y:130},settings:{}}],edges:[]}});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("multiple-inputs");
   await page.getByRole("button",{name:"Graph",exact:true}).click();
@@ -263,7 +263,7 @@ test("stopped workflows continue pending actions through keyboard control", asyn
     Object.assign(run, {status:"queued",control:"running",can_continue:false});
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({run})});
   });
-  await page.goto("/?page=models&tab=training&run=pending-run");
+  await page.goto("/training?run=pending-run");
   const button = page.getByRole("button", {name:"Continue workflow",exact:true});
   await expect(button).toBeEnabled();
   await expect(button).toHaveAccessibleDescription("Continue with actions that have not started. Completed results stay saved.");
@@ -285,7 +285,7 @@ test("interrupted computation keeps action recovery instead of whole-workflow co
     graph:{nodes:[{id:"train",type:"train",label:"Interrupted training",settings:{},position:{x:0,y:0}}],edges:[]},
     budget:{limit_hours:1},completed_stages:0,total_stages:1,
     stages:[{key:"train",label:"Interrupted training",status:"stopped",job_ids:["stopped-training"]}]});
-  await page.goto("/?page=models&tab=training&run=interrupted-run");
+  await page.goto("/training?run=interrupted-run");
   await expect(page.getByText("Select an interrupted action to choose recovery.",{exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Continue workflow",exact:true})).toHaveCount(0);
   expect(state.errors).toEqual([]);
@@ -295,7 +295,7 @@ test("graph dimensions settle through repeated layout changes", async ({page},te
   const state=await fixture(page);
   const graph={nodes:["model","train","publish"].map((type,index)=>({id:type,type,position:{x:index*360,y:0},settings:{},label:`${type} · Long measured action label with several lines of text`})),edges:[]};
   state.runs.push({id:"measured-run",kind:"run",output_name:"Graph resize · interface fixture",graph,status:"running",budget:{limit_hours:1},stages:graph.nodes.map(node=>({key:node.id,label:node.label,status:"pending"}))});
-  await page.goto("/?page=models&tab=training&run=measured-run");
+  await page.goto("/training?run=measured-run");
   await page.getByRole("button",{name:"Graph",exact:true}).click();
   await expect(page.locator(".react-flow__node")).toHaveCount(3);
   for (const width of [810,768,1024,810,768,834,1024,810]) {
@@ -320,7 +320,7 @@ test("run reads recover after temporary allocation errors without stale alerts",
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({ run }) });
   });
   await page.clock.install();
-  await page.goto("/?page=models&tab=training&run=retry-run");
+  await page.goto("/training?run=retry-run");
   await expect(page.getByRole("alert").filter({ hasText: "std::bad_alloc" })).toBeVisible();
   await screenshot(page, testInfo, "training-read-temporary-error");
   await page.clock.runFor(5000);
@@ -348,7 +348,7 @@ test("slow run snapshots do not overlap and polling continues after a response",
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ run }) });
   });
   await page.clock.install();
-  await page.goto("/?page=models&tab=training&run=slow-run");
+  await page.goto("/training?run=slow-run");
   await expect.poll(() => requests).toBe(1);
   await page.clock.runFor(15000);
   expect(requests).toBe(1);
@@ -373,7 +373,7 @@ test("history waits for its first response before showing an empty state", async
     await pending;
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ runs: state.runs }) });
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await expect(page.getByText("Loading training runs…", { exact: true })).toBeVisible();
   await expect(page.getByText("No training runs. Select New run to build a workflow.", { exact: true })).toHaveCount(0);
   await expect(page.getByText("0 of 0 runs", { exact: true })).toHaveCount(0);
@@ -390,7 +390,7 @@ test("run blocks move independently of frozen settings and survive progress upda
   state.runs.push(run);
   const writes = [];
   page.on("request", request => { if (request.url().includes("/training/") && request.method() !== "GET") writes.push(request.url()); });
-  await page.goto("/?page=models&tab=training&run=movable-run");
+  await page.goto("/training?run=movable-run");
   await page.getByRole("button", { name: "Graph", exact: true }).click();
   await page.getByRole("button", { name: "Expand editor", exact: true }).click();
   const node = page.locator('.react-flow__node[data-id="model"]');
@@ -528,7 +528,7 @@ test("graph measurements survive draft saves, result panels and viewport changes
   });
   const state = await fixture(page);
   await page.route("**/api/v1/training/drafts/*/estimate", route => route.fulfill({contentType:"application/json",body:JSON.stringify({revision:state.drafts[0].revision,estimate:{explanation:"Configured limits.",gpu_hour_cap:1,budget_hours:2,serial_duration_cap_minutes:60,budget_covers_all_caps:true,actions:[]}})}));
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByRole("button",{name:"Create speech workflow",exact:true}).click();
   await page.getByRole("button",{name:"Graph",exact:true}).click();
@@ -572,7 +572,7 @@ test("generated run connections have distinct paths after polling and reload", a
   state.runs.push(run);
   const writes = [];
   page.on("request", request => { if (request.url().includes("/training/") && request.method() !== "GET") writes.push(request.url()); });
-  await page.goto("/?page=models&tab=training&run=generated-connections");
+  await page.goto("/training?run=generated-connections");
   await page.getByRole("button", { name: "Graph", exact: true }).click();
   await page.getByRole("button", { name: "Expand editor", exact: true }).click();
   const paths = page.locator(".react-flow__edge-path");
@@ -613,7 +613,7 @@ test("graph types match ports and lines while states and parameter types stay di
       { source: "source", sourceHandle: "report", target: "check", targetHandle: "after" }] };
   state.runs.push({ id: "typed-graph", kind: "run", output_name: "Typed training workflow", graph, status: "running", budget: { limit_hours: 2 },
     stages: [{ key: "source", status: "completed" }, { key: "check", status: "running" }, { key: "train", status: "failed" }] });
-  await page.goto("/?page=models&tab=training&run=typed-graph");
+  await page.goto("/training?run=typed-graph");
   await page.getByRole("button", { name: "Graph", exact: true }).click();
   await page.getByRole("button", { name: "Expand editor", exact: true }).click();
   await expect(page.locator(".react-flow__edge-path")).toHaveCount(8);
@@ -647,7 +647,7 @@ test("graph types match ports and lines while states and parameter types stay di
 
 test("workflow drafts, graph, touch editing and field explanations", async ({ page }, testInfo) => {
   const { drafts, errors } = await fixture(page);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("button", { name: "Create speech workflow" }).click();
   await expect(page.getByLabel("Run name", { exact: true })).toHaveValue("Speech training");
@@ -696,7 +696,7 @@ test("workflow drafts, graph, touch editing and field explanations", async ({ pa
 });
 
 test("recipient settings are visible in Settings and can queue a test", async ({ page }, testInfo) => {
-  const { errors } = await fixture(page); await page.goto("/?page=settings");
+  const { errors } = await fixture(page); await page.goto("/settings");
   await expect(page.getByRole("heading", { name: "Email notifications", exact: true })).toBeVisible();
   await expect(page.getByLabel("Recipient email")).toHaveValue("operator@example.com");
   await page.getByRole("button", { name: "Send test email", exact: true }).click();
@@ -718,7 +718,7 @@ for (const executionStatus of ["failed", "running"]) test(`interrupted publicati
     state.recoveries.push(route.request().postDataJSON());
     return route.fulfill({contentType:"application/json",body:JSON.stringify({run:{...run,stages:[{key:node.id,status:"queued"}]}})});
   });
-  await page.goto("/?page=models&tab=training&run=interrupted-publication");
+  await page.goto("/training?run=interrupted-publication");
   const panel=page.getByRole("complementary",{name:"Selected action"});
   const retry=panel.getByRole("button",{name:"Retry file transfer",exact:true});
   await expect(retry).toBeVisible();
@@ -742,7 +742,7 @@ test("active progress, recovery and complete results stay in the same workflow",
   delete run.stages[3].job_id;
   delete run.stages[3].job;
   state.runs.push(run);
-  await page.goto("/?page=models&tab=training&run=workflow-fixture");
+  await page.goto("/training?run=workflow-fixture");
   await expect(page.getByRole("checkbox", { name: "Follow active action", exact: true })).toBeChecked();
   Object.assign(run.stages[3], { status: "queued", job_id: job.id, job });
   await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible({ timeout: 10000 });
@@ -788,7 +788,7 @@ test("run graph grows around long labels, ports and progress without pale surfac
   const graph={nodes:kinds.map((type,index)=>({id:type,type,position:{x:index*400,y:0},settings:{},label:`${catalogue.blocks.find(block=>block.type===type).label} · multilingual speech experiment with a long operator-defined action name and checkpoint reference`})),edges:[]};
   const job={id:"long-phase",status:"running",phase:"Encoding and validating multilingual audio features before the next checkpoint publication",latest_metrics:{step:123456}};
   state.runs.push({id:"long-run",kind:"run",output_name:"Long-label experiment",graph,status:"running",budget:{limit_hours:4},stages:graph.nodes.map(node=>({key:node.id,label:node.label,status:"running",job}))});
-  await page.goto("/?page=models&tab=training&run=long-run");
+  await page.goto("/training?run=long-run");
   await page.getByRole("button",{name:"Graph",exact:true}).click();
   await expect(page.locator(".wf-node")).toHaveCount(3);
   await page.getByRole("button",{name:"Expand editor",exact:true}).click();
@@ -814,7 +814,7 @@ test("run graph grows around long labels, ports and progress without pale surfac
 
 test("arrange uses measured heights for parallel training blocks", async ({ page }, testInfo) => {
   await fixture(page);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByRole("button",{name:"Create speech workflow"}).click();
   await page.getByRole("button",{name:"Steps",exact:true}).click();
@@ -835,7 +835,7 @@ test("arrange uses measured heights for parallel training blocks", async ({ page
 
 test("operator selects storage versions and continues a reader without entering paths", async ({ page }, testInfo) => {
   const { drafts, errors } = await fixture(page);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("button", { name: "Create speech workflow" }).click();
   await page.getByLabel("Run budget · GPU-hours", { exact: true }).fill("24");
@@ -888,7 +888,7 @@ test("operator selects storage versions and continues a reader without entering 
 
 test("ordinary user can read history but cannot use Training mutation controls", async ({ page }) => {
   await fixture(page, "user");
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await expect(page.getByRole("button", { name: "New run", exact: true })).toBeDisabled();
   await expect(page.getByText(/Training history is read-only/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Job setup", exact: true })).toHaveCount(0);
@@ -898,7 +898,7 @@ test("ordinary user can read history but cannot use Training mutation controls",
 
 test("diagnostic parameters and dependencies remain valid across action selection", async ({ page }) => {
   const { drafts, errors } = await fixture(page);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("button", { name: "Create speech workflow" }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
@@ -931,7 +931,7 @@ test("diagnostic parameters and dependencies remain valid across action selectio
 
 test("saved checkpoint selection and deferred quality checks survive draft save", async ({ page }, testInfo) => {
   const state = await fixture(page);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("button", { name: "Create speech workflow" }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
@@ -956,7 +956,7 @@ test("saved checkpoint selection and deferred quality checks survive draft save"
 
 test("quality conditions accept measured models and reports but exclude datasets", async ({ page }, testInfo) => {
   const state = await fixture(page);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("button", { name: "Create speech workflow" }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
@@ -999,7 +999,7 @@ test("registered executor fields retain focus and expose named outputs", async (
     fields: [{ key: "node_name", type: "node", label: "Execution node", default: "buildhost", help: "The node that prepares these samples." },
       { key: "parameters", type: "schema", label: "Operation settings", default: {}, schema, help: "Preparation limits and sampling." }] };
   const state = await fixture(page, "admin", [operation]);
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("button", { name: "Create speech workflow", exact: true }).click();
   await page.getByRole("button", { name: "Add action", exact: true }).click();
@@ -1036,7 +1036,7 @@ test("CUDA action node choices keep storage available for file actions", async (
   await page.route("**/api/v1/hostd/hosts**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({items:[{node_name:"buildhost",session_state:"connected"},{node_name:"store01",session_state:"connected"}]})}));
   let devices=[{gpu_device:"0",name:"CUDA GPU",free_vram_mb:95000}];
   await page.route("**/api/v1/host-observations**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({observations:[{node_name:"buildhost",gpu_telemetry:{devices}},{node_name:"store01",gpu_telemetry:{devices:[]}}]})}));
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByRole("button",{name:"Create speech workflow",exact:true}).click();
   await page.getByRole("button",{name:"Steps",exact:true}).click();
@@ -1086,7 +1086,7 @@ test("operators generate an editable plan with registered storage resources", as
     submitted = route.request().postDataJSON();
     return route.fulfill({ status:201, contentType:"application/json", body:JSON.stringify({ draft:{ id:"generated-plan", revision:1, ...submitted, graph:{ nodes:[{ id:"training", type:operation.type, position:{ x:0,y:0 }, settings:{ parameters:{} } }], edges:[] } } }) });
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name:"New run", exact:true }).click();
   await page.getByLabel("Workflow template", { exact:true }).selectOption("example.speech");
   await expect(page.getByRole("combobox", { name:/^Input dataset/ })).toHaveValue("");
@@ -1149,7 +1149,7 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
     await route.fallback();
   });
   const requested=page.waitForRequest("**/api/v1/training/runs/previous-import/snapshot");
-  await page.goto("/?page=models&tab=training&run=previous-import");
+  await page.goto("/training?run=previous-import");
   await requested;
   await expect(page.getByRole("status").filter({hasText:"Loading selected run…"})).toBeVisible();
   await screenshot(page,testInfo,"saved-run-loading");
@@ -1183,7 +1183,7 @@ test("advanced executor fields retain values and reveal invalid saved settings",
   const state = await fixture(page,"training_operator",[operation]);
   state.drafts.push({id:"grouped-settings",revision:1,output_name:"Grouped training settings",gpu_budget_hours:1,
     graph:{nodes:[{id:"train",type:operation.type,position:{x:0,y:0},settings:{parameters:{batch_size:4,seed:-1}}}],edges:[]}});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("grouped-settings");
   await page.getByRole("button",{name:"Steps",exact:true}).click();
@@ -1221,7 +1221,7 @@ test("completed speech trials show calibrated checkpoint choices", async ({ page
       evaluation:{ hard_wer:.17 }, checkpoint_comparison:{ complete:true,count:3,selected_step:200,candidates:[
         { label:"exported",step:null,hard_wer:.19,eligible:false },{ label:"step-100",step:100,hard_wer:.18,eligible:true },
         { label:"step-200",step:200,hard_wer:.17,eligible:true }] } } }] });
-  await page.goto("/?page=models&tab=training&run=checkpoint-review");
+  await page.goto("/training?run=checkpoint-review");
   await page.getByText("Trial 1 · Compare calibrated checkpoints · 3 candidates · selected step 200", { exact:true }).click();
   const table = page.getByRole("table", { name:"Reader candidates after development calibration", exact:true });
   await expect(table).toContainText("17.000%");
@@ -1238,9 +1238,9 @@ test("administrator can configure a pinned native runtime", async ({ page }, tes
     if (route.request().method() === "PUT") image = route.request().postDataJSON().image;
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({ image, scope: "new_runs_and_explicit_recovery" }) });
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
-  await page.getByRole("button", { name: "Manage executors", exact: true }).click();
+  await page.getByRole("link", { name: "Training settings", exact: true }).click();
   const section = page.getByRole("region", { name: "Native speech runtime", exact: true });
   await section.getByRole("textbox", { name: "Container with SHA-256 digest", exact: true }).fill(`example.invalid/training@sha256:${"b".repeat(64)}`);
   await section.getByRole("button", { name: "Save runtime", exact: true }).click();
@@ -1287,7 +1287,7 @@ async function uploadFixture(page) {
     else throw new Error("Unexpected upload request "+method+" "+suffix);
     return reply({upload:state.upload});
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByRole("combobox",{name:/^Source storage node/}).selectOption("store01");
   const browse=page.getByRole("button",{name:"Browse source storage",exact:true});
@@ -1369,7 +1369,7 @@ test("operator browses storage folders and selects an input without typing a pat
       entries:nested?[pending.cursor?{name:"transcripts.jsonl",relative_path:"training/transcripts.jsonl",directory:false,size_bytes:128}:{name:"speech-data.parquet",relative_path:"training/speech-data.parquet",directory:false,size_bytes:1048576}]:[{name:"training",relative_path:"training",directory:true}],
     }})});
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   const browse=page.getByRole("button",{name:"Browse source storage",exact:true});
   await page.getByRole("combobox",{name:/^Source storage node/}).selectOption("store01");
@@ -1408,9 +1408,9 @@ test("administrator saves a scoped source profile and clears its secret field", 
     const {credentials,...profile}=submitted; profiles.push(profile);
     return route.fulfill({contentType:"application/json",body:JSON.stringify({profile})});
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
-  await page.getByRole("button",{name:"Manage executors",exact:true}).click();
+  await page.getByRole("link", { name: "Training settings", exact: true }).click();
   const section=page.getByRole("region",{name:"Training source credentials",exact:true});
   await section.locator("summary").click();
   await section.getByRole("textbox",{name:"Profile name",exact:true}).fill("Research data");
@@ -1439,7 +1439,7 @@ test("operator can review resource caps before starting a draft", async ({ page 
     explanation: "Training has action limits. Other operations run until complete. GPU checks use the same experiment budget.",
     actions: [{ block_id: "train", label: "Train reader", node_name: "buildhost", gpu_ids: ["0"], duration_cap_minutes: 60, max_steps: 1000, gpu_hour_cap: 1, resource_minimums: {} }, { block_id: "check", label: "Complete speech check", node_name: "buildhost", gpu_ids: ["0"], duration_cap_minutes: null, max_steps: null, gpu_hour_cap: null, resource_minimums: {} }],
   } }) }));
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByLabel("Open a saved draft", { exact: true }).selectOption("resource-draft");
   await page.getByRole("button", { name: "Estimate resources", exact: true }).click();
@@ -1464,7 +1464,7 @@ test("unmet quality goals retain an experimental model with reasons", async ({ p
       library_run_id: "experimental-review", library_name: "Experimental reader", model_path: "/models/experimental-reader", storage_publication: { node_name: "store01", status: "verified" },
       acceptance: { status: "experimental", reasons: ["The declared quality goal was not met.", "Target model loading has not been verified."] },
     } }] });
-  await page.goto("/?page=models&tab=training&run=experimental-review");
+  await page.goto("/training?run=experimental-review");
   await expect(page.getByText("Experimental model", { exact: true })).toBeVisible();
   await page.getByText("Acceptance details", { exact: true }).click();
   await expect(page.getByText("The declared quality goal was not met.", { exact: true })).toBeVisible();
@@ -1487,7 +1487,7 @@ test(`registered results show saved files and ${profileOnly ? "intentional resou
     state.runs[0].stages[0].result.outputs.source = {kind:"model",sha256:"unmarked-input-model"};
   }
   state.runs[0].stages[0].job={phase:"completed",latest_metrics:{step:2944}};
-  await page.goto("/?page=models&tab=training&run=registered-results");
+  await page.goto("/training?run=registered-results");
   const results=page.getByRole("region",{name:"Experiment results",exact:true});
   await expect(results.getByRole("region",{name:"Saved outputs"})).toContainText("store01 · verified");
   const table=results.getByRole("table",{name:"Measured executor results"});
@@ -1517,7 +1517,7 @@ test(`registered results show saved files and ${profileOnly ? "intentional resou
 
 test("shared budgets can be created, attached and raised without changing the run allowance", async ({ page }, testInfo) => {
   const state = await fixture(page, "training_operator");
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.getByRole("button", { name:"New run", exact:true }).click();
   await page.getByRole("button", { name:"Create speech workflow", exact:true }).click();
   await page.getByLabel("Responsible user", { exact:true }).fill("operator");
@@ -1543,7 +1543,7 @@ test("shared budgets can be created, attached and raised without changing the ru
       status:node.type === "train" ? "awaiting_budget" : "pending",
       ...(node.type === "train" ? { budget_wait:"The shared experiment GPU budget has insufficient unreserved time." } : {}) })) };
   state.runs.push(run);
-  await page.goto("/?page=models&tab=training&run=shared-budget-run");
+  await page.goto("/training?run=shared-budget-run");
   const summary = page.getByRole("region", { name:"Shared experiment budget", exact:true });
   await expect(summary).toContainText("Complete model acceptance");
   await expect(summary.locator("dl")).toContainText("Reserved · GPU-h2");
@@ -1606,7 +1606,7 @@ async function nativeRecoveryFixture(page, configure = () => {}) {
         {mode:"weights_only",version:model,attempt:1,compatible:true},
         {mode:"full_state",version:unavailable,step:50,attempt:2,compatible:false,reason:"This saved state uses a different pinned runtime or operation."}]}]});
   configure({state,block});
-  await page.goto("/?page=models&tab=training&run=native-recovery");
+  await page.goto("/training?run=native-recovery");
   const panel=page.getByRole("complementary",{name:"Selected action",exact:true});
   await expect(panel.getByLabel("Start this attempt from",{exact:true})).toBeVisible();
   await expect(page.locator('[aria-label="Training workflow"]:visible').getByLabel("Output storage",{exact:true})).toHaveValue("store01");
@@ -1787,7 +1787,7 @@ test("model report keeps measured resources and missing values readable", async 
     graph:{nodes:[{id:"report",type:"model_report",settings:{},position:{x:0,y:0}}],edges:[]},
     catalogue,budget:{limit_hours:11,used_hours:1,reserved_hours:0,remaining_hours:10},
     stages:[{key:"report",label:"Model report",status:"completed",result:report}]});
-  await page.goto("/?page=models&tab=training&run=measured-report");
+  await page.goto("/training?run=measured-report");
   const card=page.getByRole("region",{name:"Model report",exact:true}).first();
   await expect(card).toContainText("1.56 GiB");
   await expect(card).toContainText("Not quantized");
@@ -1806,7 +1806,7 @@ test("opening a run reveals its details below a long History list", async ({ pag
     graph:{nodes:[{id:"model",type:"model",settings:{model_path:"/models/checked"},position:{x:0,y:0}}],edges:[]},catalogue,
     budget:{limit_hours:0},stages:[{key:"model",status:"completed",result:{complete:true}}]});
   for (let i=0;i<100;i++) state.runs.push({id:`older-${i}`,kind:"job",output_name:`Older run ${i}`,status:"completed",method:"dataset_prepare"});
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/training");
   await page.locator(".training-run-list").getByRole("button").filter({hasText:"Focus target"}).click();
   const panel=page.getByRole("region",{name:"Selected training run",exact:true});
   await expect(panel).toBeFocused();
@@ -1832,7 +1832,7 @@ test("training storage previews local cleanup and keeps retention reasons visibl
     return route.fulfill({contentType:"application/json",body:JSON.stringify(kind === "status" && route.request().method() === "GET" ? {nodes} : {plan})});
   });
   await page.route("**/training/storage/policy/buildhost", route => { saves++; nodes[0].policy=route.request().postDataJSON(); return route.fulfill({contentType:"application/json",body:JSON.stringify({policy:nodes[0].policy})}); });
-  await page.goto("/?page=models&tab=training&run=storage-run");
+  await page.goto("/training?run=storage-run");
   const panel = page.getByRole("region",{name:"Training storage",exact:true});
   await expect(panel).toContainText("Low free space");
   await expect(panel).toContainText("24 GiB");

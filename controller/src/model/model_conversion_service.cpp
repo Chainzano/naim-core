@@ -23,7 +23,6 @@ namespace {
 
 constexpr std::string_view kFormatGguf = "gguf";
 constexpr std::string_view kFormatSafetensors = "safetensors";
-constexpr std::string_view kFormatTtsOmniVoice = "tts/omnivoice";
 constexpr std::string_view kFormatTtsQwen3 = "tts/qwen3-tts";
 constexpr std::string_view kFormatWhisperCpp = "whisper.cpp";
 constexpr std::string_view kFormatVllmFp8Scales = "vllm/fp8-scales";
@@ -144,10 +143,6 @@ std::string ModelConversionService::NormalizeOutputFormat(const std::string& val
   }
   if (normalized == kFormatSafetensors) {
     return std::string(kFormatSafetensors);
-  }
-  if (normalized == kFormatTtsOmniVoice || normalized == "omnivoice" ||
-      normalized == "omni-voice") {
-    return std::string(kFormatTtsOmniVoice);
   }
   if (normalized == kFormatTtsQwen3 || normalized == "qwen3-tts" ||
       normalized == "qwen-tts") {
