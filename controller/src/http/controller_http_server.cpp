@@ -735,6 +735,20 @@ int ControllerHttpServer::Serve(const Config& config) {
       HttpRequest request = ControllerHttpServerSupport::ParseHttpRequest(request_data);
       request.remote_address = remote_address;
       request.listener_host = listener_host;
+      if (request.method == "GET" &&
+          (request.path == "/api/v1/telemetry/stream" ||
+           request.path == "/api/v1/events/stream" ||
+           request.path == "/api/v1/live/stream")) {
+        if (!deps.authorize_stream) {
+          SendJsonErrorAndClose(client_fd, 404, "not found");
+          return;
+        }
+        if (const auto refused = deps.authorize_stream(request)) {
+          ControllerNetworkManager::SendHttpResponse(client_fd, *refused);
+          ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+          return;
+        }
+      }
       if (request.method == "GET" && request.path == "/api/v1/telemetry/stream") {
         StreamTelemetrySse(client_fd, request, state);
         return;

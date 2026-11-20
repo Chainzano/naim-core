@@ -320,6 +320,14 @@ std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
   return session->first;
 }
 
+void AuthSupportService::RevokeControllerSession(
+    naim::ControllerStore &store, const HttpRequest &request) const {
+  const auto token = FindControllerSessionToken(request);
+  if (token.has_value() && !token->starts_with("naim_")) {
+    store.RevokeAuthSession(*token, UtcNowSqlTimestamp());
+  }
+}
+
 std::string
 AuthSupportService::ResolveWebAuthnRpId(const HttpRequest &request) const {
   if (const auto env = GetEnvString("NAIM_WEBAUTHN_RP_ID"); env.has_value()) {

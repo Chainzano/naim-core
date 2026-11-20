@@ -41,6 +41,14 @@ std::optional<int> ControllerCli::TryRun() const {
     return host_registry_service_.ShowHosts(command_line_.node());
   }
 
+  if (command == "provision-hostd") {
+    const auto node_name = command_line_.node();
+    if (!node_name.has_value()) {
+      return MissingRequired("--node");
+    }
+    return host_registry_service_.ProvisionHost(*node_name);
+  }
+
   if (command == "show-state") {
     return read_model_cli_service_.ShowState(
         command_line_.db().value_or("var/controller.sqlite"));

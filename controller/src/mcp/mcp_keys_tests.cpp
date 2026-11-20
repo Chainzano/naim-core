@@ -206,6 +206,22 @@ int mcp_keys_tests() {
         },
         "revocation reversed");
     Check(!keys.AuditList(id).empty(), "key activity not recorded");
+    // The owner loses the training role: changes that keep training manage
+    // are refused, but the key can still be revoked.
+    naim::sqlite_store_support::Exec(raw,
+                                     "UPDATE users SET role='user' WHERE id=2");
+    const auto demoted = keys.Read(other);
+    Reject(
+        [&] {
+          keys.Update(other, {{"revision", demoted.at("revision")},
+                              {"name", "Renamed after demotion"}});
+        },
+        "a key kept rights above the owner's role");
+    Check(keys.Update(other, {{"revision", demoted.at("revision")},
+                              {"revoked", true},
+                              {"enabled", false}})
+                  .at("revoked") == true,
+          "a key could not be revoked after the owner lost the role");
     ModelLibraryMetadata metadata(path);
     Json models = Json::array({{{"path", "/storage/model"},
                                 {"name", "Original"},

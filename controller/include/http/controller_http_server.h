@@ -34,6 +34,9 @@ class ControllerHttpServer {
 
   using GetBestNodeTargetFn = std::function<naim::controller::ControllerEndpointTarget()>;
   using PullConnectorSocket = std::function<void()>;
+  // Returns an error response that refuses an operator event stream.
+  using AuthorizeStreamFn =
+      std::function<std::optional<HttpResponse>(const HttpRequest&)>;
 
   struct Deps {
     RequestHandlerFn handle_request;
@@ -41,8 +44,7 @@ class ControllerHttpServer {
     ParseInteractionStreamPlaneNameFn parse_interaction_stream_plane_name;
     BuildEventPayloadItemFn build_event_payload_item;
     PullConnectorSocket pull_connector_socket;
-
-
+    AuthorizeStreamFn authorize_stream;
   };
 
   struct Config {

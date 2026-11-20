@@ -29,7 +29,8 @@ private:
                         const HttpRequest &request) const;
   HttpResponse HandleServiceAccountStatus(const std::string &db_path,
                                           const HttpRequest &request) const;
-  HttpResponse HandleLogout(const HttpRequest &request) const;
+  HttpResponse HandleLogout(const std::string &db_path,
+                            const HttpRequest &request) const;
   HttpResponse HandleBootstrapBegin(const std::string &db_path,
                                     const HttpRequest &request) const;
   HttpResponse HandleBootstrapFinish(const std::string &db_path,

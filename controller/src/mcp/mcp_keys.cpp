@@ -250,6 +250,9 @@ Json McpKeys::Update(const std::string &id, const Json &input) {
     throw std::invalid_argument("The key changed. Reload before saving.");
   if (previous.at("revoked") == true)
     throw std::invalid_argument("A revoked key cannot be changed.");
+  // Disabling or revoking only removes access. It must work after the owner
+  // lost a role or the owner account was removed.
+  bool only_removes_access = true;
   for (const auto &[field, item] : input.items()) {
     if (field == "revision")
       continue;
@@ -258,8 +261,12 @@ Json McpKeys::Update(const std::string &id, const Json &input) {
         field != "permissions" && field != "model_delete" && field != "revoked")
       throw std::invalid_argument("Unknown MCP key setting.");
     value[field] = item;
+    if (!((field == "revoked" && item == true) ||
+          (field == "enabled" && item == false)))
+      only_removes_access = false;
   }
-  Validate(value, OwnerRole(db_.get(), previous.at("owner_user_id")));
+  if (!only_removes_access)
+    Validate(value, OwnerRole(db_.get(), previous.at("owner_user_id")));
   if (input.contains("expires_at_unix") &&
       input.at("expires_at_unix") != previous.at("expires_at_unix") &&
       value.at("expires_at_unix").get<std::int64_t>() &&

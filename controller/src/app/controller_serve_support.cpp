@@ -167,7 +167,10 @@ int ServeControllerHttp(
       [&](const naim::EventRecord& event) {
         return read_model_service.BuildEventPayloadItem(event);
       },
-      []() {}
+      []() {},
+      [&](const HttpRequest& request) {
+        return router.AuthorizeOperatorStream(request);
+      },
   });
 
   ControllerKnowledgeMaintenanceService knowledge_maintenance(
@@ -236,8 +239,8 @@ int ServeSkillsFactoryHttp(
         return std::nullopt;
       },
       [](const naim::EventRecord&) { return json::object(); },
-
-      [](){} // connector service pull is not required
+      [](){},  // connector service pull is not required
+      {},      // no operator event streams
   });
 
   return server.Serve({
