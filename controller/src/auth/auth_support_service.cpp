@@ -680,20 +680,37 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
   }
 }
 
+namespace {
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
-AuthSupportService::AuthenticateControllerServiceAccount(
+AuthenticateScopedServiceAccount(
     naim::ControllerStore &store, const HttpRequest &request,
-    const std::string &required_scope) const {
+    const std::string &required_scope, const std::string& plane_name) {
   const auto token = FindControllerSessionToken(request);
   if (!token.has_value() || !naim::controller::IsAccessKeyToken(*token)) {
     return std::nullopt;
   }
   const auto account =
       store.LoadActiveServiceAccountByTokenHash(naim::ComputeSha256Hex(*token));
-  if (!account.has_value() || !account->plane_name.empty()) {
+  if (!account.has_value() || account->plane_name != plane_name) {
     return std::nullopt;
   }
   return AccessKeyPrincipal(store, *account, required_scope);
+}
+}  // namespace
+
+std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+AuthSupportService::AuthenticateControllerServiceAccount(
+    naim::ControllerStore& store, const HttpRequest& request,
+    const std::string& required_scope) const {
+  return AuthenticateScopedServiceAccount(store, request, required_scope, "");
+}
+
+std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+AuthSupportService::AuthenticatePlaneServiceAccount(
+    naim::ControllerStore& store, const HttpRequest& request,
+    const std::string& plane_name, const std::string& required_scope) const {
+  if (plane_name.empty()) return std::nullopt;
+  return AuthenticateScopedServiceAccount(store, request, required_scope, plane_name);
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
@@ -715,6 +732,16 @@ AuthSupportService::AuthenticatePlaneRequest(
     if (!account.has_value() ||
         (!account->plane_name.empty() && account->plane_name != plane_name))
       return std::nullopt;
+    const auto scopes = json::parse(account->scopes_json, nullptr, false);
+    // A managed role key must use the runtime admission path.
+    if (!scopes.is_array() ||
+        std::any_of(scopes.begin(), scopes.end(), [](const json &scope) {
+          return scope.is_string() &&
+                 (scope == "agents:invoke" ||
+                  scope.get_ref<const std::string &>().starts_with("policies:"));
+        })) {
+      return std::nullopt;
+    }
     return AccessKeyPrincipal(store, *account, "plane:access");
   }
   // Plane-bound service sessions are an earlier form of a plane key. Live

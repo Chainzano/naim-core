@@ -21,6 +21,7 @@
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_response_features.h"
 #include "interaction/interaction_service.h"
+#include "interaction/managed_operations_http_service.h"
 #include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
 #include "knowledge/knowledge_vault_service.h"
@@ -296,6 +297,13 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
       json payload = resolution.status_payload;
+      payload["managed_inference_ready"] =
+          payload.value("ready", false) && resolution.desired_state.protected_plane &&
+          resolution.desired_state.inference.runtime_engine == "vllm" &&
+          !resolution.desired_state.inference.enable_prefix_caching &&
+          resolution.desired_state.inference.max_num_seqs == 1 &&
+          payload.value("replica_groups_expected", 0) == 1 &&
+          resolution.target.has_value() && !resolution.target->route_via_hostd_proxy;
       payload["request_id"] = request_id;
       payload["naim"] =
           request_contract_support.BuildInteractionContractMetadata(resolution,
@@ -894,6 +902,19 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       if (const auto error = naim::controller::SelectInteractionProfile(
               resolution, request_context.payload))
         return build_plane_error(400, error->code, error->message, false);
+      const auto managed_inference = request.headers.find("x-naim-managed-inference");
+      if (managed_inference != request.headers.end()) {
+        if (managed_inference->second != "required" ||
+            !resolution.desired_state.protected_plane ||
+            resolution.desired_state.inference.runtime_engine != "vllm" ||
+            resolution.desired_state.inference.enable_prefix_caching ||
+            resolution.desired_state.inference.max_num_seqs != 1 ||
+            resolution.status_payload.value("replica_groups_expected", 0) != 1 ||
+            !resolution.target.has_value() || resolution.target->route_via_hostd_proxy ||
+            !ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload))
+          return build_plane_error(409, "managed_inference_configuration_required",
+              "Managed inference requires a direct cancellable runtime, protected provided context, one vLLM replica and sequence, and explicitly disabled prefix caching", false);
+      }
       const auto principal = ResolveInteractionRequestPrincipal(
           store, authenticated, plane_name, InteractionSubjectId(request));
       if (!principal.has_value()) {
@@ -1053,6 +1074,9 @@ ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const 
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
+  if (const auto response = ManagedOperationsHttpService{}.TryHandle(
+          db_path_, auth_support_, request))
+    return *response;
   if (const auto mcp = HandleMcpRequest(db_path_, auth_support_, request,
           [this](const HttpRequest &operation) { return HandleRequest(operation); }))
     return *mcp;

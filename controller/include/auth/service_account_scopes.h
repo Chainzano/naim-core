@@ -15,7 +15,8 @@ inline const std::set<std::string>& ServiceAccountScopes() {
       "knowledge:write", "knowledge:delete", "knowledge:reconcile",
       "knowledge:archive:read",
       "subject:access", "skills:write", "plane:access",
-      "installation:reconcile"};
+      "installation:reconcile", "agents:manage", "agents:invoke",
+      "policies:read", "policies:draft", "policies:publish", "policies:evaluate"};
   return scopes;
 }
 

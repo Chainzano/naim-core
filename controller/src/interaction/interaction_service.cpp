@@ -2836,6 +2836,17 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     if (ready_worker_members == 0 && resolution.runtime_status->inference_ready) {
       ready_worker_members = std::max(expected_worker_members, 1);
     }
+    // Fallback probes run after the first topology count. A single-worker
+    // vLLM endpoint that answered both probes establishes its one replica.
+    // Distributed and multi-replica topologies still need host observations.
+    if (!observation_matches_plane && !data_parallel &&
+        desired_state->inference.runtime_engine == "vllm" &&
+        expected_worker_members == 1 && expected_replica_groups == 1 &&
+        resolution.runtime_status->gateway_ready &&
+        resolution.runtime_status->inference_ready) {
+      ready_replica_groups = 1;
+      degraded_replica_groups = 0;
+    }
     if (hybrid_data_parallel) {
       if (resolution.runtime_status->api_endpoints_expected > 0) {
         expected_worker_members = resolution.runtime_status->api_endpoints_expected;
@@ -2905,7 +2916,8 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     reason = "unsupported_local_runtime";
   } else if (!observation_ready) {
     reason = "no_observation";
-  } else if (resolution.observation->status == naim::HostObservationStatus::Failed) {
+  } else if (resolution.observation.has_value() &&
+             resolution.observation->status == naim::HostObservationStatus::Failed) {
     reason = "runtime_start_failed";
   } else if (!resolution.runtime_status.has_value()) {
     reason = "runtime_status_missing";

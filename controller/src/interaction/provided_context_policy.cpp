@@ -190,7 +190,8 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             "web_lookup_disabled",
                                             "tools",
                                             "tool_choice",
-                                            "parallel_tool_calls"};
+                                            "parallel_tool_calls",
+                                            "interaction_profile"};
   for (const auto &item : payload.items())
     Require(fields.contains(item.key()), item.key(),
             "unsupported field in provided-only context");
@@ -202,6 +203,11 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
       "require store=false, auto_skills=false and web_lookup_disabled=true");
   if (payload.contains("stream"))
     Require(payload.at("stream").is_boolean(), "stream", "expected a boolean");
+  if (payload.contains("interaction_profile")) {
+    const auto& profile = payload.at("interaction_profile");
+    Require(profile.is_string() && !profile.get_ref<const std::string&>().empty(),
+            "interaction_profile", "expected a named profile");
+  }
   if (payload.contains("stream_options")) {
     const auto &options = payload.at("stream_options");
     Require(options.is_object() && options.size() == 1 &&

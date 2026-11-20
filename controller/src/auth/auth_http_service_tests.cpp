@@ -674,6 +674,31 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   Expect(!created.dump().contains(stored->token_hash),
          "service token hash should not leak");
 
+  auto managed_create = create;
+  managed_create.body = json{{"name", "managed-analysis"},
+      {"plane_name", "sentinel-analysis"},
+      {"scopes", json::array({"agents:invoke", "policies:read", "plane:access"})}}.dump();
+  const auto managed_response = service.HandleRequest(db_path.string(), managed_create);
+  Expect(managed_response && managed_response->status_code == 201,
+         "Managed role scope registration failed");
+  const auto managed_token = json::parse(managed_response->body).at("token").get<std::string>();
+  HttpRequest managed_request;
+  managed_request.method = "POST";
+  managed_request.path = "/api/v1/planes/sentinel-analysis/agents/analysis/invoke";
+  managed_request.headers["authorization"] = "Bearer " + managed_token;
+  Expect(auth_support.AuthenticatePlaneServiceAccount(store, managed_request,
+             "sentinel-analysis", "agents:invoke").has_value(),
+         "Managed scope did not authenticate its exact plane");
+  Expect(!auth_support.AuthenticatePlaneServiceAccount(store, managed_request,
+             "other-plane", "agents:invoke").has_value(),
+         "Managed scope crossed a plane boundary");
+  Expect(!auth_support.AuthenticateProtectedPlaneRequest(store, managed_request,
+             "sentinel-analysis").has_value(),
+         "A managed credential bypassed the role boundary through plane:access");
+  Expect(!auth_support.AuthenticateControllerServiceAccount(store, managed_request,
+             "agents:invoke").has_value(),
+         "A managed plane credential gained Controller-wide authority");
+
   HttpRequest create_archive_reader = create;
   create_archive_reader.body =
       json{{"name", "knowledge-archive-reader"},

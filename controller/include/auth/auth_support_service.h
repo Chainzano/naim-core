@@ -27,6 +27,12 @@ public:
                                        const HttpRequest &request,
                                        const std::string &required_scope) const;
 
+  std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+  AuthenticatePlaneServiceAccount(naim::ControllerStore& store,
+                                  const HttpRequest& request,
+                                  const std::string& plane_name,
+                                  const std::string& required_scope) const;
+
   std::optional<naim::UserRecord>
   RequireControllerAdminUser(naim::ControllerStore &store,
                              const HttpRequest &request) const;

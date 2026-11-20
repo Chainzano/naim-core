@@ -36,12 +36,49 @@ void Expect(bool condition, const std::string& message) {
 }
 
 #if !defined(_WIN32)
-void TestProvidedHttpFailureBeforeAcknowledgement(int upstream_status = 422, int client_status = 422) {
+void TestPrivateRuntimeReadinessCredential() {
+  httplib::Server upstream;
+  upstream.Get("/v1/models", [](const auto &request, auto &response) {
+    response.status =
+        request.get_header_value("x-naim-interaction-direct-proxy-token") ==
+                "synthetic-private-probe-key"
+            ? 200
+            : 401;
+    response.set_content("{}", "application/json");
+  });
+  const auto port = upstream.bind_to_any_port("127.0.0.1");
+  Expect(port > 0, "private readiness fixture must bind loopback");
+  std::jthread worker([&] { upstream.listen_after_bind(); });
+  struct StopServer {
+    httplib::Server &server;
+    ~StopServer() { server.stop(); }
+  } stop{upstream};
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!upstream.is_running()) {
+    Expect(std::chrono::steady_clock::now() < deadline,
+           "private readiness fixture deadline");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  auto target =
+      ParseControllerEndpointTarget("http://127.0.0.1:" + std::to_string(port));
+  const naim::controller::InteractionRuntimeSupportService support;
+  Expect(!support.ProbeControllerTargetOk(target, "/v1/models"),
+         "a private runtime must reject an unauthenticated readiness probe");
+  target.direct_proxy_token = "synthetic-private-probe-key";
+  Expect(
+      support.ProbeControllerTargetOk(target, "/v1/models"),
+      "an admitted private readiness probe must send its runtime credential");
+}
+
+void TestProvidedHttpFailureBeforeAcknowledgement(int upstream_status = 422,
+                                                  int client_status = 422) {
   using namespace naim::controller;
   using nlohmann::json;
   const std::string private_marker = "SYNTHETIC_PRIVATE_RESPONSE_BODY";
   std::atomic<unsigned> calls{0};
-  const auto code = upstream_status == 401 ? "unauthorized" : "prompt_token_budget_exceeded";
+  const auto code =
+      upstream_status == 401 ? "unauthorized" : "prompt_token_budget_exceeded";
   httplib::Server upstream;
   upstream.Post(R"(/.*)", [&](const auto &, auto &response) {
     ++calls;
@@ -749,6 +786,7 @@ void TestEngineMetrics() {
 int interaction_http_support_tests() {
   TestEngineMetrics();
 #if !defined(_WIN32)
+  TestPrivateRuntimeReadinessCredential();
   TestProvidedHttpFailureBeforeAcknowledgement();
   TestProvidedHttpFailureBeforeAcknowledgement(401, 502);
 #endif

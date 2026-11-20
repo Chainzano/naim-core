@@ -41,6 +41,11 @@ int provided_context_policy_tests() {
   policy.Validate(json{{"messages", json::array()}});
   auto payload = Request();
   policy.Validate(payload);
+  auto profiled = payload;
+  profiled["interaction_profile"] = "analysis";
+  policy.Validate(profiled);
+  profiled["interaction_profile"] = 7;
+  Rejected(profiled);
   for (const auto *field : {"store", "auto_skills", "web_lookup_disabled"}) {
     auto invalid = payload;
     invalid.erase(field);

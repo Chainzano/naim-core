@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <vector>
 
 namespace naim::controller {
 
@@ -190,7 +191,13 @@ bool InteractionRuntimeSupportService::ProbeControllerTargetOk(
     return false;
   }
   try {
-    const HttpResponse response = SendControllerHttpRequest(*target, "GET", path);
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (!target->direct_proxy_token.empty()) {
+      headers.emplace_back("x-naim-interaction-direct-proxy-token",
+                           target->direct_proxy_token);
+    }
+    const HttpResponse response =
+        SendControllerHttpRequest(*target, "GET", path, "", headers);
     return response.status_code >= 200 && response.status_code < 300;
   } catch (const std::exception&) {
     return false;

@@ -14,6 +14,7 @@ public:
   operator=(const ScopedInteractionClientCancellation &) = delete;
   static void WaitForRead(naim::platform::SocketHandle fd);
   static void Check();
+  static bool Active() { return naim::platform::IsSocketValid(current_client_); }
 
 private:
   static bool Disconnected();
