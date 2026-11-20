@@ -1,9 +1,13 @@
+import { useEffect } from "react";
+import { Link, useSearchParams } from "react-router";
 import { useOperator } from "../app/OperatorContext.jsx";
+import { pagePath } from "../app/routes.js";
+import { PlaneSkillsPanel } from "../components/PlaneSkillsPanel.jsx";
 import { buildEmptySkillForm } from "../app/planeView.js";
 import { EmptyState } from "../components/common.jsx";
 import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, filterSkillsFactoryItems, formatSkillGroupPath, isBuiltinSkillsFactoryGroupPath, sortSkillsFactoryItems } from "../skillsFactory.js";
 
-export function SkillsPage() {
+function SkillsFactoryPanel({ tabs }) {
   const {
     createFactoryGroup,
     deleteFactoryGroup,
@@ -134,6 +138,7 @@ export function SkillsPage() {
           </button>
         </div>
       </div>
+      {tabs}
       <div className="page-copy">
         Canonical skill content lives here and can be attached to multiple planes.
       </div>
@@ -416,4 +421,89 @@ export function SkillsPage() {
       </div>
     </section>
   );
+}
+
+function SkillsTabs({ view }) {
+  return (
+    <nav className="page-tabs" aria-label="Skills sections">
+      <Link className={`tab-link ${view === "factory" ? "active" : ""}`} aria-current={view === "factory" ? "page" : undefined} to={pagePath("skills")}>
+        Skills Factory
+      </Link>
+      <Link className={`tab-link ${view === "plane" ? "active" : ""}`} aria-current={view === "plane" ? "page" : undefined} to={`${pagePath("skills")}?view=plane`}>
+        Plane skills
+      </Link>
+    </nav>
+  );
+}
+
+// Skills of one plane. The plane is in the `plane` query parameter.
+function PlaneSkillsSection({ tabs }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    deleteSkill,
+    openSkillsDialog,
+    planes,
+    refreshSkillsDialog,
+    saveSkillForm,
+    skillsDialog,
+    startCreateSkill,
+    startEditSkill,
+    toggleSkill,
+    updateSkillFormField,
+  } = useOperator();
+  const planeName = searchParams.get("plane") || "";
+  useEffect(() => {
+    if (planeName && skillsDialog.planeName !== planeName) {
+      openSkillsDialog(planeName);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planeName]);
+  return (
+    <section className="panel page-panel" aria-labelledby="plane-skills-title">
+      <div className="panel-header">
+        <div>
+          <div className="section-label">Skills</div>
+          <h2 id="plane-skills-title">Plane skills</h2>
+        </div>
+      </div>
+      {tabs}
+      <div className="page-copy">
+        Select a plane to manage the skills of its skills service. Enable Skills in the plane editor first.
+      </div>
+      <label className="field-label plane-skills-select">
+        <span>Plane</span>
+        <select
+          className="text-input"
+          value={planeName}
+          onChange={(event) => setSearchParams({ view: "plane", plane: event.target.value }, { replace: true })}
+        >
+          <option value="">Select a plane</option>
+          {planes.map((plane) => (
+            <option key={plane.name} value={plane.name}>{plane.name}</option>
+          ))}
+        </select>
+      </label>
+      {planeName && skillsDialog.planeName === planeName ? (
+        <PlaneSkillsPanel
+          dialog={skillsDialog}
+          onRefresh={() => refreshSkillsDialog(planeName)}
+          onStartCreate={startCreateSkill}
+          onEdit={startEditSkill}
+          onFormChange={updateSkillFormField}
+          onSave={saveSkillForm}
+          onToggle={toggleSkill}
+          onDelete={deleteSkill}
+        />
+      ) : (
+        <EmptyState title="No plane selected" detail="Select a plane with Skills enabled." />
+      )}
+    </section>
+  );
+}
+
+export function SkillsPage() {
+  const [searchParams] = useSearchParams();
+  const view = searchParams.get("view") === "plane" || searchParams.has("plane") ? "plane" : "factory";
+  const tabs = <SkillsTabs view={view} />;
+  return view === "plane" ? <PlaneSkillsSection tabs={tabs} /> : <SkillsFactoryPanel tabs={tabs} />;
 }

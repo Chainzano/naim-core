@@ -36,7 +36,7 @@ export function UserStorageSection() {
     });
 
   return (
-    <section className="panel page-panel">
+    <section className="panel page-panel" id="access-secured-users">
       <div className="panel-header">
         <div>
           <div className="section-label">User Storage</div>

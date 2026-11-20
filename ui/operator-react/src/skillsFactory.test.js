@@ -7,7 +7,7 @@ import { buildHostNodeOptions, chooseDefaultPlaneNode } from "./planeEditor/form
 import { buildNewPlaneFormState, buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2 } from "./planeEditor/formState.js";
 import { updatePlaneDialogForm } from "./planeEditor/controls.jsx";
 import { validatePlaneV2Form } from "./planeEditor/validation.js";
-import { PlaneEditorDialog } from "./components/PlaneEditorDialog.jsx";
+import { PlaneEditor } from "./pages/PlaneEditorPage.jsx";
 import {
   buildSkillsFactoryGroupTree,
   collectGroupSkillIds,
@@ -909,10 +909,10 @@ describe("planeV2Form SkillsFactory mapping", () => {
   });
 });
 
-describe("PlaneEditorDialog", () => {
-  it("renders with explicit skillsFactoryGroups prop", () => {
-    const html = renderToStaticMarkup(
-      React.createElement(PlaneEditorDialog, {
+describe("PlaneEditor", () => {
+  function renderStep(step) {
+    return renderToStaticMarkup(
+      React.createElement(PlaneEditor, {
         dialog: {
           open: true,
           mode: "new",
@@ -925,6 +925,8 @@ describe("PlaneEditorDialog", () => {
           error: "",
         },
         setDialog: () => {},
+        step,
+        onStepChange: () => {},
         onClose: () => {},
         onSave: () => {},
         modelLibraryItems: [],
@@ -932,13 +934,17 @@ describe("PlaneEditorDialog", () => {
         skillsFactoryGroups: [],
       }),
     );
+  }
 
-    expect(html).toContain("New plane");
-    expect(html).toContain("Isolated Browsing");
-    expect(html).toContain("Context Compression");
-    expect(html).toContain("TurboQuant");
-    expect(html).toContain("Runtime engine");
-    expect(html).toContain("Generated JSON");
+  it("renders each step with explicit skillsFactoryGroups prop", () => {
+    expect(renderStep("basics")).toContain("New plane");
+    expect(renderStep("model")).toContain("Runtime engine");
+    const features = renderStep("features");
+    expect(features).toContain("Isolated Browsing");
+    expect(features).toContain("Context Compression");
+    expect(features).toContain("TurboQuant");
+    expect(renderStep("advanced")).toContain("Generated JSON");
+    expect(renderStep("basics")).not.toContain("Generated JSON");
   });
 });
 

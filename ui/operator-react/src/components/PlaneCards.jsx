@@ -1,19 +1,18 @@
-import { startTransition } from "react";
+import { useFeedback } from "../app/feedback.jsx";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { planeDisplayState, planeDisplayStateClass } from "../app/planeView.js";
 import { ActionIcon } from "./ActionIcon.jsx";
 import { statusDot } from "./common.jsx";
 
-export function PlaneCards({ planeItems, deleteTargetPage = "planes" }) {
+export function PlaneCards({ planeItems }) {
   const {
     actionBusy,
     executePlaneAction,
     openPlaneDashboard,
-    openPlaneDialog,
+    openPlaneEditor,
     selectedPlane,
-    setSelectedPage,
-    setSelectedPlane,
   } = useOperator();
+  const { confirm } = useFeedback();
   return (
     <div className="plane-list">
       {planeItems.map((plane) => {
@@ -93,9 +92,18 @@ export function PlaneCards({ planeItems, deleteTargetPage = "planes" }) {
                 type="button"
                 aria-label={`Edit plane ${plane.name}`}
                 title={`Edit plane ${plane.name}`}
-                onClick={() => openPlaneDialog("edit", plane.name)}
+                onClick={() => openPlaneEditor("edit", plane.name)}
               >
                 <ActionIcon kind="edit" />
+              </button>
+              <button
+                className="ghost-button compact-button icon-button"
+                type="button"
+                aria-label={`Change model or engine of plane ${plane.name}`}
+                title={`Change model or engine of plane ${plane.name}`}
+                onClick={() => openPlaneEditor("edit", plane.name, "model")}
+              >
+                <ActionIcon kind="models" />
               </button>
               <button
                 className="ghost-button compact-button danger-button icon-button"
@@ -104,17 +112,15 @@ export function PlaneCards({ planeItems, deleteTargetPage = "planes" }) {
                 aria-label={`Delete plane ${plane.name}`}
                 title={`Delete plane ${plane.name}`}
                 onClick={async () => {
-                  const confirmed = window.confirm(
-                    `Delete plane ${plane.name}? This will stop it, remove related infer and worker runtime, and then remove it from the controller registry.`,
-                  );
-                  if (!confirmed) {
-                    return;
-                  }
-                  startTransition(() => {
-                    setSelectedPlane(plane.name);
-                    setSelectedPage(deleteTargetPage);
+                  const confirmed = await confirm({
+                    title: `Delete plane ${plane.name}`,
+                    message: "NAIM stops the plane, removes its infer and worker runtime, and then removes it from the controller registry.",
+                    confirmLabel: "Delete plane",
+                    danger: true,
                   });
-                  await executePlaneAction("delete", plane.name);
+                  if (confirmed) {
+                    await executePlaneAction("delete", plane.name);
+                  }
                 }}
               >
                 <ActionIcon kind="delete" />
@@ -124,42 +130,5 @@ export function PlaneCards({ planeItems, deleteTargetPage = "planes" }) {
         );
       })}
     </div>
-  );
-}
-
-export function PlaneListPanel({
-    sectionLabel,
-    title,
-    copy,
-    planeItems,
-    deleteTargetPage = "planes",
-    showCreateButton = false,
-    emptyContent = null,
-  }) {
-  const {
-    openPlaneDialog,
-  } = useOperator();
-  return (
-    <section className="panel page-panel">
-      <div className="panel-header">
-        <div>
-          <div className="section-label">{sectionLabel}</div>
-          <h2>{title}</h2>
-        </div>
-        {showCreateButton ? (
-          <button
-            className="ghost-button"
-            type="button"
-            onClick={() => openPlaneDialog("new")}
-          >
-            New plane
-          </button>
-        ) : null}
-      </div>
-      {copy ? <div className="page-copy">{copy}</div> : null}
-      {planeItems.length === 0
-        ? emptyContent
-        : <PlaneCards planeItems={planeItems} deleteTargetPage={deleteTargetPage} />}
-    </section>
   );
 }

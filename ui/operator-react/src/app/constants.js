@@ -38,3 +38,16 @@ export const CHAT_LANGUAGE_OPTIONS = [
   { value: "pt", label: "Português" },
   { value: "zh", label: "中文" },
 ];
+
+export const EMPTY_PLANE_DIALOG = {
+  open: false,
+  mode: "new",
+  planeName: "",
+  planeState: "",
+  text: "",
+  form: null,
+  originalSkillsEnabled: false,
+  showValidation: false,
+  busy: false,
+  error: "",
+};

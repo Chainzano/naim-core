@@ -243,6 +243,8 @@ async function mockApi(page, overrides = {}) {
         contentType: "application/json",
         body: JSON.stringify(payload),
       });
+    if (path.endsWith("/mcp/catalog")) return json({ modules: { system: "System and nodes", planes: "Planes" }, owner_user_id: 1, owner_role: "admin" });
+    if (path.endsWith("/mcp/keys")) return json({ keys: [] });
 
     if (path === "/api/v1/events/stream" || path === "/api/v1/live/stream") {
       return route.fulfill({
@@ -384,20 +386,27 @@ async function mockApi(page, overrides = {}) {
   });
 }
 
-async function openNewPlaneDialog(page, viewport) {
+async function openNewPlaneEditor(page, viewport) {
   await page.setViewportSize(viewport);
   await mockApi(page);
-  await page.goto("/?page=dashboard");
+  await page.goto("/");
   const newPlaneButton = page.getByRole("button", { name: "New plane" }).first();
   await expect(newPlaneButton).toBeVisible();
   await newPlaneButton.click();
-  await expect(page.getByRole("dialog", { name: "New plane" })).toBeVisible();
+  await expect(page).toHaveURL(/\/planes\/new$/);
+  await expect(page.getByRole("heading", { name: "New plane", exact: true })).toBeVisible();
+}
+
+async function openEditorStep(page, label) {
+  const steps = page.getByRole("navigation", { name: "Plane editor steps" });
+  await steps.getByRole("button", { name: label, exact: true }).click();
+  await expect(steps.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "step");
 }
 
 async function expectNoHorizontalOverflow(page) {
   const overflow = await page.evaluate(() => {
     const doc = document.documentElement;
-    const modal = document.querySelector(".plane-editor-modal");
+    const modal = document.querySelector(".plane-editor-page");
     return {
       documentOverflow: doc.scrollWidth - window.innerWidth,
       modalOverflow: modal ? modal.scrollWidth - modal.clientWidth : 0,
@@ -543,33 +552,37 @@ const viewports = [
 ];
 
 const mainPageSmokeCases = [
-  ["dashboard", "Fleet overview"],
-  ["planes", "Plane registry"],
-  ["models", "Model Library"],
-  ["knowledge-vault", "Canonical Knowledge Vault"],
-  ["skills-factory", "Global skill catalog"],
-  ["access", "User profile"],
-  ["user-storage", "SSH identities"],
+  ["/", "Fleet overview"],
+  ["/planes", "Plane registry"],
+  ["/models", "Model Library"],
+  ["/models/add", "Add model"],
+  ["/nodes", "Naim nodes"],
+  ["/nodes/diagnostics", "Node diagnostics"],
+  ["/knowledge", "Canonical Knowledge Vault"],
+  ["/skills", "Global skill catalog"],
+  ["/access", "User profile"],
+  ["/settings/training", "Executors and access"],
 ];
 
-test("dashboard renders host roles, capacity, LAN peers, and node overview", async ({ page }) => {
+test("nodes page renders host roles, capacity, LAN peers, and node overview", async ({ page }) => {
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await mockApi(page);
-  await page.goto("/?page=dashboard");
+  await page.goto("/nodes/diagnostics");
 
   await expect(page.getByRole("heading", { name: "LAN peer links" })).toBeVisible();
   await expect(page.getByText("2 direct / 0 partial / 0 stale")).toBeVisible();
+  await page.getByRole("navigation", { name: "Nodes sections" }).getByRole("link", { name: "Nodes", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Naim nodes" })).toBeVisible();
 
-  const hpcCard = page.locator(".dashboard-hosts-panel .node-card").filter({ hasText: "buildhost" }).first();
+  const hpcCard = page.locator(".node-card").filter({ hasText: "buildhost" }).first();
   await expect(hpcCard.locator(".role-badges .tag", { hasText: "worker" })).toBeVisible();
   await expect(hpcCard.getByText("GPU count")).toBeVisible();
   await expect(hpcCard.getByText("LAN peers")).toBeVisible();
   await expect(hpcCard.getByText("1/1 direct")).toBeVisible();
 
-  const storageCard = page.locator(".dashboard-hosts-panel .node-card").filter({ hasText: "store01" }).first();
+  const storageCard = page.locator(".node-card").filter({ hasText: "store01" }).first();
   await expect(storageCard.locator(".role-badges .tag", { hasText: "storage" })).toBeVisible();
   await expect(storageCard).toContainText(/1[5-7] TB free/);
 
@@ -577,6 +590,7 @@ test("dashboard renders host roles, capacity, LAN peers, and node overview", asy
   await hpcCard.getByRole("button", { name: /open node overview/i }).click();
   const overviewDialog = page.getByRole("dialog", { name: /node overview buildhost/i });
   await expect(overviewDialog).toBeVisible();
+  await expect(page).toHaveURL(/\/nodes\/buildhost$/);
   await expect(overviewDialog.getByText("Runtime", { exact: true })).toBeVisible();
   await expect(overviewDialog.getByText("running", { exact: true })).toBeVisible();
   await expect(overviewDialog.getByText("0 ms", { exact: true }).first()).toBeVisible();
@@ -589,11 +603,12 @@ for (const viewport of viewports) {
   test(`new plane editor remains readable at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
-    await openNewPlaneDialog(page, viewport);
+    await openNewPlaneEditor(page, viewport);
     await expectNoHorizontalOverflow(page);
     await expectNoCollapsedPlaneFields(page);
 
     await capturePrism(page, "plane-editor");
+    await openEditorStep(page, "Advanced");
     await page.getByText("Generated JSON", { exact: true }).click();
     await expect(page.locator("#plane-editor-json")).toBeVisible();
     await expect(page.getByRole("button", { name: "Apply lt-cypher-ai preset" })).toHaveCount(0);
@@ -611,7 +626,7 @@ for (const viewport of [
   }, testInfo) => {
     await page.setViewportSize(viewport);
     await mockApi(page);
-    await page.goto("/?page=knowledge-vault");
+    await page.goto("/knowledge");
 
     await expect(page.getByRole("heading", { name: "Canonical Knowledge Vault" })).toBeVisible();
     const loadedRecordsCard = page.locator(".knowledge-vault-overview-grid .summary-card").filter({
@@ -644,9 +659,9 @@ for (const viewport of [
       },
     });
 
-    for (const [pageName, heading] of mainPageSmokeCases) {
-      await page.goto(`/?page=${pageName}`);
-      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+    for (const [path, heading] of mainPageSmokeCases) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
       await expectNoPageHorizontalOverflow(page);
     }
   });
@@ -665,7 +680,7 @@ for (const viewport of viewports) {
         jobs: modelLibraryStressJobs,
       },
     });
-    await page.goto("/?page=models");
+    await page.goto("/models");
 
     await expect(page.getByRole("heading", { name: "Model Library" })).toBeVisible();
     await expect(page.getByText("Loaded 4 of 4")).toBeVisible();
@@ -690,6 +705,8 @@ for (const viewport of viewports) {
     await expect(page.getByText(/39 GB \/ 156 GB/)).toBeVisible();
     await capturePrism(page, "downloads");
     await expect(page.getByText("HTTP 403 while fetching shard")).toBeVisible();
+    await page.getByRole("link", { name: "Add model", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Add model", exact: true })).toBeVisible();
     await expect(page.getByLabel("Storage node")).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
     await expectNoCollapsedModelLibraryControls(page);
@@ -698,8 +715,18 @@ for (const viewport of viewports) {
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`response features remain independent at ${viewport.width}px`, async ({ page, browserName }) => {
-    await openNewPlaneDialog(page, viewport);
-    await page.getByText("Interaction defaults", { exact: true }).click();
+    await openNewPlaneEditor(page, viewport);
+    const openInteraction = async () => {
+      await openEditorStep(page, "Features");
+      await page.getByText("Interaction defaults", { exact: true }).click();
+    };
+    const setParser = async (value) => {
+      await openEditorStep(page, "Advanced");
+      await page.getByText("Runtime tuning", { exact: true }).click();
+      await page.getByRole("textbox", { name: /^Reasoning parser/ }).fill(value);
+      await openInteraction();
+    };
+    await openInteraction();
     const streaming = page.getByRole("checkbox", { name: "Response streaming", exact: true });
     const actions = page.getByRole("checkbox", { name: "Action explanations", exact: true });
     const thinking = page.getByRole("checkbox", { name: "Thinking", exact: true });
@@ -756,15 +783,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(thinking).toHaveAttribute("aria-invalid", "true");
     await expect(thinking).toHaveAccessibleDescription(/Public-v1 thinking requires a runtime reasoning parser/);
     await expect(summaries).toHaveAccessibleDescription(/Select vLLM and set Reasoning parser/);
+    await openEditorStep(page, "Model and engine");
     await page.getByLabel("Runtime engine", { exact: false }).selectOption("vllm");
-    await page.getByText("Runtime tuning", { exact: true }).click();
-    const parser = page.getByRole("textbox", { name: /^Reasoning parser/ });
-    await parser.fill("configured-parser");
+    await setParser("configured-parser");
     await expect(thinking).not.toHaveAttribute("aria-invalid");
     await expect(summaries).not.toHaveAttribute("aria-invalid");
-    await parser.fill("   ");
+    await setParser("   ");
     await expect(summaries).toHaveAttribute("aria-invalid", "true");
-    await parser.fill("configured-parser");
+    await setParser("configured-parser");
     await thinking.uncheck();
     await expect(summaries).toBeChecked();
     await expect(summaries).toHaveAccessibleDescription(/Reasoning summaries require thinking/);
@@ -773,6 +799,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await streaming.uncheck();
     await expectNoHorizontalOverflow(page);
 
+    await openEditorStep(page, "Advanced");
     await page.getByText("Generated JSON", { exact: true }).click();
     const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
     expect(state.interaction).toMatchObject({
@@ -794,7 +821,7 @@ test("large model catalog keeps every action inside its row", async ({ page }) =
   const samples = inventory.length ? inventory : modelLibraryStressItems;
   const items = Array.from({ length: 40 }, (_, index) => ({ ...samples[index % samples.length], path: `${samples[index % samples.length].path}-${index}`, name: `${samples[index % samples.length].name} · ${index}`, referenced_by: ["maglev-production-service-on-gpu01", "speech-training-on-buildhost"] }));
   await mockApi(page, { modelLibrary: { items, roots: [], nodes: hostdHosts, jobs: [] } });
-  await page.goto("/?page=models");
+  await page.goto("/models");
   await expect(page.getByText("Loaded 24 of 40")).toBeVisible();
   const list = page.locator(".models-catalog-panel .model-library-list");
   if (process.env.NAIM_CATALOG_BEFORE) await page.screenshot({path:process.env.NAIM_CATALOG_BEFORE});

@@ -1,14 +1,17 @@
 import { compactBytes, formatDashboardBytesMbGb, formatTimestamp, yesNo } from "../app/format.js";
 import { bootstrapModelSourceLabel, bootstrapModelTargetPath } from "../app/modelLibraryView.js";
 import { nodeStatusLabel } from "../app/nodesView.js";
+import { Link, useParams } from "react-router";
 import { useOperator } from "../app/OperatorContext.jsx";
+import { pagePath } from "../app/routes.js";
 import { alertSeverityClass, browsingIndicatorCompact, browsingTraceCompact, compactSkillList, eventSeverityClass, instanceRole, interactionReasonMessage, runtimeIndicatorClass } from "../app/planeView.js";
-import { ActionIcon } from "../components/ActionIcon.jsx";
 import { EmptyState, SummaryCard, statusDot } from "../components/common.jsx";
 import { PlaneKnowledgeTab } from "./plane/PlaneKnowledgeTab.jsx";
 
 export function PlaneDetailPage() {
+  const { planeName: routePlaneName = "" } = useParams();
   const {
+    planesLoaded,
     actionBusy,
     alertItems,
     alertSummary,
@@ -24,7 +27,7 @@ export function PlaneDetailPage() {
     chatMessages,
     chatTranscriptEndRef,
     chatTranscriptRef,
-    closePlaneDashboard,
+    loading,
     dashboard,
     dashboardBrowsingSummary,
     desiredState,
@@ -49,8 +52,8 @@ export function PlaneDetailPage() {
     observationItems,
     observedInstances,
     observedRuntime,
-    openPlaneDialog,
-    openSkillsDialog,
+    openPlaneEditor,
+    navigate,
     openTelemetryChart,
     operationProgress,
     planeAlertHistory,
@@ -76,17 +79,28 @@ export function PlaneDetailPage() {
     stopChatStream,
   } = useOperator();
   if (!selectedPlane || !planeRecord) {
-    return null;
+    return (
+      <section className="panel page-panel" aria-labelledby="plane-detail-title">
+        <div className="panel-header">
+          <div>
+            <div className="section-label">Plane detail</div>
+            <h2 id="plane-detail-title">{routePlaneName}</h2>
+          </div>
+          <Link className="ghost-button" to={pagePath("planes")}>All planes</Link>
+        </div>
+        {loading || !planesLoaded ? (
+          <div className="empty-state" role="status">Loading plane…</div>
+        ) : (
+          <EmptyState title="Plane not found" detail="The controller has no plane with this name. Open the plane registry to select another plane." />
+        )}
+      </section>
+    );
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={closePlaneDashboard}>
       <section
-        className={`modal-card plane-detail-modal ${selectedTab === "interaction" ? "is-interaction" : ""}`}
-        role="dialog"
-        aria-modal="true"
+        className="panel page-panel plane-detail-page"
         aria-labelledby="plane-detail-title"
-        onClick={(event) => event.stopPropagation()}
       >
         <div className="panel-header">
           <div>
@@ -126,30 +140,32 @@ export function PlaneDetailPage() {
             <button
               className="ghost-button"
               type="button"
-              onClick={() => openPlaneDialog("edit", selectedPlane)}
+              onClick={() => openPlaneEditor("edit", selectedPlane)}
               disabled={actionBusy !== ""}
             >
               Edit plane
+            </button>
+            <button
+              className="ghost-button"
+              type="button"
+              onClick={() => openPlaneEditor("edit", selectedPlane, "model")}
+              disabled={actionBusy !== ""}
+            >
+              Change model or engine
             </button>
             {skillsEnabled ? (
               <button
                 className="ghost-button"
                 type="button"
-                onClick={() => openSkillsDialog(selectedPlane)}
+                onClick={() => navigate(`${pagePath("skills")}?plane=${encodeURIComponent(selectedPlane)}`)}
                 disabled={actionBusy !== ""}
               >
                 Skills
               </button>
             ) : null}
-            <button
-              className="ghost-button compact-button icon-button"
-              type="button"
-              aria-label="Close plane details"
-              title="Close plane details"
-              onClick={closePlaneDashboard}
-            >
-              <ActionIcon kind="close" />
-            </button>
+            <Link className="ghost-button" to={pagePath("planes")}>
+              All planes
+            </Link>
           </div>
         </div>
 
@@ -785,6 +801,5 @@ export function PlaneDetailPage() {
           </div>
         )}
       </section>
-    </div>
   );
 }

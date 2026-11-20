@@ -1,15 +1,22 @@
 import axe from "axe-core";
 import { expect, test } from "@playwright/test";
 
+// [URL path, screenshot name, page heading]
 const views = [
-  ["dashboard", "Fleet overview"],
-  ["planes", "Plane registry"],
-  ["models", "Model Library"],
-  ["knowledge-vault", "Canonical Knowledge Vault"],
-  ["skills-factory", "Global skill catalog"],
-  ["access", "User profile"],
-  ["user-storage", "SSH identities"],
-  ["settings", "Hugging Face"],
+  ["/", "overview", "Fleet overview"],
+  ["/planes", "planes", "Plane registry"],
+  ["/planes/new", "plane-editor", "New plane"],
+  ["/models", "models", "Model Library"],
+  ["/models/add", "add-model", "Add model"],
+  ["/training", "training", "Training"],
+  ["/nodes", "nodes", "Naim nodes"],
+  ["/nodes/diagnostics", "node-diagnostics", "Node diagnostics"],
+  ["/knowledge", "knowledge", "Canonical Knowledge Vault"],
+  ["/skills", "skills", "Global skill catalog"],
+  ["/skills?view=plane", "plane-skills", "Plane skills"],
+  ["/access", "access", "User profile"],
+  ["/settings", "settings", "Hugging Face"],
+  ["/settings/training", "training-settings", "Executors and access"],
 ];
 
 async function installApiFixtures(page) {
@@ -28,6 +35,8 @@ async function installApiFixtures(page) {
     if (path.endsWith("/me/notifications/email")) return json({ email: "", configured: false, enabled: false, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true });
     if (path.endsWith("/me/notifications/email/catalog")) return json({ items: [{ id: "host-assignment.failed", category: "host-assignment", type: "failed" }] });
     if (path.endsWith("/me/notifications/email/deliveries")) return json({ items: [] });
+    if (path.endsWith("/mcp/catalog")) return json({ modules: { system: "System and nodes", planes: "Planes" }, owner_user_id: 1, owner_role: "admin" });
+    if (path.endsWith("/mcp/keys")) return json({ keys: [] });
     if (path.endsWith("/auth/state")) {
       return json({
         authenticated: true,
@@ -77,7 +86,7 @@ test("Hugging Face login uses settings and clears the token field", async ({ pag
       body: JSON.stringify({ connected: false, username: "" }),
     });
   });
-  await page.goto("/?page=settings");
+  await page.goto("/settings");
   const tokenField = page.getByLabel("Hugging Face read token");
   await tokenField.fill("hf_test_read_token_1234567890");
   await page.getByRole("button", { name: "Connect account" }).click();
@@ -105,7 +114,7 @@ test("A rejected Hugging Face token keeps the NAIM session", async ({ page }) =>
       body: JSON.stringify({ connected: false, username: "" }),
     });
   });
-  await page.goto("/?page=settings");
+  await page.goto("/settings");
   const tokenField = page.getByLabel("Hugging Face read token");
   await tokenField.fill("hf_invalid_read_token_1234567890");
   await page.getByRole("button", { name: "Connect account" }).click();
@@ -171,13 +180,13 @@ function visibleControlAudit() {
 test("all operator views stay within the viewport and expose connected controls", async ({ page }, testInfo) => {
   const runtimeErrors = collectRuntimeErrors(page);
   await installApiFixtures(page);
-  for (const [view, heading] of views) {
+  for (const [path, view, heading] of views) {
     await test.step(view, async () => {
-      await page.goto(`/?page=${view}`);
-      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: heading, exact: true }).first()).toBeVisible();
       // Finish mocked startup requests before the next full document navigation.
       await page.waitForLoadState("networkidle");
-      if (view === "knowledge-vault") {
+      if (view === "knowledge") {
         await expect(
           page.locator(".knowledge-graph-canvas canvas").or(page.getByTestId("knowledge-graph-fallback")),
         ).toBeVisible();
@@ -202,12 +211,12 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
   const runtimeErrors = collectRuntimeErrors(page);
   await installApiFixtures(page);
   await page.addInitScript(axe.source);
-  for (const [view, heading] of views) {
+  for (const [path, view, heading] of views) {
     await test.step(view, async () => {
-      await page.goto(`/?page=${view}`);
-      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: heading, exact: true }).first()).toBeVisible();
       await page.waitForLoadState("networkidle");
-      if (view === "knowledge-vault") {
+      if (view === "knowledge") {
         await expect(
           page.locator(".knowledge-graph-canvas canvas").or(page.getByTestId("knowledge-graph-fallback")),
         ).toBeVisible();
@@ -241,7 +250,7 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
     if(route.request().method() === "PUT") { const input=route.request().postDataJSON(); settings={...settings,...input,enabled:input.enabled ?? !settings.configured,configured:true}; }
     await route.fulfill({contentType:"application/json",body:JSON.stringify(settings)});
   });
-  await page.goto("/?page=settings");
+  await page.goto("/settings");
   await page.getByRole("textbox",{name:"Recipient email"}).fill("personal@example.com");
   await page.getByRole("button",{name:"Save email settings"}).click();
   const toggle=page.getByRole("checkbox",{name:"Send email notifications"});
@@ -257,7 +266,7 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   await installApiFixtures(page);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("/?page=settings");
+  await page.goto("/settings");
   const nav = page.getByRole("navigation", { name: "Operator sections" });
   const toggle = page.getByRole("button", { name: "Collapse navigation", exact: true });
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -284,14 +293,14 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expectTopAligned(expand);
-  await expect(nav.getByRole("button")).toHaveCount(8);
+  await expect(nav.getByRole("link")).toHaveCount(9);
   expect((await nav.boundingBox()).width).toBeLessThanOrEqual(56);
-  await expect(nav.getByRole("button", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
+  await expect(nav.getByRole("link", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
   await capture("collapsed-keyboard");
   if (testInfo.project.name.startsWith("phone-")) await page.setViewportSize({ width:320, height:780 });
-  for (const label of ["Dashboard", "Planes", "Models", "Knowledge Vault", "Skills Factory", "Access", "Settings", "User Storage"]) {
-    await nav.getByRole("button", { name: label, exact: true }).click();
-    await expect(nav.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
+  for (const label of ["Overview", "Planes", "Models", "Training", "Nodes", "Knowledge", "Skills", "Access", "Settings"]) {
+    await nav.getByRole("link", { name: label, exact: true }).click();
+    await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
     const overflowAudit = await page.evaluate(() => ({
       width: innerWidth,
       scroll: document.documentElement.scrollWidth,
@@ -303,14 +312,14 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   }
   await page.reload();
   await expect(page.getByRole("button", { name: "Expand navigation", exact: true })).toBeVisible();
-  await expect(nav.getByRole("button", { name: "User Storage", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("link", { name: "Settings", exact: true })).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
   await expect(page.getByRole("button", { name: "Collapse navigation", exact: true })).toBeVisible();
   await expect(nav.locator(".side-menu-title").first()).toBeVisible();
   if (testInfo.project.name.startsWith("phone-")) {
     await page.setViewportSize({ width: 320, height: 780 });
     await page.getByRole("button", { name: "Collapse navigation", exact: true }).click();
-    await nav.getByRole("button", { name: "Settings", exact: true }).click();
+    await nav.getByRole("link", { name: "Settings", exact: true }).click();
     const field = page.getByLabel("Recipient email");
     await field.scrollIntoViewIfNeeded();
     const bounds = await field.boundingBox();
@@ -325,7 +334,7 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
 test("prismatic shell keeps focus and reflows at two hundred percent", async ({ page }) => {
   await installApiFixtures(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto("/?page=settings");
+  await page.goto("/settings");
   await page.evaluate(() => { document.documentElement.style.zoom = "2"; });
   const field = page.getByLabel("Recipient email");
   await field.fill("operator@example.com");
@@ -371,7 +380,7 @@ test("model facts stay visible and live event names do not move header status", 
       { name:"AWQ model", path:"/models/awq", format:"model-directory", quantization:"AWQ INT4", size_bytes:8589934592 }
     ], roots:["/models"], jobs:[], nodes:[]
   }) }));
-  await page.goto("/?page=models");
+  await page.goto("/models");
   await expect(page.getByRole("heading", { name:"Model Library" })).toBeVisible();
   const card = name => page.locator(".models-catalog-panel article").filter({ has:page.getByText(name, { exact:true }) });
   await expect(card("Orca model").locator(".model-library-facts")).toContainText("File size32 GBQuantizationQ5_K_MFormatgguf");

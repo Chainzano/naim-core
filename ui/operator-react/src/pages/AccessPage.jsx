@@ -1,8 +1,11 @@
+import { fetchJson } from "../app/api.js";
 import { formatTimestamp } from "../app/format.js";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { EmptyState } from "../components/common.jsx";
+import McpSettings from "../McpSettings.jsx";
+import { UserStorageSection } from "./access/UserStorageSection.jsx";
 
-export function AccessPage() {
+function ProfileSection() {
   const {
     accessBusy,
     accessError,
@@ -19,11 +22,11 @@ export function AccessPage() {
     sshKeys,
   } = useOperator();
   return (
-    <section className="panel page-panel">
+    <section className="panel page-panel" id="access-profile" aria-labelledby="access-profile-title">
       <div className="panel-header">
         <div>
           <div className="section-label">Access</div>
-          <h2>User profile</h2>
+          <h2 id="access-profile-title">User profile</h2>
         </div>
         <div className="toolbar">
           <button
@@ -182,5 +185,37 @@ export function AccessPage() {
         </section>
       </div>
     </section>
+  );
+}
+
+function AccessKeysSection() {
+  return (
+    <section className="panel page-panel" id="access-keys" aria-label="Access keys">
+      <McpSettings fetchJson={fetchJson} />
+    </section>
+  );
+}
+
+// Sections of the Access page in display order. Add a section here to extend the
+// page, for example sessions, passkeys or user administration. `visible` gets the
+// signed-in user and hides a section that the user cannot use.
+export const ACCESS_SECTIONS = [
+  { id: "access-profile", label: "Profile", Component: ProfileSection },
+  { id: "access-keys", label: "Access keys", Component: AccessKeysSection },
+  { id: "access-secured-users", label: "Secured Connection users", Component: UserStorageSection },
+];
+
+export function AccessPage() {
+  const { authState } = useOperator();
+  const sections = ACCESS_SECTIONS.filter((section) => !section.visible || section.visible(authState.user));
+  return (
+    <div className="page-stack">
+      <nav className="page-tabs" aria-label="Access sections">
+        {sections.map((section) => (
+          <a key={section.id} className="tab-link" href={`#${section.id}`}>{section.label}</a>
+        ))}
+      </nav>
+      {sections.map(({ id, Component }) => <Component key={id} />)}
+    </div>
   );
 }

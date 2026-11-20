@@ -2,6 +2,7 @@ import { compactBytes, formatDashboardMegabytesMbGb, formatMilliseconds, formatT
 import { nodeConnectivityStatus, registeredLanPeers } from "../app/nodesView.js";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { statusDot } from "./common.jsx";
+import { NodeAccessActions } from "./NodeAccessActions.jsx";
 
 export function NodeRoleBadges({ host }) {
   const {
@@ -339,6 +340,7 @@ export function HostOverviewModal({ host }) {
             </div>
           </section>
         ) : null}
+        <NodeAccessActions nodeName={registry?.node_name || host?.node_name} />
         <div className="toolbar">
           {registry?.node_name ? <HostServiceControls host={host} /> : null}
           <button className="ghost-button" type="button" onClick={closeHostOverview}>

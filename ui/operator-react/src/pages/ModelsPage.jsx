@@ -1,31 +1,67 @@
-import { fetchJson, trainingPath } from "../app/api.js";
 import { MODEL_LIBRARY_PAGE_SIZE } from "../app/constants.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryJobByteSummary, modelLibraryJobProgressLabel, modelLibraryJobStatusClass, modelLibraryQuantizationOptionsForItem } from "../app/modelLibraryView.js";
+import { useState } from "react";
+import { Link } from "react-router";
+import { useFeedback } from "../app/feedback.jsx";
 import { useOperator } from "../app/OperatorContext.jsx";
+import { pagePath, planeEditorPath } from "../app/routes.js";
 import { ActionIcon } from "../components/ActionIcon.jsx";
 import { EmptyState, ModelLibraryFacts, statusDot } from "../components/common.jsx";
-import { MODEL_LIBRARY_FORMAT_OPTIONS, MODEL_LIBRARY_QUANTIZATION_FILTERS, detectModelSourceFormat, formatModelLibraryDisplayName, modelLibraryJobProgress } from "../modelLibrary.js";
-import { hostObservationItemsFromPayload } from "../telemetryHostObservations.js";
-import TrainingWorkspace from "../TrainingWorkspace.jsx";
+import { MODEL_LIBRARY_QUANTIZATION_FILTERS, formatModelLibraryDisplayName, modelLibraryJobProgress } from "../modelLibrary.js";
+
+// Opens the plane editor with this model selected in the Model and engine step.
+function UseInPlane({ item }) {
+  const { navigate, planes } = useOperator();
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState("");
+  const llmPlanes = planes.filter((plane) => (plane.plane_mode || "llm") === "llm");
+  if (!open) {
+    return (
+      <button className="ghost-button compact-button" type="button" onClick={() => setOpen(true)}>
+        Use in plane
+      </button>
+    );
+  }
+  const selectId = `use-in-plane-${item.path}`;
+  return (
+    <div className="use-in-plane">
+      <label className="sr-only" htmlFor={selectId}>Plane for {item.name}</label>
+      <select id={selectId} className="text-input" value={target} onChange={(event) => setTarget(event.target.value)}>
+        <option value="">New plane</option>
+        {llmPlanes.map((plane) => (
+          <option key={plane.name} value={plane.name}>{plane.name}</option>
+        ))}
+      </select>
+      <button
+        className="ghost-button compact-button"
+        type="button"
+        onClick={() =>
+          navigate(`${planeEditorPath(target ? "edit" : "new", target, "model")}&model=${encodeURIComponent(item.path)}`)
+        }
+      >
+        Open editor
+      </button>
+      <button className="ghost-button compact-button" type="button" onClick={() => setOpen(false)}>
+        Cancel
+      </button>
+    </div>
+  );
+}
 
 export function ModelsPage() {
+  const { act } = useFeedback();
   const {
     activeModelCount,
     activeQuantizationJobs,
-    authState,
     closeQuantizationDialog,
     currentModelJobPage,
     deleteModelLibraryEntry,
     deleteModelLibraryJob,
     downloadModelJobs,
-    enqueueModelLibraryDownload,
     enqueueModelQuantization,
-    globalHostObservations,
     handleModelLibraryScroll,
     hasMoreModelItems,
     hideModelLibraryJob,
-    hostObservations,
-    modelDownloadForm,
     modelJobPageCount,
     modelLibrary,
     modelLibraryBusy,
@@ -35,31 +71,22 @@ export function ModelsPage() {
     modelsNavLabel,
     modelsTab,
     openQuantizationDialog,
-    planeNodeOptions,
     quantizationDialog,
     quantizationFilter,
     quantizationItems,
     quantizationSearch,
     refreshModelLibrary,
-    refreshTrainingJobs,
     resumeModelLibraryJob,
-    setModelDownloadForm,
     setModelJobPage,
     setModelsTab,
     setQuantizationDialog,
     setQuantizationFilter,
     setQuantizationSearch,
-    setTrainingView,
     setVisibleModelCount,
     stopModelLibraryJob,
-    storageModelNodes,
-    trainingJobs,
     visibleModelItems,
     visibleModelJobs,
   } = useOperator();
-  const detectedSourceFormat = modelDownloadForm.sourceRepo.trim()
-    ? "model-directory"
-    : detectModelSourceFormat(modelDownloadForm.sourceUrls);
   const renderLibraryCatalog = () => (
     <div className="subpanel models-catalog-panel">
       <div className="subpanel-header">
@@ -86,7 +113,7 @@ export function ModelsPage() {
         {(modelLibrary.items || []).length === 0 ? (
           <EmptyState
             title="No discovered models"
-            detail="Add a model URL below or use local_path to seed the library."
+            detail="Use Add model to download a model into the library."
           />
         ) : (
           visibleModelItems.map((item) => (
@@ -105,6 +132,7 @@ export function ModelsPage() {
                 )}
               </div>
               <div className="toolbar">
+                <UseInPlane item={item} />
                 <button
                   className="ghost-button compact-button danger-button"
                   type="button"
@@ -270,177 +298,6 @@ export function ModelsPage() {
     </div>
   );
 
-  const renderDownloadForm = () => (
-    <div className="subpanel">
-      <div className="subpanel-header">
-        <div>
-          <div className="section-label">Add model</div>
-          <h3>Queue download</h3>
-        </div>
-      </div>
-      <label className="field-label" htmlFor="model-target-root">
-        Target root
-      </label>
-      <input
-        id="model-target-root"
-        className="text-input"
-        type="text"
-        value={modelDownloadForm.targetRoot}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({
-            ...current,
-            targetRoot: event.target.value,
-            targetSelectionTouched: true,
-          }))
-        }
-        placeholder="/abs/path/to/model/library"
-        disabled={Boolean(modelDownloadForm.targetNodeName)}
-        spellCheck="false"
-      />
-      <label className="field-label" htmlFor="model-target-node">
-        Storage node
-      </label>
-      <select
-        id="model-target-node"
-        className="text-input"
-        value={modelDownloadForm.targetNodeName}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({
-            ...current,
-            targetNodeName: event.target.value,
-            targetRoot: event.target.value ? "" : current.targetRoot,
-            targetSelectionTouched: true,
-          }))
-        }
-      >
-        <option value="">Manual target root</option>
-        {storageModelNodes.map((node) => (
-          <option key={node.node_name} value={node.node_name}>
-            {node.node_name} - {node.storage_root}
-          </option>
-        ))}
-      </select>
-      <label className="field-label" htmlFor="model-target-subdir">
-        Target subdir
-      </label>
-      <input
-        id="model-target-subdir"
-        className="text-input"
-        type="text"
-        value={modelDownloadForm.targetSubdir}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({ ...current, targetSubdir: event.target.value }))
-        }
-        placeholder="Qwen/Qwen3.5-122B-A10B-FP8"
-        spellCheck="false"
-      />
-      <label className="field-label" htmlFor="model-id-input">
-        Model id
-      </label>
-      <input
-        id="model-id-input"
-        className="text-input"
-        type="text"
-        value={modelDownloadForm.modelId}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({ ...current, modelId: event.target.value }))
-        }
-        placeholder="Qwen/Qwen3.5-122B-A10B-FP8"
-        spellCheck="false"
-      />
-      <label className="field-label" htmlFor="model-source-urls">
-        Source URL(s)
-      </label>
-      <textarea
-        id="model-source-urls"
-        className="editor-textarea model-source-textarea"
-        value={modelDownloadForm.sourceUrls}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({ ...current, sourceUrls: event.target.value }))
-        }
-        placeholder="One URL per line. Leave empty when using Hugging Face repo."
-      />
-      <label className="field-label" htmlFor="model-source-repo">
-        Hugging Face repo
-      </label>
-      <input
-        id="model-source-repo"
-        className="text-input"
-        type="text"
-        value={modelDownloadForm.sourceRepo}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({
-            ...current,
-            sourceRepo: event.target.value,
-            format: current.formatLocked ? current.format : "model-directory",
-          }))
-        }
-        placeholder="InternScience/Agents-A1"
-        spellCheck="false"
-      />
-      <label className="field-label" htmlFor="model-source-revision">
-        Hugging Face revision
-      </label>
-      <input
-        id="model-source-revision"
-        className="text-input"
-        type="text"
-        value={modelDownloadForm.sourceRevision}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({ ...current, sourceRevision: event.target.value }))
-        }
-        placeholder="main"
-        spellCheck="false"
-      />
-      <div className="plane-form-section-meta">
-        Detected source format: {detectedSourceFormat}
-      </div>
-      <label className="field-label" htmlFor="model-format-select">
-        Format
-      </label>
-      <select
-        id="model-format-select"
-        className="text-input"
-        value={modelDownloadForm.format}
-        onChange={(event) =>
-          setModelDownloadForm((current) => ({
-            ...current,
-            format: event.target.value,
-            formatLocked: true,
-          }))
-        }
-      >
-        {modelDownloadForm.format === "unknown" ? (
-          <option value="unknown">Auto detect</option>
-        ) : null}
-        {MODEL_LIBRARY_FORMAT_OPTIONS.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-      <div className="plane-form-section-meta">
-        Source files keeps safetensors bundles unchanged. GGUF conversion retains only the
-        base GGUF. Use the Quantization tab for post-download quantization variants.
-      </div>
-      <div className="toolbar">
-        <button
-          className="ghost-button"
-          type="button"
-          disabled={
-            modelLibraryBusy !== "" ||
-            (!modelDownloadForm.targetRoot.trim() &&
-              !modelDownloadForm.targetNodeName.trim()) ||
-            (!modelDownloadForm.sourceUrls.trim() && !modelDownloadForm.sourceRepo.trim())
-          }
-          onClick={enqueueModelLibraryDownload}
-        >
-          Download model
-        </button>
-      </div>
-    </div>
-  );
-
   const renderQuantizationTab = () => (
     <div className="models-page-stack">
       <div className="subpanel">
@@ -568,12 +425,6 @@ export function ModelsPage() {
     </div>
   );
 
-  const renderTrainingTab = () => (
-    <TrainingWorkspace canManage={["admin", "training_operator"].includes(authState.user?.role)} canRegister={authState.user?.role === "admin"} jobs={trainingJobs} nodes={planeNodeOptions} models={modelLibrary.items}
-      observations={hostObservationItemsFromPayload(globalHostObservations || hostObservations)}
-      fetchJson={fetchJson} path={trainingPath} refreshJobs={refreshTrainingJobs} onViewChange={setTrainingView} />
-  );
-
   return (
     <>
       <section className="panel page-panel models-page-panel">
@@ -587,13 +438,13 @@ export function ModelsPage() {
               className="ghost-button"
               type="button"
               disabled={modelLibraryBusy !== ""}
-              onClick={() => Promise.all([
-                refreshModelLibrary(),
-                refreshTrainingJobs(),
-              ])}
+              onClick={() => act(refreshModelLibrary)}
             >
               Refresh models
             </button>
+            <Link className="ghost-button" to={`${pagePath("models")}/add`}>
+              Add model
+            </Link>
           </div>
         </div>
         <div className="page-copy">
@@ -604,8 +455,7 @@ export function ModelsPage() {
           {[
             ["library", "Library", "Catalog and model actions"],
             ["quantization", "Quantization", "GGUF and vLLM post-processing"],
-            ["downloads", "Downloads", "Queue and Add Model"],
-            ["training", "Training", "Fine-tuning and adapters"],
+            ["downloads", "Downloads", "Download queue"],
           ].map(([value, title, meta]) => (
             <button
               key={value}
@@ -624,13 +474,11 @@ export function ModelsPage() {
           <div className="models-page-stack">{renderLibraryCatalog()}</div>
         ) : null}
         {modelsTab === "downloads" ? (
-          <div className="models-page-grid">
+          <div className="models-page-stack">
             {renderDownloadJobs()}
-            {renderDownloadForm()}
           </div>
         ) : null}
         {modelsTab === "quantization" ? renderQuantizationTab() : null}
-        {modelsTab === "training" ? renderTrainingTab() : null}
       </section>
       {quantizationDialog.open ? (
         <div className="modal-backdrop" role="presentation" onClick={closeQuantizationDialog}>

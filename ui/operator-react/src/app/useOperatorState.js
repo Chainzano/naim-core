@@ -1,5 +1,6 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { startTransition, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { DELEGATION_DISABLED_REPROBE_MS, DELEGATION_TASKS_PATH, delegationPollMs } from "../delegation.js";
 import { areKnowledgeGraphsEqual, normalizeKnowledgeResults, summarizeKnowledgeGraph } from "../knowledgeVault.js";
 import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, countModelsUsedByRunningPlanes, defaultModelDownloadTarget, detectModelSourceFormat, eligibleModelStorageNodes, formatModelLibraryDisplayName, normalizeModelDownloadSourceUrls, normalizeModelLibraryItemQuantization, normalizeModelLibraryJobKind } from "../modelLibrary.js";
@@ -8,17 +9,19 @@ import { buildDesiredStateV2FromForm } from "../planeEditor/desiredState.js";
 import { buildHostNodeOptions } from "../planeEditor/formHelpers.js";
 import { buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2, isDesiredStateV2 } from "../planeEditor/formState.js";
 import { validatePlaneV2Form } from "../planeEditor/validation.js";
-import { publicPath, stripPublicBasePath } from "../publicPath.js";
+import { publicPath } from "../publicPath.js";
 import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, formatSkillGroupPath, isBuiltinSkillsFactoryGroupPath } from "../skillsFactory.js";
 import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload } from "../telemetryHostObservations.js";
 import { applyTelemetrySnapshotMetadata, createTelemetryStore, enrichTelemetryFrames, reduceTelemetryStore, selectTelemetryFrames, updateTelemetryBrowserLatency } from "../telemetryStore.js";
 import { buildTelemetryBrowserLatency, latestTelemetryFramesByNode, maxTelemetryReceiveDelayMs, parseTelemetryEventPayload, telemetryFramesFromSnapshot } from "../telemetryStreamClient.js";
 import { consumeEventStream, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, planeKnowledgeVaultPath, planePath, queryPath, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
-import { AUTO_REFRESH_MS, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
+import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
 import { buildPeerLinksFromHostRegistry, hostRegistryNodeName, peerLinkState, splitPeerLinksByRegisteredHosts, summarizePeerLinks, uniquePeerLinks } from "./nodesView.js";
 import { buildChatEnrichmentMeta, buildEmptySkillForm, buildOperationProgressModel, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
+import { MODELS_TABS, nodeNameFromPath, pageKeyFromPath, pagePath, planeEditorPath, planeNameFromPath, planePagePath, settingsSectionFromPath } from "./routes.js";
+import { useFeedback } from "./feedback.jsx";
 import { appendMetricHistory, buildPlaneMetricSamples, buildServerMetricSamples, summarizeGlobalObservations } from "./telemetry.js";
 
 // Shared operator state, data loading and actions for all pages.
@@ -31,14 +34,23 @@ export function useOperatorState() {
     try { window.localStorage.setItem("naim.navigation.collapsed", navigationCollapsed ? "1" : "0"); }
     catch { /* Navigation also works when browser storage is unavailable. */ }
   }, [navigationCollapsed]);
-  const appPathname = stripPublicBasePath(window.location.pathname);
-  const initialPlane = new URLSearchParams(window.location.search).get("plane") || "";
-  const initialPage = new URLSearchParams(window.location.search).get("page") || "dashboard";
-  const [settingsSection, setSettingsSection] = useState(new URLSearchParams(window.location.search).get("section") === "mcp" ? "mcp" : "general");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { act, confirm, prompt } = useFeedback();
+  const appPathname = location.pathname;
+  const routeSearch = new URLSearchParams(location.search);
+  const routePlane = planeNameFromPath(location.pathname);
+  const initialPlane = routePlane;
+  const selectedPage = pageKeyFromPath(location.pathname);
+  const settingsSection = settingsSectionFromPath(location.pathname);
+  function setSelectedPage(page) {
+    navigate(pagePath(page));
+  }
   const initialInviteToken = appPathname.startsWith("/register/")
     ? decodeURIComponent(appPathname.slice("/register/".length))
     : "";
   const [planes, setPlanes] = useState([]);
+  const [planesLoaded, setPlanesLoaded] = useState(false);
   // Delegated task journal (see src/delegation.js). null = feature state
   // unknown; a 404 means the controller was built without delegation and is
   // cached with a daily re-probe (delegation.js constants).
@@ -118,20 +130,6 @@ export function useOperatorState() {
     return () => window.clearTimeout(timer);
   }, [delegationEnabled]);
   const [selectedPlane, setSelectedPlane] = useState(initialPlane);
-  const [selectedPage, setSelectedPage] = useState(
-    [
-      "dashboard",
-      "planes",
-      "models",
-      "knowledge-vault",
-      "skills-factory",
-      "user-storage",
-      "access",
-      "settings",
-    ].includes(initialPage)
-      ? initialPage
-      : "dashboard",
-  );
   const [authState, setAuthState] = useState({
     loading: true,
     authenticated: false,
@@ -168,7 +166,7 @@ export function useOperatorState() {
     createTelemetryStore().browserLatency,
   );
   const [hostdHosts, setHostdHosts] = useState([]);
-  const [selectedHostNodeName, setSelectedHostNodeName] = useState("");
+  const selectedHostNodeName = nodeNameFromPath(location.pathname);
   const [diskState, setDiskState] = useState(null);
   const [rolloutState, setRolloutState] = useState(null);
   const [rebalancePlan, setRebalancePlan] = useState(null);
@@ -232,10 +230,10 @@ export function useOperatorState() {
   const [huggingFaceToken, setHuggingFaceToken] = useState("");
   const [huggingFaceBusy, setHuggingFaceBusy] = useState(false);
   const [huggingFaceError, setHuggingFaceError] = useState("");
-  const [modelsTab, setModelsTab] = useState(() => {
-    const tab = new URLSearchParams(window.location.search).get("tab");
-    return tab === "quantization" || tab === "downloads" || tab === "training" ? tab : "library";
-  });
+  const modelsTab = MODELS_TABS.includes(routeSearch.get("tab")) ? routeSearch.get("tab") : "library";
+  function setModelsTab(tab) {
+    navigate({ pathname: pagePath("models"), search: tab === "library" ? "" : `?tab=${tab}` }, { replace: true });
+  }
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
   const [trainingJobs, setTrainingJobs] = useState([]);
@@ -266,18 +264,7 @@ export function useOperatorState() {
   const [lastRefreshAt, setLastRefreshAt] = useState("");
   const [lastEventName, setLastEventName] = useState("none");
   const [pendingOperation, setPendingOperation] = useState(null);
-  const [planeDialog, setPlaneDialog] = useState({
-    open: false,
-    mode: "new",
-    planeName: "",
-    planeState: "",
-    text: "",
-    form: null,
-    originalSkillsEnabled: false,
-    showValidation: false,
-    busy: false,
-    error: "",
-  });
+  const [planeDialog, setPlaneDialog] = useState(EMPTY_PLANE_DIALOG);
   const [skillsDialog, setSkillsDialog] = useState({
     open: false,
     planeName: "",
@@ -340,7 +327,6 @@ export function useOperatorState() {
     setHuggingFaceAuth({ connected: false, username: "" });
     setHuggingFaceToken("");
     setHuggingFaceError("");
-    setModelsTab("library");
     setTrainingJobs([]);
     setTrainingBusy("");
     setSkillsFactory({
@@ -387,7 +373,6 @@ export function useOperatorState() {
     }));
     setAdminInvites([]);
     setSshKeys([]);
-    setSelectedPage("dashboard");
     setAuthError("");
   }
   async function refreshAuthState() {
@@ -449,6 +434,7 @@ export function useOperatorState() {
     const payload = await fetchJson("/api/v1/planes");
     const items = Array.isArray(payload.items) ? payload.items : [];
     setPlanes(items);
+    setPlanesLoaded(true);
     const planeExists =
       preferredPlane && items.some((item) => item.name === preferredPlane);
     const nextPlane = planeExists ? preferredPlane : "";
@@ -1190,180 +1176,195 @@ export function useOperatorState() {
     }
   }
   async function deleteModelLibraryEntry(entry) {
-    if (!entry?.path) {
-      return;
-    }
-    const confirmed = window.confirm(
-      `Delete model artifact ${entry.name || entry.path}? This removes the underlying data from disk.`,
-    );
-    if (!confirmed) {
-      return;
-    }
-    setModelLibraryBusy(`delete:${entry.path}`);
-    try {
-      await fetchJson(modelLibraryPath(), {
-        method: "DELETE",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ path: entry.path }),
-      });
-      await refreshModelLibrary();
-      await refreshAll(selectedPlane);
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      if (!entry?.path) {
+        return;
+      }
+      const confirmed = await confirm(
+        `Delete model artifact ${entry.name || entry.path}? This removes the underlying data from disk.`,
+      );
+      if (!confirmed) {
+        return;
+      }
+      setModelLibraryBusy(`delete:${entry.path}`);
+      try {
+        await fetchJson(modelLibraryPath(), {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ path: entry.path }),
+        });
+        await refreshModelLibrary();
+        await refreshAll(selectedPlane);
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   async function enqueueModelLibraryDownload() {
-    const sourceUrls = normalizeModelDownloadSourceUrls(modelDownloadForm.sourceUrls);
-    const sourceRepo = modelDownloadForm.sourceRepo.trim();
-    if (
-      (!modelDownloadForm.targetRoot.trim() && !modelDownloadForm.targetNodeName.trim()) ||
-      (sourceUrls.length === 0 && !sourceRepo)
-    ) {
-      return;
-    }
-    setModelLibraryBusy("download");
-    try {
-      await fetchJson(modelLibraryPath("download"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model_id: modelDownloadForm.modelId.trim() || undefined,
-          target_root: modelDownloadForm.targetRoot.trim() || undefined,
-          target_node_name: modelDownloadForm.targetNodeName.trim() || undefined,
-          target_subdir: modelDownloadForm.targetSubdir.trim() || undefined,
-          source_type: sourceRepo ? "huggingface_repo" : undefined,
-          source_repo: sourceRepo || undefined,
-          source_revision: sourceRepo ? modelDownloadForm.sourceRevision.trim() || "main" : undefined,
-          source_urls: sourceRepo ? undefined : sourceUrls,
-          format: modelDownloadForm.format,
-        }),
-      });
-      setModelDownloadForm((current) => ({
-        ...current,
-        sourceRepo: "",
-        sourceUrls: "",
-        format: "unknown",
-        formatLocked: false,
-      }));
-      await refreshModelLibrary();
-      await refreshAll(selectedPlane);
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      const sourceUrls = normalizeModelDownloadSourceUrls(modelDownloadForm.sourceUrls);
+      const sourceRepo = modelDownloadForm.sourceRepo.trim();
+      if (
+        (!modelDownloadForm.targetRoot.trim() && !modelDownloadForm.targetNodeName.trim()) ||
+        (sourceUrls.length === 0 && !sourceRepo)
+      ) {
+        return;
+      }
+      setModelLibraryBusy("download");
+      try {
+        await fetchJson(modelLibraryPath("download"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model_id: modelDownloadForm.modelId.trim() || undefined,
+            target_root: modelDownloadForm.targetRoot.trim() || undefined,
+            target_node_name: modelDownloadForm.targetNodeName.trim() || undefined,
+            target_subdir: modelDownloadForm.targetSubdir.trim() || undefined,
+            source_type: sourceRepo ? "huggingface_repo" : undefined,
+            source_repo: sourceRepo || undefined,
+            source_revision: sourceRepo ? modelDownloadForm.sourceRevision.trim() || "main" : undefined,
+            source_urls: sourceRepo ? undefined : sourceUrls,
+            format: modelDownloadForm.format,
+          }),
+        });
+        setModelDownloadForm((current) => ({
+          ...current,
+          sourceRepo: "",
+          sourceUrls: "",
+          format: "unknown",
+          formatLocked: false,
+        }));
+        await refreshModelLibrary();
+        await refreshAll(selectedPlane);
+        return true;
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   async function setHostStorageRole(host, enabled) {
-    const nodeName = host?.node_name;
-    if (!nodeName) {
-      return;
-    }
-    setActionBusy(`storage-role:${nodeName}`);
-    try {
-      await fetchJson(`/api/v1/hostd/hosts/${encodeURIComponent(nodeName)}/storage-role`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          enabled,
-          message: enabled
-            ? "storage role enabled from web ui"
-            : "storage role disabled from web ui",
-        }),
-      });
-      await Promise.all([refreshAll(selectedPlane), refreshModelLibrary()]);
-    } finally {
-      setActionBusy("");
-    }
+    return act(async () => {
+      const nodeName = host?.node_name;
+      if (!nodeName) {
+        return;
+      }
+      setActionBusy(`storage-role:${nodeName}`);
+      try {
+        await fetchJson(`/api/v1/hostd/hosts/${encodeURIComponent(nodeName)}/storage-role`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            enabled,
+            message: enabled
+              ? "storage role enabled from web ui"
+              : "storage role disabled from web ui",
+          }),
+        });
+        await Promise.all([refreshAll(selectedPlane), refreshModelLibrary()]);
+      } finally {
+        setActionBusy("");
+      }
+    });
   }
   async function setHostKnowledgeVault(host, enabled) {
-    const nodeName = host?.node_name;
-    if (!nodeName) {
-      return;
-    }
-    const confirmation = enabled
-      ? `Start Knowledge Vault on ${nodeName}?`
-      : `Stop Knowledge Vault on ${nodeName}?`;
-    if (!window.confirm(confirmation)) {
-      return;
-    }
-    setActionBusy(`knowledge-vault:${nodeName}`);
-    try {
-      await fetchJson(knowledgeVaultPath(enabled ? "apply" : "stop"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          service_id: "kv_default",
-          node_name: nodeName,
-        }),
-      });
-      const [statusPayload] = await Promise.all([
-        fetchJson(knowledgeVaultPath()),
-        refreshAll(selectedPlane),
-      ]);
-      setKnowledgeVaultStatus(statusPayload);
-    } finally {
-      setActionBusy("");
-    }
+    return act(async () => {
+      const nodeName = host?.node_name;
+      if (!nodeName) {
+        return;
+      }
+      const confirmation = enabled
+        ? `Start Knowledge Vault on ${nodeName}?`
+        : `Stop Knowledge Vault on ${nodeName}?`;
+      if (!await confirm(confirmation)) {
+        return;
+      }
+      setActionBusy(`knowledge-vault:${nodeName}`);
+      try {
+        await fetchJson(knowledgeVaultPath(enabled ? "apply" : "stop"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            service_id: "kv_default",
+            node_name: nodeName,
+          }),
+        });
+        const [statusPayload] = await Promise.all([
+          fetchJson(knowledgeVaultPath()),
+          refreshAll(selectedPlane),
+        ]);
+        setKnowledgeVaultStatus(statusPayload);
+      } finally {
+        setActionBusy("");
+      }
+    });
   }
   async function stopModelLibraryJob(job) {
-    if (!job?.id) {
-      return;
-    }
-    setModelLibraryBusy(`stop:${job.id}`);
-    try {
-      await fetchJson(modelLibraryPath("jobs/stop"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ job_id: job.id }),
-      });
-      await refreshModelLibrary();
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      if (!job?.id) {
+        return;
+      }
+      setModelLibraryBusy(`stop:${job.id}`);
+      try {
+        await fetchJson(modelLibraryPath("jobs/stop"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ job_id: job.id }),
+        });
+        await refreshModelLibrary();
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   async function resumeModelLibraryJob(job) {
-    if (!job?.id) {
-      return;
-    }
-    setModelLibraryBusy(`resume:${job.id}`);
-    try {
-      await fetchJson(modelLibraryPath("jobs/resume"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ job_id: job.id }),
-      });
-      await refreshModelLibrary();
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      if (!job?.id) {
+        return;
+      }
+      setModelLibraryBusy(`resume:${job.id}`);
+      try {
+        await fetchJson(modelLibraryPath("jobs/resume"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ job_id: job.id }),
+        });
+        await refreshModelLibrary();
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   async function hideModelLibraryJob(job) {
-    if (!job?.id) {
-      return;
-    }
-    setModelLibraryBusy(`hide:${job.id}`);
-    try {
-      await fetchJson(modelLibraryPath("jobs/hide"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ job_id: job.id }),
-      });
-      await refreshModelLibrary();
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      if (!job?.id) {
+        return;
+      }
+      setModelLibraryBusy(`hide:${job.id}`);
+      try {
+        await fetchJson(modelLibraryPath("jobs/hide"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ job_id: job.id }),
+        });
+        await refreshModelLibrary();
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   function openQuantizationDialog(item) {
     const options = modelLibraryQuantizationOptionsForItem(item);
@@ -1381,51 +1382,55 @@ export function useOperatorState() {
     });
   }
   async function enqueueModelQuantization() {
-    if (!quantizationDialog.item?.path) {
-      return;
-    }
-    setModelLibraryBusy(`quantize:${quantizationDialog.item.path}`);
-    try {
-      await fetchJson(modelLibraryPath("quantize"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          source_path: quantizationDialog.item.path,
-          quantization: quantizationDialog.quantization,
-          replace_existing: true,
-        }),
-      });
-      closeQuantizationDialog();
-      await refreshModelLibrary();
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      if (!quantizationDialog.item?.path) {
+        return;
+      }
+      setModelLibraryBusy(`quantize:${quantizationDialog.item.path}`);
+      try {
+        await fetchJson(modelLibraryPath("quantize"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            source_path: quantizationDialog.item.path,
+            quantization: quantizationDialog.quantization,
+            replace_existing: true,
+          }),
+        });
+        closeQuantizationDialog();
+        await refreshModelLibrary();
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   async function deleteModelLibraryJob(job) {
-    if (!job?.id) {
-      return;
-    }
-    const confirmed = window.confirm(
-      `Delete download job ${job.model_id || job.id}? This removes the queue record and deletes downloaded files from disk.`,
-    );
-    if (!confirmed) {
-      return;
-    }
-    setModelLibraryBusy(`job-delete:${job.id}`);
-    try {
-      await fetchJson(modelLibraryPath("jobs"), {
-        method: "DELETE",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ job_id: job.id }),
-      });
-      await refreshModelLibrary();
-    } finally {
-      setModelLibraryBusy("");
-    }
+    return act(async () => {
+      if (!job?.id) {
+        return;
+      }
+      const confirmed = await confirm(
+        `Delete download job ${job.model_id || job.id}? This removes the queue record and deletes downloaded files from disk.`,
+      );
+      if (!confirmed) {
+        return;
+      }
+      setModelLibraryBusy(`job-delete:${job.id}`);
+      try {
+        await fetchJson(modelLibraryPath("jobs"), {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ job_id: job.id }),
+        });
+        await refreshModelLibrary();
+      } finally {
+        setModelLibraryBusy("");
+      }
+    });
   }
   function scheduleRefresh(planeName) {
     if (refreshTimerRef.current) {
@@ -1461,6 +1466,9 @@ export function useOperatorState() {
         startedAt: new Date().toISOString(),
       });
       if (action === "delete") {
+        if (routePlane === planeName) {
+          navigate(pagePath("planes"));
+        }
         selectedPlaneRef.current = "";
         setSelectedPlane("");
         setPlaneDetail(null);
@@ -1475,7 +1483,17 @@ export function useOperatorState() {
       setActionBusy("");
     }
   }
-  async function openPlaneDialog(mode, planeName = "") {
+  function openPlaneEditor(mode, planeName = "", step = "") {
+    navigate(planeEditorPath(mode, planeName, step));
+  }
+  function closePlaneEditor() {
+    const target = planeDialog.mode === "edit" && planeDialog.planeName
+      ? planePagePath(planeDialog.planeName)
+      : pagePath("planes");
+    setPlaneDialog(EMPTY_PLANE_DIALOG);
+    navigate(target);
+  }
+  async function loadPlaneEditor(mode, planeName = "") {
     setApiError("");
     try {
       if (mode === "new") {
@@ -1552,9 +1570,12 @@ export function useOperatorState() {
         planeDialog.originalSkillsEnabled &&
         !Boolean(desiredState?.skills?.enabled)
       ) {
-        const confirmed = window.confirm(
-          "Disable Skills for this plane? The dedicated skills service and its stored data will be removed on rollout.",
-        );
+        const confirmed = await confirm({
+          title: "Disable Skills",
+          message: "Disable Skills for this plane? The dedicated skills service and its stored data will be removed on rollout.",
+          confirmLabel: "Disable Skills",
+          danger: true,
+        });
         if (!confirmed) {
           setPlaneDialog((current) => ({ ...current, busy: false }));
           return;
@@ -1591,25 +1612,15 @@ export function useOperatorState() {
         !shouldAutoRestartForSkills;
       let restartAccepted = shouldAutoRestartForSkills;
       if (shouldOfferRestart) {
-        restartAccepted = window.confirm(
-          "This plane is currently running. The updated desired state is staged in the controller and requires a restart to take effect.\n\nRestart the plane now?",
-        );
+        restartAccepted = await confirm({
+          title: "Restart plane",
+          message: "This plane is currently running. The updated desired state is staged in the controller and requires a restart to take effect. Restart the plane now?",
+          confirmLabel: "Restart now",
+          cancelLabel: "Restart later",
+        });
       }
-      setPlaneDialog({
-        open: false,
-        mode: "new",
-        planeName: "",
-        planeState: "",
-        text: "",
-        form: null,
-        originalSkillsEnabled: false,
-        showValidation: false,
-        busy: false,
-        error: "",
-      });
-      startTransition(() => {
-        setSelectedPlane(desiredState.plane_name);
-      });
+      setPlaneDialog(EMPTY_PLANE_DIALOG);
+      navigate(planePagePath(desiredState.plane_name));
       if (restartAccepted) {
         await executePlaneAction("restart", desiredState.plane_name);
         return;
@@ -1915,12 +1926,12 @@ export function useOperatorState() {
     if (!authState.authenticated) {
       return undefined;
     }
-    const refreshDelay = selectedPage === "dashboard" ? FLEET_REFRESH_MS : AUTO_REFRESH_MS;
+    const refreshDelay = selectedPage === "overview" || selectedPage === "nodes" ? FLEET_REFRESH_MS : AUTO_REFRESH_MS;
     const timer = setInterval(() => {
       if (fullRefreshInFlightRef.current) {
         return;
       }
-      if (selectedPlane && selectedPage === "dashboard") {
+      if (selectedPlane && selectedPage === "planes") {
         const selectedPlaneDetailLoaded =
           planeDetail?.plane_name === selectedPlane ||
           (planeDetail?.planes || []).some((item) => item?.name === selectedPlane);
@@ -1939,7 +1950,7 @@ export function useOperatorState() {
     globalHostObservationsRef.current = globalHostObservations;
   }, [globalHostObservations]);
   useEffect(() => {
-    if (!authState.authenticated || selectedPage !== "knowledge-vault") {
+    if (!authState.authenticated || selectedPage !== "knowledge") {
       return undefined;
     }
     refreshKnowledgeVaultGraph();
@@ -1984,14 +1995,14 @@ export function useOperatorState() {
   }, [authState.authenticated, hasActiveModelJobsForPolling, selectedPage]);
   useEffect(() => {
     if (!authState.authenticated || !hasActiveTrainingJobsForPolling ||
-        (selectedPage === "models" && modelsTab === "training" && trainingView === "workflow")) {
+        (selectedPage === "training" && trainingView === "workflow")) {
       return undefined;
     }
     const timer = setInterval(() => {
       refreshTrainingJobs().catch(() => {});
-    }, selectedPage === "models" ? MODEL_LIBRARY_ACTIVE_POLL_MS : MODEL_LIBRARY_BACKGROUND_POLL_MS);
+    }, selectedPage === "training" ? MODEL_LIBRARY_ACTIVE_POLL_MS : MODEL_LIBRARY_BACKGROUND_POLL_MS);
     return () => clearInterval(timer);
-  }, [authState.authenticated, hasActiveTrainingJobsForPolling, selectedPage, modelsTab, trainingView]);
+  }, [authState.authenticated, hasActiveTrainingJobsForPolling, selectedPage, trainingView]);
   useEffect(() => {
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
@@ -2289,23 +2300,17 @@ export function useOperatorState() {
     };
   }, [draggingDivider]);
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (selectedPlane) {
-      params.set("plane", selectedPlane);
-    } else {
-      params.delete("plane");
+    if (routePlane === selectedPlaneRef.current) {
+      return;
     }
-    params.set("page", selectedPage);
-    if (selectedPage === "models") {
-      params.set("tab", modelsTab);
-    } else {
-      params.delete("tab");
+    selectedPlaneRef.current = routePlane;
+    setSelectedPlane(routePlane);
+    setSelectedTab("status");
+    if (authState.authenticated) {
+      refreshAll(routePlane);
     }
-    const next = params.toString()
-      ? `${window.location.pathname}?${params.toString()}`
-      : window.location.pathname;
-    window.history.replaceState({}, "", next);
-  }, [selectedPlane, selectedPage, modelsTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routePlane]);
   const desiredState = planeDetail?.desired_state || null;
   const desiredStateV2 = planeDetail?.desired_state_v2 || null;
   const matchesSelectedPlane = (item) =>
@@ -2771,7 +2776,7 @@ export function useOperatorState() {
     if (!planeName || !skill?.id) {
       return;
     }
-    const confirmed = window.confirm(`Delete skill ${skill.name || skill.id}?`);
+    const confirmed = await confirm(`Delete skill ${skill.name || skill.id}?`);
     if (!confirmed) {
       return;
     }
@@ -2845,7 +2850,7 @@ export function useOperatorState() {
       skillsFactory.selectedGroupPath && !isBuiltinSkillsFactoryGroupPath(skillsFactory.selectedGroupPath)
         ? `${skillsFactory.selectedGroupPath}/`
         : "";
-    const path = window.prompt("New group path", seed);
+    const path = await prompt("New group path", seed);
     if (path === null) {
       return;
     }
@@ -2877,7 +2882,7 @@ export function useOperatorState() {
     if (!fromPath || isBuiltinSkillsFactoryGroupPath(fromPath)) {
       return;
     }
-    const toPath = window.prompt("Rename group to", fromPath);
+    const toPath = await prompt("Rename group to", fromPath);
     if (toPath === null) {
       return;
     }
@@ -2909,7 +2914,7 @@ export function useOperatorState() {
     if (!path || isBuiltinSkillsFactoryGroupPath(path)) {
       return;
     }
-    const confirmed = window.confirm(
+    const confirmed = await confirm(
       `Delete group ${formatSkillGroupPath(path)}? Skills in this group will move to No group.`,
     );
     if (!confirmed) {
@@ -2991,7 +2996,7 @@ export function useOperatorState() {
     if (!skill?.id) {
       return;
     }
-    const confirmed = window.confirm(
+    const confirmed = await confirm(
       `Delete factory skill ${skill.name || skill.id}? This detaches it from every plane.`,
     );
     if (!confirmed) {
@@ -3050,16 +3055,10 @@ export function useOperatorState() {
     return () => observer.disconnect();
   }, [activeModelCount, hasMoreModelItems, visibleModelItems.length]);
   function openPlaneDashboard(planeName) {
-    selectedPlaneRef.current = planeName;
-    setSelectedPlane(planeName);
-    setSelectedPage("dashboard");
-    setSelectedTab("status");
-    refreshAll(planeName);
+    navigate(planePagePath(planeName));
   }
   function closePlaneDashboard() {
-    selectedPlaneRef.current = "";
-    setSelectedPlane("");
-    setSelectedTab("status");
+    navigate(pagePath("planes"));
   }
   function buildFleetHostItems(hostItems) {
     const registeredByNode = new Map(
@@ -3171,11 +3170,11 @@ export function useOperatorState() {
   }
   function openHostOverview(nodeName) {
     if (nodeName) {
-      setSelectedHostNodeName(nodeName);
+      navigate(`${pagePath("nodes")}/${encodeURIComponent(nodeName)}`);
     }
   }
   function closeHostOverview() {
-    setSelectedHostNodeName("");
+    navigate(pagePath("nodes"));
   }
   useEffect(() => {
     const nextDefault =
@@ -3292,6 +3291,8 @@ export function useOperatorState() {
     accessError,
     actionBusy,
     activeModelCount,
+    activeModelJobs,
+    activeTrainingJobCount,
     activePlanes,
     activeQuantizationJobs,
     adminInvites,
@@ -3412,7 +3413,12 @@ export function useOperatorState() {
     observedRuntime,
     openHostOverview,
     openPlaneDashboard,
-    openPlaneDialog,
+    closePlaneEditor,
+    loadPlaneEditor,
+    loading,
+    navigate,
+    openPlaneEditor,
+    routeSearch,
     openQuantizationDialog,
     openSkillsDialog,
     openTelemetryChart,
@@ -3432,6 +3438,7 @@ export function useOperatorState() {
     planeRecord,
     planeRolloutHistory,
     planes,
+    planesLoaded,
     planesNavLabel,
     planesNavMeta,
     quantizationDialog,
@@ -3441,6 +3448,7 @@ export function useOperatorState() {
     readyNodes,
     rebalanceItems,
     refreshAccessData,
+    refreshAll,
     refreshKnowledgeVaultGraph,
     refreshModelLibrary,
     refreshPlaneKnowledge,
@@ -3495,7 +3503,6 @@ export function useOperatorState() {
     setSelectedPage,
     setSelectedPlane,
     setSelectedTab,
-    setSettingsSection,
     setSkillsFactory,
     setSshKeyForm,
     setTelemetryChart,

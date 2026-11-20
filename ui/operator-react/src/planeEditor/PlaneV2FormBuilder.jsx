@@ -2,7 +2,8 @@ import { useState } from "react";
 import { buildSkillsFactoryGroupTree, collectGroupSkillIds, collectSkillsFactoryTreePaths, filterPlaneSelectableSkills } from "../skillsFactory.js";
 import { VOICE_MAKER_DEFAULT_ENGINE, VOICE_MAKER_DEFAULT_MOUNT_PATH } from "./constants.js";
 import { NodeNameDatalist, buildNodeInputListId, updatePlaneDialogForm } from "./controls.jsx";
-import { buildExtraAppState, chooseDefaultPlaneNode, deriveVllmTunedConfigFolder, filterUserStorageItems, inferModelFormat, inferModelQuantization, isOmniVoiceModelLibraryItem, isWhisperModelLibraryItem, normalizeSearchText, normalizeShareModeGpuFraction, syncDerivedPlaneFields, whisperModelMountPath } from "./formHelpers.js";
+import { applyLibraryModelToForm } from "./modelSelection.js";
+import { buildExtraAppState, chooseDefaultPlaneNode, deriveVllmTunedConfigFolder, filterUserStorageItems, isOmniVoiceModelLibraryItem, isWhisperModelLibraryItem, normalizeSearchText, normalizeShareModeGpuFraction, syncDerivedPlaneFields, whisperModelMountPath } from "./formHelpers.js";
 import { buildNewPlaneFormState } from "./formState.js";
 import { PlaneFormContext } from "./PlaneFormContext.jsx";
 import { AppAdvancedSection } from "./sections/AppAdvancedSection.jsx";
@@ -266,39 +267,7 @@ export function PlaneV2FormBuilder({
     });
   }
   function selectLocalModel(item) {
-    updatePlaneDialogForm(setDialog, (current) => {
-      const planeName = String(current.planeName || "").trim();
-      const fallbackName = item?.name || item?.path?.split("/").pop() || planeName || "model";
-      const sourceFormat = inferModelFormat(item);
-      const sourceQuantization = inferModelQuantization(item);
-      // A model directory (safetensors, FP8) is served by vLLM as it is;
-      // only GGUF and other files go through llama.cpp.
-      const modelDirectory = sourceFormat === "model-directory";
-      return {
-        ...current,
-        ...(modelDirectory
-          ? { runtimeEngine: "vllm", distributedBackend: "mp", inferReplicas: 1 }
-          : {}),
-        modelSourceType: "library",
-        modelPath: item?.path || "",
-        modelRef: item?.model_id || item?.name || item?.path || "",
-        materializationMode: "prepare_on_worker",
-        materializationLocalPath: item?.path || "",
-        materializationSourceNodeName: item?.node_name || "",
-        materializationSourcePaths: Array.isArray(item?.paths) ? item.paths : [],
-        materializationSourceFormat: sourceFormat || "",
-        materializationSourceQuantization: sourceQuantization,
-        materializationDesiredOutputFormat: modelDirectory ? "model-directory" : "gguf",
-        modelQuantization: sourceQuantization,
-        modelKeepSource: false,
-        modelWritebackEnabled: true,
-        modelWritebackIfMissing: true,
-        modelWritebackTargetNodeName: item?.node_name || "",
-        servedModelName: current.servedModelNameManual
-          ? current.servedModelName
-          : fallbackName.replace(/\s+/g, "-").toLowerCase(),
-      };
-    });
+    updatePlaneDialogForm(setDialog, (current) => applyLibraryModelToForm(current, item));
   }
   function selectVoiceListenerModel(item) {
     updatePlaneDialogForm(setDialog, (current) => ({
