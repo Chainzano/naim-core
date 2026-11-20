@@ -453,7 +453,7 @@ function PlaneSkillsSection({ tabs }) {
   } = useOperator();
   const planeName = searchParams.get("plane") || "";
   useEffect(() => {
-    if (planeName && skillsDialog.planeName !== planeName) {
+    if (planeName) {
       openSkillsDialog(planeName);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

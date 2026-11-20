@@ -57,7 +57,3 @@ export function nodeNameFromPath(pathname) {
   }
   return decodeURIComponent(match[1]);
 }
-
-export function trainingRunPath(runId) {
-  return `/training?run=${encodeURIComponent(runId)}`;
-}

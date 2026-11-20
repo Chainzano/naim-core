@@ -14,7 +14,7 @@ function UseInPlane({ item }) {
   const { navigate, planes } = useOperator();
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState("");
-  const llmPlanes = planes.filter((plane) => (plane.plane_mode || "llm") === "llm");
+  const llmPlanes = planes.filter((plane) => plane.plane_mode === "llm");
   if (!open) {
     return (
       <button className="ghost-button compact-button" type="button" onClick={() => setOpen(true)}>

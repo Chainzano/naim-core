@@ -65,8 +65,8 @@ export function AddModelPage() {
   const [repoInput, setRepoInput] = useState(modelDownloadForm.sourceRepo || "");
   const [variant, setVariant] = useState(WHOLE_REPOSITORY);
   const [check, setCheck] = useState({ state: "idle", result: null, error: "" });
-  const { repo, revision: urlRevision } = parseHuggingFaceRepo(repoInput);
-  const revision = modelDownloadForm.sourceRevision.trim() || urlRevision || "main";
+  const { repo } = parseHuggingFaceRepo(repoInput);
+  const revision = modelDownloadForm.sourceRevision.trim() || "main";
   const variants = check.state === "done" && check.result.found ? ggufVariants(check.result.siblings) : [];
 
   const updateForm = (patch) => setModelDownloadForm((current) => ({ ...current, ...patch }));
@@ -112,7 +112,6 @@ export function AddModelPage() {
     const target = deriveModelTarget(repo, selected?.quantization || "");
     updateForm({
       sourceRepo: selected ? "" : repo,
-      sourceRevision: modelDownloadForm.sourceRevision || urlRevision || "main",
       sourceUrls: selected ? selected.files.map((file) => huggingFaceFileUrl(repo, revision, file)).join("\n") : "",
       format: selected ? "gguf" : "model-directory",
       formatLocked: Boolean(selected),
@@ -178,6 +177,11 @@ export function AddModelPage() {
               onChange={(event) => {
                 setRepoInput(event.target.value);
                 setVariant(WHOLE_REPOSITORY);
+                // An address with /tree/<revision> sets the revision.
+                const pasted = parseHuggingFaceRepo(event.target.value).revision;
+                if (pasted) {
+                  updateForm({ sourceRevision: pasted });
+                }
               }}
               placeholder="Qwen/Qwen3-8B-GGUF or https://huggingface.co/Qwen/Qwen3-8B-GGUF"
               spellCheck="false"

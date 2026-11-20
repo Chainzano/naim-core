@@ -22,7 +22,11 @@ export function FeedbackProvider({ children }) {
   const ask = useCallback(
     (type, options, defaultValue) =>
       new Promise((resolve) => {
-        setRequest({ ...normalizeRequest(type, options, defaultValue), resolve });
+        // A new question cancels a question that is still open.
+        setRequest((previous) => {
+          previous?.resolve(previous.type === "prompt" ? null : false);
+          return { ...normalizeRequest(type, options, defaultValue), resolve };
+        });
       }),
     [],
   );

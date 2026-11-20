@@ -88,7 +88,9 @@ export function PlaneDetailPage() {
           </div>
           <Link className="ghost-button" to={pagePath("planes")}>All planes</Link>
         </div>
-        {loading || !planesLoaded ? (
+        {apiError ? (
+          <div className="error-banner" role="alert">{apiError}</div>
+        ) : loading || !planesLoaded ? (
           <div className="empty-state" role="status">Loading plane…</div>
         ) : (
           <EmptyState title="Plane not found" detail="The controller has no plane with this name. Open the plane registry to select another plane." />
