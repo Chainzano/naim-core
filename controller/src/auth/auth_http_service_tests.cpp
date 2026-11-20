@@ -692,7 +692,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   Expect(!auth_support.AuthenticatePlaneServiceAccount(store, managed_request,
              "other-plane", "agents:invoke").has_value(),
          "Managed scope crossed a plane boundary");
-  Expect(!auth_support.AuthenticateProtectedPlaneRequest(store, managed_request,
+  Expect(!auth_support.AuthenticatePlaneRequest(store, managed_request,
              "sentinel-analysis").has_value(),
          "A managed credential bypassed the role boundary through plane:access");
   Expect(!auth_support.AuthenticateControllerServiceAccount(store, managed_request,
