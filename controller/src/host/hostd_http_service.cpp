@@ -973,37 +973,13 @@ HttpResponse HostdHttpService::HandleHosts(
             json{{"status", "bad_request"},
                  {"message", "missing required field 'node_name'"}});
       }
-      if (context.store().LoadRegisteredHost(node_name).has_value()) {
+      try {
         return context.Json(
-            409,
-            json{{"status", "conflict"},
-                 {"message", "host node already exists"}});
+            200, context.MakeHostRegistryService().ProvisionHostPayload(node_name));
+      } catch (const std::invalid_argument& error) {
+        return context.Json(
+            409, json{{"status", "conflict"}, {"message", error.what()}});
       }
-      const std::string onboarding_key = naim::RandomTokenBase64(24);
-      naim::RegisteredHostRecord host;
-      host.node_name = node_name;
-      host.transport_mode = "out";
-      host.execution_mode = "mixed";
-      host.registration_state = "provisioned";
-      host.onboarding_key_hash = naim::ComputeSha256Hex(onboarding_key);
-      host.onboarding_state = "pending";
-      host.derived_role = "ineligible";
-      host.role_reason = "awaiting first inventory scan";
-      host.session_state = "disconnected";
-      host.status_message = "node provisioned; awaiting naim-node onboarding";
-      context.store().UpsertRegisteredHost(host);
-      context.EmitHostRegistryEvent(
-          "provisioned",
-          "provisioned host node for onboarding",
-          json::object(),
-          node_name,
-          "info");
-      return context.Json(
-          200,
-          json{{"service", "naim-controller"},
-               {"node_name", node_name},
-               {"onboarding_key", onboarding_key},
-               {"onboarding_state", host.onboarding_state}});
     }
     if (request.method != "GET") {
       return support_.build_json_response(

@@ -1054,6 +1054,129 @@ void TestPersonalEmailSessionAndOriginGuards() {
   session.token="email-service-token";session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code!=200,"service session cannot manage personal email");
 }
 
+void TestOperatorRoutesRequireAccess() {
+  auto temp = MakeTempDir("naim-operator-route-access");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin = store.CreateBootstrapAdmin("admin", "unused-fixture-hash");
+  store.CreateRegistrationInvite(admin.id, "invite-reader", "2099-01-01 00:00:00");
+  const auto reader =
+      store.CreateInvitedUser("invite-reader", "reader", "unused-fixture-hash");
+  const auto add_session = [&](const std::string &token, int user_id) {
+    naim::AuthSessionRecord session;
+    session.token = token;
+    session.user_id = user_id;
+    session.session_kind = "web";
+    session.expires_at = "2099-01-01 00:00:00";
+    store.InsertAuthSession(session);
+  };
+  add_session("admin-web", admin.id);
+  add_session("reader-web", reader.id);
+  const auto add_account = [&](const std::string &token, const std::string &scopes) {
+    naim::ServiceAccountRecord account;
+    account.id = token;
+    account.name = token;
+    account.token_hash = naim::ComputeSha256Hex(token);
+    account.owner_user_id = admin.id;
+    account.scopes_json = scopes;
+    account.expires_at = "2099-01-01 00:00:00";
+    account.created_at = "2026-01-01 00:00:00";
+    store.InsertServiceAccount(account);
+  };
+  add_account("naim_sa_reader", R"(["controller:read"])");
+  add_account("naim_sa_deployer", R"(["controller:read","hostd:write"])");
+
+  AuthSupportService auth;
+  naim::controller::ControllerRuntimeSupportService runtime;
+  naim::controller::DesiredStatePolicyService policy;
+  naim::controller::InteractionRuntimeSupportService interaction_runtime;
+  InteractionHttpService interaction{
+      InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  naim::controller::ControllerHealthService health;
+  naim::controller::ControllerHttpRouter::Deps deps;
+  deps.build_json_response = [](int status, const json &payload,
+                                const std::map<std::string, std::string> &headers) {
+    HttpResponse response;
+    response.status_code = status;
+    response.content_type = "application/json";
+    response.body = payload.dump();
+    response.headers = headers;
+    return response;
+  };
+  // No route handlers: a request that passes the access check ends in 404.
+  naim::controller::ControllerHttpRouter router(
+      db_path.string(), temp.path.string(), std::nullopt, false, auth,
+      interaction, health, {}, {}, std::move(deps));
+  const auto status = [&](const std::string &method, const std::string &path,
+                          const std::string &credential) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    if (credential.starts_with("naim_sa_")) {
+      request.headers["authorization"] = "Bearer " + credential;
+    } else if (!credential.empty()) {
+      request.headers["cookie"] = "naim.sid=" + credential;
+    }
+    return router.HandleRequest(request).status_code;
+  };
+
+  for (const auto *path : {"/api/v1/hostd/hosts", "/api/v1/hostd/peer-links"}) {
+    Expect(status("GET", path, "") == 401, std::string(path) + " needs a login");
+    Expect(status("GET", path, "reader-web") == 404,
+           std::string(path) + " is readable for a signed-in user");
+  }
+  for (const auto *path : {"/api/v1/hostd/hosts", "/api/v1/hostd/hosts/n1/rotate-key",
+                           "/api/v1/hostd/hosts/n1/revoke",
+                           "/api/v1/hostd/hosts/n1/reset-onboarding"}) {
+    Expect(status("POST", path, "") == 401, std::string(path) + " needs a login");
+    Expect(status("POST", path, "reader-web") == 403,
+           std::string(path) + " needs an administrator");
+    Expect(status("POST", path, "naim_sa_reader") == 401,
+           std::string(path) + " needs the hostd:write scope");
+    Expect(status("POST", path, "admin-web") == 404,
+           std::string(path) + " is open to an administrator");
+    Expect(status("POST", path, "naim_sa_deployer") == 404,
+           std::string(path) + " is open to a deployer account");
+  }
+  Expect(status("GET", "/api/v1/hostd/hosts", "naim_sa_reader") == 404,
+         "controller:read can list nodes");
+
+  const auto knowledge_refusal = [&](const std::string &path) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = path;
+    request.headers["cookie"] = "naim.sid=reader-web";
+    return router.HandleRequest(request).body.find("knowledge vault changes") !=
+           std::string::npos;
+  };
+  Expect(knowledge_refusal("/api/v1/knowledge-vault/apply"),
+         "a reader cannot start the knowledge vault");
+  // Without the vault handler a search ends in the general gate, so the test
+  // checks only that the knowledge vault check lets the search pass.
+  Expect(!knowledge_refusal("/api/v1/knowledge-vault/search"),
+         "a reader can search the knowledge vault");
+
+  HttpRequest stream;
+  stream.path = "/api/v1/live/stream";
+  Expect(router.AuthorizeOperatorStream(stream).has_value(),
+         "an event stream needs a login");
+  stream.headers["cookie"] = "naim.sid=reader-web";
+  Expect(!router.AuthorizeOperatorStream(stream).has_value(),
+         "a signed-in user can open an event stream");
+
+  AuthHttpService auth_http{AuthHttpSupport(auth)};
+  HttpRequest logout;
+  logout.method = "POST";
+  logout.path = "/api/v1/auth/logout";
+  logout.headers["cookie"] = "naim.sid=reader-web";
+  Expect(auth_http.HandleRequest(db_path.string(), logout)->status_code == 200,
+         "logout succeeds");
+  Expect(router.AuthorizeOperatorStream(stream).has_value(),
+         "logout revokes the session");
+  std::cout << "ok: operator-routes-require-access" << '\n';
+}
+
 } // namespace
 
 int auth_http_service_tests() {
@@ -1066,6 +1189,7 @@ int auth_http_service_tests() {
   TestInstallationGrantExchangeIsBoundEncryptedAndAudited();
   TestPendingAuthFlowCapacityIsBounded();
   TestPersonalEmailSessionAndOriginGuards();
+  TestOperatorRoutesRequireAccess();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 }

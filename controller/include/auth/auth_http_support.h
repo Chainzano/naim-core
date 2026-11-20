@@ -33,6 +33,9 @@ class AuthHttpSupport final {
   std::optional<naim::UserRecord> RequireControllerAdminUser(
       naim::ControllerStore& store,
       const HttpRequest& request) const;
+  void RevokeControllerSession(
+      naim::ControllerStore& store,
+      const HttpRequest& request) const;
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerServiceAccount(
       naim::ControllerStore& store,

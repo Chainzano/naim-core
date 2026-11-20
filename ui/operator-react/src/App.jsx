@@ -145,10 +145,13 @@ class HttpError extends Error {
 }
 
 function fetchJson(path, init = {}) {
+  // Every string body in this UI is JSON; the controller rejects other types.
+  const jsonBody = typeof init.body === "string" ? { "Content-Type": "application/json" } : {};
   return fetch(publicPath(path), {
     ...init,
     headers: {
       Accept: "application/json",
+      ...jsonBody,
       ...(init.headers || {}),
     },
   }).then(async (response) => {

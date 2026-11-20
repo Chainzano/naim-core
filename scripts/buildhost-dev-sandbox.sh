@@ -426,27 +426,21 @@ fi
 mkdir -p "$onboarding_dir"
 onboarding_key=""
 if [[ "$hostd_prepare_mode" == "onboarding" ]]; then
-  onboarding_payload="$(python3 - "$controller_url" "$hostd_node" <<PY
+  onboarding_payload="$(python3 - "$build_dir/naim-controller" "$controller_db" "$hostd_node" <<PY
 import json
+import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 
-controller_url, node_name = sys.argv[1:3]
-query_url = controller_url + "/api/v1/hostd/hosts?node=" + urllib.parse.quote(node_name)
-with urllib.request.urlopen(query_url) as response:
-    payload = json.load(response)
-items = payload.get("items", [])
+controller_bin, db_path, node_name = sys.argv[1:4]
+
+def controller_cli(*args):
+    return json.loads(subprocess.run(
+        [controller_bin, *args, "--db", db_path, "--node", node_name],
+        check=True, capture_output=True, text=True).stdout)
+
+items = controller_cli("show-hostd-hosts").get("items", [])
 if not items:
-    request = urllib.request.Request(
-        controller_url + "/api/v1/hostd/hosts",
-        data=json.dumps({"node_name": node_name}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(request) as response:
-        created = json.load(response)
+    created = controller_cli("provision-hostd")
     print(json.dumps({
         "status": "created",
         "registration_state": "provisioned",

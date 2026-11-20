@@ -55,6 +55,11 @@ class ControllerHttpRouter {
 
   HttpResponse HandleRequest(const HttpRequest& request) const;
 
+  // Returns an error response when the request may not open an operator
+  // event stream; returns nothing when the stream may start.
+  std::optional<HttpResponse> AuthorizeOperatorStream(
+      const HttpRequest& request) const;
+
  private:
   static bool IsKnowledgeVaultRequest(const std::string& path);
 

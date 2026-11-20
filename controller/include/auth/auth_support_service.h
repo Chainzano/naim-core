@@ -31,6 +31,11 @@ public:
   RequireControllerAdminUser(naim::ControllerStore &store,
                              const HttpRequest &request) const;
 
+  // Ends the session that the request carries. Service account tokens are
+  // not sessions and stay valid.
+  void RevokeControllerSession(naim::ControllerStore &store,
+                               const HttpRequest &request) const;
+
   std::string ResolveWebAuthnRpId(const HttpRequest &request) const;
   std::string ResolveWebAuthnOrigin(const HttpRequest &request) const;
   std::string ResolveWebAuthnRpName() const;

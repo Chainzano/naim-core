@@ -109,6 +109,10 @@ RequiredControllerServiceScope(const HttpRequest &request) {
                                                   "/api/v1/skills-factory")) {
     return "skills:write";
   }
+  if (ControllerHttpServerSupport::StartsWithPath(request.path,
+                                                  "/api/v1/hostd/hosts")) {
+    return "hostd:write";
+  }
   return std::nullopt;
 }
 
@@ -203,14 +207,16 @@ bool IsTrustedPlaneRuntimeSkillsSyncRequest(
   return false;
 }
 
-bool IsHostdStorageRoleRequest(const std::string &path) {
-  if (!ControllerHttpServerSupport::StartsWithPath(path,
-                                                   "/api/v1/hostd/hosts/")) {
-    return false;
-  }
-  const auto suffix_pos = path.rfind("/storage-role");
-  return suffix_pos != std::string::npos &&
-         suffix_pos + std::string("/storage-role").size() == path.size();
+// Operator routes for node inventory and node credentials. Node agents use
+// the other /api/v1/hostd/ routes with their own signed sessions.
+bool IsHostdOperatorRequest(const std::string &path) {
+  return path == "/api/v1/hostd/hosts" || path == "/api/v1/hostd/peer-links" ||
+         ControllerHttpServerSupport::StartsWithPath(path,
+                                                     "/api/v1/hostd/hosts/");
+}
+
+bool IsReadMethod(const HttpRequest &request) {
+  return request.method == "GET" || request.method == "HEAD";
 }
 
 int InteractionErrorStatusCode(const InteractionValidationError &error) {
@@ -1055,6 +1061,28 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
   return deps_.build_json_response(404, json{{"status", "not_found"}}, {});
 }
 
+std::optional<HttpResponse>
+ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const {
+  try {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    if (auth_support_.AuthenticateControllerUserSession(store, request)
+            .has_value()) {
+      return std::nullopt;
+    }
+  } catch (const std::exception &) {
+    return deps_.build_json_response(
+        500,
+        json{{"status", "internal_error"},
+             {"message", "stream authentication failed"}},
+        {});
+  }
+  return deps_.build_json_response(
+      401,
+      json{{"status", "unauthorized"}, {"message", "authentication required"}},
+      {{"Set-Cookie", auth_support_.ClearSessionCookieHeader(request)}});
+}
+
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
@@ -1069,17 +1097,32 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     return deps_.build_json_response(
         200, health_service_.BuildPayload(db_path_), {});
   }
-  if (IsHostdStorageRoleRequest(request.path)) {
+  if (IsHostdOperatorRequest(request.path)) {
     try {
       naim::ControllerStore store(db_path_);
       store.Initialize();
-      if (!auth_support_.RequireControllerAdminUser(store, request)
-               .has_value()) {
+      const auto user =
+          auth_support_.AuthenticateControllerUserSession(store, request);
+      const auto service =
+          user.has_value() ? std::nullopt
+                           : auth_support_.AuthenticateControllerServiceAccount(
+                                 store, request,
+                                 RequiredControllerServiceScope(request)
+                                     .value_or(std::string{}));
+      if (!user.has_value() && !service.has_value()) {
         return deps_.build_json_response(
             401,
             json{{"status", "unauthorized"},
-                 {"message", "admin authentication required"}},
+                 {"message", "authentication required"}},
             {{"Set-Cookie", auth_support_.ClearSessionCookieHeader(request)}});
+      }
+      if (!IsReadMethod(request) && user.has_value() &&
+          user->first.role != "admin") {
+        return deps_.build_json_response(
+            403,
+            json{{"status", "forbidden"},
+                 {"message", "administrator role required for node changes"}},
+            {});
       }
     } catch (const std::exception &error) {
       return deps_.build_json_response(500,
@@ -1284,6 +1327,15 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                      {"message", required_scope + " scope is required"}},
                 {});
           }
+        } else if (!plane_name.has_value() &&
+                   !KnowledgeVaultHttpService::IsReadOnlyRequest(request) &&
+                   authenticated->first.role != "admin") {
+          return deps_.build_json_response(
+              403,
+              json{{"status", "forbidden"},
+                   {"message",
+                    "administrator role required for knowledge vault changes"}},
+              {});
         }
       } catch (const std::exception &) {
         return deps_.build_json_response(
@@ -1351,9 +1403,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               {{"Set-Cookie",
                 auth_support_.ClearSessionCookieHeader(request)}});
         }
-        if (request.method != "GET" && request.method != "HEAD" &&
-            authenticated_user.has_value() &&
-            !(request.mcp_identity && request.mcp_identity->read_only) &&
+        if (!IsReadMethod(request) && authenticated_user.has_value() &&
             authenticated_user->first.role != "admin" &&
             !(authenticated_user->first.role == "training_operator" &&
               request.path.starts_with("/api/v1/training/") &&

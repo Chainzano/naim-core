@@ -105,7 +105,8 @@ wait_for_http "http://127.0.0.1:${remote_http_port}/health"
 "${build_dir}/naim-hostd" report-observed-state --controller "http://127.0.0.1:${remote_http_port}" --node node-a --state-root "${remote_state_root}" --host-private-key "${remote_layout_state_root}/keys/hostd.key.b64" >/dev/null
 "${build_dir}/naim-controller" show-hostd-hosts --db "${remote_db_path}" --node node-a | grep -F '"session_state": "connected"' >/dev/null
 "${build_dir}/naim-controller" show-host-observations --db "${remote_db_path}" --node node-a | grep -F 'applied_generation=1' >/dev/null
-curl -fsS "http://127.0.0.1:${remote_http_port}/api/v1/hostd/hosts?node=node-a" | grep -F '"session_state":"connected"' >/dev/null
+# The node inventory route requires an operator session.
+test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${remote_http_port}/api/v1/hostd/hosts?node=node-a")" = 401
 "${build_dir}/naim-node" install hostd --controller "http://127.0.0.1:${remote_http_port}" --node node-a --config "${remote_rotated_config_path}" --state-root "${remote_rotated_layout_state_root}" --log-root "${remote_rotated_layout_log_root}" --systemd-dir "${remote_rotated_layout_systemd_dir}" --skip-systemctl >/dev/null
 "${build_dir}/naim-controller" rotate-hostd-key --db "${remote_db_path}" --node node-a --public-key "${remote_rotated_layout_state_root}/keys/hostd.pub.b64" >/dev/null
 "${build_dir}/naim-controller" show-hostd-hosts --db "${remote_db_path}" --node node-a | grep -F '"session_state": "rotation-pending"' >/dev/null
@@ -156,7 +157,8 @@ curl -fsS "${local_auth_header[@]}" -X POST "http://127.0.0.1:${local_http_port}
 "${build_dir}/naim-hostd" report-observed-state --db "${local_db_path}" --node node-a --state-root "${local_hostd_state_root}" >/dev/null
 "${build_dir}/naim-controller" show-host-observations --db "${local_db_path}" --node node-a | grep -F 'applied_generation=1' >/dev/null
 "${build_dir}/naim-controller" show-hostd-hosts --db "${local_db_path}" --node node-a | grep -F '"session_state": "connected"' >/dev/null
-curl -fsS "http://127.0.0.1:${local_http_port}/api/v1/hostd/hosts?node=node-a" | grep -F '"session_state":"connected"' >/dev/null
+# The node inventory route requires an operator session.
+test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${local_http_port}/api/v1/hostd/hosts?node=node-a")" = 401
 kill "${local_controller_pid}" >/dev/null 2>&1 || true
 wait "${local_controller_pid}" >/dev/null 2>&1 || true
 local_controller_pid=""

@@ -263,7 +263,7 @@ AuthHttpService::HandleRequest(const std::string &db_path,
     return HandleServiceAccountStatus(db_path, request);
   }
   if (request.path == "/api/v1/auth/logout") {
-    return HandleLogout(request);
+    return HandleLogout(db_path, request);
   }
   if (request.path == "/api/v1/auth/bootstrap/begin") {
     return HandleBootstrapBegin(db_path, request);
@@ -820,10 +820,19 @@ HttpResponse AuthHttpService::HandleMe(const std::string &db_path,
   }
 }
 
-HttpResponse AuthHttpService::HandleLogout(const HttpRequest &request) const {
+HttpResponse AuthHttpService::HandleLogout(const std::string &db_path,
+                                          const HttpRequest &request) const {
   if (request.method != "POST") {
     return support_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});
+  }
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    support_.RevokeControllerSession(store, request);
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
   }
   return support_.build_json_response(
       200, json{{"status", "logged_out"}},

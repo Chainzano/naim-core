@@ -235,6 +235,10 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
   await installApiFixtures(page);
   let settings = { email: "", configured: false, enabled: false, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
   await page.route("**/api/v1/me/notifications/email", async route => {
+    // The controller answers 415 to a write that is not declared as JSON.
+    if(route.request().method() === "PUT" && !String(route.request().headers()["content-type"] || "").startsWith("application/json")) {
+      return route.fulfill({status:415,contentType:"application/json",body:JSON.stringify({status:"json_required"})});
+    }
     if(route.request().method() === "PUT") { const input=route.request().postDataJSON(); settings={...settings,...input,enabled:input.enabled ?? !settings.configured,configured:true}; }
     await route.fulfill({contentType:"application/json",body:JSON.stringify(settings)});
   });

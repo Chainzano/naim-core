@@ -44,6 +44,12 @@ std::optional<naim::UserRecord> AuthHttpSupport::RequireControllerAdminUser(
   return auth_support_.RequireControllerAdminUser(store, request);
 }
 
+void AuthHttpSupport::RevokeControllerSession(
+    naim::ControllerStore& store,
+    const HttpRequest& request) const {
+  auth_support_.RevokeControllerSession(store, request);
+}
+
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthHttpSupport::AuthenticateControllerServiceAccount(
     naim::ControllerStore& store, const HttpRequest& request,

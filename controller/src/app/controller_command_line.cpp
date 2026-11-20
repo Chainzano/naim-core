@@ -70,6 +70,7 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
       << "  naim-controller stop-plane --plane <plane-name> [--db <path>]\n"
       << "  naim-controller delete-plane --plane <plane-name> [--db <path>]\n"
       << "  naim-controller show-hostd-hosts [--db <path>] [--node <node-name>]\n"
+      << "  naim-controller provision-hostd --node <node-name> [--db <path>]\n"
       << "  naim-controller revoke-hostd --node <node-name> [--db <path>] [--message <text>]\n"
       << "  naim-controller rotate-hostd-key --node <node-name> --public-key <base64-or-file> [--db <path>] [--message <text>]\n"
       << "  naim-controller reset-hostd-onboarding --node <node-name> [--db <path>] [--message <text>]\n"

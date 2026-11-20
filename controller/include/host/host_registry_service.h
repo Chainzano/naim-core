@@ -27,6 +27,12 @@ class HostRegistryService : public IHostRegistryService {
 
   int ShowHosts(const std::optional<std::string>& node_name) const override;
 
+  // Creates a node record that waits for onboarding and returns its one-time
+  // onboarding key. Throws std::invalid_argument when the node exists.
+  nlohmann::json ProvisionHostPayload(const std::string& node_name) const;
+
+  int ProvisionHost(const std::string& node_name) const override;
+
   int RevokeHost(
       const std::string& node_name,
       const std::optional<std::string>& status_message) const override;

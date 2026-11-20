@@ -116,6 +116,7 @@ class IHostRegistryService {
   virtual ~IHostRegistryService() = default;
 
   virtual int ShowHosts(const std::optional<std::string>& node_name) const = 0;
+  virtual int ProvisionHost(const std::string& node_name) const = 0;
   virtual int RevokeHost(
       const std::string& node_name,
       const std::optional<std::string>& status_message) const = 0;

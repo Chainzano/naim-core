@@ -338,6 +338,41 @@ int HostRegistryService::ShowHosts(const std::optional<std::string>& node_name) 
   return 0;
 }
 
+json HostRegistryService::ProvisionHostPayload(const std::string& node_name) const {
+  if (node_name.empty()) {
+    throw std::invalid_argument("missing required field 'node_name'");
+  }
+  naim::ControllerStore store(db_path_);
+  store.Initialize();
+  if (store.LoadRegisteredHost(node_name).has_value()) {
+    throw std::invalid_argument("host node already exists");
+  }
+  const std::string onboarding_key = naim::RandomTokenBase64(24);
+  naim::RegisteredHostRecord host;
+  host.node_name = node_name;
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.registration_state = "provisioned";
+  host.onboarding_key_hash = naim::ComputeSha256Hex(onboarding_key);
+  host.onboarding_state = "pending";
+  host.derived_role = "ineligible";
+  host.role_reason = "awaiting first inventory scan";
+  host.session_state = "disconnected";
+  host.status_message = "node provisioned; awaiting naim-node onboarding";
+  store.UpsertRegisteredHost(host);
+  event_sink_(store, "provisioned", "provisioned host node for onboarding",
+              json::object(), node_name, "info");
+  return json{{"service", "naim-controller"},
+              {"node_name", node_name},
+              {"onboarding_key", onboarding_key},
+              {"onboarding_state", host.onboarding_state}};
+}
+
+int HostRegistryService::ProvisionHost(const std::string& node_name) const {
+  std::cout << ProvisionHostPayload(node_name).dump(2) << "\n";
+  return 0;
+}
+
 int HostRegistryService::RevokeHost(
     const std::string& node_name,
     const std::optional<std::string>& status_message) const {
