@@ -128,8 +128,16 @@ int mcp_keys_tests() {
           "duplicate change executed");
     Reject([&] { keys.ClaimRequest(id, "change-1", "different"); },
            "request ID accepted different input");
+    Check(keys.ClaimRequest(id, "failed-change", "fingerprint").at("state") ==
+              "claimed",
+          "second request not claimed");
+    keys.ReleaseRequest(id, "failed-change");
+    Check(keys.ClaimRequest(id, "failed-change", "fingerprint").at("state") ==
+              "claimed",
+          "a released request could not run again");
     keys.FinishRequest(id, "change-1",
                        {{"status_code", 202}, {"run_id", "run-one"}});
+    keys.ReleaseRequest(id, "change-1");
     Check(keys.ClaimRequest(id, "change-1", "fingerprint")
                   .at("response")
                   .at("run_id") == "run-one",

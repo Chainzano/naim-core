@@ -312,6 +312,21 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                         {"message", "Read the target state before retrying. Do "
                                     "not issue a new change ID blindly."}});
       }
+      // An exception or a server error leaves no recorded result; release the
+      // claim so that a retry with the same request_id runs the change.
+      struct PendingClaim {
+        McpKeys &keys;
+        std::string key_id, request_id;
+        bool active;
+        ~PendingClaim() {
+          if (!active)
+            return;
+          try {
+            keys.ReleaseRequest(key_id, request_id);
+          } catch (...) {
+          }
+        }
+      } pending{keys, key.at("id").get<std::string>(), request_id, manage};
       auto response = [&]() {
         TrainingArtifactCleanup cleanup(store);
         if (name == "models.deletion.status") {
@@ -341,6 +356,10 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         }
         return dispatch(native);
       }();
+      // The module answered: the change is done or refused. A later failure
+      // must keep the claim pending for reconciliation.
+      if (response.status_code < 500)
+        pending.active = false;
       auto result = Json::parse(response.body, nullptr, false);
       if (result.is_discarded())
         result = {{"message", "The module did not return JSON."}};
@@ -564,7 +583,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       }
       keys.Audit(key.at("id"), name, args.value("id", std::string{}),
                  response.status_code);
-      if (manage)
+      if (manage && response.status_code < 500)
         keys.FinishRequest(key.at("id"), request_id, output);
       if (output.dump().size() > 65536)
         return Reply(

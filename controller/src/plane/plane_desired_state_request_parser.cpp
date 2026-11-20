@@ -30,6 +30,24 @@ PlaneDesiredStateRequestParser::ParseUpsertRequestBody(const nlohmann::json& bod
   };
 }
 
+nlohmann::json PlaneDesiredStateRequestParser::BuildPatchedUpsertBody(
+    const nlohmann::json& current,
+    const nlohmann::json& body,
+    const std::string& plane_name) const {
+  if (!body.is_object() || !body.contains("patch") || !body.at("patch").is_object()) {
+    throw std::invalid_argument("body.patch must be a JSON object");
+  }
+  if (!current.is_object()) {
+    throw std::invalid_argument("the plane has no desired_state_v2");
+  }
+  nlohmann::json desired = current;
+  desired.merge_patch(body.at("patch"));
+  if (desired.value("plane_name", std::string{}) != plane_name) {
+    throw std::invalid_argument("a patch cannot change plane_name");
+  }
+  return nlohmann::json{{"desired_state_v2", std::move(desired)}};
+}
+
 bool PlaneDesiredStateRequestParser::IsDesiredStateV2(const nlohmann::json& value) const {
   return value.is_object() && value.value("version", 0) == 2;
 }

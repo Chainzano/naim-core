@@ -996,22 +996,60 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
     }
   }
 
+  const auto apply_desired_state = [&](const json& body, const auto& parsed_request) {
+    const std::string artifacts_root = support_.resolve_artifacts_root(
+        body.contains("artifacts_root") && body["artifacts_root"].is_string()
+            ? std::optional<std::string>(body["artifacts_root"].get<std::string>())
+            : support_.find_query_string(request, "artifacts_root"),
+        default_artifacts_root);
+    return support_.build_controller_action_payload(
+        support_.upsert_plane_state_action(
+            db_path, parsed_request.desired_state_payload.dump(2),
+            artifacts_root, remainder, parsed_request.source_label));
+  };
+  const auto update_response = [&](int status, const json& payload) {
+    return support_.build_json_response(status, payload, {});
+  };
+
   if (request.method == "PUT" && remainder.find('/') == std::string::npos) {
-    return HandlePlaneDesiredStateUpdate(
-        request, [&](const json& body, const auto& parsed_request) {
-          const std::string artifacts_root = support_.resolve_artifacts_root(
-              body.contains("artifacts_root") && body["artifacts_root"].is_string()
-                  ? std::optional<std::string>(body["artifacts_root"].get<std::string>())
-                  : support_.find_query_string(request, "artifacts_root"),
-              default_artifacts_root);
-          return support_.build_controller_action_payload(
-              support_.upsert_plane_state_action(
-                  db_path, parsed_request.desired_state_payload.dump(2),
-                  artifacts_root, remainder, parsed_request.source_label));
-        },
-        [&](int status, const json& payload) {
-          return support_.build_json_response(status, payload, {});
-        });
+    return HandlePlaneDesiredStateUpdate(request, apply_desired_state,
+                                         update_response);
+  }
+
+  // PATCH applies a JSON merge patch (RFC 7386) in body.patch to the current
+  // desired_state_v2. Fields that a client cannot read back, such as
+  // credentials in app environment values, stay as they are.
+  if (request.method == "PATCH" && remainder.find('/') == std::string::npos) {
+    HttpRequest replacement = request;
+    try {
+      if (support_.controller_state_service() == nullptr) {
+        throw std::runtime_error("controller state service is not configured");
+      }
+      const json current = support_.controller_state_service()
+                               ->BuildPayload(db_path, remainder)
+                               .value("desired_state_v2", json());
+      if (!current.is_object()) {
+        return update_response(
+            404, json{{"status", "not_found"}, {"message", "plane not found"}});
+      }
+      const json body =
+          request.body.empty() ? json::object() : json::parse(request.body);
+      replacement.method = "PUT";
+      replacement.body = PlaneDesiredStateRequestParser{}
+                             .BuildPatchedUpsertBody(current, body, remainder)
+                             .dump();
+    } catch (const json::exception& error) {
+      return update_response(
+          400, json{{"status", "bad_request"}, {"message", error.what()}});
+    } catch (const std::invalid_argument& error) {
+      return update_response(
+          400, json{{"status", "bad_request"}, {"message", error.what()}});
+    } catch (const std::exception& error) {
+      return update_response(
+          500, json{{"status", "internal_error"}, {"message", error.what()}});
+    }
+    return HandlePlaneDesiredStateUpdate(replacement, apply_desired_state,
+                                         update_response);
   }
 
   if (request.method == "GET" && remainder.find('/') == std::string::npos) {

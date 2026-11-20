@@ -1,6 +1,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -221,6 +223,40 @@ int plane_desired_state_request_parser_tests() {
             {"desired_state_v2", json::array()},
         },
         "non-object-v2-payload");
+
+    {
+      // PATCH: a merge patch changes only the named fields.
+      auto current = ValidPublicState();
+      current["plane_name"] = "test-plane";
+      const auto body = parser.BuildPatchedUpsertBody(
+          current,
+          json{{"patch", {{"model", {{"served_model_name", "patched"}}},
+                          {"interaction", {{"thinking_enabled", nullptr}}}}}},
+          "test-plane");
+      const auto& patched = body.at("desired_state_v2");
+      Expect(patched.at("model").at("served_model_name") == "patched" &&
+                 patched.at("model").at("source").at("path") == "/models/test" &&
+                 patched.at("runtime") == current.at("runtime"),
+             "a merge patch must change only the named fields");
+      Expect(!patched.at("interaction").contains("thinking_enabled"),
+             "null in a merge patch must remove the field");
+      Expect(parser.ParseUpsertRequestBody(body).source_label == "api/v2",
+             "a patched body must parse as a v2 upsert");
+      for (const auto& [bad, name] :
+           std::vector<std::pair<json, std::string>>{
+               {json::object(), "missing patch"},
+               {json{{"patch", "runtime"}}, "non-object patch"},
+               {json{{"patch", {{"plane_name", "other"}}}}, "renaming patch"}}) {
+        bool refused = false;
+        try {
+          parser.BuildPatchedUpsertBody(current, bad, "test-plane");
+        } catch (const std::invalid_argument&) {
+          refused = true;
+        }
+        Expect(refused, "a " + name + " must be refused");
+      }
+      std::cout << "ok: desired-state-merge-patch" << '\n';
+    }
 
     TestOperatorUpdateValidationBoundary();
     return 0;

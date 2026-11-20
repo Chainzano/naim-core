@@ -32,6 +32,9 @@ public:
                               const std::string &fingerprint);
   void FinishRequest(const std::string &key, const std::string &id,
                      const nlohmann::json &response);
+  // Removes a pending claim whose change failed without a result, so the
+  // same request_id can run the change again.
+  void ReleaseRequest(const std::string &key, const std::string &id);
   void OwnDraft(const std::string &id, const std::string &key, int owner);
   bool OwnsDraft(const std::string &id, int owner);
   bool CanTrainRun(const std::string &run_id);
