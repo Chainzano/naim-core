@@ -58,6 +58,7 @@ int runtime_status_tests();
 int plane_skills_service_tests();
 int skills_factory_service_tests();
 int telemetry_live_store_tests();
+int telemetry_workload_tests();
 int training_service_tests();
 int training_workflow_tests();
 int training_storage_tests();
@@ -331,6 +332,7 @@ int main(int argc, char** argv) {
         {"read_model_service_tests", read_model_service_tests},
         {"runtime_status_tests", runtime_status_tests},
         {"telemetry_live_store_tests", telemetry_live_store_tests},
+        {"telemetry_workload_tests", telemetry_workload_tests},
         {"worker_group_topology_tests", worker_group_topology_tests},
         {"prompt_token_budget_tests", prompt_token_budget_tests},
         {"provided_context_policy_tests", provided_context_policy_tests},
@@ -423,6 +425,7 @@ int main(int argc, char** argv) {
     plane_skills_service_tests();
     skills_factory_service_tests();
     telemetry_live_store_tests();
+    telemetry_workload_tests();
     training_service_tests();
     training_workflow_tests();
     training_storage_tests();
