@@ -2,12 +2,13 @@
 
 #include <string>
 
+// flow_kind is bootstrap, login, register (a new user) or recover (a new
+// passkey for an existing user).
 struct PendingWebAuthnFlow {
   std::string flow_id;
   std::string flow_kind;
   std::string username;
-  std::string password_hash;
-  std::string invite_token;
+  std::string invite_token_hash;
   int user_id = 0;
   std::string challenge;
   std::string rp_id;

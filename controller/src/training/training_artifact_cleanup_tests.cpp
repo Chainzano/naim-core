@@ -26,7 +26,7 @@ int training_artifact_cleanup_tests() {
   naim::ControllerStore store(path);
   store.Initialize();
   const auto owner =
-      store.CreateBootstrapAdmin("cleanup-owner", "fixture-password-hash");
+      store.CreateBootstrapAdmin("cleanup-owner");
   auto check = [](bool ok, const char *message) {
     if (!ok)
       throw std::runtime_error(message);

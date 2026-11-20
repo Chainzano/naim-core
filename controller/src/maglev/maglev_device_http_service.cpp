@@ -135,7 +135,7 @@ MeshPrincipal BuildMeshPrincipal(
                               : authenticated.second.plane_name;
   const auto stable_name = !authenticated.first.username.empty()
                                ? authenticated.first.username
-                               : naim::ComputeSha256Hex(authenticated.second.token).substr(0, 24);
+                               : authenticated.second.token_hash.substr(0, 24);
   return MeshPrincipal{
       0,
       "secured_connection:" + plane_name + ":" + stable_name,
@@ -494,7 +494,7 @@ std::optional<HttpResponse> MaglevDeviceHttpService::HandleRequest(
     const auto plane_name = PlaneNameFromRequest(request);
     const auto authenticated =
         plane_name.has_value()
-            ? auth_support_.AuthenticateProtectedPlaneRequest(
+            ? auth_support_.AuthenticatePlaneRequest(
                   store,
                   request,
                   *plane_name)

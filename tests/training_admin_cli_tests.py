@@ -1,4 +1,5 @@
 """Check local administration without creating web sessions or changing passkeys."""
+import hashlib
 import json
 from contextlib import contextmanager
 import os
@@ -18,8 +19,8 @@ class TrainingAdminCliTests(unittest.TestCase):
         self.database = self.root / 'controller.sqlite'
         self.run_cli('init-db')
         with self.connection() as database:
-            database.executemany('INSERT INTO users(username,role,password_hash) VALUES (?,?,?)',
-                                 [('owner','admin','test-only'),('operator','user','test-only')])
+            database.executemany('INSERT INTO users(username,role) VALUES (?,?)',
+                                 [('owner','admin'),('operator','user')])
 
     @contextmanager
     def connection(self):
@@ -43,13 +44,45 @@ class TrainingAdminCliTests(unittest.TestCase):
         process = self.run_cli('issue-registration-invite','--name','owner','--output',str(target))
         value = json.loads(target.read_text())
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertTrue(value['token'].startswith('naim_inv_'))
         self.assertNotIn(value['token'], process.stdout + process.stderr)
+        token_hash = hashlib.sha256(value['token'].encode()).hexdigest()
         with self.connection() as database:
-            self.assertEqual(database.execute('SELECT used_at FROM registration_invites WHERE token=?',(value['token'],)).fetchone(),('',))
+            self.assertEqual(database.execute('SELECT used_at FROM registration_invites WHERE token_hash=?',(token_hash,)).fetchone(),('',))
+            self.assertIsNone(database.execute('SELECT id FROM registration_invites WHERE token_hash=?',(value['token'],)).fetchone())
             self.assertEqual(database.execute('SELECT count(*) FROM auth_sessions').fetchone()[0],0)
         self.run_cli('issue-registration-invite','--name','owner','--output',str(target),success=False)
         with self.connection() as database:
             self.assertEqual(database.execute("SELECT count(*) FROM registration_invites WHERE revoked_at=''").fetchone()[0],1)
+
+    def test_access_key_secret_goes_only_to_private_file(self):
+        secret = self.root / 'deployer.secret'
+        process = self.run_cli('access-key', 'issue', '--name', 'deployer', '--scopes',
+                               'controller:read,planes:write', '--secret-file', str(secret))
+        token = secret.read_text().strip()
+        self.assertTrue(token.startswith('naim_key_'))
+        self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
+        self.assertNotIn(token, process.stdout + process.stderr)
+        metadata = json.loads(process.stdout)
+        self.assertEqual(metadata['scopes'], ['controller:read', 'planes:write'])
+        self.assertNotIn('token_hash', metadata)
+        with self.connection() as database:
+            stored = database.execute('SELECT token_hash FROM service_accounts WHERE name=?',
+                                      ('deployer',)).fetchone()[0]
+        self.assertEqual(stored, hashlib.sha256(token.encode()).hexdigest())
+        listed = self.run_cli('access-key', 'list').stdout
+        self.assertEqual([item['name'] for item in json.loads(listed)], ['deployer'])
+        self.assertNotIn(token, listed)
+        self.assertNotIn(stored, listed)
+        self.run_cli('access-key', 'issue', '--name', 'other', '--scopes', 'controller:read',
+                     '--secret-file', str(secret), success=False)
+        rejected = self.root / 'rejected.secret'
+        self.run_cli('access-key', 'issue', '--name', 'bad', '--scopes', 'root:all',
+                     '--secret-file', str(rejected), success=False)
+        self.assertFalse(rejected.exists())
+        self.run_cli('access-key', 'revoke', '--name', 'deployer')
+        self.assertEqual(json.loads(self.run_cli('access-key', 'list').stdout), [])
+        self.run_cli('access-key', 'rotate', '--name', 'deployer', success=False)
 
     def test_invite_rejects_non_admin_and_unbounded_expiry(self):
         for name, seconds in [('operator','900'),('owner','1'),('owner','3601')]:

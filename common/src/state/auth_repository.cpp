@@ -52,8 +52,8 @@ int AuthRepository::LoadUserCount() const {
 }
 
 std::optional<UserRecord> AuthRepository::LoadUserById(int user_id) const {
-  SqliteStatement statement(db_, "SELECT id, username, role, password_hash, "
-                                 "created_at, updated_at, last_login_at "
+  SqliteStatement statement(db_, "SELECT id, username, role, created_at, "
+                                 "updated_at, last_login_at, disabled "
                                  "FROM users WHERE id = ?1;");
   statement.BindInt(1, user_id);
   if (!statement.StepRow()) {
@@ -64,8 +64,8 @@ std::optional<UserRecord> AuthRepository::LoadUserById(int user_id) const {
 
 std::optional<UserRecord>
 AuthRepository::LoadUserByUsername(const std::string &username) const {
-  SqliteStatement statement(db_, "SELECT id, username, role, password_hash, "
-                                 "created_at, updated_at, last_login_at "
+  SqliteStatement statement(db_, "SELECT id, username, role, created_at, "
+                                 "updated_at, last_login_at, disabled "
                                  "FROM users WHERE username = ?1;");
   statement.BindText(1, username);
   if (!statement.StepRow()) {
@@ -75,8 +75,8 @@ AuthRepository::LoadUserByUsername(const std::string &username) const {
 }
 
 std::vector<UserRecord> AuthRepository::LoadUsers() const {
-  SqliteStatement statement(db_, "SELECT id, username, role, password_hash, "
-                                 "created_at, updated_at, last_login_at "
+  SqliteStatement statement(db_, "SELECT id, username, role, created_at, "
+                                 "updated_at, last_login_at, disabled "
                                  "FROM users ORDER BY id ASC;");
   std::vector<UserRecord> users;
   while (statement.StepRow()) {
@@ -85,9 +85,7 @@ std::vector<UserRecord> AuthRepository::LoadUsers() const {
   return users;
 }
 
-UserRecord
-AuthRepository::CreateBootstrapAdmin(const std::string &username,
-                                     const std::string &password_hash) {
+UserRecord AuthRepository::CreateBootstrapAdmin(const std::string &username) {
   Exec(db_, "BEGIN IMMEDIATE;");
   try {
     Statement count_statement(db_, "SELECT COUNT(*) FROM users;");
@@ -99,10 +97,9 @@ AuthRepository::CreateBootstrapAdmin(const std::string &username,
           "bootstrap admin can be created only when user base is empty");
     }
     Statement insert_statement(
-        db_, "INSERT INTO users(username, role, password_hash, updated_at) "
-             "VALUES (?1, 'admin', ?2, CURRENT_TIMESTAMP);");
+        db_, "INSERT INTO users(username, role, updated_at) "
+             "VALUES (?1, 'admin', CURRENT_TIMESTAMP);");
     insert_statement.BindText(1, username);
-    insert_statement.BindText(2, password_hash);
     insert_statement.StepDone();
     const int user_id = static_cast<int>(sqlite3_last_insert_rowid(db_));
     Exec(db_, "COMMIT;");
@@ -113,26 +110,26 @@ AuthRepository::CreateBootstrapAdmin(const std::string &username,
   }
 }
 
-UserRecord AuthRepository::CreateInvitedUser(const std::string &invite_token,
-                                             const std::string &username,
-                                             const std::string &password_hash) {
+UserRecord
+AuthRepository::CreateInvitedUser(const std::string &invite_token_hash,
+                                  const std::string &username) {
   Exec(db_, "BEGIN IMMEDIATE;");
   try {
     Statement invite_statement(
         db_, "SELECT id FROM registration_invites "
-             "WHERE token = ?1 AND revoked_at = '' AND used_at = '' "
+             "WHERE token_hash = ?1 AND target_user_id = 0 "
+             "AND revoked_at = '' AND used_at = '' "
              "AND expires_at >= CURRENT_TIMESTAMP;");
-    invite_statement.BindText(1, invite_token);
+    invite_statement.BindText(1, invite_token_hash);
     if (!invite_statement.StepRow()) {
       throw std::runtime_error(
           "invite token is missing, expired, or already used");
     }
     const int invite_id = sqlite3_column_int(invite_statement.raw(), 0);
     Statement insert_statement(
-        db_, "INSERT INTO users(username, role, password_hash, updated_at) "
-             "VALUES (?1, 'user', ?2, CURRENT_TIMESTAMP);");
+        db_, "INSERT INTO users(username, role, updated_at) "
+             "VALUES (?1, 'user', CURRENT_TIMESTAMP);");
     insert_statement.BindText(1, username);
-    insert_statement.BindText(2, password_hash);
     insert_statement.StepDone();
     const int user_id = static_cast<int>(sqlite3_last_insert_rowid(db_));
     Statement update_invite_statement(
@@ -157,6 +154,43 @@ bool AuthRepository::SetTrainingOperator(int user_id, bool enabled) {
   statement.BindText(2, enabled ? "training_operator" : "user");
   statement.StepDone();
   return sqlite3_changes(db_) == 1;
+}
+
+UserAccessUpdateResult
+AuthRepository::UpdateUserAccess(int user_id, const std::string &role,
+                                 bool disabled, const std::string &changed_at) {
+  Exec(db_, "BEGIN IMMEDIATE;");
+  try {
+    const auto current = LoadUserById(user_id);
+    if (!current.has_value()) {
+      Exec(db_, "ROLLBACK;");
+      return UserAccessUpdateResult::kNotFound;
+    }
+    const bool removes_admin = current->role == "admin" && !current->disabled &&
+                               (role != "admin" || disabled);
+    if (removes_admin) {
+      Statement count(db_, "SELECT COUNT(*) FROM users "
+                           "WHERE role = 'admin' AND disabled = 0;");
+      if (!count.StepRow() || sqlite3_column_int(count.raw(), 0) <= 1) {
+        Exec(db_, "ROLLBACK;");
+        return UserAccessUpdateResult::kLastAdministrator;
+      }
+    }
+    Statement update(db_, "UPDATE users SET role = ?2, disabled = ?3, "
+                          "updated_at = CURRENT_TIMESTAMP WHERE id = ?1;");
+    update.BindInt(1, user_id);
+    update.BindText(2, role);
+    update.BindInt(3, disabled ? 1 : 0);
+    update.StepDone();
+    if (disabled) {
+      RevokeAuthSessionsForUser(user_id, changed_at);
+    }
+    Exec(db_, "COMMIT;");
+    return UserAccessUpdateResult::kUpdated;
+  } catch (...) {
+    Exec(db_, "ROLLBACK;");
+    throw;
+  }
 }
 
 void AuthRepository::UpdateUserLastLoginAt(int user_id,
@@ -226,28 +260,38 @@ AuthRepository::LoadWebAuthnCredentialById(
   return ReadWebAuthnCredential(statement.raw());
 }
 
-RegistrationInviteRecord
-AuthRepository::CreateRegistrationInvite(int created_by_user_id,
-                                         const std::string &token,
-                                         const std::string &expires_at) {
+bool AuthRepository::DeleteWebAuthnCredential(int user_id,
+                                              int credential_row_id) {
   Statement statement(
-      db_,
-      "INSERT INTO registration_invites(token, created_by_user_id, expires_at) "
-      "VALUES (?1, ?2, ?3);");
-  statement.BindText(1, token);
+      db_, "DELETE FROM webauthn_credentials WHERE id = ?1 AND user_id = ?2;");
+  statement.BindInt(1, credential_row_id);
+  statement.BindInt(2, user_id);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
+RegistrationInviteRecord AuthRepository::CreateRegistrationInvite(
+    int created_by_user_id, const std::string &token_hash,
+    const std::string &expires_at, int target_user_id) {
+  Statement statement(
+      db_, "INSERT INTO registration_invites(token_hash, created_by_user_id, "
+           "expires_at, target_user_id) VALUES (?1, ?2, ?3, ?4);");
+  statement.BindText(1, token_hash);
   statement.BindInt(2, created_by_user_id);
   statement.BindText(3, expires_at);
+  statement.BindInt(4, target_user_id);
   statement.StepDone();
-  return *LoadRegistrationInviteByToken(token);
+  return *LoadRegistrationInviteByTokenHash(token_hash);
 }
 
 std::optional<RegistrationInviteRecord>
-AuthRepository::LoadRegistrationInviteByToken(const std::string &token) const {
+AuthRepository::LoadRegistrationInviteByTokenHash(
+    const std::string &token_hash) const {
   Statement statement(
-      db_, "SELECT id, token, created_by_user_id, expires_at, created_at, "
-           "used_by_user_id, used_at, revoked_at "
-           "FROM registration_invites WHERE token = ?1;");
-  statement.BindText(1, token);
+      db_, "SELECT id, token_hash, created_by_user_id, expires_at, created_at, "
+           "used_by_user_id, used_at, revoked_at, target_user_id "
+           "FROM registration_invites WHERE token_hash = ?1;");
+  statement.BindText(1, token_hash);
   if (!statement.StepRow()) {
     return std::nullopt;
   }
@@ -257,8 +301,8 @@ AuthRepository::LoadRegistrationInviteByToken(const std::string &token) const {
 std::vector<RegistrationInviteRecord>
 AuthRepository::LoadActiveRegistrationInvites() const {
   Statement statement(
-      db_, "SELECT id, token, created_by_user_id, expires_at, created_at, "
-           "used_by_user_id, used_at, revoked_at "
+      db_, "SELECT id, token_hash, created_by_user_id, expires_at, created_at, "
+           "used_by_user_id, used_at, revoked_at, target_user_id "
            "FROM registration_invites "
            "WHERE revoked_at = '' AND used_at = '' AND expires_at >= "
            "CURRENT_TIMESTAMP "
@@ -270,15 +314,15 @@ AuthRepository::LoadActiveRegistrationInvites() const {
   return invites;
 }
 
-bool AuthRepository::MarkRegistrationInviteUsed(const std::string &token,
+bool AuthRepository::MarkRegistrationInviteUsed(const std::string &token_hash,
                                                 int used_by_user_id,
                                                 const std::string &used_at) {
   Statement statement(db_,
                       "UPDATE registration_invites "
                       "SET used_by_user_id = ?2, used_at = ?3 "
-                      "WHERE token = ?1 AND revoked_at = '' AND used_at = '' "
+                      "WHERE token_hash = ?1 AND revoked_at = '' AND used_at = '' "
                       "AND expires_at >= CURRENT_TIMESTAMP;");
-  statement.BindText(1, token);
+  statement.BindText(1, token_hash);
   statement.BindInt(2, used_by_user_id);
   statement.BindText(3, used_at);
   statement.StepDone();
@@ -374,10 +418,10 @@ void AuthRepository::TouchUserSshKey(int ssh_key_id,
 void AuthRepository::InsertAuthSession(const AuthSessionRecord &session) {
   Statement statement(
       db_,
-      "INSERT INTO auth_sessions(token, user_id, session_kind, plane_name, "
+      "INSERT INTO auth_sessions(token_hash, user_id, session_kind, plane_name, "
       "expires_at, last_used_at) "
       "VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
-  statement.BindText(1, session.token);
+  statement.BindText(1, session.token_hash);
   statement.BindInt(2, session.user_id);
   statement.BindText(3, session.session_kind);
   statement.BindText(4, session.plane_name);
@@ -387,12 +431,13 @@ void AuthRepository::InsertAuthSession(const AuthSessionRecord &session) {
 }
 
 std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
-    const std::string &token, const std::optional<std::string> &session_kind,
+    const std::string &token_hash,
+    const std::optional<std::string> &session_kind,
     const std::optional<std::string> &plane_name) const {
-  std::string sql = "SELECT token, user_id, session_kind, plane_name, "
+  std::string sql = "SELECT token_hash, user_id, session_kind, plane_name, "
                     "expires_at, created_at, "
                     "revoked_at, last_used_at "
-                    "FROM auth_sessions WHERE token = ?1 AND revoked_at = '' "
+                    "FROM auth_sessions WHERE token_hash = ?1 AND revoked_at = '' "
                     "AND expires_at >= CURRENT_TIMESTAMP";
   if (session_kind.has_value()) {
     sql += " AND session_kind = ?2";
@@ -403,7 +448,7 @@ std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
   }
   sql += ";";
   Statement statement(db_, sql);
-  statement.BindText(1, token);
+  statement.BindText(1, token_hash);
   int next_index = 2;
   if (session_kind.has_value()) {
     statement.BindText(next_index++, *session_kind);
@@ -417,21 +462,47 @@ std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
   return ReadAuthSession(statement.raw());
 }
 
-bool AuthRepository::RevokeAuthSession(const std::string &token,
+std::vector<AuthSessionRecord>
+AuthRepository::LoadActiveAuthSessionsForUser(int user_id) const {
+  Statement statement(db_, "SELECT token_hash, user_id, session_kind, "
+                           "plane_name, expires_at, created_at, revoked_at, "
+                           "last_used_at FROM auth_sessions "
+                           "WHERE user_id = ?1 AND revoked_at = '' "
+                           "AND expires_at >= CURRENT_TIMESTAMP "
+                           "ORDER BY created_at DESC, token_hash ASC;");
+  statement.BindInt(1, user_id);
+  std::vector<AuthSessionRecord> sessions;
+  while (statement.StepRow()) {
+    sessions.push_back(ReadAuthSession(statement.raw()));
+  }
+  return sessions;
+}
+
+bool AuthRepository::RevokeAuthSession(const std::string &token_hash,
                                        const std::string &revoked_at) {
   Statement statement(db_, "UPDATE auth_sessions SET revoked_at = ?2 WHERE "
-                           "token = ?1 AND revoked_at = '';");
-  statement.BindText(1, token);
+                           "token_hash = ?1 AND revoked_at = '';");
+  statement.BindText(1, token_hash);
   statement.BindText(2, revoked_at);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
 }
 
-bool AuthRepository::TouchAuthSession(const std::string &token,
+int AuthRepository::RevokeAuthSessionsForUser(int user_id,
+                                              const std::string &revoked_at) {
+  Statement statement(db_, "UPDATE auth_sessions SET revoked_at = ?2 WHERE "
+                           "user_id = ?1 AND revoked_at = '';");
+  statement.BindInt(1, user_id);
+  statement.BindText(2, revoked_at);
+  statement.StepDone();
+  return sqlite3_changes(db_);
+}
+
+bool AuthRepository::TouchAuthSession(const std::string &token_hash,
                                       const std::string &last_used_at) {
   Statement statement(
-      db_, "UPDATE auth_sessions SET last_used_at = ?2 WHERE token = ?1;");
-  statement.BindText(1, token);
+      db_, "UPDATE auth_sessions SET last_used_at = ?2 WHERE token_hash = ?1;");
+  statement.BindText(1, token_hash);
   statement.BindText(2, last_used_at);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
@@ -877,9 +948,9 @@ void AuthRepository::InsertSecuredConnectionSession(
     const SecuredConnectionSessionRecord &session) {
   Statement statement(db_,
                       "INSERT INTO secured_connection_sessions("
-                      "token, user_id, plane_name, expires_at, last_used_at"
+                      "token_hash, user_id, plane_name, expires_at, last_used_at"
                       ") VALUES (?1, ?2, ?3, ?4, ?5);");
-  statement.BindText(1, session.token);
+  statement.BindText(1, session.token_hash);
   statement.BindText(2, session.user_id);
   statement.BindText(3, session.plane_name);
   statement.BindText(4, session.expires_at);
@@ -889,14 +960,14 @@ void AuthRepository::InsertSecuredConnectionSession(
 
 std::optional<SecuredConnectionSessionRecord>
 AuthRepository::LoadActiveSecuredConnectionSession(
-    const std::string &token, const std::string &plane_name) const {
+    const std::string &token_hash, const std::string &plane_name) const {
   Statement statement(
-      db_, "SELECT token, user_id, plane_name, expires_at, created_at, "
+      db_, "SELECT token_hash, user_id, plane_name, expires_at, created_at, "
            "revoked_at, last_used_at "
            "FROM secured_connection_sessions "
-           "WHERE token = ?1 AND plane_name = ?2 AND revoked_at = '' "
+           "WHERE token_hash = ?1 AND plane_name = ?2 AND revoked_at = '' "
            "AND expires_at >= CURRENT_TIMESTAMP;");
-  statement.BindText(1, token);
+  statement.BindText(1, token_hash);
   statement.BindText(2, plane_name);
   if (!statement.StepRow()) {
     return std::nullopt;
@@ -905,10 +976,10 @@ AuthRepository::LoadActiveSecuredConnectionSession(
 }
 
 bool AuthRepository::TouchSecuredConnectionSession(
-    const std::string &token, const std::string &last_used_at) {
+    const std::string &token_hash, const std::string &last_used_at) {
   Statement statement(db_, "UPDATE secured_connection_sessions SET "
-                           "last_used_at = ?2 WHERE token = ?1;");
-  statement.BindText(1, token);
+                           "last_used_at = ?2 WHERE token_hash = ?1;");
+  statement.BindText(1, token_hash);
   statement.BindText(2, last_used_at);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
@@ -972,7 +1043,7 @@ UserRecord AuthRepository::ReadUser(sqlite3_stmt *statement) {
       sqlite3_column_int(statement, 0), ToColumnText(statement, 1),
       ToColumnText(statement, 2),       ToColumnText(statement, 3),
       ToColumnText(statement, 4),       ToColumnText(statement, 5),
-      ToColumnText(statement, 6),
+      sqlite3_column_int(statement, 6) != 0,
   };
 }
 
@@ -998,6 +1069,7 @@ AuthRepository::ReadRegistrationInvite(sqlite3_stmt *statement) {
       sqlite3_column_int(statement, 2), ToColumnText(statement, 3),
       ToColumnText(statement, 4),       ToOptionalColumnInt(statement, 5),
       ToColumnText(statement, 6),       ToColumnText(statement, 7),
+      sqlite3_column_int(statement, 8),
   };
 }
 

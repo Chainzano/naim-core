@@ -44,8 +44,8 @@ int training_controller_checks_tests() {
   source.Initialize();
   target.Initialize();
   const auto owner =
-      source.CreateBootstrapAdmin("operator", "unused-fixture-password-hash");
-  target.CreateBootstrapAdmin("operator", "unused-fixture-password-hash");
+      source.CreateBootstrapAdmin("operator");
+  target.CreateBootstrapAdmin("operator");
   naim::RegisteredHostRecord host;
   host.node_name = "target-node";
   host.registration_state = "registered";

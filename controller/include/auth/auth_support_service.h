@@ -31,6 +31,11 @@ public:
   RequireControllerAdminUser(naim::ControllerStore &store,
                              const HttpRequest &request) const;
 
+  // True when the request carries an active access key. The router uses it
+  // to answer 403 instead of 401 when the key does not have the scope.
+  bool HasActiveAccessKey(naim::ControllerStore &store,
+                          const HttpRequest &request) const;
+
   // Ends the session that the request carries. Service account tokens are
   // not sessions and stay valid.
   void RevokeControllerSession(naim::ControllerStore &store,
@@ -50,6 +55,7 @@ public:
   std::string ClearSessionCookieHeader(const HttpRequest &request) const;
   bool IsSecureRequestTransport(const HttpRequest &request) const;
   std::string ResolveRequestRemoteAddress(const HttpRequest &request) const;
+  // Returns the session token. The store keeps only its SHA-256 hash.
   std::string CreateControllerSession(
       naim::ControllerStore &store, int user_id,
       const std::string &session_kind, const std::string &plane_name = "",
@@ -78,10 +84,13 @@ public:
 
   void CleanupExpiredPendingAuthFlows() const;
 
+  // Every plane API call needs a credential: a browser session, an access key
+  // with plane:access (bound to this plane or unbound), or a plane-bound
+  // service, SSH or secured-connection session.
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
-  AuthenticateProtectedPlaneRequest(naim::ControllerStore &store,
-                                    const HttpRequest &request,
-                                    const std::string &plane_name) const;
+  AuthenticatePlaneRequest(naim::ControllerStore &store,
+                           const HttpRequest &request,
+                           const std::string &plane_name) const;
 
 private:
   mutable std::mutex pending_webauthn_mutex_;

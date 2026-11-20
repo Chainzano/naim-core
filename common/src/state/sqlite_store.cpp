@@ -152,15 +152,11 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL,
-    password_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_login_at TEXT NOT NULL DEFAULT ''
+    last_login_at TEXT NOT NULL DEFAULT '',
+    disabled INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_admin
-    ON users(role)
-    WHERE role = 'admin';
 
 CREATE TABLE IF NOT EXISTS webauthn_credentials (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,13 +173,14 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
 
 CREATE TABLE IF NOT EXISTS registration_invites (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    token TEXT NOT NULL UNIQUE,
+    token_hash TEXT NOT NULL UNIQUE,
     created_by_user_id INTEGER NOT NULL,
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     used_by_user_id INTEGER,
     used_at TEXT NOT NULL DEFAULT '',
     revoked_at TEXT NOT NULL DEFAULT '',
+    target_user_id INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (used_by_user_id) REFERENCES users(id) ON DELETE SET NULL
 );
@@ -202,7 +199,7 @@ CREATE TABLE IF NOT EXISTS user_ssh_keys (
 );
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
-    token TEXT PRIMARY KEY,
+    token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,
     session_kind TEXT NOT NULL,
     plane_name TEXT NOT NULL DEFAULT '',
@@ -263,7 +260,7 @@ CREATE TABLE IF NOT EXISTS secured_connection_users (
 );
 
 CREATE TABLE IF NOT EXISTS secured_connection_sessions (
-    token TEXT PRIMARY KEY,
+    token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     plane_name TEXT NOT NULL,
     expires_at TEXT NOT NULL,
@@ -1224,23 +1221,27 @@ std::vector<UserRecord> ControllerStore::LoadUsers() const {
   return AuthRepository(AsSqlite(db_)).LoadUsers();
 }
 
-UserRecord
-ControllerStore::CreateBootstrapAdmin(const std::string &username,
-                                      const std::string &password_hash) {
-  return AuthRepository(AsSqlite(db_))
-      .CreateBootstrapAdmin(username, password_hash);
+UserRecord ControllerStore::CreateBootstrapAdmin(const std::string &username) {
+  return AuthRepository(AsSqlite(db_)).CreateBootstrapAdmin(username);
 }
 
 UserRecord
-ControllerStore::CreateInvitedUser(const std::string &invite_token,
-                                   const std::string &username,
-                                   const std::string &password_hash) {
+ControllerStore::CreateInvitedUser(const std::string &invite_token_hash,
+                                   const std::string &username) {
   return AuthRepository(AsSqlite(db_))
-      .CreateInvitedUser(invite_token, username, password_hash);
+      .CreateInvitedUser(invite_token_hash, username);
 }
 
 bool ControllerStore::SetTrainingOperator(int user_id, bool enabled) {
   return AuthRepository(AsSqlite(db_)).SetTrainingOperator(user_id, enabled);
+}
+
+UserAccessUpdateResult
+ControllerStore::UpdateUserAccess(int user_id, const std::string &role,
+                                  bool disabled,
+                                  const std::string &changed_at) {
+  return AuthRepository(AsSqlite(db_))
+      .UpdateUserAccess(user_id, role, disabled, changed_at);
 }
 
 void ControllerStore::UpdateUserLastLoginAt(int user_id,
@@ -1272,17 +1273,25 @@ ControllerStore::LoadWebAuthnCredentialById(
       .LoadWebAuthnCredentialById(credential_id);
 }
 
-RegistrationInviteRecord
-ControllerStore::CreateRegistrationInvite(int created_by_user_id,
-                                          const std::string &token,
-                                          const std::string &expires_at) {
+bool ControllerStore::DeleteWebAuthnCredential(int user_id,
+                                               int credential_row_id) {
   return AuthRepository(AsSqlite(db_))
-      .CreateRegistrationInvite(created_by_user_id, token, expires_at);
+      .DeleteWebAuthnCredential(user_id, credential_row_id);
+}
+
+RegistrationInviteRecord ControllerStore::CreateRegistrationInvite(
+    int created_by_user_id, const std::string &token_hash,
+    const std::string &expires_at, int target_user_id) {
+  return AuthRepository(AsSqlite(db_))
+      .CreateRegistrationInvite(created_by_user_id, token_hash, expires_at,
+                                target_user_id);
 }
 
 std::optional<RegistrationInviteRecord>
-ControllerStore::LoadRegistrationInviteByToken(const std::string &token) const {
-  return AuthRepository(AsSqlite(db_)).LoadRegistrationInviteByToken(token);
+ControllerStore::LoadRegistrationInviteByTokenHash(
+    const std::string &token_hash) const {
+  return AuthRepository(AsSqlite(db_))
+      .LoadRegistrationInviteByTokenHash(token_hash);
 }
 
 std::vector<RegistrationInviteRecord>
@@ -1290,11 +1299,11 @@ ControllerStore::LoadActiveRegistrationInvites() const {
   return AuthRepository(AsSqlite(db_)).LoadActiveRegistrationInvites();
 }
 
-bool ControllerStore::MarkRegistrationInviteUsed(const std::string &token,
-                                                 int used_by_user_id,
-                                                 const std::string &used_at) {
+bool ControllerStore::MarkRegistrationInviteUsed(
+    const std::string &token_hash, int used_by_user_id,
+    const std::string &used_at) {
   return AuthRepository(AsSqlite(db_))
-      .MarkRegistrationInviteUsed(token, used_by_user_id, used_at);
+      .MarkRegistrationInviteUsed(token_hash, used_by_user_id, used_at);
 }
 
 bool ControllerStore::RevokeRegistrationInvite(int invite_id,
@@ -1339,20 +1348,33 @@ void ControllerStore::InsertAuthSession(const AuthSessionRecord &session) {
 }
 
 std::optional<AuthSessionRecord> ControllerStore::LoadActiveAuthSession(
-    const std::string &token, const std::optional<std::string> &session_kind,
+    const std::string &token_hash,
+    const std::optional<std::string> &session_kind,
     const std::optional<std::string> &plane_name) const {
   return AuthRepository(AsSqlite(db_))
-      .LoadActiveAuthSession(token, session_kind, plane_name);
+      .LoadActiveAuthSession(token_hash, session_kind, plane_name);
 }
 
-bool ControllerStore::RevokeAuthSession(const std::string &token,
+std::vector<AuthSessionRecord>
+ControllerStore::LoadActiveAuthSessionsForUser(int user_id) const {
+  return AuthRepository(AsSqlite(db_)).LoadActiveAuthSessionsForUser(user_id);
+}
+
+bool ControllerStore::RevokeAuthSession(const std::string &token_hash,
                                         const std::string &revoked_at) {
-  return AuthRepository(AsSqlite(db_)).RevokeAuthSession(token, revoked_at);
+  return AuthRepository(AsSqlite(db_)).RevokeAuthSession(token_hash, revoked_at);
 }
 
-bool ControllerStore::TouchAuthSession(const std::string &token,
+int ControllerStore::RevokeAuthSessionsForUser(int user_id,
+                                               const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RevokeAuthSessionsForUser(user_id, revoked_at);
+}
+
+bool ControllerStore::TouchAuthSession(const std::string &token_hash,
                                        const std::string &last_used_at) {
-  return AuthRepository(AsSqlite(db_)).TouchAuthSession(token, last_used_at);
+  return AuthRepository(AsSqlite(db_))
+      .TouchAuthSession(token_hash, last_used_at);
 }
 
 void ControllerStore::InsertServiceAccount(
@@ -1512,15 +1534,15 @@ void ControllerStore::InsertSecuredConnectionSession(
 
 std::optional<SecuredConnectionSessionRecord>
 ControllerStore::LoadActiveSecuredConnectionSession(
-    const std::string &token, const std::string &plane_name) const {
+    const std::string &token_hash, const std::string &plane_name) const {
   return AuthRepository(AsSqlite(db_))
-      .LoadActiveSecuredConnectionSession(token, plane_name);
+      .LoadActiveSecuredConnectionSession(token_hash, plane_name);
 }
 
 bool ControllerStore::TouchSecuredConnectionSession(
-    const std::string &token, const std::string &last_used_at) {
+    const std::string &token_hash, const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_))
-      .TouchSecuredConnectionSession(token, last_used_at);
+      .TouchSecuredConnectionSession(token_hash, last_used_at);
 }
 
 void ControllerStore::InsertSecuredConnectionAuthLog(

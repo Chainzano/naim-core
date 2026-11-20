@@ -4,6 +4,7 @@
 #include "app/controller_main_includes.h"
 
 #include "app/controller_time_support.h"
+#include "auth/registration_invites.h"
 #include "auth/service_account_scopes.h"
 #include "training/training_executor_contract.h"
 #include "training/training_controller_link.h"
@@ -108,9 +109,111 @@ void WriteOwnerOnlyFile(const std::filesystem::path &path,
   }
 }
 
+json AccessKeyMetadata(const naim::ServiceAccountRecord &account) {
+  return json{{"id", account.id},
+              {"name", account.name},
+              {"owner_user_id", account.owner_user_id > 0
+                                    ? json(account.owner_user_id)
+                                    : json(nullptr)},
+              {"plane_name", account.plane_name},
+              {"scopes", json::parse(account.scopes_json, nullptr, false)},
+              {"expires_at", account.expires_at},
+              {"created_at", account.created_at},
+              {"last_used_at", account.last_used_at.empty()
+                                   ? json(nullptr)
+                                   : json(account.last_used_at)}};
+}
+
 } // namespace
 
 ControllerApp::ControllerApp(int argc, char **argv) : cli_(argc, argv) {}
+
+// The secret of a new key goes only to an owner-only file. The command
+// output and the database never contain it.
+int ControllerApp::RunAccessKeyCommand() {
+  const auto action = cli_.Argument(0).value_or("");
+  naim::ControllerStore store(ResolveDbPath(cli_.db()));
+  store.Initialize();
+  if (action == "list") {
+    json items = json::array();
+    for (const auto &account : store.LoadServiceAccounts(false)) {
+      items.push_back(AccessKeyMetadata(account));
+    }
+    std::cout << items.dump() << '\n';
+    return 0;
+  }
+  const auto name = cli_.name();
+  if (!name.has_value() || name->empty())
+    throw std::runtime_error("--name is required");
+  if (action == "revoke") {
+    const auto account = store.LoadServiceAccountByName(*name);
+    if (!account.has_value())
+      throw std::runtime_error("access key was not found");
+    const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
+    if (account->revoked_at.empty() &&
+        !store.RevokeServiceAccount(account->id, now))
+      throw std::runtime_error("access key could not be revoked");
+    std::cout << json{{"id", account->id},
+                      {"name", account->name},
+                      {"revoked_at", account->revoked_at.empty()
+                                         ? now
+                                         : account->revoked_at},
+                      {"status", "revoked"}}
+                     .dump()
+              << '\n';
+    return 0;
+  }
+  if (action != "issue")
+    throw std::runtime_error("use: access-key issue|list|revoke");
+  const auto scopes_text = cli_.scopes();
+  const auto secret_file = cli_.secret_file();
+  if (!scopes_text.has_value() || !secret_file.has_value())
+    throw std::runtime_error("--scopes and --secret-file are required");
+  if (name->size() > 128 ||
+      !std::ranges::all_of(*name, [](unsigned char item) {
+        return std::isalnum(item) || item == '.' || item == '_' ||
+               item == ':' || item == '-';
+      }))
+    throw std::runtime_error("access key name contains unsupported characters");
+  json scopes = json::array();
+  std::istringstream input(*scopes_text);
+  std::string scope;
+  while (std::getline(input, scope, ',')) {
+    if (!ServiceAccountScopes().contains(scope))
+      throw std::runtime_error("unsupported access key scope: " + scope);
+    scopes.push_back(scope);
+  }
+  if (scopes.empty())
+    throw std::runtime_error("at least one access key scope is required");
+  const auto token = NewAccessKeySecret();
+  const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
+  naim::ServiceAccountRecord account;
+  account.id = "sa-" + naim::ComputeSha256Hex(*name + now + token).substr(0, 24);
+  account.name = *name;
+  account.token_hash = naim::ComputeSha256Hex(token);
+  account.plane_name = cli_.plane().value_or("");
+  account.scopes_json = scopes.dump();
+  account.expires_at = cli_.expires_at().value_or("2099-12-31 23:59:59");
+  WriteOwnerOnlyFile(*secret_file, token);
+  try {
+    if (cli_.ensure())
+      store.UpsertServiceAccount(account);
+    else
+      store.InsertServiceAccount(account);
+  } catch (...) {
+    std::error_code ignored;
+    std::filesystem::remove(*secret_file, ignored);
+    throw;
+  }
+  const auto stored = store.LoadServiceAccountByName(account.name);
+  if (!stored.has_value())
+    throw std::runtime_error("access key was not persisted");
+  auto payload = AccessKeyMetadata(*stored);
+  payload["secret_file"] = *secret_file;
+  payload["ensured"] = cli_.ensure();
+  std::cout << payload.dump() << '\n';
+  return 0;
+}
 
 int ControllerApp::Run() {
   if (!cli_.HasCommand()) {
@@ -135,9 +238,9 @@ int ControllerApp::Run() {
       if (!creator || creator->role != "admin")
         throw std::runtime_error(
             "Select an existing administrator as the invitation owner");
-      const auto token = naim::ComputeSha256Hex(naim::RandomTokenBase64(32));
+      const auto token = NewRegistrationInviteToken();
       const auto invite = store.CreateRegistrationInvite(
-          creator->id, token,
+          creator->id, naim::ComputeSha256Hex(token),
           ControllerTimeSupport::SqlTimestampAfterSeconds(lifetime));
       try {
         WriteOwnerOnlyFile(
@@ -323,86 +426,8 @@ int ControllerApp::Run() {
                 << '\n';
       return 0;
     }
-    if (command == "issue-service-account") {
-      const auto name = cli_.name();
-      const auto scopes_text = cli_.scopes();
-      if (!name.has_value() || name->empty() || !scopes_text.has_value())
-        throw std::runtime_error("--name and --scopes are required");
-      if (name->size() > 128 ||
-          !std::ranges::all_of(*name, [](unsigned char item) {
-            return std::isalnum(item) || item == '.' || item == '_' ||
-                   item == ':' || item == '-';
-          }))
-        throw std::runtime_error(
-            "service-account name contains unsupported characters");
-      nlohmann::json scopes = nlohmann::json::array();
-      std::istringstream input(*scopes_text);
-      std::string scope;
-      while (std::getline(input, scope, ',')) {
-        if (!ServiceAccountScopes().contains(scope))
-          throw std::runtime_error("unsupported service-account scope: " +
-                                   scope);
-        scopes.push_back(scope);
-      }
-      if (scopes.empty())
-        throw std::runtime_error(
-            "at least one service-account scope is required");
-      const auto db_path = ResolveDbPath(db_arg);
-      naim::ControllerStore store(db_path);
-      store.Initialize();
-      const auto token = NewAccessKeySecret();
-      const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
-      naim::ServiceAccountRecord account;
-      account.id =
-          "sa-" + naim::ComputeSha256Hex(*name + now + token).substr(0, 24);
-      account.name = *name;
-      account.token_hash = naim::ComputeSha256Hex(token);
-      account.plane_name = cli_.plane().value_or("");
-      account.scopes_json = scopes.dump();
-      account.expires_at = cli_.expires_at().value_or("2099-12-31 23:59:59");
-      account.last_used_at = "";
-      if (cli_.ensure())
-        store.UpsertServiceAccount(account);
-      else
-        store.InsertServiceAccount(account);
-      const auto stored = store.LoadServiceAccountByName(account.name);
-      if (!stored.has_value())
-        throw std::runtime_error("service account was not persisted");
-      std::cout << nlohmann::json{{"id", stored->id},
-                                  {"name", account.name},
-                                  {"plane_name", account.plane_name},
-                                  {"scopes", scopes},
-                                  {"expires_at", account.expires_at},
-                                  {"token", token},
-                                  {"ensured", cli_.ensure()},
-                                  {"token_visible_once", true}}
-                       .dump()
-                << '\n';
-      return 0;
-    }
-    if (command == "revoke-service-account") {
-      const auto name = cli_.name();
-      if (!name.has_value() || name->empty())
-        throw std::runtime_error("--name is required");
-      const auto db_path = ResolveDbPath(db_arg);
-      naim::ControllerStore store(db_path);
-      store.Initialize();
-      const auto account = store.LoadServiceAccountByName(*name);
-      if (!account.has_value())
-        throw std::runtime_error("service account was not found");
-      const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
-      if (account->revoked_at.empty() &&
-          !store.RevokeServiceAccount(account->id, now))
-        throw std::runtime_error("service account could not be revoked");
-      std::cout << nlohmann::json{{"id", account->id},
-                                  {"name", account->name},
-                                  {"revoked_at", account->revoked_at.empty()
-                                                     ? now
-                                                     : account->revoked_at},
-                                  {"status", "revoked"}}
-                       .dump()
-                << '\n';
-      return 0;
+    if (command == "access-key") {
+      return RunAccessKeyCommand();
     }
     const auto controller_target =
         ResolveControllerTarget(cli_.controller(), db_arg);

@@ -287,7 +287,6 @@ json ToJson(const UserRecord& user_record) {
               {"id", user_record.id},
               {"username", user_record.username},
               {"role", user_record.role},
-              {"password_hash", user_record.password_hash},
               {"created_at", user_record.created_at},
               {"updated_at", user_record.updated_at},
               {"last_login_at", user_record.last_login_at},
@@ -304,7 +303,6 @@ UserRecord UserRecordFromJson(const json& value) {
   user_record.id = value.value("id", user_record.id);
   user_record.username = value.value("username", user_record.username);
   user_record.role = value.value("role", user_record.role);
-  user_record.password_hash = value.value("password_hash", user_record.password_hash);
   user_record.created_at = value.value("created_at", user_record.created_at);
   user_record.updated_at = value.value("updated_at", user_record.updated_at);
   user_record.last_login_at = value.value("last_login_at", user_record.last_login_at);
@@ -1211,12 +1209,9 @@ std::string SerializePlaneMigrationBundleJson(const PlaneMigrationBundle &state)
   json value = json::object();
 
   value["plane"] = ToJson(state.plane);
-  // Legacy full owner record kept for backward-compatible readers only;
-  // delegation send-side must not populate password_hash (see owner_surface).
+  // Legacy full owner record kept for backward-compatible readers only.
   if (state.owner_user.has_value()) {
-    json legacy_owner = ToJson(state.owner_user.value());
-    legacy_owner.erase("password_hash");
-    value["owner_user"] = std::move(legacy_owner);
+    value["owner_user"] = ToJson(state.owner_user.value());
   }
   if (state.owner_surface.has_value()) {
     value["owner_surface"] = ToJsonDelegatedOwner(*state.owner_surface);

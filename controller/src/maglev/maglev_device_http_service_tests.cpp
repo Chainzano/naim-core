@@ -200,10 +200,10 @@ int maglev_device_http_service_tests() {
   const auto db_path = temp.path / "controller.sqlite";
   naim::ControllerStore store(db_path.string());
   store.Initialize();
-  const auto user = store.CreateBootstrapAdmin("admin", "test-hash");
+  const auto user = store.CreateBootstrapAdmin("admin");
   const std::string token = "test-session-token";
   store.InsertAuthSession(naim::AuthSessionRecord{
-      token,
+      naim::ComputeSha256Hex(token),
       user.id,
       "web",
       "",
@@ -215,7 +215,7 @@ int maglev_device_http_service_tests() {
   });
   const std::string plane_token = "test-plane-session-token";
   store.InsertAuthSession(naim::AuthSessionRecord{
-      plane_token,
+      naim::ComputeSha256Hex(plane_token),
       user.id,
       "ssh",
       "maglev-service",
@@ -238,7 +238,7 @@ int maglev_device_http_service_tests() {
       "",
   });
   store.InsertSecuredConnectionSession(naim::SecuredConnectionSessionRecord{
-      secured_token,
+      naim::ComputeSha256Hex(secured_token),
       "secured-user-1",
       "maglev-service",
       "2999-01-01 00:00:00",

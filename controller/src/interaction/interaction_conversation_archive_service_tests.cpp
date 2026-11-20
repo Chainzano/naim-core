@@ -84,7 +84,7 @@ void TestArchivesInactiveSessions() {
     naim::ControllerStore store(db_path);
     store.Initialize();
     InsertPlane(db_path, "plane-a");
-    const auto user = store.CreateBootstrapAdmin("archive-user", "hash");
+    const auto user = store.CreateBootstrapAdmin("archive-user");
 
     naim::InteractionSessionRecord session;
     session.session_id = "session-1";
@@ -172,7 +172,7 @@ void TestRestoresArchivedSession() {
     naim::ControllerStore store(db_path);
     store.Initialize();
     InsertPlane(db_path, "plane-b");
-    const auto user = store.CreateBootstrapAdmin("restore-user", "hash");
+    const auto user = store.CreateBootstrapAdmin("restore-user");
 
     const naim::controller::InteractionConversationPayloadBuilder payload_builder;
     const std::filesystem::path archive_path =

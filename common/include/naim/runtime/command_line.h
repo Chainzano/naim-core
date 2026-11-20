@@ -10,6 +10,9 @@ public:
 
   bool HasCommand() const;
   bool HasFlag(const char* name) const;
+  // A positional argument after the command, for example the action of
+  // "naim-controller access-key issue". Index 0 is the first one.
+  std::optional<std::string> Argument(std::size_t index) const;
 
   const std::string& command() const;
 

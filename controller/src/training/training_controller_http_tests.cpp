@@ -21,8 +21,7 @@ int training_controller_http_tests() {
   const auto remote_path = (root / "remote.sqlite").string();
   naim::ControllerStore store(path);
   store.Initialize();
-  const auto admin = store.CreateBootstrapAdmin(
-      "administrator", naim::HashPassword("fixture-password"));
+  const auto admin = store.CreateBootstrapAdmin("administrator");
   AuthSupportService auth;
   HttpRequest request;
   request.path = "/api/v1/training/controller-links/identity";
@@ -38,8 +37,7 @@ int training_controller_http_tests() {
   const auto administrator_session = request.headers.at("x-naim-session-token");
   const auto invite = naim::RandomTokenBase64(24);
   store.CreateRegistrationInvite(admin.id, invite, "2100-01-01 00:00:00");
-  const auto operator_user = store.CreateInvitedUser(
-      invite, "operator", naim::HashPassword("fixture-password"));
+  const auto operator_user = store.CreateInvitedUser(invite, "operator");
   check(store.SetTrainingOperator(operator_user.id, true),
         "operator setup failed");
   request.headers["x-naim-session-token"] =

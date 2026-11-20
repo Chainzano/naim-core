@@ -44,15 +44,14 @@ InteractionStreamHttpRequestPreparationService::Prepare(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
-        store, request, plane_name);
-    if (setup.resolution.desired_state.protected_plane &&
-        !authenticated.has_value()) {
+    const auto authenticated =
+        auth_support.AuthenticatePlaneRequest(store, request, plane_name);
+    if (!authenticated.has_value()) {
       return InteractionStreamHttpRequestPreparationResult{
           error_response_builder.Build(
               401, request_id, "unauthorized",
-              "protected plane requires an authenticated WebAuthn session or "
-              "SSH API session",
+              "plane API requires a browser session or an access key with "
+              "plane:access",
               false, plane_name),
           std::nullopt,
       };

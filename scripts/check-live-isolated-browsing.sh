@@ -181,6 +181,7 @@ PY
 echo "isolated-browsing-live: init controller db"
 "${build_dir}/naim-controller" init-db --db "${db_path}" >/dev/null
 python3 - "${db_path}" "${auth_token}" <<'PY'
+import hashlib
 import sqlite3
 import sys
 
@@ -189,15 +190,16 @@ auth_token = sys.argv[2]
 conn = sqlite3.connect(db_path)
 try:
     conn.execute(
-        "INSERT INTO users(username, role, password_hash) VALUES (?, 'admin', '')",
+        "INSERT INTO users(username, role) VALUES (?, 'admin')",
         ("live-admin",),
     )
+    # The controller stores only the SHA-256 hash of a session token.
     conn.execute(
         """
-        INSERT INTO auth_sessions(token, user_id, session_kind, plane_name, expires_at, last_used_at)
+        INSERT INTO auth_sessions(token_hash, user_id, session_kind, plane_name, expires_at, last_used_at)
         VALUES (?, 1, 'web', '', datetime('now', '+1 day'), datetime('now'))
         """,
-        (auth_token,),
+        (hashlib.sha256(auth_token.encode()).hexdigest(),),
     )
     conn.execute(
         """

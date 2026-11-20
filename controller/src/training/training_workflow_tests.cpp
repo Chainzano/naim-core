@@ -218,7 +218,7 @@ void CheckSharedCompletionBudget(const std::filesystem::path &root, json executo
   const auto path = (directory / "controller.sqlite").string();
   naim::ControllerStore store(path);
   store.Initialize();
-  store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  store.CreateBootstrapAdmin("operator");
   naim::RegisteredHostRecord host;
   host.node_name = "compute";
   host.registration_state = "registered";
@@ -272,7 +272,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   const auto path = (directory / "controller.sqlite").string();
   naim::ControllerStore store(path);
   store.Initialize();
-  store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  store.CreateBootstrapAdmin("operator");
   store.UpsertControllerSetting("training.storage.policy.compute",
                                 R"({"reserve_gib":0,"reserve_percent":0})");
   naim::RegisteredHostRecord host;
@@ -465,7 +465,7 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     const auto path = (directory / "controller.sqlite").string();
     naim::ControllerStore store(path);
     store.Initialize();
-    store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+    store.CreateBootstrapAdmin("operator");
     naim::RegisteredHostRecord host;
     host.node_name = "compute";
     host.registration_state = "registered";
@@ -538,7 +538,7 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
   const auto path = (directory / "controller.sqlite").string();
   naim::ControllerStore store(path);
   store.Initialize();
-  store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  store.CreateBootstrapAdmin("operator");
   naim::RegisteredHostRecord host;
   host.node_name = "storage";
   host.registration_state = "registered";
@@ -2014,7 +2014,7 @@ int training_workflow_tests() {
   naim::ControllerStore store(path);
   store.Initialize();
   const auto owner =
-      store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+      store.CreateBootstrapAdmin("operator");
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &r) {

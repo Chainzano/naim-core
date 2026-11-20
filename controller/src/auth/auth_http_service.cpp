@@ -8,7 +8,9 @@
 #include <utility>
 
 #include "app/controller_time_support.h"
+#include "auth/registration_invites.h"
 #include "auth/service_account_scopes.h"
+#include "auth/user_admin_http_service.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
@@ -101,8 +103,6 @@ bool ContainsString(const std::vector<std::string> &items,
                     const std::string &value) {
   return std::find(items.begin(), items.end(), value) != items.end();
 }
-
-constexpr int InviteLifetimeSeconds() { return 60 * 60; }
 
 constexpr int SshChallengeLifetimeSeconds() { return 5 * 60; }
 
@@ -327,6 +327,10 @@ AuthHttpService::HandleRequest(const std::string &db_path,
         db_path, request,
         request.path.substr(
             std::string("/api/v1/auth/installation-grants/").size()));
+  }
+  if (auto response =
+          UserAdminHttpService(support_).HandleRequest(db_path, request)) {
+    return response;
   }
   return support_.build_json_response(404, json{{"status", "not_found"}}, {});
 }
@@ -849,12 +853,10 @@ AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
     const json body = ParseJsonBody(request);
     const std::string username =
         support_.trim(body.value("username", std::string{}));
-    const std::string password = body.value("password", std::string{});
-    if (username.empty() || password.empty()) {
+    if (username.empty()) {
       return support_.build_json_response(
           400,
-          json{{"status", "bad_request"},
-               {"message", "username and password are required"}},
+          json{{"status", "bad_request"}, {"message", "username is required"}},
           {});
     }
     naim::ControllerStore store(db_path);
@@ -874,7 +876,6 @@ AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
         flow_id,
         "bootstrap",
         username,
-        naim::HashPassword(password),
         "",
         0,
         challenge,
@@ -943,8 +944,7 @@ AuthHttpService::HandleBootstrapFinish(const std::string &db_path,
     }
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto user =
-        store.CreateBootstrapAdmin(flow->username, flow->password_hash);
+    const auto user = store.CreateBootstrapAdmin(flow->username);
     const json credential = verification.at("registrationInfo");
     store.InsertWebAuthnCredential(naim::WebAuthnCredentialRecord{
         0,
@@ -998,6 +998,11 @@ AuthHttpService::HandleLoginBegin(const std::string &db_path,
           404, json{{"status", "not_found"}, {"message", "user not found"}},
           {});
     }
+    if (user->disabled) {
+      return support_.build_json_response(
+          403, json{{"status", "user_disabled"}, {"message", "user is disabled"}},
+          {});
+    }
     const auto credentials = store.LoadWebAuthnCredentialsForUser(user->id);
     if (credentials.empty()) {
       return support_.build_json_response(
@@ -1025,7 +1030,6 @@ AuthHttpService::HandleLoginBegin(const std::string &db_path,
         flow_id,
         "login",
         username,
-        "",
         "",
         user->id,
         challenge,
@@ -1125,6 +1129,11 @@ AuthHttpService::HandleLoginFinish(const std::string &db_path,
           404, json{{"status", "not_found"}, {"message", "user not found"}},
           {});
     }
+    if (user->disabled) {
+      return support_.build_json_response(
+          403, json{{"status", "user_disabled"}, {"message", "user is disabled"}},
+          {});
+    }
     const std::string session_token =
         support_.create_controller_session(store, user->id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);
@@ -1153,16 +1162,19 @@ AuthHttpService::HandleInviteLookup(const std::string &db_path,
         request.path.substr(std::string("/api/v1/auth/invite/").size());
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto invite = store.LoadRegistrationInviteByToken(token);
+    const auto invite =
+        store.LoadRegistrationInviteByTokenHash(naim::ComputeSha256Hex(token));
     const bool valid = invite.has_value() && invite->revoked_at.empty() &&
                        invite->used_at.empty() &&
                        invite->expires_at >= support_.utc_now_sql_timestamp();
+    json payload = valid ? support_.build_invite_payload(*invite) : json(nullptr);
+    if (valid && invite->target_user_id > 0) {
+      const auto target = store.LoadUserById(invite->target_user_id);
+      payload["username"] = target.has_value() ? json(target->username)
+                                               : json(nullptr);
+    }
     return support_.build_json_response(
-        valid ? 200 : 404,
-        json{{"valid", valid},
-             {"invite",
-              valid ? support_.build_invite_payload(*invite) : json(nullptr)}},
-        {});
+        valid ? 200 : 404, json{{"valid", valid}, {"invite", payload}}, {});
   } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
@@ -1179,20 +1191,17 @@ AuthHttpService::HandleRegisterBegin(const std::string &db_path,
   try {
     const json body = ParseJsonBody(request);
     const std::string invite_token = body.value("invite_token", std::string{});
-    const std::string username =
-        support_.trim(body.value("username", std::string{}));
-    const std::string password = body.value("password", std::string{});
-    if (invite_token.empty() || username.empty() || password.empty()) {
+    std::string username = support_.trim(body.value("username", std::string{}));
+    if (invite_token.empty()) {
       return support_.build_json_response(
           400,
-          json{
-              {"status", "bad_request"},
-              {"message", "invite_token, username, and password are required"}},
+          json{{"status", "bad_request"}, {"message", "invite_token is required"}},
           {});
     }
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto invite = store.LoadRegistrationInviteByToken(invite_token);
+    const std::string invite_token_hash = naim::ComputeSha256Hex(invite_token);
+    const auto invite = store.LoadRegistrationInviteByTokenHash(invite_token_hash);
     if (!invite.has_value() || !invite->revoked_at.empty() ||
         !invite->used_at.empty() ||
         invite->expires_at < support_.utc_now_sql_timestamp()) {
@@ -1203,7 +1212,26 @@ AuthHttpService::HandleRegisterBegin(const std::string &db_path,
                 "invite is missing, expired, revoked, or already used"}},
           {});
     }
-    if (store.LoadUserByUsername(username).has_value()) {
+    // A recovery invite adds a passkey to its target user. The username in
+    // the request is not used.
+    int recovered_user_id = 0;
+    if (invite->target_user_id > 0) {
+      const auto target = store.LoadUserById(invite->target_user_id);
+      if (!target.has_value() || target->disabled) {
+        return support_.build_json_response(
+            409,
+            json{{"status", "conflict"},
+                 {"message", "the recovery invite user is not available"}},
+            {});
+      }
+      username = target->username;
+      recovered_user_id = target->id;
+    } else if (username.empty()) {
+      return support_.build_json_response(
+          400,
+          json{{"status", "bad_request"}, {"message", "username is required"}},
+          {});
+    } else if (store.LoadUserByUsername(username).has_value()) {
       return support_.build_json_response(
           409,
           json{{"status", "conflict"},
@@ -1214,11 +1242,10 @@ AuthHttpService::HandleRegisterBegin(const std::string &db_path,
     const std::string challenge = naim::RandomTokenBase64(32);
     const PendingWebAuthnFlow flow{
         flow_id,
-        "register",
+        recovered_user_id > 0 ? "recover" : "register",
         username,
-        naim::HashPassword(password),
-        invite_token,
-        0,
+        invite_token_hash,
+        recovered_user_id,
         challenge,
         support_.resolve_webauthn_rp_id(request),
         support_.resolve_webauthn_origin(request),
@@ -1260,7 +1287,8 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
           {});
     }
     const auto flow = support_.load_pending_webauthn_flow(flow_id);
-    if (!flow.has_value() || flow->flow_kind != "register" ||
+    if (!flow.has_value() ||
+        (flow->flow_kind != "register" && flow->flow_kind != "recover") ||
         flow->expires_at < support_.utc_now_sql_timestamp()) {
       return support_.build_json_response(
           410,
@@ -1282,8 +1310,24 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
     }
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto user = store.CreateInvitedUser(
-        flow->invite_token, flow->username, flow->password_hash);
+    std::optional<naim::UserRecord> recovered;
+    if (flow->flow_kind == "recover") {
+      recovered = store.LoadUserById(flow->user_id);
+      if (!recovered.has_value() || recovered->disabled ||
+          !store.MarkRegistrationInviteUsed(flow->invite_token_hash,
+                                            recovered->id,
+                                            support_.utc_now_sql_timestamp())) {
+        return support_.build_json_response(
+            410,
+            json{{"status", "expired"},
+                 {"message", "the recovery invite is no longer valid"}},
+            {});
+      }
+    }
+    const auto user = recovered.has_value()
+                          ? *recovered
+                          : store.CreateInvitedUser(flow->invite_token_hash,
+                                                    flow->username);
     const json credential = verification.at("registrationInfo");
     store.InsertWebAuthnCredential(naim::WebAuthnCredentialRecord{
         0,
@@ -1326,25 +1370,25 @@ HttpResponse AuthHttpService::HandleInvites(const std::string &db_path,
           {{"Set-Cookie", support_.clear_session_cookie_header(request)}});
     }
     if (request.method == "GET") {
+      // Only the token hash is stored, so the list has no registration links.
       json items = json::array();
       for (const auto &invite : store.LoadActiveRegistrationInvites()) {
-        json item = support_.build_invite_payload(invite);
-        item["registration_url"] =
-            support_.build_registration_url(request, invite.token);
-        items.push_back(std::move(item));
+        items.push_back(support_.build_invite_payload(invite));
       }
       return support_.build_json_response(200, json{{"items", items}}, {});
     }
     if (request.method == "POST") {
-      const std::string token =
-          support_.sanitize_token_for_path(naim::RandomTokenBase64(18));
+      const std::string token = naim::controller::NewRegistrationInviteToken();
       const auto invite = store.CreateRegistrationInvite(
-          admin->id, token,
-          support_.sql_timestamp_after_seconds(InviteLifetimeSeconds()));
+          admin->id, naim::ComputeSha256Hex(token),
+          support_.sql_timestamp_after_seconds(
+              naim::controller::kRegistrationInviteLifetimeSeconds));
       json item = support_.build_invite_payload(invite);
-      item["registration_url"] =
-          support_.build_registration_url(request, invite.token);
-      return support_.build_json_response(200, json{{"invite", item}}, {});
+      item["token"] = token;
+      item["registration_url"] = support_.build_registration_url(request, token);
+      return support_.build_json_response(
+          200, json{{"invite", item}, {"token_visible_once", true}},
+          {{"Cache-Control", "no-store"}});
     }
     return support_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});
@@ -1706,11 +1750,9 @@ AuthHttpService::HandleSshChallenge(const std::string &db_path,
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto desired_state = store.LoadDesiredState(plane_name);
-    if (!desired_state.has_value() || !desired_state->protected_plane) {
+    if (!desired_state.has_value()) {
       return support_.build_json_response(
-          404,
-          json{{"status", "not_found"},
-               {"message", "protected plane not found"}},
+          404, json{{"status", "not_found"}, {"message", "plane not found"}},
           {});
     }
     const bool secured_enabled =
@@ -1818,7 +1860,7 @@ AuthHttpService::HandleSshChallenge(const std::string &db_path,
           {});
     }
     const auto user = store.LoadUserByUsername(username);
-    if (!user.has_value()) {
+    if (!user.has_value() || user->disabled) {
       return support_.build_json_response(
           404, json{{"status", "not_found"}, {"message", "user not found"}},
           {});
@@ -1967,7 +2009,7 @@ AuthHttpService::HandleSshVerify(const std::string &db_path,
       store.TouchSecuredConnectionUser(secured_user->id, now);
       const std::string session_token = naim::RandomTokenBase64(32);
       store.InsertSecuredConnectionSession({
-          session_token,
+          naim::ComputeSha256Hex(session_token),
           secured_user->id,
           challenge->plane_name,
           session_expires_at,
