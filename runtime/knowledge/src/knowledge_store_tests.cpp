@@ -2325,9 +2325,157 @@ void GraphActivityTest() {
   Expect(store.Status("test").at("latest_event_sequence") == before, "retrieval telemetry must not append canonical knowledge events");
 }
 
+void HeadUsageMergeTest() {
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  const std::string key = "heads:usage-merge";
+  const nlohmann::json original{{"knowledge_id", "usage-merge"},
+                                {"head_block_id", "usage-block"},
+                                {"version_id", "v7"},
+                                {"content_hash", "hash"},
+                                {"created_at_utc", 10},
+                                {"updated_at_utc", 20},
+                                {"expires_at_utc", 9000},
+                                {"prune_flag", true},
+                                {"extra", nlohmann::json{{"preserve", true}}}};
+  auto expected = original;
+  expected["updated_at_utc"] = 1999;
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    repository.PutJson(key, original);
+    repository.MergeJson(key, {{"updated_at_utc", 50}});
+    repository.MergeJson(key, {{"updated_at_utc", 30}});
+    auto interim = original;
+    interim["updated_at_utc"] = 50;
+    Expect(
+        repository.GetJson(key) == interim,
+        "usage merge must preserve all other head fields and the latest time");
+    std::vector<std::future<void>> writers;
+    for (int worker = 0; worker < 8; ++worker) {
+      writers.push_back(std::async(std::launch::async, [&, worker] {
+        for (int index = worker; index < 1000; index += 8) {
+          repository.MergeJson(key, {{"updated_at_utc", 1000 + index}});
+        }
+      }));
+    }
+    for (auto &writer : writers)
+      writer.get();
+    Expect(repository.GetJson(key) == expected,
+           "concurrent usage merges must preserve the maximum timestamp");
+    repository.MergeJson("heads:missing", {{"updated_at_utc", 500}});
+    Expect(!repository.GetJson("heads:missing"),
+           "usage tracking must not create a missing head");
+    for (const auto &invalid :
+         {nlohmann::json{{"updated_at_utc", -1}},
+          nlohmann::json{{"updated_at_utc", "invalid"}},
+          nlohmann::json{{"head_block_id", "replacement"}}}) {
+      bool rejected = false;
+      try {
+        repository.MergeJson(key, invalid);
+      } catch (const std::invalid_argument &) {
+        rejected = true;
+      }
+      Expect(rejected,
+             "invalid usage operands must be rejected before writing");
+    }
+    repository.CompactStorage(true);
+    Expect(repository.GetJson(key) == expected,
+           "compaction must preserve merged head metadata");
+    repository.MergeJson(key, {{"updated_at_utc", 1500}});
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path, true);
+    repository.Open();
+    Expect(repository.GetJson(key) == expected,
+           "read-only reopen must use the same merge operator");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    Expect(repository.GetJson(key) == expected,
+           "writable reopen must preserve merged head metadata");
+  }
+}
+
+void BlockUsageReadTest() {
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  nlohmann::json saved_block;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    const auto created = store.WriteBlock(
+        {{"block_id", "usage-read"},
+         {"knowledge_id", "usage-read-knowledge"},
+         {"title", "Usage tracking"},
+         {"body", "Retain this block."},
+         {"scope_ids", nlohmann::json::array({"scope.default"})}});
+    saved_block = created.at("block");
+    store.UpdateHead("usage-read-knowledge",
+                     {{"head_block_id", "usage-read"},
+                      {"created_at_utc", 100},
+                      {"updated_at_utc", 100},
+                      {"expires_at_utc", 9000}},
+                     true);
+    auto expected = store.ResolveHead("usage-read-knowledge").at("head");
+    const auto sequence =
+        store.Status("usage-test").at("latest_event_sequence");
+    const auto read = store.ReadBlockForUsing("usage-read");
+    Expect(read.at("block") == saved_block,
+           "usage read must return the original block");
+    const auto head = store.ResolveHead("usage-read-knowledge").at("head");
+    Expect(head.at("updated_at_utc") > 100,
+           "usage read must get knowledge_id from the nested block");
+    expected["updated_at_utc"] = head.at("updated_at_utc");
+    Expect(head == expected, "usage read must only update the usage timestamp");
+    Expect(store.Status("usage-test").at("latest_event_sequence") == sequence,
+           "usage reads must not create knowledge revision events");
+    auto next_block = saved_block;
+    next_block["block_id"] = "usage-read-next";
+    next_block["version_id"] = "v2";
+    store.WriteBlock(next_block);
+    store.ReadBlockForUsing("usage-read");
+    Expect(store.ResolveHead("usage-read-knowledge")
+                   .at("head")
+                   .at("head_block_id") == "usage-read-next",
+           "reading an old block must not replace the current head");
+    Expect(store.ReadBlockForUsing("missing").value("error", "") == "not_found",
+           "missing usage reads must retain the not-found result");
+    store.DeleteBlock("usage-read-next", nlohmann::json::object());
+    Expect(store.ReadBlockForUsing("usage-read-next").value("status", "") ==
+               "deleted",
+           "deleted blocks must not receive usage updates");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    repository.PutJson("heads:usage-read-knowledge",
+                       {{"head_block_id", "usage-read"},
+                        {"knowledge_id", "usage-read-knowledge"},
+                        {"updated_at_utc", "invalid"}});
+    auto orphan = saved_block;
+    orphan["knowledge_id"] = "orphan-knowledge";
+    orphan["block_id"] = "orphan-block";
+    repository.PutJson("blocks:orphan-block", orphan);
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    Expect(store.ReadBlockForUsing("usage-read").at("block") == saved_block,
+           "usage accounting failure must not fail a successful block read");
+    Expect(store.ReadBlockForUsing("orphan-block").contains("block"),
+           "a block without a head must remain readable");
+    Expect(store.ResolveHead("orphan-knowledge").at("head").is_null(),
+           "reading a block without a head must not create an incomplete head");
+  }
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
+  HeadUsageMergeTest();
+  BlockUsageReadTest();
   IndexLinksTest();
   IndexLinksPrivacyContextTest();
   IndexLinksResumeTest();

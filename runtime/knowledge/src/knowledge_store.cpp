@@ -593,7 +593,13 @@ nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string& block_id) {
   std::lock_guard lock(mutation_mutex_);
   const auto response = ReadBlock(block_id);
   if (!read_only_ && response.contains("block") && response.value("status", "") != "deleted") {
-    MarkAsUsedHeadImpl(response.at("block").value("knowledge_id", ""));
+    try {
+      MarkAsUsedHeadImpl(response.at("block").value("knowledge_id", ""));
+    } catch (const std::exception &) {
+      // Usage accounting must not prevent a successful block read.
+      std::cerr << "{\"level\":\"warn\",\"event\":\"knowledge_usage_update_"
+                   "failed\"}\n";
+    }
   }
   return response;
 }
@@ -2455,13 +2461,11 @@ unsigned long long KnowledgeStore::GetAvailableSpace() const {
 }
 
 void KnowledgeStore::MarkAsUsedHeadImpl(const std::string &knowledge_id) {
-  if (knowledge_id.size()) {
-
-    repository_->MergeJson("heads:" + knowledge_id,
-                           nlohmann::json{
-                                          {"updated_at_utc", time(0)},
-                                          });
-  }
+  if (knowledge_id.empty())
+    return;
+  repository_->MergeJson(
+      "heads:" + knowledge_id,
+      nlohmann::json{{"updated_at_utc", std::time(nullptr)}});
 }
 
 nlohmann::json KnowledgeStore::ListReviewItems(const nlohmann::json& payload) const {
