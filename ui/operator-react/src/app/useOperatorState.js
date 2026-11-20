@@ -43,9 +43,6 @@ export function useOperatorState() {
   const initialPlane = routePlane;
   const selectedPage = pageKeyFromPath(location.pathname);
   const settingsSection = settingsSectionFromPath(location.pathname);
-  function setSelectedPage(page) {
-    navigate(pagePath(page));
-  }
   const initialInviteToken = appPathname.startsWith("/register/")
     ? decodeURIComponent(appPathname.slice("/register/".length))
     : "";
@@ -2503,10 +2500,6 @@ export function useOperatorState() {
     ? dashboard.self_services.items
     : [];
   const runningPlanes = planes.filter((plane) => plane?.state === "running");
-  const activePlanes = planes.filter((plane) => {
-    const state = String(plane?.state || "").toLowerCase();
-    return state !== "" && state !== "stopped" && state !== "deleting";
-  });
   const runningPlaneCount = runningPlanes.length;
   const usedModelCount = countModelsUsedByRunningPlanes(runningPlanes);
   const activeModelCount = Array.isArray(modelLibrary.items) ? modelLibrary.items.length : 0;
@@ -2654,17 +2647,6 @@ export function useOperatorState() {
       error: "",
     });
     await refreshSkillsDialog(planeName);
-  }
-  function closeSkillsDialog() {
-    setSkillsDialog({
-      open: false,
-      planeName: "",
-      items: [],
-      mode: "create",
-      form: buildEmptySkillForm(),
-      busy: false,
-      error: "",
-    });
   }
   function startCreateSkill() {
     setSkillsDialog((current) => ({
@@ -3057,9 +3039,6 @@ export function useOperatorState() {
   function openPlaneDashboard(planeName) {
     navigate(planePagePath(planeName));
   }
-  function closePlaneDashboard() {
-    navigate(pagePath("planes"));
-  }
   function buildFleetHostItems(hostItems) {
     const registeredByNode = new Map(
       (hostdHosts || [])
@@ -3293,7 +3272,6 @@ export function useOperatorState() {
     activeModelCount,
     activeModelJobs,
     activeTrainingJobCount,
-    activePlanes,
     activeQuantizationJobs,
     adminInvites,
     alertItems,
@@ -3317,9 +3295,7 @@ export function useOperatorState() {
     chatTranscriptEndRef,
     chatTranscriptRef,
     closeHostOverview,
-    closePlaneDashboard,
     closeQuantizationDialog,
-    closeSkillsDialog,
     createFactoryGroup,
     currentModelJobPage,
     dashboard,
@@ -3418,7 +3394,6 @@ export function useOperatorState() {
     loading,
     navigate,
     openPlaneEditor,
-    routeSearch,
     openQuantizationDialog,
     openSkillsDialog,
     openTelemetryChart,
@@ -3500,8 +3475,6 @@ export function useOperatorState() {
     setQuantizationDialog,
     setQuantizationFilter,
     setQuantizationSearch,
-    setSelectedPage,
-    setSelectedPlane,
     setSelectedTab,
     setSkillsFactory,
     setSshKeyForm,
