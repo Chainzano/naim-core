@@ -30,11 +30,11 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
       << "  naim-controller approve-training-controller --manifest <file> --name <admin-user> [--db <path>]\n"
       << "  naim-controller revoke-training-controller --fingerprint <sha256> --name <admin-user> [--db <path>]\n"
       << "  naim-controller check-training-controller --fingerprint <sha256> [--db <path>]\n"
-      << "  naim-controller issue-service-account --name <name> --scopes "
-         "<comma-list> [--plane <name>] [--expires-at <UTC SQL timestamp>] "
-         "[--ensure] [--db <path>]\n"
-      << "  naim-controller revoke-service-account --name <name> [--db "
-         "<path>]\n"
+      << "  naim-controller access-key issue --name <name> --scopes "
+         "<comma-list> --secret-file <path> [--plane <name>] [--expires-at "
+         "<UTC SQL timestamp>] [--ensure] [--db <path>]\n"
+      << "  naim-controller access-key list [--db <path>]\n"
+      << "  naim-controller access-key revoke --name <name> [--db <path>]\n"
       << "  naim-controller issue-installation-grant --plan-fingerprint "
          "<sha256> --node-public-key <pem-file> --accounts <json-file> "
          "--output <json-file> [--expires-in <300..3600>] [--db <path>]\n"
@@ -235,6 +235,10 @@ std::optional<std::string> ControllerCommandLine::accounts_file() const {
 
 std::optional<std::string> ControllerCommandLine::output_file() const {
   return FindOptionValue("--output");
+}
+
+std::optional<std::string> ControllerCommandLine::secret_file() const {
+  return FindOptionValue("--secret-file");
 }
 
 std::optional<int> ControllerCommandLine::expires_in() const {

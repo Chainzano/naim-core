@@ -37,10 +37,6 @@ std::string ComputeSha256Hex(const std::string& value);
 std::string ComputeFileSha256Hex(
     const std::string& path,
     const std::function<void(std::uintmax_t)>& progress = {});
-std::string HashPassword(const std::string& password);
-bool VerifyPasswordHash(
-    const std::string& password,
-    const std::string& password_hash);
 
 std::string SignDetachedBase64(
     const std::string& message,

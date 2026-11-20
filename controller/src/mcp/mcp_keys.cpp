@@ -144,8 +144,9 @@ void Validate(Json &value, const std::string &role) {
   if (deletion == "training" && role != "admin" && role != "training_operator")
     throw std::invalid_argument("Training cleanup needs a training operator.");
 }
+// A disabled owner has no role, so the keys of that owner stop working.
 std::string OwnerRole(sqlite3 *db, int owner) {
-  Statement q(db, "SELECT role FROM users WHERE id=?1");
+  Statement q(db, "SELECT role FROM users WHERE id=?1 AND disabled=0");
   q.BindInt(1, owner);
   if (!q.StepRow())
     throw std::invalid_argument("The key owner is unavailable.");

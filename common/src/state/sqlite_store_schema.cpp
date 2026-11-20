@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
 #include "naim/state/state_json.h"
@@ -174,6 +175,66 @@ void EnsureMaglevMeshPrincipalSchema(sqlite3* db) {
   Exec(db, "PRAGMA foreign_keys=ON;");
 }
 
+// Earlier releases kept bearer tokens in clear text. This replaces each token
+// with its SHA-256 hash and renames the column, so the migration runs once and
+// the current sessions and invites stay valid.
+// Runs a one-time change in an immediate transaction. The condition is read
+// again inside the transaction, so a second controller process that opens
+// the database at the same time does not repeat the change.
+template <typename Needed, typename Change>
+void RunOnceInTransaction(sqlite3* db, const Needed& needed, const Change& change) {
+  if (!needed()) {
+    return;
+  }
+  Exec(db, "BEGIN IMMEDIATE;");
+  try {
+    if (needed()) {
+      change();
+    }
+    Exec(db, "COMMIT;");
+  } catch (...) {
+    Exec(db, "ROLLBACK;");
+    throw;
+  }
+}
+
+bool IndexExists(sqlite3* db, const std::string& name) {
+  Statement statement(
+      db, "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1;");
+  statement.BindText(1, name);
+  return statement.StepRow();
+}
+
+void HashStoredTokens(sqlite3* db, const std::string& table) {
+  RunOnceInTransaction(db, [&] { return TableHasColumn(db, table, "token"); }, [&] {
+    std::vector<std::string> tokens;
+    {
+      Statement select(db, "SELECT token FROM " + table + ";");
+      while (select.StepRow()) {
+        tokens.push_back(ToColumnText(select.raw(), 0));
+      }
+    }
+    for (const auto& token : tokens) {
+      Statement update(db, "UPDATE " + table + " SET token = ?2 WHERE token = ?1;");
+      update.BindText(1, token);
+      update.BindText(2, ComputeSha256Hex(token));
+      update.StepDone();
+    }
+    Exec(db, "ALTER TABLE " + table + " RENAME COLUMN token TO token_hash;");
+  });
+}
+
+// Browser sign-in uses passkeys only, and several administrators are allowed.
+void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
+  RunOnceInTransaction(db, [&] { return IndexExists(db, "idx_users_single_admin"); },
+                       [&] { Exec(db, "DROP INDEX idx_users_single_admin;"); });
+  RunOnceInTransaction(db, [&] { return TableHasColumn(db, "users", "password_hash"); },
+                       [&] { Exec(db, "ALTER TABLE users DROP COLUMN password_hash;"); });
+  EnsureColumn(db, "users", "disabled", "disabled INTEGER NOT NULL DEFAULT 0");
+  EnsureColumn(db, "registration_invites", "target_user_id",
+               "target_user_id INTEGER NOT NULL DEFAULT 0");
+}
+
 }  // namespace
 
 void InitializeSchema(
@@ -332,7 +393,7 @@ void InitializeSchema(
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS secured_connection_sessions("
-      "token TEXT PRIMARY KEY,"
+      "token_hash TEXT PRIMARY KEY,"
       "user_id TEXT NOT NULL,"
       "plane_name TEXT NOT NULL,"
       "expires_at TEXT NOT NULL,"
@@ -848,6 +909,10 @@ void InitializeSchema(
       "knowledge_vault_services",
       "placement_generation",
       "placement_generation INTEGER NOT NULL DEFAULT 0");
+  EnsurePasskeyOnlyUserSchema(db);
+  HashStoredTokens(db, "auth_sessions");
+  HashStoredTokens(db, "registration_invites");
+  HashStoredTokens(db, "secured_connection_sessions");
 }
 
 }  // namespace naim::sqlite_store_schema

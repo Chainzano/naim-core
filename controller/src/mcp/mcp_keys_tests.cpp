@@ -44,8 +44,9 @@ int mcp_keys_tests() {
   Check(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open fixture");
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
     naim::sqlite_store_support::Exec(
-        raw, "CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT NOT NULL);"
-             "INSERT INTO users "
+        raw, "CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT NOT NULL,"
+             "disabled INTEGER NOT NULL DEFAULT 0);"
+             "INSERT INTO users(id,role) "
              "VALUES(1,'admin'),(2,'training_operator'),(3,'user');");
     McpKeys keys(path);
     Json policy{
@@ -71,6 +72,10 @@ int mcp_keys_tests() {
     Check(keys.List(1, true).size() == 2, "administrator key list missing");
     Reject([&] { keys.Authenticate("Bearer " + secret); },
            "non-key input authenticated");
+    naim::sqlite_store_support::Exec(raw, "UPDATE users SET disabled=1 WHERE id=2;");
+    Reject([&] { keys.Authenticate(secret); },
+           "a key of a disabled owner authenticated");
+    naim::sqlite_store_support::Exec(raw, "UPDATE users SET disabled=0 WHERE id=2;");
     Reject([&] { keys.Issue(3, policy); },
            "ordinary user gained training management");
     auto forbidden = policy;
@@ -277,8 +282,9 @@ int mcp_keys_tests() {
             {"knowledge", {{"read", true}, {"manage", false}}}}}};
       naim::sqlite_store_support::Exec(
           legacy_raw,
-          "CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT NOT NULL);"
-          "INSERT INTO users VALUES(1,'admin');"
+          "CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT NOT NULL,"
+          "disabled INTEGER NOT NULL DEFAULT 0);"
+          "INSERT INTO users(id,role) VALUES(1,'admin');"
           "CREATE TABLE mcp_api_keys(id TEXT PRIMARY KEY,owner_user_id INTEGER "
           "NOT NULL,secret_hash TEXT NOT NULL UNIQUE,prefix TEXT NOT NULL,"
           "policy_json TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,"

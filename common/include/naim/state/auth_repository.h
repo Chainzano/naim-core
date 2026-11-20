@@ -21,14 +21,18 @@ public:
   LoadUserByUsername(const std::string &username) const;
   std::vector<UserRecord> LoadUsers() const;
 
-  UserRecord CreateBootstrapAdmin(const std::string &username,
-                                  const std::string &password_hash);
-  UserRecord CreateInvitedUser(const std::string &invite_token,
-                               const std::string &username,
-                               const std::string &password_hash);
+  UserRecord CreateBootstrapAdmin(const std::string &username);
+  UserRecord CreateInvitedUser(const std::string &invite_token_hash,
+                               const std::string &username);
 
   void UpdateUserLastLoginAt(int user_id, const std::string &last_login_at);
   bool SetTrainingOperator(int user_id, bool enabled);
+  // Changes the role and the disabled flag in one transaction. The last
+  // active administrator cannot lose the role or be disabled. Disabling a
+  // user revokes the browser and SSH sessions of that user.
+  UserAccessUpdateResult UpdateUserAccess(int user_id, const std::string &role,
+                                          bool disabled,
+                                          const std::string &changed_at);
 
   void InsertWebAuthnCredential(const WebAuthnCredentialRecord &credential);
   void UpdateWebAuthnCredentialCounter(const std::string &credential_id,
@@ -38,14 +42,17 @@ public:
   LoadWebAuthnCredentialsForUser(int user_id) const;
   std::optional<WebAuthnCredentialRecord>
   LoadWebAuthnCredentialById(const std::string &credential_id) const;
+  bool DeleteWebAuthnCredential(int user_id, int credential_row_id);
 
   RegistrationInviteRecord
-  CreateRegistrationInvite(int created_by_user_id, const std::string &token,
-                           const std::string &expires_at);
+  CreateRegistrationInvite(int created_by_user_id,
+                           const std::string &token_hash,
+                           const std::string &expires_at, int target_user_id);
   std::optional<RegistrationInviteRecord>
-  LoadRegistrationInviteByToken(const std::string &token) const;
+  LoadRegistrationInviteByTokenHash(const std::string &token_hash) const;
   std::vector<RegistrationInviteRecord> LoadActiveRegistrationInvites() const;
-  bool MarkRegistrationInviteUsed(const std::string &token, int used_by_user_id,
+  bool MarkRegistrationInviteUsed(const std::string &token_hash,
+                                  int used_by_user_id,
                                   const std::string &used_at);
   bool RevokeRegistrationInvite(int invite_id, const std::string &revoked_at);
 
@@ -61,12 +68,14 @@ public:
 
   void InsertAuthSession(const AuthSessionRecord &session);
   std::optional<AuthSessionRecord>
-  LoadActiveAuthSession(const std::string &token,
+  LoadActiveAuthSession(const std::string &token_hash,
                         const std::optional<std::string> &session_kind,
                         const std::optional<std::string> &plane_name) const;
-  bool RevokeAuthSession(const std::string &token,
+  std::vector<AuthSessionRecord> LoadActiveAuthSessionsForUser(int user_id) const;
+  bool RevokeAuthSession(const std::string &token_hash,
                          const std::string &revoked_at);
-  bool TouchAuthSession(const std::string &token,
+  int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
+  bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
   void InsertServiceAccount(const ServiceAccountRecord &account);
   void UpsertServiceAccount(const ServiceAccountRecord &account);
@@ -126,9 +135,9 @@ public:
   void
   InsertSecuredConnectionSession(const SecuredConnectionSessionRecord &session);
   std::optional<SecuredConnectionSessionRecord>
-  LoadActiveSecuredConnectionSession(const std::string &token,
+  LoadActiveSecuredConnectionSession(const std::string &token_hash,
                                      const std::string &plane_name) const;
-  bool TouchSecuredConnectionSession(const std::string &token,
+  bool TouchSecuredConnectionSession(const std::string &token_hash,
                                      const std::string &last_used_at);
   void
   InsertSecuredConnectionAuthLog(const SecuredConnectionAuthLogRecord &log);

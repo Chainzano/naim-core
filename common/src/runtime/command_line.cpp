@@ -45,6 +45,14 @@ std::optional<int> CommandLine::FindIntOption(const char* name) const {
   return std::stoi(*value);
 }
 
+std::optional<std::string> CommandLine::Argument(std::size_t index) const {
+  const std::size_t position = kFirstOptionIndex + index;
+  if (position >= args_.size() || args_[position].starts_with("--")) {
+    return std::nullopt;
+  }
+  return args_[position];
+}
+
 bool CommandLine::HasFlag(const char* name) const {
   for (std::size_t index = kFirstOptionIndex; index < args_.size(); ++index) {
     if (args_[index] == name) {
