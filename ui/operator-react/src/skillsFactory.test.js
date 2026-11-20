@@ -505,65 +505,48 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.planeName = "voice-maker-plane";
     form.modelPath = "/models/qwen";
     form.voiceMakerEnabled = true;
-    form.voiceMakerEngine = "omnivoice";
-    form.voiceMakerLanguage = "auto";
-    form.voiceMakerModelPath = "/models/tts/omnivoice-neutral";
-    form.voiceMakerModelRef = "omnivoice-neutral";
+    form.voiceMakerLanguage = "ru";
+    form.voiceMakerModelPath = "/models/tts/Qwen3-TTS-12Hz-1.7B-Base";
+    form.voiceMakerModelRef = "Qwen/Qwen3-TTS-12Hz-1.7B-Base";
     form.voiceMakerModelNodeName = "store01";
-    form.voiceMakerModelPaths = ["/models/tts/omnivoice-neutral"];
-    form.voiceMakerModelMountPath = "/models/omnivoice";
-    form.voiceMakerInstruct = "female, moderate pitch";
+    form.voiceMakerModelPaths = ["/models/tts/Qwen3-TTS-12Hz-1.7B-Base"];
 
     const desiredState = buildDesiredStateV2FromForm(form);
-    expect(desiredState.features.voice_maker).toEqual({
+    const voiceMaker = desiredState.features.voice_maker;
+    expect(voiceMaker).toMatchObject({
       enabled: true,
-      prewarm: true,
-      prewarm_profile: "representative",
-      engine: "omnivoice",
-      language: "auto",
-      voice_profile: "female-neutral-v1",
-      supported_languages: [],
-      voice_mode: "design",
-      instruct: "female, moderate pitch",
-      format: "wav",
+      engine: "qwen3-tts-vllm-omni",
+      language: "ru",
+      supported_languages: ["ru", "en", "de"],
+      format: "pcm_s16le",
       model: {
-        name: "omnivoice-neutral",
+        name: "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         source: {
           type: "library",
-          path: "/models/tts/omnivoice-neutral",
+          path: "/models/tts/Qwen3-TTS-12Hz-1.7B-Base",
           node: "store01",
-          paths: ["/models/tts/omnivoice-neutral"],
+          paths: ["/models/tts/Qwen3-TTS-12Hz-1.7B-Base"],
         },
-        mount_path: "/models/omnivoice",
-        env: "OMNIVOICE_MODEL_PATH",
+        mount_path: "/models/qwen3-tts",
+        env: "QWEN3_TTS_MODEL_PATH",
         required: true,
       },
-      env: {
-        HOST: "0.0.0.0",
-        PORT: "18150",
-        NAIM_VOICE_MAKER_ENGINE: "omnivoice",
-        NAIM_VOICE_MAKER_LANGUAGE: "auto",
-        OMNIVOICE_LANGUAGE: "auto",
-        OMNIVOICE_VOICE_MODE: "design",
-        OMNIVOICE_INSTRUCT: "female, moderate pitch",
-      },
-      storage: {
-        mount_path: "/naim/private",
-        size_gb: 8,
-      },
     });
+    expect(voiceMaker).not.toHaveProperty("instruct");
+    expect(voiceMaker).not.toHaveProperty("voice_mode");
+    expect(Object.keys(voiceMaker.env).filter((key) => key.startsWith("OMNIVOICE_"))).toEqual([]);
     expect(desiredState.resources.voice_maker).toEqual({
       gpu_enabled: true,
-      gpu_fraction: 0.25,
-      memory_cap_mb: 4096,
+      gpu_fraction: 0.35,
+      memory_cap_mb: 16384,
       share_mode: "shared",
     });
 
     const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
     expect(reparsed.voiceMakerEnabled).toBe(true);
     expect(reparsed.voiceMakerPrewarm).toBe(true);
-    expect(reparsed.voiceMakerModelPath).toBe("/models/tts/omnivoice-neutral");
-    expect(reparsed.voiceMakerModelMountPath).toBe("/models/omnivoice");
+    expect(reparsed.voiceMakerModelPath).toBe("/models/tts/Qwen3-TTS-12Hz-1.7B-Base");
+    expect(reparsed.voiceMakerModelMountPath).toBe("/models/qwen3-tts");
   });
 
   it("preserves interaction runtime image through desired state v2 round-trip", () => {

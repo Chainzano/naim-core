@@ -187,7 +187,6 @@ void DesiredStateV2Projector::ProjectFeatures() {
   }
   if (state_.voice_maker.has_value()) {
     const auto& voice = *state_.voice_maker;
-    const bool qwen_engine = voice.engine != "omnivoice";
     nlohmann::json source = {
         {"type", "library"},
         {"path", voice.model.source_path},
@@ -201,14 +200,10 @@ void DesiredStateV2Projector::ProjectFeatures() {
       source["paths"] = voice.model.source_paths;
     }
     nlohmann::json model = {
-        {"name", voice.model.name.empty()
-                     ? std::string(qwen_engine ? "qwen3-tts" : "omnivoice")
-                     : voice.model.name},
+        {"name", voice.model.name.empty() ? std::string("qwen3-tts") : voice.model.name},
         {"source", std::move(source)},
         {"mount_path", voice.model.mount_path},
-        {"env", voice.model.env_var.empty() ? std::string(
-                                                  qwen_engine ? "QWEN3_TTS_MODEL_PATH"
-                                                              : "OMNIVOICE_MODEL_PATH")
+        {"env", voice.model.env_var.empty() ? std::string("QWEN3_TTS_MODEL_PATH")
                                              : voice.model.env_var},
         {"required", voice.model.required},
     };
@@ -227,8 +222,6 @@ void DesiredStateV2Projector::ProjectFeatures() {
         {"active_stream_window", voice.active_stream_window},
         {"max_num_seqs", voice.max_num_seqs},
         {"stage_kv_cache_memory_mb", voice.stage_kv_cache_memory_mb},
-        {"voice_mode", voice.voice_mode},
-        {"instruct", voice.instruct},
         {"format", voice.output_format},
         {"model", std::move(model)},
     };
@@ -894,12 +887,14 @@ void DesiredStateV2Projector::ProjectVoiceMaker() {
     voice_json["start"] = start;
   }
   auto env = ProjectorSupport::ProjectCustomEnv(*voice_maker_instance_, true);
-  env.erase("OMNIVOICE_MODEL_PATH");
+  // Keys of the removed OmniVoice engine are dropped from saved plane states.
+  std::erase_if(env, [](const auto& item) { return item.first.starts_with("OMNIVOICE_"); });
   env.erase("QWEN3_TTS_MODEL_PATH");
   env.erase("NAIM_VOICE_MAKER_PREWARM");
   env.erase("NAIM_VOICE_MAKER_PREWARM_PROFILE");
   env.erase("NAIM_VOICE_MAKER_ENGINE");
   env.erase("NAIM_VOICE_MAKER_LANGUAGE");
+  env.erase("NAIM_VOICE_MAKER_OUTPUT_FORMAT");
   env.erase("QWEN3_TTS_VOICE_PROFILE");
   env.erase("QWEN3_TTS_CUSTOM_VOICE_DIR");
   env.erase("SPEAKER_SAMPLES_DIR");

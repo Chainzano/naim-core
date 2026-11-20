@@ -62,11 +62,11 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
         {"progress",
          {{"phase", "manifest-ready"},
           {"files",
-           {{{"source_path", "/remote/omnivoice/config.json"},
+           {{{"source_path", "/remote/qwen3-tts/config.json"},
              {"relative_path", "config.json"},
              {"size_bytes", config_bytes.size()},
              {"sha256", naim::ComputeSha256Hex(config_bytes)}},
-            {{"source_path", "/remote/omnivoice/audio_tokenizer/config.json"},
+            {{"source_path", "/remote/qwen3-tts/audio_tokenizer/config.json"},
              {"relative_path", "audio_tokenizer/config.json"},
              {"size_bytes", tokenizer_bytes.size()},
              {"sha256", naim::ComputeSha256Hex(tokenizer_bytes)}}}}}}};
@@ -147,10 +147,10 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
 
  private:
   std::string BytesForPath(const std::string& source_path) const {
-    if (source_path == "/remote/omnivoice/config.json") {
+    if (source_path == "/remote/qwen3-tts/config.json") {
       return config_bytes;
     }
-    if (source_path == "/remote/omnivoice/audio_tokenizer/config.json") {
+    if (source_path == "/remote/qwen3-tts/audio_tokenizer/config.json") {
       return tokenizer_bytes;
     }
     throw std::runtime_error("unexpected chunk source path: " + source_path);
@@ -446,7 +446,7 @@ int hostd_desired_state_apply_support_tests() {
 
   const fs::path directory_model_source = temp_root / "voice-maker-source";
   const fs::path directory_model_target =
-      temp_root / "runtime" / "app-models" / "voice-maker" / "omnivoice";
+      temp_root / "runtime" / "app-models" / "voice-maker" / "qwen3-tts";
   fs::create_directories(directory_model_source / "audio_tokenizer");
   {
     std::ofstream config(directory_model_source / "config.json", std::ios::binary | std::ios::trunc);
@@ -478,15 +478,15 @@ int hostd_desired_state_apply_support_tests() {
   voice_maker_instance.shared_disk_name = voice_maker_model_state.plane_shared_disk_name;
   voice_maker_instance.app_model_mounts.push_back(
       naim::AppModelMountSpec{
-          .name = "omnivoice",
+          .name = "qwen3-tts",
           .source_path = directory_model_source.string(),
           .source_paths = {
               (directory_model_source / "config.json").string(),
               (directory_model_source / "audio_tokenizer" / "config.json").string(),
           },
           .host_path = directory_model_target.string(),
-          .mount_path = "/models/omnivoice",
-          .env_var = "OMNIVOICE_MODEL_PATH",
+          .mount_path = "/models/qwen3-tts",
+          .env_var = "QWEN3_TTS_MODEL_PATH",
       });
   voice_maker_model_state.instances.push_back(std::move(voice_maker_instance));
 
@@ -510,7 +510,7 @@ int hostd_desired_state_apply_support_tests() {
     "app model materialization should preserve directory model subdirectories");
 
   const fs::path remote_directory_model_target =
-      temp_root / "runtime" / "app-models" / "voice-maker-remote" / "omnivoice";
+      temp_root / "runtime" / "app-models" / "voice-maker-remote" / "qwen3-tts";
   naim::DesiredState remote_voice_maker_state = voice_maker_model_state;
   remote_voice_maker_state.plane_name = "remote-voice-maker-model-plane";
   remote_voice_maker_state.plane_shared_disk_name = "remote-voice-maker-model-shared";
@@ -529,16 +529,16 @@ int hostd_desired_state_apply_support_tests() {
       remote_voice_maker_state.plane_shared_disk_name;
   remote_voice_maker_instance.app_model_mounts.push_back(
       naim::AppModelMountSpec{
-          .name = "omnivoice",
-          .source_path = "/remote/omnivoice",
+          .name = "qwen3-tts",
+          .source_path = "/remote/qwen3-tts",
           .source_node_name = "storage-a",
           .source_paths = {
-              "/remote/omnivoice/config.json",
-              "/remote/omnivoice/audio_tokenizer/config.json",
+              "/remote/qwen3-tts/config.json",
+              "/remote/qwen3-tts/audio_tokenizer/config.json",
           },
           .host_path = remote_directory_model_target.string(),
-          .mount_path = "/models/omnivoice",
-          .env_var = "OMNIVOICE_MODEL_PATH",
+          .mount_path = "/models/qwen3-tts",
+          .env_var = "QWEN3_TTS_MODEL_PATH",
       });
   remote_voice_maker_state.instances.push_back(std::move(remote_voice_maker_instance));
 

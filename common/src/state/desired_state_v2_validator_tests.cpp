@@ -2801,18 +2801,16 @@ int desired_state_v2_validator_tests() {
           {"features",
            {{"voice_maker",
              {{"enabled", true},
-              {"language", "auto"},
-              {"voice_mode", "design"},
-              {"instruct", "female, moderate pitch"},
+              {"language", "ru"},
               {"model",
-               {{"name", "omnivoice-neutral"},
+               {{"name", "qwen3-tts"},
                 {"source",
                  {{"type", "library"},
-                  {"path", "/models/tts/omnivoice-neutral"},
+                  {"path", "/models/tts/qwen3-tts"},
                   {"node", "store01"},
-                  {"paths", json::array({"/models/tts/omnivoice-neutral"})}}},
-                {"mount_path", "/models/omnivoice"},
-                {"env", "OMNIVOICE_MODEL_PATH"},
+                  {"paths", json::array({"/models/tts/qwen3-tts"})}}},
+                {"mount_path", "/models/qwen3-tts"},
+                {"env", "QWEN3_TTS_MODEL_PATH"},
                 {"required", true}}}}}}},
           {"resources",
            {{"voice_maker",
@@ -2833,22 +2831,42 @@ int desired_state_v2_validator_tests() {
              "voice-maker-plane: voice maker port env mismatch");
       Expect(voice.environment.at("NAIM_VOICE_MAKER_PREWARM") == "1",
              "voice-maker-plane: voice maker prewarm env mismatch");
-      Expect(!voice.environment.contains("QWEN3_TTS_TOTAL_GPU_MEMORY_UTILIZATION"),
-             "voice-maker-plane: OmniVoice should not receive a Qwen GPU budget");
-      Expect(!voice.environment.contains("VLLM_USE_FLASHINFER_SAMPLER"),
-             "voice-maker-plane: OmniVoice should not receive Qwen sampler settings");
-      Expect(voice.environment.at("OMNIVOICE_MODEL_PATH") == "/models/omnivoice",
-             "voice-maker-plane: OmniVoice model env mismatch");
+      Expect(voice.environment.at("NAIM_VOICE_MAKER_ENGINE") == "qwen3-tts-vllm-omni",
+             "voice-maker-plane: Qwen3-TTS is the default engine");
+      Expect(voice.environment.at("QWEN3_TTS_MODEL_PATH") == "/models/qwen3-tts",
+             "voice-maker-plane: Qwen3-TTS model env mismatch");
+      Expect(voice.environment.at("NAIM_VOICE_MAKER_LANGUAGE") == "ru" &&
+                 voice.environment.at("NAIM_VOICE_MAKER_OUTPUT_FORMAT") == "pcm_s16le",
+             "voice-maker-plane: language and output format env mismatch");
+      Expect(std::none_of(voice.environment.begin(), voice.environment.end(),
+                          [](const auto& item) { return item.first.starts_with("OMNIVOICE_"); }),
+             "voice-maker-plane: removed OmniVoice settings must not be rendered");
       Expect(voice.app_model_mounts.size() == 1,
-             "voice-maker-plane: voice maker should mount OmniVoice model");
+             "voice-maker-plane: voice maker should mount the Qwen3-TTS model");
       const auto app = FindInstance(state, "app-voice-maker-plane");
       Expect(app.environment.at("NAIM_VOICE_MAKER_BASE") ==
                  "http://voice-maker-voice-maker-plane:18150/v1",
              "voice-maker-plane: primary app should receive voice maker base");
       const auto projected = naim::DesiredStateV2Projector::Project(state);
-      Expect(projected.at("features").at("voice_maker").at("instruct") ==
-                 "female, moderate pitch",
-             "voice-maker-plane: projector should preserve voice instruction");
+      const auto& projected_voice = projected.at("features").at("voice_maker");
+      const auto projected_env = projected_voice.value("env", json::object());
+      bool projected_removed_setting = false;
+      for (const auto& item : projected_env.items()) {
+        projected_removed_setting |= item.key().starts_with("OMNIVOICE_");
+      }
+      Expect(!projected_voice.contains("instruct") &&
+                 !projected_env.contains("NAIM_VOICE_MAKER_OUTPUT_FORMAT") &&
+                 !projected_removed_setting,
+             "voice-maker-plane: projector should not keep rendered or removed settings");
+      auto omnivoice_plane = voice_maker_plane;
+      omnivoice_plane["features"]["voice_maker"]["engine"] = "omnivoice";
+      bool omnivoice_rejected = false;
+      try {
+        naim::DesiredStateV2Validator::ValidateOrThrow(omnivoice_plane);
+      } catch (const std::exception&) {
+        omnivoice_rejected = true;
+      }
+      Expect(omnivoice_rejected, "voice-maker-plane: the OmniVoice engine is no longer accepted");
       Expect(projected.at("resources").at("voice_maker").at("gpu_enabled") == true,
              "voice-maker-plane: projector should preserve voice maker GPU enablement");
 
@@ -2935,10 +2953,10 @@ int desired_state_v2_validator_tests() {
             {"voice_maker",
              {{"enabled", true},
               {"model",
-               {{"name", "omnivoice-neutral"},
-                {"source", {{"type", "library"}, {"path", "/models/tts/omnivoice-neutral"}}},
-                {"mount_path", "/models/omnivoice"},
-                {"env", "OMNIVOICE_MODEL_PATH"},
+               {{"name", "qwen3-tts"},
+                {"source", {{"type", "library"}, {"path", "/models/tts/qwen3-tts"}}},
+                {"mount_path", "/models/qwen3-tts"},
+                {"env", "QWEN3_TTS_MODEL_PATH"},
                 {"required", true}}}}}}},
           {"resources",
            {{"worker",
@@ -3012,10 +3030,10 @@ int desired_state_v2_validator_tests() {
             {"voice_maker",
              {{"enabled", true},
               {"model",
-               {{"name", "omnivoice-neutral"},
-                {"source", {{"type", "library"}, {"path", "/models/tts/omnivoice-neutral"}}},
-                {"mount_path", "/models/omnivoice"},
-                {"env", "OMNIVOICE_MODEL_PATH"},
+               {{"name", "qwen3-tts"},
+                {"source", {{"type", "library"}, {"path", "/models/tts/qwen3-tts"}}},
+                {"mount_path", "/models/qwen3-tts"},
+                {"env", "QWEN3_TTS_MODEL_PATH"},
                 {"required", true}}}}}}},
           {"resources",
            {{"worker",

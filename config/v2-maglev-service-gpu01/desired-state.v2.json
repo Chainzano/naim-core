@@ -89,10 +89,6 @@
       "engine": "qwen3-tts-vllm-omni",
       "env": {
         "HOST": "0.0.0.0",
-        "OMNIVOICE_INSTRUCT": "young adult female, bright, clear, warm, slightly higher pitch, natural pace, stable speaker identity",
-        "OMNIVOICE_LANGUAGE": "ru",
-        "OMNIVOICE_OUTPUT_FORMAT": "pcm_s16le",
-        "OMNIVOICE_VOICE_MODE": "design",
         "PORT": "18150",
         "QWEN3_TTS_TOTAL_GPU_MEMORY_UTILIZATION": "0.197000",
         "VLLM_USE_FLASHINFER_SAMPLER": "0"
@@ -100,7 +96,6 @@
       "format": "pcm_s16le",
       "image": "registry.example.org/naim/voice-maker@sha256:710e6abe4c2a7d01c7bdc4303a389a8b5808f6a07e80df2ca91272f0359cdb3d",
       "initial_codec_chunk_frames": 1,
-      "instruct": "young adult female, bright, clear, warm, slightly higher pitch, natural pace, stable speaker identity",
       "language": "ru",
       "max_num_seqs": 4,
       "model": {
@@ -131,7 +126,6 @@
         "en",
         "de"
       ],
-      "voice_mode": "design",
       "voice_profile": "female-bright-v2"
     }
   },

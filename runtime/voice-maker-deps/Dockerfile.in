@@ -1,10 +1,8 @@
 # syntax=docker/dockerfile:1.7
-# Voice Maker dependencies: PyTorch for the selected backend plus the TTS
-# engines on top of the backend GPU base image. vLLM (and vLLM-Omni) are
-# bundled only when the backend provides them: CUDA pulls vLLM from the pip
-# index, every other backend needs a local wheel (VLLM_BACKEND_WHEEL in the
-# wheelhouse). Without a wheel the image carries OmniVoice only and the
-# server falls back to the omnivoice engine at startup.
+# Voice Maker dependencies: PyTorch for the selected backend plus vLLM and
+# vLLM-Omni for Qwen3-TTS on top of the backend GPU base image. CUDA pulls
+# vLLM from the pip index; every other backend needs a local wheel
+# (VLLM_BACKEND_WHEEL in the wheelhouse). Without vLLM the build fails.
 ARG VOICE_MAKER_DEPS_BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${VOICE_MAKER_DEPS_BASE_IMAGE}
 
@@ -67,7 +65,6 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     if [[ "${VOICE_MAKER_PIP_NO_INDEX}" = "1" ]]; then \
       pip_args+=(--no-index); \
     fi; \
-    vllm_bundled=0; \
     if [[ -n "${VLLM_BACKEND_WHEEL}" ]]; then \
       if [[ ! -f "${VOICE_MAKER_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}" ]]; then \
         echo "VLLM_BACKEND_WHEEL '${VLLM_BACKEND_WHEEL}' is not in ${VOICE_MAKER_PIP_FIND_LINKS}." >&2; \
@@ -76,22 +73,15 @@ RUN --mount=type=cache,target=/root/.cache/pip \
       python3 -m pip install "${pip_args[@]}" \
         "${VOICE_MAKER_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}" \
         "git+https://github.com/vllm-project/vllm-omni.git@${VOICE_MAKER_VLLM_OMNI_REVISION}" \
-        numpy soundfile pyyaml \
-        "git+https://github.com/k2-fsa/OmniVoice.git"; \
-      vllm_bundled=1; \
+        numpy soundfile pyyaml; \
     elif [[ "${NAIM_RUNTIME_BACKEND}" == "cuda" ]]; then \
       python3 -m pip install "${pip_args[@]}" \
         "vllm==${VLLM_VERSION}" \
         "git+https://github.com/vllm-project/vllm-omni.git@${VOICE_MAKER_VLLM_OMNI_REVISION}" \
-        numpy soundfile pyyaml \
-        "git+https://github.com/k2-fsa/OmniVoice.git"; \
-      vllm_bundled=1; \
+        numpy soundfile pyyaml; \
     else \
-      python3 -m pip install "${pip_args[@]}" \
-        numpy soundfile pyyaml \
-        "git+https://github.com/k2-fsa/OmniVoice.git"; \
-      echo "vLLM is not bundled for backend '${NAIM_RUNTIME_BACKEND}' (no local wheel); Voice Maker will use the omnivoice engine."; \
+      echo "Voice Maker needs vLLM: set VLLM_BACKEND_WHEEL for backend '${NAIM_RUNTIME_BACKEND}'." >&2; \
+      exit 1; \
     fi; \
     NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh; \
-    NAIM_VOICE_MAKER_VLLM_BUNDLED="${vllm_bundled}" \
-       python3 /runtime/voice-maker-deps/voice_maker_deps_contract.py
+    python3 /runtime/voice-maker-deps/voice_maker_deps_contract.py

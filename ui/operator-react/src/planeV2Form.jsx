@@ -38,7 +38,6 @@ const VOICE_MAKER_DEFAULT_LANGUAGE = "ru";
 const VOICE_MAKER_DEFAULT_PROFILE = "female-neutral-v1";
 const VOICE_MAKER_DEFAULT_LANGUAGES = ["ru", "en", "de"];
 const VOICE_MAKER_DEFAULT_MOUNT_PATH = "/models/qwen3-tts";
-const VOICE_MAKER_DEFAULT_INSTRUCT = "female, moderate pitch";
 const VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES = 8;
 const VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES = 1;
 const VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP = [1, 2, 4, 8];
@@ -362,13 +361,13 @@ function whisperModelMountPath(item) {
   return `/models/whisper/${name}`;
 }
 
-function isOmniVoiceModelLibraryItem(item) {
+function isTtsModelLibraryItem(item) {
   const format = inferModelFormat(item);
-  if (["tts/omnivoice", "omnivoice", "tts/qwen3-tts", "qwen3-tts"].includes(format)) {
+  if (["tts/qwen3-tts", "qwen3-tts"].includes(format)) {
     return true;
   }
   const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
-  return text.includes("omnivoice") || text.includes("qwen3-tts") || text.includes("text-to-speech");
+  return text.includes("qwen3-tts") || text.includes("text-to-speech");
 }
 
 function normalizeNodeName(value) {
@@ -694,7 +693,6 @@ export function buildNewPlaneFormState() {
     voiceMakerEnabled: false,
     voiceMakerPrewarm: true,
     voiceMakerPrewarmProfile: VOICE_MAKER_DEFAULT_PREWARM_PROFILE,
-    voiceMakerEngine: VOICE_MAKER_DEFAULT_ENGINE,
     voiceMakerLanguage: VOICE_MAKER_DEFAULT_LANGUAGE,
     voiceMakerProfile: VOICE_MAKER_DEFAULT_PROFILE,
     voiceMakerCodecChunkFrames: VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES,
@@ -710,7 +708,6 @@ export function buildNewPlaneFormState() {
     voiceMakerModelPaths: [],
     voiceMakerModelMountPath: VOICE_MAKER_DEFAULT_MOUNT_PATH,
     voiceMakerImage: "",
-    voiceMakerInstruct: VOICE_MAKER_DEFAULT_INSTRUCT,
     securedConnectionEnabled: false,
     securedConnectionUserIds: [],
     maglevServiceEnabled: false,
@@ -958,11 +955,6 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     voiceMakerPrewarm: voiceMaker?.prewarm !== false,
     voiceMakerPrewarmProfile:
       voiceMaker?.prewarm_profile || VOICE_MAKER_DEFAULT_PREWARM_PROFILE,
-    voiceMakerEngine: voiceMaker?.engine || (
-      normalizeSearchText([voiceMakerModel?.name, voiceMakerModelSource?.path].join(" ")).includes("omnivoice")
-        ? "omnivoice"
-        : VOICE_MAKER_DEFAULT_ENGINE
-    ),
     voiceMakerLanguage:
       voiceMaker?.language || VOICE_MAKER_DEFAULT_LANGUAGE,
     voiceMakerProfile: voiceMaker?.voice_profile || VOICE_MAKER_DEFAULT_PROFILE,
@@ -991,7 +983,6 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       voiceMakerModel?.mount_path || VOICE_MAKER_DEFAULT_MOUNT_PATH,
     maglevServiceEnabled: Boolean(maglevService?.enabled),
     voiceMakerImage: voiceMaker?.image || defaults.voiceMakerImage,
-    voiceMakerInstruct: voiceMaker?.instruct || VOICE_MAKER_DEFAULT_INSTRUCT,
     securedConnectionEnabled: Boolean(securedConnection?.enabled),
     securedConnectionUserIds: Array.isArray(securedConnection?.user_ids)
       ? securedConnection.user_ids.filter((item) => typeof item === "string" && item)
@@ -1534,8 +1525,6 @@ export function buildDesiredStateV2FromForm(form) {
       };
     }
     if (form.voiceMakerEnabled) {
-      const voiceMakerEngine = String(form.voiceMakerEngine || VOICE_MAKER_DEFAULT_ENGINE).trim();
-      const qwenVoiceMaker = voiceMakerEngine !== "omnivoice";
       const source = {
         type: "library",
         path: String(form.voiceMakerModelPath || "").trim(),
@@ -1557,71 +1546,56 @@ export function buildDesiredStateV2FromForm(form) {
         prewarm_profile:
           String(form.voiceMakerPrewarmProfile || "").trim() ||
           VOICE_MAKER_DEFAULT_PREWARM_PROFILE,
-        engine: voiceMakerEngine,
+        engine: VOICE_MAKER_DEFAULT_ENGINE,
         language:
           String(form.voiceMakerLanguage || "").trim() ||
           VOICE_MAKER_DEFAULT_LANGUAGE,
         voice_profile:
           String(form.voiceMakerProfile || "").trim() ||
           VOICE_MAKER_DEFAULT_PROFILE,
-        supported_languages: qwenVoiceMaker ? VOICE_MAKER_DEFAULT_LANGUAGES : [],
-        ...(qwenVoiceMaker ? {
-          codec_chunk_frames:
-            Number(form.voiceMakerCodecChunkFrames) || VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES,
-          initial_codec_chunk_frames:
-            Number(form.voiceMakerInitialCodecChunkFrames) || VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES,
-          codec_chunk_ramp: String(form.voiceMakerCodecChunkRamp || "")
-            .split(",")
-            .map((value) => Number(value.trim()))
-            .filter((value) => Number.isInteger(value) && value > 0),
-          codec_left_context_frames:
-            Number(form.voiceMakerCodecLeftContextFrames) || VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES,
-          active_stream_window:
-            Number(form.voiceMakerActiveStreamWindow) || VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW,
-          max_num_seqs:
-            Number(form.voiceMakerMaxNumSeqs) || VOICE_MAKER_DEFAULT_MAX_NUM_SEQS,
-          ...(Number(form.voiceMakerStage0KvCacheMemoryMb) > 0 ? {
-            stage_kv_cache_memory_mb: {
-              "0": Number(form.voiceMakerStage0KvCacheMemoryMb),
-            },
-          } : {}),
+        supported_languages: VOICE_MAKER_DEFAULT_LANGUAGES,
+        codec_chunk_frames:
+          Number(form.voiceMakerCodecChunkFrames) || VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES,
+        initial_codec_chunk_frames:
+          Number(form.voiceMakerInitialCodecChunkFrames) || VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES,
+        codec_chunk_ramp: String(form.voiceMakerCodecChunkRamp || "")
+          .split(",")
+          .map((value) => Number(value.trim()))
+          .filter((value) => Number.isInteger(value) && value > 0),
+        codec_left_context_frames:
+          Number(form.voiceMakerCodecLeftContextFrames) || VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES,
+        active_stream_window:
+          Number(form.voiceMakerActiveStreamWindow) || VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW,
+        max_num_seqs:
+          Number(form.voiceMakerMaxNumSeqs) || VOICE_MAKER_DEFAULT_MAX_NUM_SEQS,
+        ...(Number(form.voiceMakerStage0KvCacheMemoryMb) > 0 ? {
+          stage_kv_cache_memory_mb: {
+            "0": Number(form.voiceMakerStage0KvCacheMemoryMb),
+          },
         } : {}),
-        voice_mode: "design",
-        instruct:
-          String(form.voiceMakerInstruct || "").trim() ||
-          VOICE_MAKER_DEFAULT_INSTRUCT,
-        format: qwenVoiceMaker ? "pcm_s16le" : "wav",
+        format: "pcm_s16le",
         model: {
-          name: String(form.voiceMakerModelRef || "").trim() || (qwenVoiceMaker ? "qwen3-tts" : "omnivoice"),
+          name: String(form.voiceMakerModelRef || "").trim() || "qwen3-tts",
           source,
           mount_path:
             String(form.voiceMakerModelMountPath || "").trim() ||
             VOICE_MAKER_DEFAULT_MOUNT_PATH,
-          env: qwenVoiceMaker ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH",
+          env: "QWEN3_TTS_MODEL_PATH",
           required: true,
         },
         env: {
           HOST: "0.0.0.0",
           PORT: "18150",
-          NAIM_VOICE_MAKER_ENGINE: voiceMakerEngine,
+          NAIM_VOICE_MAKER_ENGINE: VOICE_MAKER_DEFAULT_ENGINE,
           NAIM_VOICE_MAKER_LANGUAGE:
             String(form.voiceMakerLanguage || "").trim() ||
             VOICE_MAKER_DEFAULT_LANGUAGE,
-          ...(qwenVoiceMaker ? {
-            QWEN3_TTS_VOICE_PROFILE:
-              String(form.voiceMakerProfile || "").trim() ||
-              VOICE_MAKER_DEFAULT_PROFILE,
-            QWEN3_TTS_SUPPORTED_LANGUAGES: VOICE_MAKER_DEFAULT_LANGUAGES.join(","),
-            QWEN3_TTS_CUSTOM_VOICE_DIR: "/naim/private/voice-profiles/precomputed",
-            SPEAKER_SAMPLES_DIR: "/naim/private/voice-profiles/uploaded",
-          } : {}),
-          OMNIVOICE_LANGUAGE:
-            String(form.voiceMakerLanguage || "").trim() ||
-            VOICE_MAKER_DEFAULT_LANGUAGE,
-          OMNIVOICE_VOICE_MODE: "design",
-          OMNIVOICE_INSTRUCT:
-            String(form.voiceMakerInstruct || "").trim() ||
-            VOICE_MAKER_DEFAULT_INSTRUCT,
+          QWEN3_TTS_VOICE_PROFILE:
+            String(form.voiceMakerProfile || "").trim() ||
+            VOICE_MAKER_DEFAULT_PROFILE,
+          QWEN3_TTS_SUPPORTED_LANGUAGES: VOICE_MAKER_DEFAULT_LANGUAGES.join(","),
+          QWEN3_TTS_CUSTOM_VOICE_DIR: "/naim/private/voice-profiles/precomputed",
+          SPEAKER_SAMPLES_DIR: "/naim/private/voice-profiles/uploaded",
         },
         storage: {
           mount_path: "/naim/private",
@@ -1663,11 +1637,10 @@ export function buildDesiredStateV2FromForm(form) {
       };
     }
     if (form.voiceMakerEnabled) {
-      const qwenVoiceMaker = String(form.voiceMakerEngine || VOICE_MAKER_DEFAULT_ENGINE).trim() !== "omnivoice";
       desiredState.resources.voice_maker = {
         gpu_enabled: true,
-        gpu_fraction: qwenVoiceMaker ? 0.35 : 0.25,
-        memory_cap_mb: qwenVoiceMaker ? 16384 : 4096,
+        gpu_fraction: 0.35,
+        memory_cap_mb: 16384,
         share_mode: "shared",
       };
     }
@@ -2804,17 +2777,12 @@ export function PlaneV2FormBuilder({
   }
 
   function selectVoiceMakerModel(item) {
-    const itemText = normalizeSearchText(
-      [item?.name, item?.model_id, item?.path, item?.format].join(" "),
-    );
-    const legacyOmniVoice = itemText.includes("omnivoice");
     updateForm({
       voiceMakerModelPath: item?.path || "",
-      voiceMakerModelRef: item?.model_id || item?.name || item?.path || (legacyOmniVoice ? "omnivoice" : "qwen3-tts"),
+      voiceMakerModelRef: item?.model_id || item?.name || item?.path || "qwen3-tts",
       voiceMakerModelNodeName: item?.node_name || "",
       voiceMakerModelPaths: Array.isArray(item?.paths) ? item.paths : [],
-      voiceMakerEngine: legacyOmniVoice ? "omnivoice" : VOICE_MAKER_DEFAULT_ENGINE,
-      voiceMakerModelMountPath: legacyOmniVoice ? "/models/omnivoice" : VOICE_MAKER_DEFAULT_MOUNT_PATH,
+      voiceMakerModelMountPath: VOICE_MAKER_DEFAULT_MOUNT_PATH,
     });
   }
 
@@ -2952,8 +2920,8 @@ export function PlaneV2FormBuilder({
   const factoryTreePaths = collectSkillsFactoryTreePaths(factoryGroupTree);
   const whisperModelLibraryItems = (Array.isArray(modelLibraryItems) ? modelLibraryItems : [])
     .filter(isWhisperModelLibraryItem);
-  const omniVoiceModelLibraryItems = (Array.isArray(modelLibraryItems) ? modelLibraryItems : [])
-    .filter(isOmniVoiceModelLibraryItem);
+  const ttsModelLibraryItems = (Array.isArray(modelLibraryItems) ? modelLibraryItems : [])
+    .filter(isTtsModelLibraryItem);
   const expandedFactoryGroupPathSet = new Set(expandedFactoryGroupPaths);
 
   function renderFactoryGroupNode(node) {
@@ -3554,17 +3522,6 @@ export function PlaneV2FormBuilder({
               </select>
             </label>
             <label className="field-label">
-              <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Engine</InfoLabel>
-              <select
-                className="text-input"
-                value={form.voiceMakerEngine}
-                onChange={bindText("voiceMakerEngine")}
-              >
-                <option value="qwen3-tts-vllm-omni">Qwen3-TTS with vLLM-Omni</option>
-                <option value="omnivoice">OmniVoice (legacy)</option>
-              </select>
-            </label>
-            <label className="field-label">
               <InfoLabel info={FIELD_INFO.voiceListenerLanguage}>Default language</InfoLabel>
               <select
                 className="text-input"
@@ -3585,65 +3542,63 @@ export function PlaneV2FormBuilder({
                 placeholder={VOICE_MAKER_DEFAULT_PROFILE}
               />
             </label>
-            {form.voiceMakerEngine !== "omnivoice" ? <>
-              <label className="field-label">
-                <InfoLabel info="Number of codec frames in each steady PCM block. Smaller values reduce delivery gaps but add decoder work.">
-                  Codec chunk frames
-                </InfoLabel>
-                <input className="text-input" type="number" min="1" max="100"
-                  value={form.voiceMakerCodecChunkFrames}
-                  onChange={bindNumber("voiceMakerCodecChunkFrames")} />
-              </label>
-              <label className="field-label">
-                <InfoLabel info="Number of frames in the first PCM block. Keep this small for low first-audio latency.">
-                  Initial codec frames
-                </InfoLabel>
-                <input className="text-input" type="number" min="1" max="100"
-                  value={form.voiceMakerInitialCodecChunkFrames}
-                  onChange={bindNumber("voiceMakerInitialCodecChunkFrames")} />
-              </label>
-              <label className="field-label">
-                <InfoLabel info="Comma-separated sizes for the first PCM blocks. Each value must not exceed the steady block size.">
-                  Codec chunk ramp
-                </InfoLabel>
-                <input className="text-input"
-                  value={form.voiceMakerCodecChunkRamp}
-                  onChange={bindText("voiceMakerCodecChunkRamp")}
-                  placeholder="1, 2, 4, 8" />
-              </label>
-              <label className="field-label">
-                <InfoLabel info="Decoder context retained between PCM blocks. This must match the model decoder window.">
-                  Codec context frames
-                </InfoLabel>
-                <input className="text-input" type="number" min="1" max="4096"
-                  value={form.voiceMakerCodecLeftContextFrames}
-                  onChange={bindNumber("voiceMakerCodecLeftContextFrames")} />
-              </label>
-              <label className="field-label">
-                <InfoLabel info="Maximum number of active output streams kept in the low-latency window.">
-                  Active stream window
-                </InfoLabel>
-                <input className="text-input" type="number" min="1" max="16"
-                  value={form.voiceMakerActiveStreamWindow}
-                  onChange={bindNumber("voiceMakerActiveStreamWindow")} />
-              </label>
-              <label className="field-label">
-                <InfoLabel info="Maximum concurrent sequences allocated in each Qwen3-TTS stage.">
-                  Voice sequences
-                </InfoLabel>
-                <input className="text-input" type="number" min="1" max="128"
-                  value={form.voiceMakerMaxNumSeqs}
-                  onChange={bindNumber("voiceMakerMaxNumSeqs")} />
-              </label>
-              <label className="field-label">
-                <InfoLabel info="Exact Stage 0 KV-cache limit in MiB. Use zero to let vLLM calculate the value.">
-                  Talker KV cache, MiB
-                </InfoLabel>
-                <input className="text-input" type="number" min="0" max="65536"
-                  value={form.voiceMakerStage0KvCacheMemoryMb}
-                  onChange={bindNumber("voiceMakerStage0KvCacheMemoryMb")} />
-              </label>
-            </> : null}
+            <label className="field-label">
+              <InfoLabel info="Number of codec frames in each steady PCM block. Smaller values reduce delivery gaps but add decoder work.">
+                Codec chunk frames
+              </InfoLabel>
+              <input className="text-input" type="number" min="1" max="100"
+                value={form.voiceMakerCodecChunkFrames}
+                onChange={bindNumber("voiceMakerCodecChunkFrames")} />
+            </label>
+            <label className="field-label">
+              <InfoLabel info="Number of frames in the first PCM block. Keep this small for low first-audio latency.">
+                Initial codec frames
+              </InfoLabel>
+              <input className="text-input" type="number" min="1" max="100"
+                value={form.voiceMakerInitialCodecChunkFrames}
+                onChange={bindNumber("voiceMakerInitialCodecChunkFrames")} />
+            </label>
+            <label className="field-label">
+              <InfoLabel info="Comma-separated sizes for the first PCM blocks. Each value must not exceed the steady block size.">
+                Codec chunk ramp
+              </InfoLabel>
+              <input className="text-input"
+                value={form.voiceMakerCodecChunkRamp}
+                onChange={bindText("voiceMakerCodecChunkRamp")}
+                placeholder="1, 2, 4, 8" />
+            </label>
+            <label className="field-label">
+              <InfoLabel info="Decoder context retained between PCM blocks. This must match the model decoder window.">
+                Codec context frames
+              </InfoLabel>
+              <input className="text-input" type="number" min="1" max="4096"
+                value={form.voiceMakerCodecLeftContextFrames}
+                onChange={bindNumber("voiceMakerCodecLeftContextFrames")} />
+            </label>
+            <label className="field-label">
+              <InfoLabel info="Maximum number of active output streams kept in the low-latency window.">
+                Active stream window
+              </InfoLabel>
+              <input className="text-input" type="number" min="1" max="16"
+                value={form.voiceMakerActiveStreamWindow}
+                onChange={bindNumber("voiceMakerActiveStreamWindow")} />
+            </label>
+            <label className="field-label">
+              <InfoLabel info="Maximum concurrent sequences allocated in each Qwen3-TTS stage.">
+                Voice sequences
+              </InfoLabel>
+              <input className="text-input" type="number" min="1" max="128"
+                value={form.voiceMakerMaxNumSeqs}
+                onChange={bindNumber("voiceMakerMaxNumSeqs")} />
+            </label>
+            <label className="field-label">
+              <InfoLabel info="Exact Stage 0 KV-cache limit in MiB. Use zero to let vLLM calculate the value.">
+                Talker KV cache, MiB
+              </InfoLabel>
+              <input className="text-input" type="number" min="0" max="65536"
+                value={form.voiceMakerStage0KvCacheMemoryMb}
+                onChange={bindNumber("voiceMakerStage0KvCacheMemoryMb")} />
+            </label>
             <label className="field-label">
               <InfoLabel info={FIELD_INFO.voiceMakerModel}>TTS model path</InfoLabel>
               <input
@@ -3677,25 +3632,16 @@ export function PlaneV2FormBuilder({
                 onChange={bindText("voiceMakerImage")}
               />
             </label>
-            {form.voiceMakerEngine === "omnivoice" ? <label className="field-label">
-              <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Legacy voice instruction</InfoLabel>
-              <textarea
-                className="editor-textarea plane-form-textarea"
-                value={form.voiceMakerInstruct}
-                onChange={bindText("voiceMakerInstruct")}
-                rows={3}
-              />
-            </label> : null}
           </div>
           <div className="field-label">
             <InfoLabel
-              info="Choose a Qwen3-TTS Base or legacy OmniVoice source bundle from Model Library."
+              info="Choose a Qwen3-TTS Base source bundle from Model Library."
               className="field-label-title"
             >
               TTS Model Library
             </InfoLabel>
             <ModelLibraryPicker
-              items={omniVoiceModelLibraryItems}
+              items={ttsModelLibraryItems}
               selectedPath={form.voiceMakerModelPath}
               onSelect={selectVoiceMakerModel}
             />

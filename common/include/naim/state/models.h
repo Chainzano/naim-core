@@ -424,8 +424,6 @@ struct VoiceMakerFeatureSpec {
   int active_stream_window = 2;
   int max_num_seqs = 4;
   std::map<std::string, int> stage_kv_cache_memory_mb;
-  std::string voice_mode = "design";
-  std::string instruct = "neutral, clear voice, medium pitch, calm style";
   std::string output_format = "pcm_s16le";
   AppModelMountSpec model;
   std::optional<std::string> image;

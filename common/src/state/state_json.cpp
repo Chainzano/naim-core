@@ -195,7 +195,6 @@ json ToJson(const VoiceListenerFeatureSpec& voice_listener) {
 }
 
 json ToJson(const VoiceMakerFeatureSpec& voice_maker) {
-  const bool qwen_engine = voice_maker.engine != "omnivoice";
   json source = {
       {"type", "library"},
       {"path", voice_maker.model.source_path},
@@ -209,11 +208,10 @@ json ToJson(const VoiceMakerFeatureSpec& voice_maker) {
     source["paths"] = voice_maker.model.source_paths;
   }
   json model = {
-      {"name", voice_maker.model.name.empty() ? std::string(qwen_engine ? "qwen3-tts" : "omnivoice")
-                                               : voice_maker.model.name},
+      {"name", voice_maker.model.name.empty() ? std::string("qwen3-tts") : voice_maker.model.name},
       {"source", std::move(source)},
       {"mount_path", voice_maker.model.mount_path},
-      {"env", voice_maker.model.env_var.empty() ? std::string(qwen_engine ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH")
+      {"env", voice_maker.model.env_var.empty() ? std::string("QWEN3_TTS_MODEL_PATH")
                                                  : voice_maker.model.env_var},
       {"required", voice_maker.model.required},
   };
@@ -232,8 +230,6 @@ json ToJson(const VoiceMakerFeatureSpec& voice_maker) {
       {"active_stream_window", voice_maker.active_stream_window},
       {"max_num_seqs", voice_maker.max_num_seqs},
       {"stage_kv_cache_memory_mb", voice_maker.stage_kv_cache_memory_mb},
-      {"voice_mode", voice_maker.voice_mode},
-      {"instruct", voice_maker.instruct},
       {"format", voice_maker.output_format},
       {"model", std::move(model)},
   };
@@ -672,8 +668,6 @@ DesiredState DesiredStateFromJson(const json& value) {
             voice_maker_json.at("stage_kv_cache_memory_mb")
                 .get<std::map<std::string, int>>();
       }
-      voice_maker.voice_mode = voice_maker_json.value("voice_mode", voice_maker.voice_mode);
-      voice_maker.instruct = voice_maker_json.value("instruct", voice_maker.instruct);
       voice_maker.output_format = voice_maker_json.value("format", voice_maker.output_format);
       if (voice_maker_json.contains("image") &&
           voice_maker_json.at("image").is_string()) {
@@ -685,9 +679,7 @@ DesiredState DesiredStateFromJson(const json& value) {
         const json source_json = model_json.contains("source") && model_json.at("source").is_object()
                                      ? model_json.at("source")
                                      : json::object();
-        const bool qwen_engine = voice_maker.engine != "omnivoice";
-        voice_maker.model.name = model_json.value(
-            "name", std::string(qwen_engine ? "qwen3-tts" : "omnivoice"));
+        voice_maker.model.name = model_json.value("name", std::string("qwen3-tts"));
         voice_maker.model.source_path = source_json.value("path", std::string{});
         voice_maker.model.source_node_name = source_json.value("node", std::string{});
         if (source_json.contains("paths") && source_json.at("paths").is_array()) {
@@ -699,22 +691,10 @@ DesiredState DesiredStateFromJson(const json& value) {
           voice_maker.model.source_paths.push_back(voice_maker.model.source_path);
         }
         voice_maker.model.mount_path =
-            model_json.value(
-                "mount_path",
-                std::string(qwen_engine ? "/models/qwen3-tts" : "/models/omnivoice"));
+            model_json.value("mount_path", std::string("/models/qwen3-tts"));
         voice_maker.model.env_var =
-            model_json.value(
-                "env",
-                std::string(qwen_engine ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH"));
+            model_json.value("env", std::string("QWEN3_TTS_MODEL_PATH"));
         voice_maker.model.required = model_json.value("required", true);
-      }
-      if (!voice_maker_json.contains("engine")) {
-        std::string legacy_model = voice_maker.model.name + " " + voice_maker.model.source_path;
-        std::transform(legacy_model.begin(), legacy_model.end(), legacy_model.begin(),
-                       [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
-        if (legacy_model.find("omnivoice") != std::string::npos) {
-          voice_maker.engine = "omnivoice";
-        }
       }
       state.voice_maker = std::move(voice_maker);
     }

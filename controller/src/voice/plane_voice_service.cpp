@@ -535,10 +535,6 @@ nlohmann::json PlaneVoiceMakerService::BuildStatusPayload(
        desired_state.voice_maker.has_value()
            ? nlohmann::json(desired_state.voice_maker->language)
            : nlohmann::json(nullptr)},
-      {"voice_mode",
-       desired_state.voice_maker.has_value()
-           ? nlohmann::json(desired_state.voice_maker->voice_mode)
-           : nlohmann::json(nullptr)},
       {"format",
        desired_state.voice_maker.has_value()
            ? nlohmann::json(desired_state.voice_maker->output_format)

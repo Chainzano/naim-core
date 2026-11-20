@@ -71,12 +71,12 @@ const modelLibraryStressItems = [
     status: "completed",
   },
   {
-    name: "OmniVoice Russian Female Production Voice",
-    model_id: "voice/omnivoice/ru-female-production",
+    name: "Qwen3-TTS Russian Female Production Voice",
+    model_id: "voice/qwen3-tts/ru-female-production",
     node_name: "store01",
     root: "/mnt/sample-pool/naim/storage/voice",
-    path: "/mnt/sample-pool/naim/storage/voice/omnivoice/ru/female-production-model-with-long-path",
-    format: "tts/omnivoice",
+    path: "/mnt/sample-pool/naim/storage/voice/qwen3-tts/ru/female-production-model-with-long-path",
+    format: "tts/qwen3-tts",
     kind: "directory",
     quantization: "base",
     size_bytes: 2_400_000_000,
@@ -670,7 +670,7 @@ for (const viewport of viewports) {
     await expect(page.getByRole("heading", { name: "Model Library" })).toBeVisible();
     await expect(page.getByText("Loaded 4 of 4")).toBeVisible();
     await expect(page.getByText("Qwen3.6-35B-A3B base GGUF")).toBeVisible();
-    await expect(page.getByText("OmniVoice Russian Female Production Voice")).toBeVisible();
+    await expect(page.getByText("Qwen3-TTS Russian Female Production Voice")).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
     await expectNoCollapsedModelLibraryControls(page);
 

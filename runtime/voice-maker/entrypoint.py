@@ -234,28 +234,27 @@ def _run_services():
 
 def _run_services_in_directory(directory):
     backend = None
-    if ENGINE in QWEN_ENGINES:
-        model_path = os.environ.get("QWEN3_TTS_MODEL_PATH", "/models/qwen3-tts")
-        backend_host = os.environ.get("QWEN3_TTS_BACKEND_HOST", "127.0.0.1")
-        if backend_host not in ("127.0.0.1", "localhost"):
-            raise ValueError("The Voice Maker backend must use loopback")
-        backend_port = int(os.environ.get("QWEN3_TTS_BACKEND_PORT", "18151"))
-        os.environ["QWEN3_TTS_BACKEND_URL"] = "http://" + backend_host + ":" + str(backend_port)
-        command = [
-            "vllm",
-            "serve",
-            model_path,
-            "--omni",
-            "--host",
-            backend_host,
-            "--port",
-            str(backend_port),
-            "--deploy-config",
-            str(_deploy_config(directory / "deploy.yaml")),
-        ]
-        backend_environment = os.environ.copy()
-        backend_environment.pop("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE", None)
-        backend = subprocess.Popen(command, env=backend_environment)
+    model_path = os.environ.get("QWEN3_TTS_MODEL_PATH", "/models/qwen3-tts")
+    backend_host = os.environ.get("QWEN3_TTS_BACKEND_HOST", "127.0.0.1")
+    if backend_host not in ("127.0.0.1", "localhost"):
+        raise ValueError("The Voice Maker backend must use loopback")
+    backend_port = int(os.environ.get("QWEN3_TTS_BACKEND_PORT", "18151"))
+    os.environ["QWEN3_TTS_BACKEND_URL"] = "http://" + backend_host + ":" + str(backend_port)
+    command = [
+        "vllm",
+        "serve",
+        model_path,
+        "--omni",
+        "--host",
+        backend_host,
+        "--port",
+        str(backend_port),
+        "--deploy-config",
+        str(_deploy_config(directory / "deploy.yaml")),
+    ]
+    backend_environment = os.environ.copy()
+    backend_environment.pop("NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE", None)
+    backend = subprocess.Popen(command, env=backend_environment)
     public_port = 18152
     internal_port = 18153
     server = None
@@ -317,11 +316,12 @@ def main():
     # mount and must not import the public authentication process.
     if "NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE" in os.environ:
         raise ValueError("The model service must not receive a Voice Maker key path")
-    if ENGINE in QWEN_ENGINES and importlib.util.find_spec("vllm_omni") is None:
+    if ENGINE not in QWEN_ENGINES:
+        raise ValueError("NAIM_VOICE_MAKER_ENGINE must be qwen3-tts-vllm-omni")
+    if importlib.util.find_spec("vllm_omni") is None:
         raise RuntimeError(
-            "The configured Qwen3-TTS engine requires vLLM-Omni, which this "
-            "image does not contain. Install its dependencies or explicitly "
-            "select an available engine and its model."
+            "Voice Maker requires vLLM-Omni for Qwen3-TTS, which this image "
+            "does not contain."
         )
     return _run_services()
 

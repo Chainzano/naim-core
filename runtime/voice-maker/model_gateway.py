@@ -80,9 +80,6 @@ async def _copy_backend_messages(upstream, client):
 
 
 async def proxy_speech_stream(request):
-    engine = os.environ.get("NAIM_VOICE_MAKER_ENGINE", "qwen3-tts-vllm-omni").strip().lower()
-    if engine not in {"qwen3-tts", "qwen3-tts-vllm-omni", "qwen3_tts_vllm_omni"}:
-        return web.json_response({"status": "unavailable", "reason": "streaming_not_supported"}, status=501)
     session = request.app["client_session"]
     try:
         upstream = await session.ws_connect(

@@ -737,9 +737,9 @@ void DesiredStateV2Validator::ValidateFeatures() const {
         throw std::runtime_error("desired-state v2 features.voice_maker.engine must be a string");
       }
       const auto engine = voice_maker.at("engine").get<std::string>();
-      if (engine != "qwen3-tts-vllm-omni" && engine != "omnivoice") {
+      if (engine != "qwen3-tts-vllm-omni") {
         throw std::runtime_error(
-            "desired-state v2 features.voice_maker.engine must be qwen3-tts-vllm-omni or omnivoice");
+            "desired-state v2 features.voice_maker.engine must be qwen3-tts-vllm-omni");
       }
     }
     if (voice_maker.contains("language") && !voice_maker.at("language").is_string()) {
@@ -824,12 +824,6 @@ void DesiredStateV2Validator::ValidateFeatures() const {
       throw std::runtime_error(
           "desired-state v2 features.voice_maker.initial_codec_chunk_frames "
           "must not exceed codec_chunk_frames");
-    }
-    if (voice_maker.contains("voice_mode") && !voice_maker.at("voice_mode").is_string()) {
-      throw std::runtime_error("desired-state v2 features.voice_maker.voice_mode must be a string");
-    }
-    if (voice_maker.contains("instruct") && !voice_maker.at("instruct").is_string()) {
-      throw std::runtime_error("desired-state v2 features.voice_maker.instruct must be a string");
     }
     if (voice_maker.contains("format") && !voice_maker.at("format").is_string()) {
       throw std::runtime_error("desired-state v2 features.voice_maker.format must be a string");

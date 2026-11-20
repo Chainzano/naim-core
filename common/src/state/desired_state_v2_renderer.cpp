@@ -541,8 +541,6 @@ void DesiredStateV2Renderer::RenderFeatures() {
             voice_json.at("stage_kv_cache_memory_mb")
                 .get<std::map<std::string, int>>();
       }
-      voice_maker.voice_mode = voice_json.value("voice_mode", voice_maker.voice_mode);
-      voice_maker.instruct = voice_json.value("instruct", voice_maker.instruct);
       voice_maker.output_format = voice_json.value("format", voice_maker.output_format);
       if (voice_json.contains("image") && voice_json.at("image").is_string()) {
         voice_maker.image = voice_json.at("image").get<std::string>();
@@ -553,9 +551,7 @@ void DesiredStateV2Renderer::RenderFeatures() {
             model_json.contains("source") && model_json.at("source").is_object()
                 ? model_json.at("source")
                 : nlohmann::json::object();
-        const bool qwen_engine = voice_maker.engine != "omnivoice";
-        voice_maker.model.name = model_json.value(
-            "name", std::string(qwen_engine ? "qwen3-tts" : "omnivoice"));
+        voice_maker.model.name = model_json.value("name", std::string("qwen3-tts"));
         voice_maker.model.source_path = source_json.value("path", std::string{});
         voice_maker.model.source_node_name = source_json.value("node", std::string{});
         if (source_json.contains("paths") && source_json.at("paths").is_array()) {
@@ -567,21 +563,10 @@ void DesiredStateV2Renderer::RenderFeatures() {
           voice_maker.model.source_paths.push_back(voice_maker.model.source_path);
         }
         voice_maker.model.mount_path =
-            model_json.value(
-                "mount_path",
-                std::string(qwen_engine ? "/models/qwen3-tts" : "/models/omnivoice"));
+            model_json.value("mount_path", std::string("/models/qwen3-tts"));
         voice_maker.model.env_var =
-            model_json.value(
-                "env",
-                std::string(qwen_engine ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH"));
+            model_json.value("env", std::string("QWEN3_TTS_MODEL_PATH"));
         voice_maker.model.required = model_json.value("required", true);
-      }
-      if (!voice_json.contains("engine") &&
-          (voice_maker.model.name.find("omnivoice") != std::string::npos ||
-           voice_maker.model.name.find("OmniVoice") != std::string::npos ||
-           voice_maker.model.source_path.find("OmniVoice") != std::string::npos ||
-           voice_maker.model.source_path.find("omnivoice") != std::string::npos)) {
-        voice_maker.engine = "omnivoice";
       }
       state_.voice_maker = std::move(voice_maker);
     }
@@ -1693,20 +1678,14 @@ void DesiredStateV2Renderer::RenderVoiceMakerInstance() {
       "NAIM_VOICE_MAKER_PREWARM_PROFILE", config.prewarm_profile);
   voice.environment.insert_or_assign("NAIM_VOICE_MAKER_ENGINE", config.engine);
   voice.environment.insert_or_assign("NAIM_VOICE_MAKER_LANGUAGE", config.language);
-  voice.environment.insert_or_assign("OMNIVOICE_LANGUAGE", config.language);
-  voice.environment.insert_or_assign("OMNIVOICE_VOICE_MODE", config.voice_mode);
-  voice.environment.insert_or_assign("OMNIVOICE_INSTRUCT", config.instruct);
-  voice.environment.insert_or_assign("OMNIVOICE_OUTPUT_FORMAT", config.output_format);
+  voice.environment.insert_or_assign("NAIM_VOICE_MAKER_OUTPUT_FORMAT", config.output_format);
   voice.environment.insert_or_assign("QWEN3_TTS_VOICE_PROFILE", config.voice_profile);
-  const bool qwen_engine = config.engine != "omnivoice";
-  if (qwen_engine && voice.gpu_fraction > 0.0) {
+  if (voice.gpu_fraction > 0.0) {
     voice.environment.insert_or_assign(
         "QWEN3_TTS_TOTAL_GPU_MEMORY_UTILIZATION",
         std::to_string(voice.gpu_fraction));
   }
-  if (qwen_engine) {
-    voice.environment.insert_or_assign("VLLM_USE_FLASHINFER_SAMPLER", "0");
-  }
+  voice.environment.insert_or_assign("VLLM_USE_FLASHINFER_SAMPLER", "0");
   voice.environment.insert_or_assign(
       "QWEN3_TTS_CUSTOM_VOICE_DIR",
       private_mount_path + "/voice-profiles/precomputed");
@@ -1722,39 +1701,37 @@ void DesiredStateV2Renderer::RenderVoiceMakerInstance() {
   }
   voice.environment.insert_or_assign(
       "QWEN3_TTS_SUPPORTED_LANGUAGES", supported_languages);
-  if (qwen_engine) {
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_CODEC_CHUNK_FRAMES", std::to_string(config.codec_chunk_frames));
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES",
-        std::to_string(config.initial_codec_chunk_frames));
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_CODEC_CHUNK_RAMP",
-        nlohmann::json(config.codec_chunk_ramp).dump());
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES",
-        std::to_string(config.codec_left_context_frames));
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_ACTIVE_STREAM_WINDOW", std::to_string(config.active_stream_window));
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_MAX_NUM_SEQS", std::to_string(config.max_num_seqs));
-    voice.environment.insert_or_assign(
-        "QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB",
-        nlohmann::json(config.stage_kv_cache_memory_mb).dump());
-  }
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_CODEC_CHUNK_FRAMES", std::to_string(config.codec_chunk_frames));
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES",
+      std::to_string(config.initial_codec_chunk_frames));
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_CODEC_CHUNK_RAMP",
+      nlohmann::json(config.codec_chunk_ramp).dump());
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES",
+      std::to_string(config.codec_left_context_frames));
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_ACTIVE_STREAM_WINDOW", std::to_string(config.active_stream_window));
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_MAX_NUM_SEQS", std::to_string(config.max_num_seqs));
+  voice.environment.insert_or_assign(
+      "QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB",
+      nlohmann::json(config.stage_kv_cache_memory_mb).dump());
   voice.environment.insert_or_assign("HOST", "0.0.0.0");
   voice.environment.insert_or_assign("PORT", std::to_string(kVoiceMakerContainerPort));
   voice.environment.insert_or_assign("NAIM_CONTROLLER_URL", "http://controller.internal:18080");
   voice.environment.insert_or_assign("NAIM_CONTROL_ROOT", state_.control_root);
   AppModelMountSpec model_mount = config.model;
   if (model_mount.name.empty()) {
-    model_mount.name = qwen_engine ? "qwen3-tts" : "omnivoice";
+    model_mount.name = "qwen3-tts";
   }
   if (model_mount.mount_path.empty()) {
-    model_mount.mount_path = qwen_engine ? "/models/qwen3-tts" : "/models/omnivoice";
+    model_mount.mount_path = "/models/qwen3-tts";
   }
   if (model_mount.env_var.empty()) {
-    model_mount.env_var = qwen_engine ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH";
+    model_mount.env_var = "QWEN3_TTS_MODEL_PATH";
   }
   if (model_mount.source_paths.empty() && !model_mount.source_path.empty()) {
     model_mount.source_paths.push_back(model_mount.source_path);
