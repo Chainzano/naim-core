@@ -12,7 +12,7 @@ import {
   updatePlaneDialogForm,
   validatePlaneV2Form,
 } from "./planeV2Form.jsx";
-import { PlaneEditorDialog } from "./App.jsx";
+import { PlaneEditorDialog } from "./components/PlaneEditorDialog.jsx";
 import {
   buildSkillsFactoryGroupTree,
   collectGroupSkillIds,
