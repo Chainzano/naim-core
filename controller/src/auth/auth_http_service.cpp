@@ -129,7 +129,7 @@ json ServiceAccountPayload(const naim::ServiceAccountRecord &account) {
 }
 
 std::string NewServiceAccountToken() {
-  return "naim_sa_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+  return naim::controller::NewAccessKeySecret();
 }
 
 bool ValidServiceAccountName(std::string_view value) {
@@ -435,8 +435,7 @@ HttpResponse AuthHttpService::HandleInstallationGrantExchange(
     auto account_payloads = json::array();
     for (const auto &entry : manifest) {
       const auto name = entry.at("name").get<std::string>();
-      const auto service_token =
-          "naim_sa_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+      const auto service_token = naim::controller::NewAccessKeySecret();
       const auto existing = store.LoadServiceAccountByName(name);
       naim::ServiceAccountRecord account;
       account.id = existing.has_value()
@@ -765,7 +764,7 @@ HttpResponse AuthHttpService::HandleServiceAccountStatus(
                  });
   const auto token = support_.trim(authorization->second.substr(separator + 1));
   // This endpoint has no user-session, cookie or legacy-header fallback.
-  if (scheme != "bearer" || !token.starts_with("naim_sa_")) {
+  if (scheme != "bearer" || !naim::controller::IsAccessKeyToken(token)) {
     return respond(401, {{"status", "unauthorized"}});
   }
   try {

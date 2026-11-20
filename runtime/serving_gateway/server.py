@@ -20,6 +20,9 @@ if __package__:
 else:
     from policy import Denied, PCM_ENCODINGS, Policy, parse_object
 
+# NAIM access keys. Keys issued before the key unification keep their prefix.
+ACCESS_KEY_PREFIXES = ("naim_key_", "naim_sa_", "naim_mcp_")
+
 
 def operator_file(path, secret=False):
     """Deployment mounts this root-controlled directory read-only."""
@@ -83,7 +86,7 @@ class Gateway:
             raise
 
     async def validate_credential(self, token, plane, expected_scopes):
-        if not token.startswith("naim_sa_"):
+        if not token.startswith(ACCESS_KEY_PREFIXES):
             raise Denied("A scoped service credential is required")
         async with self.session.get(
                 self.policy.controller + "/api/v1/auth/service-account/status",

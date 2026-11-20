@@ -18,6 +18,7 @@
 
 #include "app/controller_connector_service.h"
 #include "communication/communication_http_service.h"
+#include "mcp/mcp_keys.h"
 
 namespace naim::controller::serve_support {
 
@@ -44,6 +45,9 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service) {
+  // Move MCP keys into the access key table before the first request, so
+  // the REST API accepts them too.
+  { McpKeys access_keys(db_path); }
   std::jthread training_worker;
   const auto start_training_worker = [&] {
     training_worker = std::jthread(

@@ -1,4 +1,5 @@
 #include "mcp/mcp_keys.h"
+#include "auth/service_account_scopes.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -6,7 +7,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 namespace naim::controller {
 namespace {
@@ -22,21 +26,80 @@ std::int64_t Now() {
 std::string Id() {
   return naim::ComputeSha256Hex(naim::RandomTokenBase64()).substr(0, 32);
 }
-std::string Secret() { return "naim_mcp_" + naim::RandomTokenBase64(32); }
+Json PermissionsFromScopes(const Json &scopes) {
+  const auto has = [&](const std::string &scope) {
+    return !scope.empty() && scopes.is_array() &&
+           std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
+  };
+  Json permissions = Json::object();
+  const auto modules = McpKeys::Modules();
+  for (const auto &[module, label] : modules.items()) {
+    (void)label;
+    permissions[module] = {{"read", has(McpModuleReadScope(module))},
+                           {"manage", has(McpModuleManageScope(module))}};
+  }
+  return permissions;
+}
+// Replaces the scopes that MCP module permissions control and keeps all
+// other scopes of the key.
+Json ScopesWithPermissions(const Json &scopes, const Json &permissions) {
+  std::set<std::string> controlled, selected;
+  const auto modules = McpKeys::Modules();
+  for (const auto &[module, label] : modules.items()) {
+    (void)label;
+    controlled.insert(McpModuleReadScope(module));
+    if (const auto manage = McpModuleManageScope(module); !manage.empty())
+      controlled.insert(manage);
+    const auto rights = permissions.value(module, Json::object());
+    if (rights.value("read", false))
+      selected.insert(McpModuleReadScope(module));
+    if (rights.value("manage", false))
+      selected.insert(McpModuleManageScope(module));
+  }
+  for (const auto &scope : scopes)
+    if (scope.is_string() && !controlled.contains(scope.get<std::string>()))
+      selected.insert(scope.get<std::string>());
+  selected.erase("");
+  return Json(selected);
+}
+Json Policy(const Json &value) {
+  return {{"name", value.at("name")},
+          {"model", value.at("model")},
+          {"gpu_limit_hours", value.at("gpu_limit_hours")},
+          {"model_delete", value.at("model_delete")}};
+}
 Json Key(sqlite3_stmt *row) {
-  auto value = Json::parse(ToColumnText(row, 0));
-  value["id"] = ToColumnText(row, 1);
-  value["owner_user_id"] = sqlite3_column_int(row, 2);
-  value["created_at_unix"] = sqlite3_column_int64(row, 3);
-  value["last_used_at_unix"] = sqlite3_column_int64(row, 4);
-  value["revision"] = sqlite3_column_int(row, 5);
-  value["prefix"] = ToColumnText(row, 6);
+  const auto policy = Json::parse(ToColumnText(row, 0), nullptr, false);
+  const auto scopes = Json::parse(ToColumnText(row, 7), nullptr, false);
+  Json value{{"id", ToColumnText(row, 1)},
+             {"owner_user_id", sqlite3_column_int(row, 2)},
+             {"created_at_unix", sqlite3_column_int64(row, 3)},
+             {"last_used_at_unix", sqlite3_column_int64(row, 4)},
+             {"revision", sqlite3_column_int(row, 5)},
+             {"prefix", ToColumnText(row, 6)},
+             {"scopes", scopes.is_array() ? scopes : Json::array()},
+             {"expires_at_unix", sqlite3_column_int64(row, 8)},
+             {"revoked", sqlite3_column_int(row, 9) != 0},
+             {"enabled", sqlite3_column_int(row, 10) == 0},
+             {"plane_name", ToColumnText(row, 11)},
+             {"name", ToColumnText(row, 12)},
+             {"model", ""},
+             {"gpu_limit_hours", 0.0},
+             {"model_delete", "none"}};
+  if (policy.is_object())
+    for (const auto *field :
+         {"name", "model", "gpu_limit_hours", "model_delete"})
+      if (policy.contains(field))
+        value[field] = policy.at(field);
+  value["permissions"] = PermissionsFromScopes(value.at("scopes"));
   return value;
 }
 void Validate(Json &value, const std::string &role) {
   for (const auto *field : {"name", "model"}) {
     const auto text = value.at(field).get<std::string>();
-    if (text.empty() || text.size() > 200 ||
+    // The model label is optional; keys for scripts and services have none.
+    if ((text.empty() && std::string_view(field) == "name") ||
+        text.size() > 200 ||
         std::any_of(text.begin(), text.end(),
                     [](unsigned char c) { return c < 32; }))
       throw std::invalid_argument("Enter a name and model without control "
@@ -104,40 +167,115 @@ private:
   sqlite3 *db_;
   bool done_ = false;
 };
-constexpr auto SelectKey = "SELECT "
-                           "policy_json,id,owner_user_id,created_at_unix,last_"
-                           "used_at_unix,revision,prefix FROM mcp_api_keys ";
+constexpr auto SelectKey =
+    "SELECT policy_json,id,COALESCE(owner_user_id,0),"
+    "COALESCE(CAST(strftime('%s',created_at) AS INTEGER),0),"
+    "COALESCE(CAST(strftime('%s',NULLIF(last_used_at,'')) AS INTEGER),0),"
+    "revision,prefix,scopes_json,"
+    "CASE WHEN expires_at>='9999' THEN 0 ELSE "
+    "COALESCE(CAST(strftime('%s',expires_at) AS INTEGER),0) END,"
+    "revoked_at<>'',disabled,plane_name,name FROM service_accounts ";
+std::string ExpiresAt(int parameter) {
+  const auto value = "?" + std::to_string(parameter);
+  return "CASE WHEN " + value + "=0 THEN '9999-12-31 23:59:59' ELSE datetime(" +
+         value + ",'unixepoch') END";
+}
+// Moves keys from the former MCP key table into the access key table. The
+// secret hashes stay the same, so the existing secrets keep working.
+void MigrateMcpKeyTable(sqlite3 *db) {
+  if (!naim::sqlite_store_support::TableHasColumn(db, "mcp_api_keys", "id"))
+    return;
+  struct LegacyKey {
+    std::string id, secret_hash, prefix, policy_json;
+    int owner = 0, revision = 1;
+    std::int64_t created = 0, last_used = 0;
+  };
+  std::vector<LegacyKey> keys;
+  {
+    Statement rows(db, "SELECT id,owner_user_id,secret_hash,prefix,"
+                       "policy_json,revision,created_at_unix,"
+                       "last_used_at_unix FROM mcp_api_keys");
+    while (rows.StepRow())
+      keys.push_back({ToColumnText(rows.raw(), 0), ToColumnText(rows.raw(), 2),
+                      ToColumnText(rows.raw(), 3), ToColumnText(rows.raw(), 4),
+                      sqlite3_column_int(rows.raw(), 1),
+                      sqlite3_column_int(rows.raw(), 5),
+                      sqlite3_column_int64(rows.raw(), 6),
+                      sqlite3_column_int64(rows.raw(), 7)});
+  }
+  for (const auto &legacy : keys) {
+    const auto policy = Json::parse(legacy.policy_json, nullptr, false);
+    if (!policy.is_object())
+      throw std::runtime_error("An MCP key has an unreadable policy.");
+    const Json value{
+        {"name", policy.value("name", std::string("MCP key"))},
+        {"model", policy.value("model", std::string{})},
+        {"gpu_limit_hours", policy.value("gpu_limit_hours", 0.0)},
+        {"model_delete", policy.value("model_delete", std::string("none"))}};
+    Statement insert(
+        db, "INSERT INTO service_accounts(id,name,token_hash,owner_user_id,"
+            "plane_name,scopes_json,expires_at,created_at,revoked_at,"
+            "last_used_at,policy_json,revision,disabled,prefix) "
+            "VALUES(?1,'key-'||?1,?2,?3,'',?4," +
+                ExpiresAt(5) +
+                ",datetime(?6,'unixepoch'),"
+                "CASE WHEN ?7 THEN CURRENT_TIMESTAMP ELSE '' END,"
+                "CASE WHEN ?8=0 THEN '' ELSE datetime(?8,'unixepoch') END,"
+                "?9,?10,?11,?12)");
+    insert.BindText(1, legacy.id);
+    insert.BindText(2, legacy.secret_hash);
+    insert.BindInt(3, legacy.owner);
+    insert.BindText(
+        4, ScopesWithPermissions(Json::array(),
+                                 policy.value("permissions", Json::object()))
+               .dump());
+    insert.BindInt64(5, policy.value("expires_at_unix", std::int64_t{}));
+    insert.BindInt64(6, legacy.created);
+    insert.BindInt(7, policy.value("revoked", false) ? 1 : 0);
+    insert.BindInt64(8, legacy.last_used);
+    insert.BindText(9, value.dump());
+    insert.BindInt(10, legacy.revision);
+    insert.BindInt(11, policy.value("enabled", true) ? 0 : 1);
+    insert.BindText(12, legacy.prefix);
+    insert.StepDone();
+  }
+  Exec(db, "DROP TABLE mcp_api_keys");
+}
 } // namespace
 
 void EnsureMcpSchema(sqlite3 *db) {
-  Exec(
-      db,
-      "CREATE TABLE IF NOT EXISTS mcp_api_keys("
-      "id TEXT PRIMARY KEY,owner_user_id INTEGER NOT NULL,secret_hash TEXT NOT "
-      "NULL UNIQUE,"
-      "prefix TEXT NOT NULL,policy_json TEXT NOT NULL,revision INTEGER NOT "
-      "NULL DEFAULT 1,"
-      "created_at_unix INTEGER NOT NULL,last_used_at_unix INTEGER NOT NULL "
-      "DEFAULT 0);"
-      "CREATE INDEX IF NOT EXISTS mcp_key_owner ON mcp_api_keys(owner_user_id);"
-      "CREATE TABLE IF NOT EXISTS mcp_run_origins("
-      "run_id TEXT PRIMARY KEY,key_id TEXT NOT NULL,owner_user_id INTEGER NOT "
-      "NULL);"
-      "CREATE INDEX IF NOT EXISTS mcp_run_key ON mcp_run_origins(key_id);"
-      "CREATE TABLE IF NOT EXISTS mcp_draft_owners("
-      "draft_id TEXT PRIMARY KEY,key_id TEXT NOT NULL,owner_user_id INTEGER "
-      "NOT NULL);"
-      "CREATE TABLE IF NOT EXISTS mcp_audit("
-      "id INTEGER PRIMARY KEY,key_id TEXT NOT NULL,operation TEXT NOT NULL,"
-      "object_id TEXT NOT NULL,status INTEGER NOT NULL,at_unix INTEGER NOT "
-      "NULL);"
-      "CREATE INDEX IF NOT EXISTS mcp_audit_key ON mcp_audit(key_id,id);"
-      "CREATE TABLE IF NOT EXISTS mcp_requests("
-      "key_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,"
-      "state TEXT NOT NULL,response_json TEXT,PRIMARY KEY(key_id,request_id));"
-      "CREATE TABLE IF NOT EXISTS model_library_metadata("
-      "model_id TEXT PRIMARY KEY,metadata_json TEXT NOT NULL,revision INTEGER "
-      "NOT NULL DEFAULT 1);");
+  // A savepoint also works when the caller already holds a transaction.
+  Exec(db, "SAVEPOINT mcp_schema");
+  try {
+    naim::sqlite_store_support::EnsureAccessKeySchema(db);
+    Exec(
+        db,
+        "CREATE TABLE IF NOT EXISTS mcp_run_origins("
+        "run_id TEXT PRIMARY KEY,key_id TEXT NOT NULL,owner_user_id INTEGER "
+        "NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS mcp_run_key ON mcp_run_origins(key_id);"
+        "CREATE TABLE IF NOT EXISTS mcp_draft_owners("
+        "draft_id TEXT PRIMARY KEY,key_id TEXT NOT NULL,owner_user_id INTEGER "
+        "NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS mcp_audit("
+        "id INTEGER PRIMARY KEY,key_id TEXT NOT NULL,operation TEXT NOT NULL,"
+        "object_id TEXT NOT NULL,status INTEGER NOT NULL,at_unix INTEGER NOT "
+        "NULL);"
+        "CREATE INDEX IF NOT EXISTS mcp_audit_key ON mcp_audit(key_id,id);"
+        "CREATE TABLE IF NOT EXISTS mcp_requests("
+        "key_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT "
+        "NULL,state TEXT NOT NULL,response_json TEXT,"
+        "PRIMARY KEY(key_id,request_id));"
+        "CREATE TABLE IF NOT EXISTS model_library_metadata("
+        "model_id TEXT PRIMARY KEY,metadata_json TEXT NOT NULL,revision "
+        "INTEGER NOT NULL DEFAULT 1);");
+    MigrateMcpKeyTable(db);
+    Exec(db, "RELEASE mcp_schema");
+  } catch (...) {
+    sqlite3_exec(db, "ROLLBACK TO mcp_schema; RELEASE mcp_schema", nullptr,
+                 nullptr, nullptr);
+    throw;
+  }
 }
 McpKeys::McpKeys(const std::string &database) {
   sqlite3 *raw = nullptr;
@@ -203,8 +341,8 @@ Json McpKeys::List(int owner, bool all) {
   Statement q(
       db_.get(),
       std::string(SelectKey) +
-          (all ? "ORDER BY created_at_unix DESC,id"
-               : "WHERE owner_user_id=?1 ORDER BY created_at_unix DESC,id"));
+          (all ? "ORDER BY created_at DESC,id"
+               : "WHERE owner_user_id=?1 ORDER BY created_at DESC,id"));
   if (!all)
     q.BindInt(1, owner);
   Json items = Json::array();
@@ -229,16 +367,21 @@ Json McpKeys::Issue(int owner, const Json &input) {
   if (value.at("expires_at_unix").get<std::int64_t>() &&
       value.at("expires_at_unix").get<std::int64_t>() <= Now())
     throw std::invalid_argument("Select a future expiry.");
-  const auto id = Id(), secret = Secret();
-  Statement q(db_.get(), "INSERT INTO mcp_api_keys"
-                         "(id,owner_user_id,secret_hash,prefix,policy_json,"
-                         "created_at_unix) VALUES(?1,?2,?3,?4,?5,?6)");
+  const auto id = Id(), secret = NewAccessKeySecret();
+  Statement q(db_.get(),
+              "INSERT INTO service_accounts(id,name,token_hash,owner_user_id,"
+              "plane_name,scopes_json,expires_at,policy_json,disabled,prefix) "
+              "VALUES(?1,'key-'||?1,?2,?3,'',?4," +
+                  ExpiresAt(5) + ",?6,?7,?8)");
   q.BindText(1, id);
-  q.BindInt(2, owner);
-  q.BindText(3, naim::ComputeSha256Hex(secret));
-  q.BindText(4, secret.substr(0, 14));
-  q.BindText(5, value.dump());
-  q.BindInt64(6, Now());
+  q.BindText(2, naim::ComputeSha256Hex(secret));
+  q.BindInt(3, owner);
+  q.BindText(4, ScopesWithPermissions(Json::array(), value.at("permissions"))
+                    .dump());
+  q.BindInt64(5, value.at("expires_at_unix").get<std::int64_t>());
+  q.BindText(6, Policy(value).dump());
+  q.BindInt(7, value.at("enabled").get<bool>() ? 0 : 1);
+  q.BindText(8, secret.substr(0, 14));
   q.StepDone();
   Audit(id, "key.issue", id, 201);
   return {{"key", Read(id)}, {"secret", secret}};
@@ -279,15 +422,22 @@ Json McpKeys::Update(const std::string &id, const Json &input) {
               usage.at("reserved_gpu_ms").get<std::int64_t>())
     throw std::invalid_argument(
         "The limit must cover used and reserved GPU time.");
-  for (const auto *field : {"id", "owner_user_id", "created_at_unix",
-                            "last_used_at_unix", "revision", "prefix", "usage"})
-    value.erase(field);
   Statement q(db_.get(),
-              "UPDATE mcp_api_keys SET policy_json=?2,revision=revision+1 "
-              "WHERE id=?1 AND revision=?3");
+              "UPDATE service_accounts SET policy_json=?2,scopes_json=?3,"
+              "disabled=?4,expires_at=" +
+                  ExpiresAt(5) +
+                  ",revoked_at=CASE WHEN ?6 AND revoked_at='' THEN "
+                  "CURRENT_TIMESTAMP ELSE revoked_at END,"
+                  "revision=revision+1 WHERE id=?1 AND revision=?7");
   q.BindText(1, id);
-  q.BindText(2, value.dump());
-  q.BindInt(3, previous.at("revision"));
+  q.BindText(2, Policy(value).dump());
+  q.BindText(3, ScopesWithPermissions(previous.at("scopes"),
+                                      value.at("permissions"))
+                    .dump());
+  q.BindInt(4, value.at("enabled").get<bool>() ? 0 : 1);
+  q.BindInt64(5, value.at("expires_at_unix").get<std::int64_t>());
+  q.BindInt(6, value.at("revoked").get<bool>() ? 1 : 0);
+  q.BindInt(7, previous.at("revision"));
   q.StepDone();
   if (sqlite3_changes(db_.get()) != 1)
     throw std::invalid_argument("The key changed. Reload before saving.");
@@ -299,10 +449,10 @@ Json McpKeys::Rotate(const std::string &id) {
   const auto key = Read(id);
   if (key.at("revoked") == true)
     throw std::invalid_argument("A revoked key cannot be rotated.");
-  const auto secret = Secret();
+  const auto secret = NewAccessKeySecret();
   Statement q(db_.get(),
-              "UPDATE mcp_api_keys SET "
-              "secret_hash=?2,prefix=?3,revision=revision+1 WHERE id=?1");
+              "UPDATE service_accounts SET token_hash=?2,prefix=?3,"
+              "rotated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=?1");
   q.BindText(1, id);
   q.BindText(2, naim::ComputeSha256Hex(secret));
   q.BindText(3, secret.substr(0, 14));
@@ -311,28 +461,31 @@ Json McpKeys::Rotate(const std::string &id) {
   return {{"key", Read(id)}, {"secret", secret}};
 }
 Json McpKeys::Authenticate(const std::string &secret) {
-  if (!secret.starts_with("naim_mcp_") || secret.size() > 256)
-    throw McpKeyAuthenticationError("A valid MCP API key is required.");
-  Statement q(db_.get(), std::string(SelectKey) + "WHERE secret_hash=?1");
+  if (!IsAccessKeyToken(secret) || secret.size() > 256)
+    throw McpKeyAuthenticationError("A valid NAIM access key is required.");
+  Statement q(db_.get(), std::string(SelectKey) + "WHERE token_hash=?1");
   q.BindText(1, naim::ComputeSha256Hex(secret));
   if (!q.StepRow())
-    throw McpKeyAuthenticationError("A valid MCP API key is required.");
+    throw McpKeyAuthenticationError("A valid NAIM access key is required.");
   auto key = Key(q.raw());
   sqlite3_reset(q.raw());
   const auto expiry = key.value("expires_at_unix", std::int64_t{});
   if (!key.at("enabled").get<bool>() || key.at("revoked").get<bool>() ||
       (expiry && expiry <= Now()))
     throw McpKeyAuthenticationError(
-        "This MCP key is disabled, expired or revoked.");
+        "This access key is disabled, expired or revoked.");
+  // A key bound to one plane is for that plane's API only.
+  if (!key.at("plane_name").get<std::string>().empty())
+    throw McpKeyAuthenticationError(
+        "This access key is limited to one plane.");
   try {
     key["owner_role"] = OwnerRole(db_.get(), key.at("owner_user_id"));
   } catch (const std::invalid_argument &) {
-    throw McpKeyAuthenticationError("The MCP key owner is unavailable.");
+    throw McpKeyAuthenticationError("The access key owner is unavailable.");
   }
-  Statement touch(db_.get(),
-                  "UPDATE mcp_api_keys SET last_used_at_unix=?2 WHERE id=?1");
+  Statement touch(db_.get(), "UPDATE service_accounts SET "
+                             "last_used_at=CURRENT_TIMESTAMP WHERE id=?1");
   touch.BindText(1, key.at("id"));
-  touch.BindInt64(2, Now());
   touch.StepDone();
   key["usage"] = Usage(key.at("id"));
   return key;
@@ -430,7 +583,7 @@ bool McpKeys::OwnsDraft(const std::string &id, int owner) {
 bool McpKeys::CanTrainRun(const std::string &id) {
   Statement q(db_.get(),
               "SELECT o.key_id,k.id,u.role FROM mcp_run_origins o "
-              "LEFT JOIN mcp_api_keys k ON k.id=o.key_id "
+              "LEFT JOIN service_accounts k ON k.id=o.key_id "
               "LEFT JOIN users u ON u.id=o.owner_user_id WHERE o.run_id=?1");
   q.BindText(1, id);
   if (!q.StepRow())
@@ -449,15 +602,21 @@ void CheckMcpGpuReservation(sqlite3 *db, const std::string &run,
   origin.BindText(1, run);
   if (!origin.StepRow())
     return;
-  Statement key(db, "SELECT k.id,k.policy_json,u.role FROM mcp_run_origins o "
-                    "JOIN mcp_api_keys k ON k.id=o.key_id JOIN users u ON "
-                    "u.id=k.owner_user_id WHERE o.run_id=?1");
+  Statement key(db, std::string(SelectKey) +
+                        "WHERE id=(SELECT key_id FROM mcp_run_origins "
+                        "WHERE run_id=?1)");
   key.BindText(1, run);
   if (!key.StepRow())
     throw std::invalid_argument(
         "The originating MCP key or owner is unavailable.");
-  auto value = Json::parse(ToColumnText(key.raw(), 1));
-  const auto role = ToColumnText(key.raw(), 2);
+  const auto value = Key(key.raw());
+  std::string role;
+  try {
+    role = OwnerRole(db, value.at("owner_user_id"));
+  } catch (const std::invalid_argument &) {
+    throw std::invalid_argument(
+        "The originating MCP key or owner is unavailable.");
+  }
   if (!McpKeys::Allows(value, "training", true) ||
       (role != "admin" && role != "training_operator"))
     throw std::invalid_argument(
@@ -469,7 +628,7 @@ void CheckMcpGpuReservation(sqlite3 *db, const std::string &run,
       "MAX(l.maximum_gpu_ms,l.observed_gpu_ms) ELSE 0 END),0) "
       "FROM training_gpu_leases l JOIN mcp_run_origins o ON o.run_id=l.run_id "
       "WHERE o.key_id=?1");
-  sum.BindText(1, ToColumnText(key.raw(), 0));
+  sum.BindText(1, value.at("id").get<std::string>());
   sum.StepRow();
   const auto total = sqlite3_column_int64(sum.raw(), 0);
   const auto limit = static_cast<std::int64_t>(

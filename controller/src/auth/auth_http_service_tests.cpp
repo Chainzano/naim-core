@@ -660,7 +660,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   const auto created = json::parse(created_response->body);
   const auto id = created.at("id").get<std::string>();
   const auto token = created.at("token").get<std::string>();
-  Expect(token.rfind("naim_sa_", 0) == 0,
+  Expect(token.rfind("naim_key_", 0) == 0,
          "service token should have an explicit prefix");
   const auto stored = store.LoadServiceAccountById(id);
   Expect(stored.has_value() &&
@@ -752,7 +752,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
              json::parse(ensured_by_service->body).value("ensured", false) &&
              json::parse(ensured_by_service->body)
                  .value("token", std::string{})
-                 .starts_with("naim_sa_"),
+                 .starts_with("naim_key_"),
          "scoped controller service account should reconcile plane credentials");
 
   HttpRequest rotate;
@@ -897,7 +897,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   Expect(exchange_response.has_value() && exchange_response->status_code == 200,
          "installation grant exchange should succeed");
   const auto exchanged = json::parse(exchange_response->body);
-  Expect(!exchange_response->body.contains("naim_sa_"),
+  Expect(!exchange_response->body.contains("naim_key_"),
          "service tokens must not appear outside the encrypted envelope");
   const auto envelope_json = exchanged.at("envelope");
   const naim::PublicKeyEncryptedEnvelope envelope{
@@ -916,7 +916,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
              credentials.at("accounts").size() == 4,
          "decrypted installation credentials should preserve grant binding");
   for (const auto &account : credentials.at("accounts")) {
-    Expect(account.at("token").get<std::string>().rfind("naim_sa_", 0) == 0,
+    Expect(account.at("token").get<std::string>().rfind("naim_key_", 0) == 0,
            "each reconciled account should include a service token");
   }
   const auto deployer = store.LoadServiceAccountByName("sentinel-deployer");
