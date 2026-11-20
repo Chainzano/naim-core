@@ -660,7 +660,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   const auto created = json::parse(created_response->body);
   const auto id = created.at("id").get<std::string>();
   const auto token = created.at("token").get<std::string>();
-  Expect(token.rfind("naim_sa_", 0) == 0,
+  Expect(token.rfind("naim_key_", 0) == 0,
          "service token should have an explicit prefix");
   const auto stored = store.LoadServiceAccountById(id);
   Expect(stored.has_value() &&
@@ -752,7 +752,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
              json::parse(ensured_by_service->body).value("ensured", false) &&
              json::parse(ensured_by_service->body)
                  .value("token", std::string{})
-                 .starts_with("naim_sa_"),
+                 .starts_with("naim_key_"),
          "scoped controller service account should reconcile plane credentials");
 
   HttpRequest rotate;
@@ -897,7 +897,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   Expect(exchange_response.has_value() && exchange_response->status_code == 200,
          "installation grant exchange should succeed");
   const auto exchanged = json::parse(exchange_response->body);
-  Expect(!exchange_response->body.contains("naim_sa_"),
+  Expect(!exchange_response->body.contains("naim_key_"),
          "service tokens must not appear outside the encrypted envelope");
   const auto envelope_json = exchanged.at("envelope");
   const naim::PublicKeyEncryptedEnvelope envelope{
@@ -916,7 +916,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
              credentials.at("accounts").size() == 4,
          "decrypted installation credentials should preserve grant binding");
   for (const auto &account : credentials.at("accounts")) {
-    Expect(account.at("token").get<std::string>().rfind("naim_sa_", 0) == 0,
+    Expect(account.at("token").get<std::string>().rfind("naim_key_", 0) == 0,
            "each reconciled account should include a service token");
   }
   const auto deployer = store.LoadServiceAccountByName("sentinel-deployer");
@@ -1073,19 +1073,23 @@ void TestOperatorRoutesRequireAccess() {
   };
   add_session("admin-web", admin.id);
   add_session("reader-web", reader.id);
-  const auto add_account = [&](const std::string &token, const std::string &scopes) {
+  const auto add_account = [&](const std::string &token, const std::string &scopes,
+                               int owner_user_id) {
     naim::ServiceAccountRecord account;
     account.id = token;
     account.name = token;
     account.token_hash = naim::ComputeSha256Hex(token);
-    account.owner_user_id = admin.id;
+    account.owner_user_id = owner_user_id;
     account.scopes_json = scopes;
     account.expires_at = "2099-01-01 00:00:00";
     account.created_at = "2026-01-01 00:00:00";
     store.InsertServiceAccount(account);
   };
-  add_account("naim_sa_reader", R"(["controller:read"])");
-  add_account("naim_sa_deployer", R"(["controller:read","hostd:write"])");
+  add_account("naim_sa_reader", R"(["controller:read"])", admin.id);
+  add_account("naim_sa_deployer", R"(["controller:read","hostd:write"])", admin.id);
+  // A key cannot exceed the current role of its owner.
+  add_account("naim_key_reader_owned", R"(["controller:read","hostd:write"])",
+              reader.id);
 
   AuthSupportService auth;
   naim::controller::ControllerRuntimeSupportService runtime;
@@ -1113,7 +1117,7 @@ void TestOperatorRoutesRequireAccess() {
     HttpRequest request;
     request.method = method;
     request.path = path;
-    if (credential.starts_with("naim_sa_")) {
+    if (credential.starts_with("naim_sa_") || credential.starts_with("naim_key_")) {
       request.headers["authorization"] = "Bearer " + credential;
     } else if (!credential.empty()) {
       request.headers["cookie"] = "naim.sid=" + credential;
@@ -1141,6 +1145,11 @@ void TestOperatorRoutesRequireAccess() {
   }
   Expect(status("GET", "/api/v1/hostd/hosts", "naim_sa_reader") == 404,
          "controller:read can list nodes");
+  Expect(status("GET", "/api/v1/hostd/hosts", "naim_key_reader_owned") == 404,
+         "a key of an ordinary user can read");
+  Expect(status("POST", "/api/v1/hostd/hosts/n1/rotate-key",
+                "naim_key_reader_owned") == 401,
+         "a key cannot exceed the role of its owner");
 
   const auto knowledge_refusal = [&](const std::string &path) {
     HttpRequest request;

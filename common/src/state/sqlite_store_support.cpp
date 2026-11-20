@@ -58,6 +58,38 @@ void EnsureColumn(
   Exec(db, "ALTER TABLE " + table_name + " ADD COLUMN " + definition_sql + ";");
 }
 
+void EnsureAccessKeySchema(sqlite3* db) {
+  Exec(db,
+       "CREATE TABLE IF NOT EXISTS service_accounts ("
+       "id TEXT PRIMARY KEY,"
+       "name TEXT NOT NULL UNIQUE,"
+       "token_hash TEXT NOT NULL UNIQUE,"
+       "owner_user_id INTEGER,"
+       "plane_name TEXT NOT NULL DEFAULT '',"
+       "scopes_json TEXT NOT NULL DEFAULT '[]',"
+       "expires_at TEXT NOT NULL,"
+       "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+       "rotated_at TEXT NOT NULL DEFAULT '',"
+       "revoked_at TEXT NOT NULL DEFAULT '',"
+       "last_used_at TEXT NOT NULL DEFAULT '',"
+       "policy_json TEXT NOT NULL DEFAULT '{}',"
+       "revision INTEGER NOT NULL DEFAULT 1,"
+       "disabled INTEGER NOT NULL DEFAULT 0,"
+       "prefix TEXT NOT NULL DEFAULT '',"
+       "FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE);");
+  EnsureColumn(db, "service_accounts", "policy_json",
+               "policy_json TEXT NOT NULL DEFAULT '{}'");
+  EnsureColumn(db, "service_accounts", "revision",
+               "revision INTEGER NOT NULL DEFAULT 1");
+  EnsureColumn(db, "service_accounts", "disabled",
+               "disabled INTEGER NOT NULL DEFAULT 0");
+  EnsureColumn(db, "service_accounts", "prefix",
+               "prefix TEXT NOT NULL DEFAULT ''");
+  Exec(db,
+       "CREATE INDEX IF NOT EXISTS service_accounts_owner "
+       "ON service_accounts(owner_user_id);");
+}
+
 sqlite3* AsSqlite(void* db) {
   return static_cast<sqlite3*>(db);
 }

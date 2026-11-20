@@ -2,6 +2,9 @@
 
 #include <set>
 #include <string>
+#include <string_view>
+
+#include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
 
@@ -14,6 +17,43 @@ inline const std::set<std::string>& ServiceAccountScopes() {
       "subject:access", "skills:write", "plane:access",
       "installation:reconcile"};
   return scopes;
+}
+
+// One access key works for the REST API and for MCP. Keys issued before the
+// unification keep their `naim_sa_` or `naim_mcp_` prefix.
+inline bool IsAccessKeyToken(std::string_view token) {
+  return token.starts_with("naim_key_") || token.starts_with("naim_sa_") ||
+         token.starts_with("naim_mcp_");
+}
+
+inline std::string NewAccessKeySecret() {
+  return "naim_key_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+}
+
+// A key owned by a user cannot exceed that user's current role. Keys without
+// a user owner (installer and system keys) have only their scopes.
+inline bool OwnerRoleAllowsScope(std::string_view role, std::string_view scope) {
+  if (role == "admin") return true;
+  if (scope == "controller:read" || scope == "knowledge:read" ||
+      scope == "knowledge:archive:read" || scope == "plane:access")
+    return true;
+  return role == "training_operator" && scope == "training:write";
+}
+
+// The scope that an MCP module needs for read operations.
+inline std::string McpModuleReadScope(std::string_view module) {
+  return module == "knowledge" ? "knowledge:read" : "controller:read";
+}
+
+// The scope that an MCP module needs for change operations. Modules with
+// read operations only return an empty string.
+inline std::string McpModuleManageScope(std::string_view module) {
+  if (module == "planes") return "planes:write";
+  if (module == "models") return "model-library:write";
+  if (module == "training") return "training:write";
+  if (module == "knowledge") return "knowledge:write";
+  if (module == "skills") return "skills:write";
+  return "";
 }
 
 }  // namespace naim::controller

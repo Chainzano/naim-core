@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "auth/service_account_scopes.h"
 #include "auth/webauthn_service.h"
 #include "naim/security/crypto_utils.h"
 
@@ -636,7 +637,7 @@ AuthSupportService::AuthenticateControllerServiceAccount(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::string &required_scope) const {
   const auto token = FindControllerSessionToken(request);
-  if (!token.has_value() || token->rfind("naim_sa_", 0) != 0) {
+  if (!token.has_value() || !naim::controller::IsAccessKeyToken(*token)) {
     return std::nullopt;
   }
   const auto account =
@@ -657,7 +658,10 @@ AuthSupportService::AuthenticateControllerServiceAccount(
     system_user.role = "service";
     service_user = std::move(system_user);
   }
-  if (!service_user.has_value()) {
+  if (!service_user.has_value() ||
+      (account->owner_user_id > 0 &&
+       !naim::controller::OwnerRoleAllowsScope(service_user->role,
+                                               required_scope))) {
     return std::nullopt;
   }
   store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
@@ -686,7 +690,7 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
   if (!token.has_value()) {
     return std::nullopt;
   }
-  if (token->rfind("naim_sa_", 0) == 0) {
+  if (naim::controller::IsAccessKeyToken(*token)) {
     const auto account = store.LoadActiveServiceAccountByTokenHash(
         naim::ComputeSha256Hex(*token));
     if (!account.has_value() ||
@@ -704,7 +708,10 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
       system_user.role = "service";
       service_user = std::move(system_user);
     }
-    if (!service_user.has_value())
+    if (!service_user.has_value() ||
+        (account->owner_user_id > 0 &&
+         !naim::controller::OwnerRoleAllowsScope(service_user->role,
+                                                 "plane:access")))
       return std::nullopt;
     store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
     naim::AuthSessionRecord session;

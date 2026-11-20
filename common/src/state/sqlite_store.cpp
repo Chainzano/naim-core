@@ -213,21 +213,6 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS service_accounts (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    token_hash TEXT NOT NULL UNIQUE,
-    owner_user_id INTEGER,
-    plane_name TEXT NOT NULL DEFAULT '',
-    scopes_json TEXT NOT NULL DEFAULT '[]',
-    expires_at TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    rotated_at TEXT NOT NULL DEFAULT '',
-    revoked_at TEXT NOT NULL DEFAULT '',
-    last_used_at TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
 CREATE TABLE IF NOT EXISTS installation_grants (
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,

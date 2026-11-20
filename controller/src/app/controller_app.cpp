@@ -350,8 +350,7 @@ int ControllerApp::Run() {
       const auto db_path = ResolveDbPath(db_arg);
       naim::ControllerStore store(db_path);
       store.Initialize();
-      const auto token =
-          "naim_sa_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+      const auto token = NewAccessKeySecret();
       const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
       naim::ServiceAccountRecord account;
       account.id =

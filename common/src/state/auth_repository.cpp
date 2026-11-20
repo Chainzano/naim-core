@@ -504,7 +504,7 @@ AuthRepository::LoadActiveServiceAccountByTokenHash(
       "SELECT id, name, token_hash, owner_user_id, plane_name, scopes_json, "
       "expires_at, "
       "created_at, rotated_at, revoked_at, last_used_at FROM service_accounts "
-      "WHERE token_hash = ?1 AND revoked_at = '' "
+      "WHERE token_hash = ?1 AND revoked_at = '' AND disabled = 0 "
       "AND datetime(expires_at) >= CURRENT_TIMESTAMP;");
   statement.BindText(1, token_hash);
   return statement.StepRow()

@@ -89,7 +89,7 @@ export function createNaimMcpServer({ controller, allowedOrigins = [], allowedHo
     const origin = request.headers.origin;
     if (origin && !allowedOrigins.includes(origin)) return reply(response, 403, { code: 'origin_forbidden' });
     const authorization = request.headers.authorization;
-    if (typeof authorization !== 'string' || !authorization.startsWith('Bearer naim_mcp_') || authorization.length > 300) {
+    if (typeof authorization !== 'string' || !/^Bearer naim_(key|mcp|sa)_/.test(authorization) || authorization.length > 300) {
       response.setHeader('www-authenticate', 'Bearer realm="NAIM MCP"');
       return reply(response, 401, { code: 'mcp_key_required' });
     }
