@@ -6,7 +6,6 @@ const views = [
   ["planes", "Plane registry"],
   ["models", "Model Library"],
   ["knowledge-vault", "Canonical Knowledge Vault"],
-  ["protocols", "Protocol Registry"],
   ["skills-factory", "Global skill catalog"],
   ["access", "User profile"],
   ["user-storage", "SSH identities"],
@@ -285,12 +284,12 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expectTopAligned(expand);
-  await expect(nav.getByRole("button")).toHaveCount(9);
+  await expect(nav.getByRole("button")).toHaveCount(8);
   expect((await nav.boundingBox()).width).toBeLessThanOrEqual(56);
   await expect(nav.getByRole("button", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
   await capture("collapsed-keyboard");
   if (testInfo.project.name.startsWith("phone-")) await page.setViewportSize({ width:320, height:780 });
-  for (const label of ["Dashboard", "Planes", "Models", "Knowledge Vault", "Protocols", "Skills Factory", "Access", "Settings", "User Storage"]) {
+  for (const label of ["Dashboard", "Planes", "Models", "Knowledge Vault", "Skills Factory", "Access", "Settings", "User Storage"]) {
     await nav.getByRole("button", { name: label, exact: true }).click();
     await expect(nav.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
     const overflowAudit = await page.evaluate(() => ({

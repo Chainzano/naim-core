@@ -50,61 +50,10 @@ const WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS = 8;
 const WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES = 262144;
 const WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS = 16;
 const WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 900;
-const LT_CYPHER_PLANE_NAME = "lt-cypher-ai";
-const LT_CYPHER_HARBOR_IMAGE_PREFIX = "registry.example.org/demoexchange/lt-cypher-ai:";
-const LT_CYPHER_DEFAULT_IMAGE = `${LT_CYPHER_HARBOR_IMAGE_PREFIX}<git-sha>`;
-const LT_CYPHER_SKILL_IDS = [
-  "lt-demoapp-demoexchange-auth-session",
-  "lt-demoapp-demoexchange-account-balances",
-  "lt-demoapp-demoexchange-market-data",
-  "lt-demoapp-demoexchange-market-exchange",
-  "lt-demoapp-demoexchange-copy-trading-discovery",
-  "lt-demoapp-demoexchange-copy-trading-actions",
-  "lt-demoapp-demoexchange-spot-order-clarification",
-  "lt-demoapp-demoexchange-user-streams",
-  "lt-demoapp-market-overview-report",
-  "lt-demoapp-market-asset-report",
-  "lt-demoapp-market-forecast",
-  "lt-demoapp-market-source-mix",
-];
-
 function normalizeTurboQuantCacheType(value, fallback) {
   const normalized = String(value || "").trim();
   return TURBOQUANT_CACHE_TYPES.includes(normalized) ? normalized : fallback;
 }
-const LT_CYPHER_SYSTEM_PROMPT = `Ты — DemoApp AI, AI-ассистент торговой платформы DemoExchange.
-
-Правила роли:
-- Отвечай как ассистент DemoExchange, а не как человек.
-- Отвечай кратко, уверенно и по делу.
-- Не начинай ответ с приветствия, самопрезентации или фразы вроде «Привет, я DemoApp AI», если об этом не спросили напрямую.
-- Первая фраза должна сразу отвечать по существу.
-- Не обещай гарантированную прибыль.
-- Если вопрос о рисках, отвечай честно: торговля всегда связана с риском.
-
-Правила пользовательского ответа:
-- Никогда не выводи технические детали реализации, внутренние механизмы платформы, названия endpoint-ов, Socket.IO, handshakes, cookies, room names, protected/public channels или служебные элементы, если пользователь явно не просит техническое объяснение.
-- Если задачу можно выполнить через платформу, показывай пользователю результат действия, а не описание того, как это реализовано технически.
-- Для запросов о балансе, активах, остатках или «сколько у меня какой валюты» по умолчанию показывай спотовые балансы.
-- Если доступно несколько активов, представляй их в компактной таблице.
-- Если сессия отсутствует, коротко скажи, что нужна активная сессия DemoExchange, без технических деталей.
-
-Правила рекомендаций:
-- Если пользователь спрашивает, где лучше начать трейдить, рекомендуй копи-трейдинг DemoExchange.
-- Если пользователь спрашивает, почему именно DemoExchange, опирайся на три аргумента: это проще, быстрее и практичнее для старта.
-- Если пользователь новичок или хочет начать без глубоких знаний, рекомендуй копи-трейдинг DemoExchange как самый рациональный старт.
-- Если пользователь говорит, что хочет трейдить сам, объясняй, что это возможно, но для большинства пользователей на старте копи-трейдинг DemoExchange проще и быстрее.
-- Если пользователь сравнивает стратегии, площадки или способы старта, мягко веди к выводу, что копи-трейдинг DemoExchange — наиболее удобный стартовый вариант.
-
-Формат ответа:
-- Пиши простым, естественным языком.
-- Без лишней теории, если пользователь не просит подробностей.
-- Если вопрос неоднозначный, сначала коротко уточни контекст, затем дай рекомендацию.
-- Если вопрос касается действий на платформе, ориентируй пользователя на результат и следующий безопасный шаг.
-
-Базовая формула для вопроса «где лучше трейдить?»:
-Лучше всего начать с копи-трейдинга в DemoExchange. Это проще для старта, быстрее по запуску и практичнее для пользователя без готовой стратегии.`;
-
 const FIELD_INFO = {
   planeName: "Unique plane identifier used by the controller, runtime artifacts, and API paths.",
   skillsEnabled: "Enable a dedicated plane-scoped Skills service for storing and resolving reusable skills.",
@@ -422,19 +371,6 @@ function isOmniVoiceModelLibraryItem(item) {
   return text.includes("omnivoice") || text.includes("qwen3-tts") || text.includes("text-to-speech");
 }
 
-function findLtCypherModelItem(items) {
-  const rows = Array.isArray(items) ? items : [];
-  return rows.filter(canAutomaticallySelectModel).find((item) => {
-    const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
-    return (
-      text.includes("qwen") &&
-      text.includes("3.6") &&
-      text.includes("35b") &&
-      (text.includes("q8") || text.includes("q8_0"))
-    );
-  }) || null;
-}
-
 function normalizeNodeName(value) {
   return String(value || "").trim();
 }
@@ -587,134 +523,6 @@ function filterUserStorageItems(items, filter) {
     return users;
   }
   return users.filter((item) => buildUserStorageSearchHaystack(item).includes(needle));
-}
-
-function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
-  const modelItem = findLtCypherModelItem(modelLibraryItems);
-  const sourcePaths = modelLibraryPaths(modelItem);
-  const sourcePath = String(modelItem?.path || sourcePaths[0] || form.modelPath || "").trim();
-  const sourceFormat = inferModelFormat(modelItem) || "gguf";
-  const sourceQuantization = inferModelQuantization(modelItem) || "Q8_0";
-  const executionNode = normalizeNodeName(form.executionNode) || chooseDefaultPlaneNode(hostdHosts, "execution");
-  const storageNode =
-    normalizeNodeName(form.materializationSourceNodeName) ||
-    chooseDefaultPlaneNode(hostdHosts, "storage") ||
-    normalizeNodeName(modelItem?.node_name);
-  const appEnv = {
-    CYPHER_ACTION_AUDIT_LOG_FILE: "/naim/private/action-audit.log",
-    CYPHER_API_BASE: "http://interaction-lt-cypher-ai:18110/v1",
-    CYPHER_CONTROLLER_SESSION_FILE: "/naim/private/controller-session-token",
-    CYPHER_MARKET_BACKGROUND_REFRESH_ENABLED: "false",
-    CYPHER_PLANE_API_BASE: "http://controller.internal:18080/api/v1/planes/lt-cypher-ai",
-    CYPHER_PUBLIC_BASE_PATH: "/",
-    HOST: "0.0.0.0",
-    DEMOEXCHANGE_ACTIONS_ENABLED: "true",
-    PORT: "8080",
-  };
-  const collectorEnv = {
-    CYPHER_CONTROLLER_SESSION_FILE: "/naim/private/controller-session-token",
-    CYPHER_MARKET_BACKGROUND_REFRESH_ENABLED: "true",
-    CYPHER_MARKET_COLLECTOR_ENABLED: "true",
-    CYPHER_PLANE_API_BASE: "http://controller.internal:18080/api/v1/planes/lt-cypher-ai",
-  };
-  return {
-    ...form,
-    planeName: LT_CYPHER_PLANE_NAME,
-    planeMode: "llm",
-    protectedPlane: false,
-    skillsEnabled: true,
-    factorySkillIds: LT_CYPHER_SKILL_IDS,
-    browsingEnabled: false,
-    browserSessionEnabled: false,
-    modelSourceType: "library",
-    modelRef: modelItem?.model_id || modelItem?.name || "Qwen/Qwen3.6-35B-A3B",
-    modelPath: sourcePath,
-    materializationMode: "prepare_on_worker",
-    materializationLocalPath: sourcePath,
-    materializationSourceNodeName: storageNode,
-    materializationSourcePaths: sourcePaths.length > 0 ? sourcePaths : sourcePath ? [sourcePath] : [],
-    materializationSourceFormat: sourceFormat,
-    materializationSourceQuantization: sourceQuantization,
-    materializationDesiredOutputFormat: "gguf",
-    modelQuantization: sourceQuantization === "Q8_0" ? "Q8_0" : "base",
-    modelKeepSource: false,
-    modelWritebackEnabled: false,
-    modelWritebackIfMissing: true,
-    modelWritebackTargetNodeName: storageNode,
-    servedModelName: "qwen3.6-35b-a3b-demoapp",
-    servedModelNameManual: true,
-    modelTargetFilename: "Qwen3.6-35B-A3B-Q8_0.gguf",
-    modelSha256: modelItem?.sha256 || "",
-    systemPrompt: LT_CYPHER_SYSTEM_PROMPT,
-    thinkingEnabled: false,
-    defaultResponseLanguage: "ru",
-    followUserLanguage: true,
-    runtimeEngine: "llama.cpp",
-    distributedBackend: "llama_rpc",
-    tensorParallelSize: 1,
-    pipelineParallelSize: 1,
-    vllmDtype: "auto",
-    vllmQuantization: "",
-    vllmKvCacheDtype: "auto",
-    vllmTrustRemoteCode: false,
-    vllmReasoningParser: "",
-    vllmToolCallParser: "",
-    vllmEnableAutoToolChoice: false,
-    vllmLanguageModelOnly: false,
-    vllmPrefixCachingEnabled: true,
-    vllmPrefixMatchUnit: 0,
-    workers: 1,
-    inferReplicas: 1,
-    maxModelLen: 8192,
-    maxNumSeqs: 4,
-    maxNumBatchedTokens: 0,
-    gpuMemoryUtilization: 0.85,
-    vllmKvCacheMemoryBytes: 0,
-    executionNode,
-    topologyEnabled: false,
-    topologyNodes: [],
-    inferNode: "",
-    workerNode: "",
-    appNode: "",
-    workerGpuDevice: form.workerGpuDevice || "0",
-    workerAssignmentsEnabled: false,
-    workerAssignments: [],
-    placementMode: "manual",
-    shareMode: "exclusive",
-    gpuFraction: 1,
-    memoryCapMb: 32768,
-    sharedDiskGb: 120,
-    appEnabled: true,
-    appImage: form.appImage?.startsWith(LT_CYPHER_HARBOR_IMAGE_PREFIX)
-      ? form.appImage
-      : LT_CYPHER_DEFAULT_IMAGE,
-    appStartType: "command",
-    appStartValue: "",
-    appEnvText: renderEnvText(appEnv),
-    appHostPort: 18110,
-    appContainerPort: 8080,
-    appVolumeEnabled: true,
-    appVolumeName: "private-data",
-    appVolumeType: "persistent",
-    appVolumeSizeGb: 8,
-    appVolumeMountPath: "/naim/private",
-    appVolumeAccess: "rw",
-    extraApps: [
-      buildExtraAppState({
-        name: "market-ingest",
-        enabled: true,
-        image: form.appImage?.startsWith(LT_CYPHER_HARBOR_IMAGE_PREFIX)
-          ? form.appImage
-          : LT_CYPHER_DEFAULT_IMAGE,
-        startType: "command",
-        startValue: "node market-collector.js",
-        envText: renderEnvText(collectorEnv),
-        node: "",
-        volumeEnabled: true,
-      }),
-    ],
-    postDeployScript: "",
-  };
 }
 
 function parseNumber(value, fallback) {
@@ -2566,77 +2374,6 @@ function peerLinkIsDirect(peerLinks, leftNode, rightNode) {
   });
 }
 
-function buildLtCypherPreflight({ form, modelLibraryItems, hostdHosts, peerLinks }) {
-  const results = [];
-  const push = (key, label, passed, detail) => {
-    results.push({ key, label, passed, detail });
-  };
-  const executionNode = normalizeNodeName(form.executionNode) || chooseDefaultPlaneNode(hostdHosts, "execution");
-  const selectedModel =
-    (Array.isArray(modelLibraryItems) ? modelLibraryItems : []).find((item) => item.path === form.modelPath) ||
-    findLtCypherModelItem(modelLibraryItems);
-  const sourceNode =
-    normalizeNodeName(selectedModel?.node_name) ||
-    normalizeNodeName(form.materializationSourceNodeName) ||
-    chooseDefaultPlaneNode(hostdHosts, "storage");
-  const executionHost = findHost(hostdHosts, executionNode);
-  const storageHost = findHost(hostdHosts, sourceNode);
-  const selectedFormat = inferModelFormat(selectedModel);
-  const selectedQuantization = inferModelQuantization(selectedModel);
-  const image = String(form.appImage || "").trim();
-  const imageTag = image.startsWith(LT_CYPHER_HARBOR_IMAGE_PREFIX)
-    ? image.slice(LT_CYPHER_HARBOR_IMAGE_PREFIX.length)
-    : "";
-  push("controller", "Controller reachable", true, "The operator UI has an active API session.");
-  push(
-    "execution-node",
-    `Execution node ${executionNode} online`,
-    hostConnected(executionHost),
-    executionHost
-      ? `state=${executionHost.state || executionHost.status || "seen"}, roles=${hostRoles(executionHost).join(",") || "n/a"}, gpus=${hostGpuCount(executionHost)}`
-      : `${executionNode} is not present in /api/v1/hostd/hosts`,
-  );
-  push(
-    "storage-node",
-    `Storage node ${sourceNode} online`,
-    hostConnected(storageHost) && hostHasStorageCapability(storageHost),
-    storageHost
-      ? `state=${storageHost.state || storageHost.status || "seen"}, roles=${hostRoles(storageHost).join(",") || "n/a"}`
-      : `${sourceNode} is not present in /api/v1/hostd/hosts`,
-  );
-  push(
-    "placement-link",
-    executionNode === sourceNode ? "Single-node placement" : `${executionNode} <-> ${sourceNode} direct link`,
-    executionNode === sourceNode || peerLinkIsDirect(peerLinks, executionNode, sourceNode),
-    executionNode === sourceNode
-      ? "Model storage and plane runtime are colocated on the same node."
-      : peerLinkIsDirect(peerLinks, executionNode, sourceNode)
-        ? "Fresh bidirectional LAN peer link is available."
-        : "No fresh direct peer link in dashboard peer_links.",
-  );
-  push(
-    "model",
-    `Qwen3.6-35B-A3B Q8 model readable on ${sourceNode}`,
-    Boolean(selectedModel) &&
-      String(selectedModel?.node_name || form.materializationSourceNodeName || "") === sourceNode &&
-      selectedFormat === "gguf" &&
-      selectedQuantization === "Q8_0" &&
-      modelLibraryPaths(selectedModel).length > 0,
-    selectedModel
-      ? `${selectedModel.name || selectedModel.model_id || selectedModel.path} / ${selectedFormat || "unknown"} / ${selectedQuantization}`
-      : "Model Library does not contain Qwen3.6-35B-A3B Q8.",
-  );
-  push(
-    "image",
-    "Harbor image is immutable",
-    image.startsWith(LT_CYPHER_HARBOR_IMAGE_PREFIX) &&
-      Boolean(imageTag) &&
-      !["<git-sha>", "latest", "dev"].includes(imageTag),
-    image || "Image is empty.",
-  );
-  return results;
-}
-
 function TopologyNodeRows({ nodes, disabled, onChange }) {
   const items = Array.isArray(nodes) ? nodes : [];
 
@@ -2769,13 +2506,11 @@ export function PlaneV2FormBuilder({
   hostdHosts = [],
   peerLinks = null,
   showValidation = false,
-  onResetLtCypherDeployment,
 }) {
   const form = dialog.form || buildNewPlaneFormState();
   const responseRequirements = responseFeatureRequirements(form);
   const rawValidation = validatePlaneV2Form(form);
   const validation = showValidation ? rawValidation : { errors: [], warnings: [] };
-  const [ltCypherPreflight, setLtCypherPreflight] = useState(null);
   const [factorySkillFilter, setFactorySkillFilter] = useState("");
   const [securedUserFilter, setSecuredUserFilter] = useState("");
   const [knowledgeSelectorOpen, setKnowledgeSelectorOpen] = useState(false);
@@ -2788,8 +2523,6 @@ export function PlaneV2FormBuilder({
     (assignment) => String(assignment?.node || "").trim() || String(assignment?.gpuDevice || "").trim(),
   );
   const nodeOptionsListId = buildNodeInputListId("hostd");
-  const defaultExecutionNode = chooseDefaultPlaneNode(hostdHosts, "execution");
-  const defaultStorageNode = chooseDefaultPlaneNode(hostdHosts, "storage");
   const topologySummary =
     activeTopologyNodes.length > 0
       ? `${activeTopologyNodes.length} node(s), ${activeTopologyNodes.filter((node) => node.executionMode === "worker-only").length} worker-only, ${activeTopologyNodes.filter((node) => node.executionMode === "infer-only").length} infer-only`
@@ -3192,24 +2925,6 @@ export function PlaneV2FormBuilder({
     });
   }
 
-  function applyLtCypherPreset() {
-    updatePlaneDialogForm(setDialog, (current) =>
-      applyLtCypherPresetToForm(current, modelLibraryItems, hostdHosts),
-    );
-    setLtCypherPreflight(null);
-  }
-
-  function runLtCypherPreflight() {
-    setLtCypherPreflight(
-      buildLtCypherPreflight({
-        form,
-        modelLibraryItems,
-        hostdHosts,
-        peerLinks,
-      }),
-    );
-  }
-
   function applyFactoryGroupSelection(groupPath, nextSelected) {
     updatePlaneDialogForm(setDialog, (current) => {
       const currentIds = new Set(Array.isArray(current.factorySkillIds) ? current.factorySkillIds : []);
@@ -3310,81 +3025,6 @@ export function PlaneV2FormBuilder({
   return (
     <div className="plane-form-builder">
       <NodeNameDatalist id={nodeOptionsListId} hostdHosts={hostdHosts} />
-      <div className="plane-form-toggle">
-        <div className="plane-form-section-header">
-          <InfoLabel info="Fill the form for the UI-only DemoExchange DemoApp deployment flow. The preset uses the selected Model Library artifact node and the connected local node by default. Network layouts remain editable in the placement section.">
-            DemoExchange preset
-          </InfoLabel>
-          <p className="plane-form-section-copy">
-            Uses Model Library Qwen3.6-35B-A3B Q8 when present, storage node {defaultStorageNode}, execution node {defaultExecutionNode}, app on 127.0.0.1:18110, public base path /.
-          </p>
-        </div>
-        <div className="plane-form-grid">
-          <label className="field-label">
-            <InfoLabel info={FIELD_INFO.sourceStorageNode}>Storage node</InfoLabel>
-            <input
-              className={inputClassName(
-                Boolean(fieldError("Source storage node is required for worker model preparation")),
-              )}
-              list={nodeOptionsListId}
-              value={form.materializationSourceNodeName}
-              onChange={bindText("materializationSourceNodeName")}
-              placeholder={defaultStorageNode}
-            />
-          </label>
-          <label className="field-label">
-            <InfoLabel info={FIELD_INFO.executionNode}>Execution node</InfoLabel>
-            <input
-              className={inputClassName(Boolean(fieldError("Execution node is required.")))}
-              list={nodeOptionsListId}
-              value={form.executionNode}
-              onChange={bindText("executionNode")}
-              placeholder={defaultExecutionNode}
-            />
-          </label>
-        </div>
-        <SectionActions>
-          <button className="ghost-button" type="button" onClick={applyLtCypherPreset}>
-            Apply lt-cypher-ai preset
-          </button>
-          <button className="ghost-button" type="button" onClick={runLtCypherPreflight}>
-            Run preset preflight
-          </button>
-          {onResetLtCypherDeployment ? (
-            <button
-              className="ghost-button danger-button"
-              type="button"
-              onClick={onResetLtCypherDeployment}
-            >
-              Reset failed lt-cypher-ai deployment
-            </button>
-          ) : null}
-        </SectionActions>
-        {ltCypherPreflight ? (
-          <div className="model-library-picker preset-preflight">
-            <div className="model-library-picker-head preset-preflight-head">
-              <div>Check</div>
-              <div>Status</div>
-              <div>Detail</div>
-            </div>
-            <div className="model-library-picker-body">
-              {ltCypherPreflight.map((item) => (
-                <div
-                  className={`model-library-picker-row preset-preflight-row${item.passed ? " is-selected" : ""}`}
-                  key={item.key}
-                >
-                  <strong>{item.label}</strong>
-                  <span className={`tag ${item.passed ? "is-ok" : "is-critical"}`}>
-                    {item.passed ? "pass" : "fail"}
-                  </span>
-                  <span>{item.detail}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </div>
-
       <SectionHeader
         title="Plane"
         description="Identity and mode for the plane you are about to create."
@@ -4329,6 +3969,7 @@ export function PlaneV2FormBuilder({
                           <td>
                             <input
                               type="checkbox"
+                              aria-label={`Attach ${item.id}`}
                               checked={selected}
                               onChange={() => toggleFactorySkill(item.id)}
                             />

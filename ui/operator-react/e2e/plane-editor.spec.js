@@ -376,8 +376,7 @@ async function mockApi(page, overrides = {}) {
     if (path === "/api/v1/knowledge-vault/graph-activity") return json({ stream_id: "fixture", next_sequence: 0, events: [], gap: false });
     if (
       path === "/api/v1/telemetry/snapshot" ||
-      path === "/api/v1/knowledge-vault/status" ||
-      path === "/api/v1/protocols"
+      path === "/api/v1/knowledge-vault/status"
     ) {
       return json({ items: [], nodes: [] });
     }
@@ -548,7 +547,6 @@ const mainPageSmokeCases = [
   ["planes", "Plane registry"],
   ["models", "Model Library"],
   ["knowledge-vault", "Canonical Knowledge Vault"],
-  ["protocols", "Protocol Registry"],
   ["skills-factory", "Global skill catalog"],
   ["access", "User profile"],
   ["user-storage", "SSH identities"],
@@ -595,42 +593,10 @@ for (const viewport of viewports) {
     await expectNoHorizontalOverflow(page);
     await expectNoCollapsedPlaneFields(page);
 
-    await page.getByRole("button", { name: "Apply lt-cypher-ai preset" }).click();
-    await expect
-      .poll(() =>
-        page.evaluate(() => [...document.querySelectorAll("input")].map((input) => input.value)),
-      )
-      .toContain("qwen3.6-35b-a3b-demoapp");
-
-    await page.getByRole("button", { name: "Run preset preflight" }).click();
-    await expect(page.getByText("Qwen3.6-35B-A3B Q8_0 / gguf / Q8_0")).toBeVisible();
-    await expectNoHorizontalOverflow(page);
-    await expectNoCollapsedPlaneFields(page);
-
     await capturePrism(page, "plane-editor");
     await page.getByText("Generated JSON", { exact: true }).click();
     await expect(page.locator("#plane-editor-json")).toBeVisible();
-    await expect(page.locator("#plane-editor-json")).toContainText(
-      '"ref": "Qwen/Qwen3.6-35B-A3B"',
-    );
-    await expect(page.locator("#plane-editor-json")).toContainText(LONG_SOURCE_PATH);
-    await expect(page.locator("#plane-editor-json")).toContainText('"CYPHER_PUBLIC_BASE_PATH": "/"');
-    for (const skillId of [
-      "lt-demoapp-demoexchange-auth-session",
-      "lt-demoapp-demoexchange-account-balances",
-      "lt-demoapp-demoexchange-market-data",
-      "lt-demoapp-demoexchange-market-exchange",
-      "lt-demoapp-demoexchange-copy-trading-discovery",
-      "lt-demoapp-demoexchange-copy-trading-actions",
-      "lt-demoapp-demoexchange-spot-order-clarification",
-      "lt-demoapp-demoexchange-user-streams",
-      "lt-demoapp-market-overview-report",
-      "lt-demoapp-market-asset-report",
-      "lt-demoapp-market-forecast",
-      "lt-demoapp-market-source-mix",
-    ]) {
-      await expect(page.locator("#plane-editor-json")).toContainText(skillId);
-    }
+    await expect(page.getByRole("button", { name: "Apply lt-cypher-ai preset" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Create plane" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
   });
@@ -778,8 +744,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     await protocol.selectOption("public-v1");
     await expect(actions).toHaveAccessibleDescription(/attached response Skill/);
-    await page.getByRole("button", { name: "Apply lt-cypher-ai preset" }).click();
-    // The preset attaches canonical Skills. Select one explicitly for public responses.
+    // A public response needs an attached canonical Skill.
+    await page.getByRole("button", { name: /^Skills Enable a dedicated plane-scoped Skills service/ }).click();
+    await page.getByText("Skills sources", { exact: true }).click();
+    await page.getByRole("checkbox", { name: "Attach lt-demoapp-market-overview-report", exact: true }).check();
     await expect(protocol).toHaveValue("public-v1");
     await page.getByRole("combobox", { name: "Response Skill (required)", exact: true })
       .selectOption("lt-demoapp-market-overview-report");
@@ -838,9 +806,9 @@ test("large model catalog keeps every action inside its row", async ({ page }) =
   }));
   expect(problems).toEqual([]);
   for (const index of [0, 12, 23]) {
-    const action=list.locator(".list-card").nth(index).getByRole("button",{name:"Set as Skills Factory Worker"});
+    const action=list.locator(".list-card").nth(index).getByRole("button").first();
     await action.scrollIntoViewIfNeeded();
-    await action.click({trial:true});
+    await expect(action).toBeVisible();
   }
   await list.evaluate(list => { list.scrollTop = 0; });
   await capturePrism(page,"catalog-40-models");

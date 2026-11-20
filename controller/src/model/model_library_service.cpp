@@ -435,7 +435,6 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
   const auto entries = ScanEntries(db_path);
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto worker_path = store.LoadControllerSetting("skills_factory_worker_model_path");
   std::map<std::string, ModelLibraryNodeSummary> node_summaries;
   for (const auto& host : store.LoadRegisteredHosts()) {
     const auto summary = ModelLibraryNodePlacement::BuildSummary(host);
@@ -475,7 +474,6 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         {"referenced_by", entry.referenced_by},
         {"deletable", entry.deletable},
         {"node_name", node_name.has_value() ? json(*node_name) : json(nullptr)},
-        {"skills_factory_worker", worker_path.has_value() && *worker_path == entry.path},
     });
   }
   std::set<std::string> deleted_artifacts;
@@ -642,40 +640,6 @@ nlohmann::json ModelLibraryService::BuildJobsPayload(const std::string& db_path)
       {"jobs", jobs},
       {"generated_at", support_.utc_now_sql_timestamp()},
   };
-}
-
-HttpResponse ModelLibraryService::SetSkillsFactoryWorker(
-    const std::string& db_path,
-    const HttpRequest& request) const {
-  const json body = support_.parse_json_request_body(request);
-  const std::string path = body.value("path", std::string{});
-  if (path.empty() || !IsUsableAbsoluteHostPath(path)) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"},
-             {"message", "path must be an absolute host path"}},
-        {});
-  }
-  const auto entries = ScanEntries(db_path);
-  const auto normalized_path = NormalizePathString(path);
-  const auto it = std::find_if(
-      entries.begin(),
-      entries.end(),
-      [&](const ModelLibraryEntry& entry) { return entry.path == normalized_path; });
-  if (it == entries.end()) {
-    return support_.build_json_response(
-        404,
-        json{{"status", "not_found"}, {"message", "model entry not found"}},
-        {});
-  }
-
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  store.UpsertControllerSetting("skills_factory_worker_model_path", normalized_path);
-  return support_.build_json_response(
-      200,
-      json{{"status", "updated"}, {"path", normalized_path}},
-      {});
 }
 
 HttpResponse ModelLibraryService::UpdateMetadata(

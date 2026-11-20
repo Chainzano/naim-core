@@ -216,10 +216,6 @@ function userStoragePath(suffix = "") {
   return publicPath(suffix ? `/api/v1/user-storage/${suffix}` : "/api/v1/user-storage");
 }
 
-function protocolsPath(suffix = "") {
-  return publicPath(suffix ? `/api/v1/protocols/${suffix}` : "/api/v1/protocols");
-}
-
 function interactionPath(planeName, suffix) {
   return planePath(planeName, `interaction/${suffix}`);
 }
@@ -288,7 +284,6 @@ const navigationPaths = {
     planes: "m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5",
     models: "m12 3 9 5v9l-9 5-9-5V8l9-5Zm0 10 9-5M3 8l9 5v9M7.5 5.5l9 5",
     "knowledge-vault": "M9 6h6M6 9v6M18 9v6M9 18h6M6 3l3 3-3 3-3-3 3-3Zm12 0 3 3-3 3-3-3 3-3ZM6 15l3 3-3 3-3-3 3-3Zm12 0 3 3-3 3-3-3 3-3Z",
-    protocols: "M3 5h6v6H3zM15 13h6v6h-6zM9 8h6a3 3 0 0 1 3 3v2M15 16H9a3 3 0 0 1-3-3v-2",
     "skills-factory": "m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z",
     access: "m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6l8-3Zm-4 9 3 3 5-6",
     settings: "M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6",
@@ -351,50 +346,6 @@ function ActionIcon({ kind }) {
         />
         <path
           d="M13.5 7.5l3 3"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-  if (kind === "worker") {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path
-          d="M8 9.4c0-2.2 1.8-4 4-4s4 1.8 4 4"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M7.2 10.2h9.6"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M9.2 10.2v1.3M14.8 10.2v1.3"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-        <circle
-          cx="12"
-          cy="13.6"
-          r="2.1"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-        />
-        <path
-          d="M7.8 20c.7-2.5 2.4-3.8 4.2-3.8s3.5 1.3 4.2 3.8"
           fill="none"
           stroke="currentColor"
           strokeWidth="1.8"
@@ -1300,7 +1251,6 @@ export function PlaneEditorDialog({
   skillsFactoryItems,
   skillsFactoryGroups = [],
   userStorageItems = [],
-  onResetLtCypherDeployment,
 }) {
   if (!dialog.open) {
     return null;
@@ -1388,7 +1338,6 @@ export function PlaneEditorDialog({
               skillsFactoryGroups={skillsFactoryGroups || []}
               userStorageItems={userStorageItems || []}
               showValidation={showValidation}
-              onResetLtCypherDeployment={onResetLtCypherDeployment}
             />
           ) : null}
           {showFormBuilder ? (
@@ -2246,7 +2195,6 @@ function App() {
       "planes",
       "models",
       "knowledge-vault",
-      "protocols",
       "skills-factory",
       "user-storage",
       "access",
@@ -2291,7 +2239,6 @@ function App() {
     createTelemetryStore().browserLatency,
   );
   const [hostdHosts, setHostdHosts] = useState([]);
-  const [protocolRegistry, setProtocolRegistry] = useState({ items: [], summary: {} });
   const [selectedHostNodeName, setSelectedHostNodeName] = useState("");
   const [diskState, setDiskState] = useState(null);
   const [rolloutState, setRolloutState] = useState(null);
@@ -2875,23 +2822,17 @@ function App() {
       );
       const hostdHostsRequest = fetchJson(hostdHostsPath());
       const knowledgeVaultStatusRequest = fetchJson(knowledgeVaultPath());
-      const protocolRegistryRequest = fetchJson(protocolsPath()).catch(() => ({
-        items: [],
-        summary: {},
-      }));
       if (!planeName) {
         const [
           dashboardPayload,
           globalHostObservationsPayload,
           hostdHostsPayload,
           knowledgeVaultStatusPayload,
-          protocolRegistryPayload,
         ] = await Promise.all([
           fetchJson(queryPath("/api/v1/dashboard", { stale_after: 30 })),
           globalHostObservationsRequest,
           hostdHostsRequest,
           knowledgeVaultStatusRequest,
-          protocolRegistryRequest,
         ]);
         if (!shouldCommitFleet()) {
           return;
@@ -2906,7 +2847,6 @@ function App() {
         setGlobalHostObservations(globalHostObservationsPayload);
         setHostdHosts(Array.isArray(hostdHostsPayload.items) ? hostdHostsPayload.items : []);
         setKnowledgeVaultStatus(knowledgeVaultStatusPayload);
-        setProtocolRegistry(protocolRegistryPayload);
         setMetricHistory((current) =>
           appendMetricHistory(
             current,
@@ -2939,7 +2879,6 @@ function App() {
         interactionPayload,
         hostdHostsPayload,
         knowledgeVaultStatusPayload,
-        protocolRegistryPayload,
       ] = await Promise.all([
         fetchJson(planePath(planeName)),
         fetchJson(planePath(planeName, "dashboard")),
@@ -2967,7 +2906,6 @@ function App() {
         fetchJson(interactionPath(planeName, "status")),
         hostdHostsRequest,
         knowledgeVaultStatusRequest,
-        protocolRegistryRequest,
       ]);
       if (!shouldCommitPlane(planeName)) {
         return;
@@ -2978,7 +2916,6 @@ function App() {
       setHostObservations(hostObservationsPayload);
       setGlobalHostObservations(globalHostObservationsPayload);
       setHostdHosts(Array.isArray(hostdHostsPayload.items) ? hostdHostsPayload.items : []);
-      setProtocolRegistry(protocolRegistryPayload);
       setDiskState(diskPayload);
       setRolloutState(rolloutPayload);
       setRebalancePlan(rebalancePayload);
@@ -3646,50 +3583,6 @@ function App() {
         return;
       }
       await refreshAll(planeName);
-    } catch (error) {
-      setApiError(error.message || String(error));
-    } finally {
-      setActionBusy("");
-    }
-  }
-
-  async function resetLtCypherDeployment() {
-    const planeName = "lt-cypher-ai";
-    const confirmed = window.confirm(
-      "Reset failed lt-cypher-ai deployment? This deletes only the plane/runtime state and waits for controller cleanup. Model-library artifacts and prepared caches are preserved.",
-    );
-    if (!confirmed) {
-      return;
-    }
-    setActionBusy("reset-lt-cypher-ai");
-    setApiError("");
-    try {
-      startTransition(() => {
-        setSelectedPlane(planeName);
-        setSelectedPage("dashboard");
-      });
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        try {
-          await fetchJson(planePath(planeName), { method: "DELETE" });
-        } catch (error) {
-          if (error?.status === 404) {
-            break;
-          }
-          throw error;
-        }
-        await delay(1500);
-        const payload = await fetchJson("/api/v1/planes");
-        const items = Array.isArray(payload.items) ? payload.items : [];
-        if (!items.some((item) => item.name === planeName)) {
-          break;
-        }
-      }
-      setPendingOperation({
-        kind: "delete",
-        planeName,
-        startedAt: new Date().toISOString(),
-      });
-      await refreshAll("");
     } catch (error) {
       setApiError(error.message || String(error));
     } finally {
@@ -5279,25 +5172,6 @@ function App() {
         busy: false,
         error: error.message || String(error),
       }));
-    }
-  }
-
-  async function setSkillsFactoryWorker(item) {
-    if (!item?.path) {
-      return;
-    }
-    setModelLibraryBusy(`worker:${item.path}`);
-    try {
-      await fetchJson(modelLibraryPath("skills-factory-worker"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ path: item.path }),
-      });
-      await refreshModelLibrary();
-    } finally {
-      setModelLibraryBusy("");
     }
   }
 
@@ -6981,21 +6855,6 @@ function App() {
                 </div>
                 <div className="toolbar">
                   <button
-                    className={`ghost-button compact-button icon-button ${
-                      item.skills_factory_worker ? "warning-button" : ""
-                    }`}
-                    type="button"
-                    disabled={modelLibraryBusy !== "" || Boolean(item.source_run_id)}
-                    onClick={() => setSkillsFactoryWorker(item)}
-                    title={
-                      item.skills_factory_worker
-                        ? "Current Skills Factory Worker"
-                        : "Set as Skills Factory Worker"
-                    }
-                  >
-                    <ActionIcon kind="worker" />
-                  </button>
-                  <button
                     className="ghost-button compact-button danger-button"
                     type="button"
                     disabled={modelLibraryBusy !== "" || item.deletable === false}
@@ -8003,85 +7862,6 @@ function App() {
     );
   }
 
-  function renderProtocolsPage() {
-    const items = Array.isArray(protocolRegistry.items) ? protocolRegistry.items : [];
-    const summary = protocolRegistry.summary || {};
-    const selectedTransport = interactionStatus?.naim?.transport || interactionStatus?.transport || null;
-
-    return (
-      <section className="panel page-panel protocol-registry-page-panel">
-        <div className="panel-header">
-          <div>
-            <div className="section-label">Network</div>
-            <h2>Protocol Registry</h2>
-          </div>
-          <div className="toolbar">
-            <span className="tag">{summary.total ?? items.length} protocols</span>
-            <span className="tag">Direct {summary.direct ?? 0}</span>
-            <span className="tag">Optional {summary.optional ?? 0}</span>
-          </div>
-        </div>
-
-        {selectedTransport ? (
-          <section className="subpanel">
-            <div className="subpanel-header">
-              <h3>Selected plane transport</h3>
-              <span className="subpanel-meta">{selectedPlane || "fleet"}</span>
-            </div>
-            <div className="transport-badge-row">
-              <span className={`tag ${selectedTransport.degraded ? "is-warning" : "is-healthy"}`}>
-                {selectedTransport.mode || "unknown"}
-              </span>
-              <span className="tag">{selectedTransport.protocol_id || "protocol n/a"}</span>
-              {selectedTransport.supports_sse ? <span className="tag">SSE</span> : null}
-              {selectedTransport.supports_rpc ? <span className="tag">RPC</span> : null}
-            </div>
-          </section>
-        ) : null}
-
-        <div className="protocol-registry-grid">
-          {items.length === 0 ? (
-            <EmptyState title="No protocol registry data" />
-          ) : (
-            items.map((item) => {
-              const capabilities = item.capabilities || {};
-              const capabilityLabels = Object.entries(capabilities)
-                .filter(([, value]) => value === true)
-                .map(([key]) => key.replace(/^supports_/, "").replaceAll("_", " "));
-              return (
-                <article className="list-card protocol-card" key={item.protocol_id}>
-                  <div className="card-row">
-                    <strong>{item.protocol_id}</strong>
-                    <span className={`tag ${item.status === "active" ? "is-healthy" : "is-booting"}`}>
-                      {item.status || "unknown"}
-                    </span>
-                  </div>
-                  <div className="metric-grid">
-                    <div className="metric-row"><span>Owner</span><strong>{item.owner || "n/a"}</strong></div>
-                    <div className="metric-row"><span>Transport</span><strong>{item.transport || "n/a"}</strong></div>
-                    <div className="metric-row"><span>Latency</span><strong>{item.latency_class || "n/a"}</strong></div>
-                    <div className="metric-row"><span>Timeout</span><strong>{item.timeout || "n/a"}</strong></div>
-                  </div>
-                  <div className="list-detail">
-                    <div><strong>Fallback:</strong> {item.fallback || "n/a"}</div>
-                    <div><strong>SLO:</strong> {item.slo || "n/a"}</div>
-                  </div>
-                  {capabilityLabels.length > 0 ? (
-                    <div className="transport-badge-row">
-                      {capabilityLabels.map((label) => (
-                        <span className="tag" key={`${item.protocol_id}:${label}`}>{label}</span>
-                      ))}
-                    </div>
-                  ) : null}
-                </article>
-              );
-            })
-          )}
-        </div>
-      </section>
-    );
-  }
-
   function renderUserStoragePage() {
     const userStorageNeedle = String(userStorage.search || "").trim().toLowerCase();
     const filteredUserStorageItems = (Array.isArray(userStorage.items) ? userStorage.items : [])
@@ -8782,7 +8562,6 @@ function App() {
             { key: "planes", label: "Planes", meta: planesNavMeta, badgeClass: runningPlaneCount > 0 ? "is-healthy" : "is-booting", badge: <>{statusDot(runningPlaneCount > 0 ? "is-healthy" : "is-booting")}<span>{planesNavLabel}</span></> },
             { key: "models", label: "Models", meta: modelsNavMeta, badgeClass: modelsNavClass, badge: <>{statusDot(modelsNavClass)}<span>{modelsNavLabel}</span></> },
             { key: "knowledge-vault", label: "Knowledge Vault", meta: knowledgeVaultNavMeta, badgeClass: knowledgeVaultNavClass, badge: <>{statusDot(knowledgeVaultNavClass)}<span>{knowledgeGraphSummary.nodeCount} items</span></> },
-            { key: "protocols", label: "Protocols", meta: "Network registry and plane transport", badge: <span>{protocolRegistry.summary?.total ?? protocolRegistry.items?.length ?? 0} items</span> },
             { key: "skills-factory", label: "Skills Factory", meta: `${skillsFactory.items.length} canonical skill${skillsFactory.items.length === 1 ? "" : "s"}`, badgeClass: skillsFactory.items.length > 0 ? "is-healthy" : "is-booting", badge: <>{statusDot(skillsFactory.items.length > 0 ? "is-healthy" : "is-booting")}<span>{skillsFactory.items.length} items</span></> },
             { key: "access", label: "Access", meta: "Invites, SSH keys, and logout", badge: <span>{authState.user?.role || "user"}</span> },
             { key: "settings", label: "Settings", meta: "Email, model and MCP access" },
@@ -8795,8 +8574,6 @@ function App() {
           renderModelsLibrary()
         ) : selectedPage === "knowledge-vault" ? (
           renderKnowledgeVaultPage()
-        ) : selectedPage === "protocols" ? (
-          renderProtocolsPage()
         ) : selectedPage === "skills-factory" ? (
           renderSkillsFactoryPage()
         ) : selectedPage === "user-storage" ? (
@@ -9180,7 +8957,6 @@ function App() {
         skillsFactoryItems={skillsFactory.items || []}
         skillsFactoryGroups={skillsFactory.groups || []}
         userStorageItems={userStorage.items || []}
-        onResetLtCypherDeployment={resetLtCypherDeployment}
       />
       <SkillsDialog
         dialog={skillsDialog}
