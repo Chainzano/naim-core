@@ -223,26 +223,38 @@ def issue_local_deployer_token(state_root: pathlib.Path) -> pathlib.Path:
         destination: pathlib.Path,
         plane: str = "",
     ) -> pathlib.Path:
+        # The CLI writes the key secret only to an owner-only file.
+        secret_file = destination.with_name(destination.name + ".secret")
+        secret_file.unlink(missing_ok=True)
         issue_args = [
             str(controller_bin),
-            "issue-service-account",
+            "access-key",
+            "issue",
             "--name",
             name,
             "--scopes",
             scopes,
+            "--secret-file",
+            str(secret_file),
             "--ensure",
             "--db",
             str(db),
         ]
         if plane:
             issue_args.extend(["--plane", plane])
-        result = subprocess.run(
-            issue_args,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        atomic_json(destination, json.loads(result.stdout))
+        try:
+            result = subprocess.run(
+                issue_args,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            account = json.loads(result.stdout)
+            account.pop("secret_file", None)
+            account["token"] = secret_file.read_text(encoding="utf-8").strip()
+        finally:
+            secret_file.unlink(missing_ok=True)
+        atomic_json(destination, account)
         return destination
 
     deployer = issue(

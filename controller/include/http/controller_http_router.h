@@ -66,6 +66,11 @@ class ControllerHttpRouter {
   HttpResponse HandlePlaneInteractionRequest(
       const HttpRequest& request) const;
 
+  // 403 when the request has an active access key without the route scope;
+  // otherwise 401.
+  HttpResponse MissingCredentialResponse(naim::ControllerStore& store,
+                                         const HttpRequest& request) const;
+
   std::string db_path_;
   std::string default_artifacts_root_;
   std::optional<std::filesystem::path> ui_root_;

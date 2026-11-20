@@ -26,7 +26,7 @@ int mcp_access_tests() {
   naim::ControllerStore store(database);
   store.Initialize();
   const auto owner =
-      store.CreateBootstrapAdmin("fixture-owner", "unused-test-password-hash");
+      store.CreateBootstrapAdmin("fixture-owner");
   AuthSupportService auth;
   McpKeys keys(database);
   auto issued =

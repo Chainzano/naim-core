@@ -47,15 +47,16 @@ InteractionConversationPrincipal BuildInteractionConversationPrincipal(
   if (session.session_kind == "service") {
     const std::string stable_id =
         session.principal_id.empty()
-            ? naim::ComputeSha256Hex(session.token).substr(0, 24)
+            ? session.token_hash.substr(0, 24)
             : session.principal_id;
     principal.owner_kind = "service_account:" + stable_id;
     return principal;
   }
   if (session.session_kind == "secured_ssh" ||
       user.role == "secured_connection") {
-    principal.owner_kind = "secured_connection:" +
-                           naim::ComputeSha256Hex(session.token).substr(0, 24);
+    // The stored hash equals the earlier SHA-256 of the raw token, so the
+    // owner of existing conversations does not change.
+    principal.owner_kind = "secured_connection:" + session.token_hash.substr(0, 24);
     return principal;
   }
   principal.owner_kind = "user";

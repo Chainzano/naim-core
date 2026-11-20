@@ -1,5 +1,6 @@
 #include "training/training_budget.h"
 #include "training/training_service.h"
+#include "naim/security/crypto_utils.h"
 
 #include <chrono>
 #include <filesystem>
@@ -22,12 +23,11 @@ int training_budget_service_tests() {
     naim::ControllerStore store(path);
     store.Initialize();
     const auto admin =
-        store.CreateBootstrapAdmin("admin", "unused-fixture-hash");
+        store.CreateBootstrapAdmin("admin");
     const auto invited = [&](const std::string &name, bool training) {
       store.CreateRegistrationInvite(admin.id, "invite-" + name,
                                      "2099-01-01 00:00:00");
-      const auto user = store.CreateInvitedUser("invite-" + name, name,
-                                                "unused-fixture-hash");
+      const auto user = store.CreateInvitedUser("invite-" + name, name);
       if (training)
         store.SetTrainingOperator(user.id, true);
       return user;
@@ -37,7 +37,7 @@ int training_budget_service_tests() {
     const auto viewer = invited("viewer", false);
     for (const auto &user : {admin, owner, other, viewer}) {
       naim::AuthSessionRecord session;
-      session.token = "budget-web-" + user.username;
+      session.token_hash = naim::ComputeSha256Hex("budget-web-" + user.username);
       session.user_id = user.id;
       session.session_kind = "web";
       session.expires_at = "2099-01-01 00:00:00";

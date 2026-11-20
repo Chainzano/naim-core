@@ -8,6 +8,7 @@ nlohmann::json AuthPayloadService::BuildUserPayload(
       {"id", user.id},
       {"username", user.username},
       {"role", user.role},
+      {"disabled", user.disabled},
       {"created_at", user.created_at},
       {"last_login_at",
        user.last_login_at.empty() ? nlohmann::json(nullptr)
@@ -19,7 +20,10 @@ nlohmann::json AuthPayloadService::BuildInvitePayload(
     const naim::RegistrationInviteRecord& invite) const {
   return nlohmann::json{
       {"id", invite.id},
-      {"token", invite.token},
+      {"kind", invite.target_user_id > 0 ? "recovery" : "registration"},
+      {"target_user_id", invite.target_user_id > 0
+                             ? nlohmann::json(invite.target_user_id)
+                             : nlohmann::json(nullptr)},
       {"created_by_user_id", invite.created_by_user_id},
       {"expires_at", invite.expires_at},
       {"created_at", invite.created_at},

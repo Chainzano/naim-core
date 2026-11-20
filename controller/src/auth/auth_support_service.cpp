@@ -209,6 +209,44 @@ bool IsTrustedProxyAddress(const std::string &address) {
 
 std::string RequestScheme(const HttpRequest &request);
 
+// A system key has no user owner, so it acts as a synthetic service user.
+// A key owned by a disabled user, or a key whose owner role does not allow
+// the scope, does not authenticate.
+std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+AccessKeyPrincipal(naim::ControllerStore &store,
+                   const naim::ServiceAccountRecord &account,
+                   const std::string &required_scope) {
+  const auto scopes = json::parse(account.scopes_json, nullptr, false);
+  if (!scopes.is_array() ||
+      std::find(scopes.begin(), scopes.end(), required_scope) == scopes.end()) {
+    return std::nullopt;
+  }
+  auto user = store.LoadUserById(account.owner_user_id);
+  if (!user.has_value() && account.owner_user_id == 0) {
+    naim::UserRecord system_user;
+    system_user.id = 0;
+    system_user.username = account.name;
+    system_user.role = "service";
+    user = std::move(system_user);
+  }
+  if (!user.has_value() || user->disabled ||
+      (account.owner_user_id > 0 &&
+       !naim::controller::OwnerRoleAllowsScope(user->role, required_scope))) {
+    return std::nullopt;
+  }
+  store.TouchServiceAccount(account.id, UtcNowSqlTimestamp());
+  naim::AuthSessionRecord session;
+  session.token_hash = account.token_hash;
+  session.user_id = account.owner_user_id;
+  session.session_kind = "service";
+  session.plane_name = account.plane_name;
+  session.expires_at = account.expires_at;
+  session.created_at = account.created_at;
+  session.last_used_at = account.last_used_at;
+  session.principal_id = account.id;
+  return std::make_pair(*std::move(user), std::move(session));
+}
+
 std::string RequestHostHeader(const HttpRequest &request) {
   if (IsTrustedProxyAddress(request.remote_address)) {
     if (const auto forwarded = FindHeaderString(request, "x-forwarded-host");
@@ -289,7 +327,7 @@ AuthSupportService::AuthenticateControllerUserSession(
     const std::optional<std::string> &session_kind) const {
   if (request.mcp_identity) {
     const auto user = store.LoadUserById(request.mcp_identity->owner_user_id);
-    if (!user) return std::nullopt;
+    if (!user || user->disabled) return std::nullopt;
     naim::AuthSessionRecord principal;
     principal.user_id = user->id;
     principal.session_kind = "mcp";
@@ -300,15 +338,16 @@ AuthSupportService::AuthenticateControllerUserSession(
   if (!token.has_value()) {
     return std::nullopt;
   }
-  const auto session = store.LoadActiveAuthSession(*token, session_kind);
+  const auto session =
+      store.LoadActiveAuthSession(naim::ComputeSha256Hex(*token), session_kind);
   if (!session.has_value()) {
     return std::nullopt;
   }
   const auto user = store.LoadUserById(session->user_id);
-  if (!user.has_value()) {
+  if (!user.has_value() || user->disabled) {
     return std::nullopt;
   }
-  store.TouchAuthSession(session->token, UtcNowSqlTimestamp());
+  store.TouchAuthSession(session->token_hash, UtcNowSqlTimestamp());
   return std::make_pair(*user, *session);
 }
 
@@ -321,11 +360,20 @@ std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
   return session->first;
 }
 
+bool AuthSupportService::HasActiveAccessKey(naim::ControllerStore &store,
+                                            const HttpRequest &request) const {
+  const auto token = FindControllerSessionToken(request);
+  return token.has_value() && naim::controller::IsAccessKeyToken(*token) &&
+         store.LoadActiveServiceAccountByTokenHash(naim::ComputeSha256Hex(*token))
+             .has_value();
+}
+
 void AuthSupportService::RevokeControllerSession(
     naim::ControllerStore &store, const HttpRequest &request) const {
   const auto token = FindControllerSessionToken(request);
-  if (token.has_value() && !token->starts_with("naim_")) {
-    store.RevokeAuthSession(*token, UtcNowSqlTimestamp());
+  if (token.has_value() && !naim::controller::IsAccessKeyToken(*token)) {
+    store.RevokeAuthSession(naim::ComputeSha256Hex(*token),
+                            UtcNowSqlTimestamp());
   }
 }
 
@@ -441,7 +489,7 @@ std::string AuthSupportService::CreateControllerSession(
   const std::string now = UtcNowSqlTimestamp();
   const std::string token = naim::RandomTokenBase64(32);
   store.InsertAuthSession(naim::AuthSessionRecord{
-      token,
+      naim::ComputeSha256Hex(token),
       user_id,
       session_kind,
       plane_name,
@@ -645,40 +693,11 @@ AuthSupportService::AuthenticateControllerServiceAccount(
   if (!account.has_value() || !account->plane_name.empty()) {
     return std::nullopt;
   }
-  const auto scopes = json::parse(account->scopes_json, nullptr, false);
-  if (!scopes.is_array() ||
-      std::find(scopes.begin(), scopes.end(), required_scope) == scopes.end()) {
-    return std::nullopt;
-  }
-  auto service_user = store.LoadUserById(account->owner_user_id);
-  if (!service_user.has_value() && account->owner_user_id == 0) {
-    naim::UserRecord system_user;
-    system_user.id = 0;
-    system_user.username = account->name;
-    system_user.role = "service";
-    service_user = std::move(system_user);
-  }
-  if (!service_user.has_value() ||
-      (account->owner_user_id > 0 &&
-       !naim::controller::OwnerRoleAllowsScope(service_user->role,
-                                               required_scope))) {
-    return std::nullopt;
-  }
-  store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
-  naim::AuthSessionRecord session;
-  session.token = account->token_hash;
-  session.user_id = account->owner_user_id;
-  session.session_kind = "service";
-  session.plane_name = account->plane_name;
-  session.expires_at = account->expires_at;
-  session.created_at = account->created_at;
-  session.last_used_at = account->last_used_at;
-  session.principal_id = account->id;
-  return std::make_pair(*service_user, std::move(session));
+  return AccessKeyPrincipal(store, *account, required_scope);
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
-AuthSupportService::AuthenticateProtectedPlaneRequest(
+AuthSupportService::AuthenticatePlaneRequest(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::string &plane_name) const {
   if (const auto web_session = AuthenticateControllerUserSession(
@@ -690,85 +709,51 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
   if (!token.has_value()) {
     return std::nullopt;
   }
+  const std::string token_hash = naim::ComputeSha256Hex(*token);
   if (naim::controller::IsAccessKeyToken(*token)) {
-    const auto account = store.LoadActiveServiceAccountByTokenHash(
-        naim::ComputeSha256Hex(*token));
+    const auto account = store.LoadActiveServiceAccountByTokenHash(token_hash);
     if (!account.has_value() ||
         (!account->plane_name.empty() && account->plane_name != plane_name))
       return std::nullopt;
-    const auto scopes = json::parse(account->scopes_json, nullptr, false);
-    if (!scopes.is_array() ||
-        std::find(scopes.begin(), scopes.end(), "plane:access") == scopes.end())
-      return std::nullopt;
-    auto service_user = store.LoadUserById(account->owner_user_id);
-    if (!service_user.has_value() && account->owner_user_id == 0) {
-      naim::UserRecord system_user;
-      system_user.id = 0;
-      system_user.username = account->name;
-      system_user.role = "service";
-      service_user = std::move(system_user);
-    }
-    if (!service_user.has_value() ||
-        (account->owner_user_id > 0 &&
-         !naim::controller::OwnerRoleAllowsScope(service_user->role,
-                                                 "plane:access")))
-      return std::nullopt;
-    store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
-    naim::AuthSessionRecord session;
-    session.token = account->token_hash;
-    session.user_id = account->owner_user_id;
-    session.session_kind = "service";
-    session.plane_name = account->plane_name;
-    session.expires_at = account->expires_at;
-    session.created_at = account->created_at;
-    session.last_used_at = account->last_used_at;
-    session.principal_id = account->id;
-    return std::make_pair(*service_user, std::move(session));
+    return AccessKeyPrincipal(store, *account, "plane:access");
   }
-  if (const auto service_session = store.LoadActiveAuthSession(
-          *token, std::optional<std::string>("service"), plane_name);
-      service_session.has_value()) {
-    const auto service_user = store.LoadUserById(service_session->user_id);
-    if (!service_user.has_value()) {
+  // Plane-bound service sessions are an earlier form of a plane key. Live
+  // plane clients still use them.
+  for (const char *session_kind : {"service", "ssh"}) {
+    const auto session = store.LoadActiveAuthSession(
+        token_hash, std::optional<std::string>(session_kind), plane_name);
+    if (!session.has_value()) {
+      continue;
+    }
+    const auto user = store.LoadUserById(session->user_id);
+    if (!user.has_value() || user->disabled) {
       return std::nullopt;
     }
-    store.TouchAuthSession(service_session->token, UtcNowSqlTimestamp());
-    return std::make_pair(*service_user, *service_session);
+    store.TouchAuthSession(session->token_hash, UtcNowSqlTimestamp());
+    return std::make_pair(*user, *session);
   }
-  const auto ssh_session = store.LoadActiveAuthSession(
-      *token, std::optional<std::string>("ssh"), plane_name);
-  if (!ssh_session.has_value()) {
-    const auto secured_session =
-        store.LoadActiveSecuredConnectionSession(*token, plane_name);
-    if (!secured_session.has_value()) {
-      return std::nullopt;
-    }
-    const auto secured_user =
-        store.LoadActiveSecuredConnectionUser(secured_session->user_id);
-    if (!secured_user.has_value()) {
-      return std::nullopt;
-    }
-    store.TouchSecuredConnectionSession(secured_session->token,
-                                        UtcNowSqlTimestamp());
-    naim::UserRecord user;
-    user.id = 0;
-    user.username = secured_user->name;
-    user.role = "secured_connection";
-    naim::AuthSessionRecord session;
-    session.token = secured_session->token;
-    session.user_id = 0;
-    session.session_kind = "secured_ssh";
-    session.plane_name = secured_session->plane_name;
-    session.expires_at = secured_session->expires_at;
-    session.created_at = secured_session->created_at;
-    session.revoked_at = secured_session->revoked_at;
-    session.last_used_at = secured_session->last_used_at;
-    return std::make_pair(user, session);
-  }
-  const auto user = store.LoadUserById(ssh_session->user_id);
-  if (!user.has_value()) {
+  const auto secured_session =
+      store.LoadActiveSecuredConnectionSession(token_hash, plane_name);
+  if (!secured_session.has_value()) {
     return std::nullopt;
   }
-  store.TouchAuthSession(ssh_session->token, UtcNowSqlTimestamp());
-  return std::make_pair(*user, *ssh_session);
+  const auto secured_user =
+      store.LoadActiveSecuredConnectionUser(secured_session->user_id);
+  if (!secured_user.has_value()) {
+    return std::nullopt;
+  }
+  store.TouchSecuredConnectionSession(secured_session->token_hash,
+                                      UtcNowSqlTimestamp());
+  naim::UserRecord user;
+  user.username = secured_user->name;
+  user.role = "secured_connection";
+  naim::AuthSessionRecord session;
+  session.token_hash = secured_session->token_hash;
+  session.session_kind = "secured_ssh";
+  session.plane_name = secured_session->plane_name;
+  session.expires_at = secured_session->expires_at;
+  session.created_at = secured_session->created_at;
+  session.revoked_at = secured_session->revoked_at;
+  session.last_used_at = secured_session->last_used_at;
+  return std::make_pair(user, session);
 }

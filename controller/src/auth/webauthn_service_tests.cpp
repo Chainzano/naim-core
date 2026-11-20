@@ -348,7 +348,7 @@ void TestNativeRegistrationAndAuthentication() {
   naim::ControllerStore store(database);
   store.Initialize();
   const auto user =
-      store.CreateBootstrapAdmin("counter-test", naim::HashPassword("fixture"));
+      store.CreateBootstrapAdmin("counter-test");
   store.InsertWebAuthnCredential(naim::WebAuthnCredentialRecord{
       0, user.id, EncodeBase64Url(credential_id),
       registration_info.at("credentialPublicKey"), 1, "[]", "", "", ""});

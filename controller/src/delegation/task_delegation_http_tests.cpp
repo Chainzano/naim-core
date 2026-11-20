@@ -28,7 +28,7 @@ int task_delegation_http_tests() {
   naim::ControllerStore store(database);
   store.Initialize();
   const auto admin =
-      store.CreateBootstrapAdmin("fixture-owner", "unused-test-password-hash");
+      store.CreateBootstrapAdmin("fixture-owner");
   const auto session =
       AuthSupportService().CreateControllerSession(store, admin.id, "web");
   McpKeys keys(database);

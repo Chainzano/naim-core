@@ -170,7 +170,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   store.Initialize();
   store.ReplaceDesiredState(BuildProtectedDesiredState("maglev"), 1);
   const auto user =
-      store.CreateBootstrapAdmin("operator", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("operator");
 
   const auto key_path = temp.path / "id_ed25519";
   const auto message_path = temp.path / "message.txt";
@@ -264,7 +264,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   HttpRequest protected_request;
   protected_request.path = "/api/v1/planes/maglev/skills";
   protected_request.headers["cookie"] = "naim.sid=" + session_token;
-  const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
+  const auto authenticated = auth_support.AuthenticatePlaneRequest(
       store, protected_request, "maglev");
   Expect(authenticated.has_value(),
          "protected-plane auth should accept naim.sid issued by ssh verify");
@@ -279,7 +279,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   const auto admin =
-      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("admin");
 
   const auto key_path = temp.path / "secured_ed25519";
   RunShellOrThrow("ssh-keygen -q -t ed25519 -N '' -f '" + key_path.string() +
@@ -414,7 +414,7 @@ void TestServiceAccountStatusIsOwnActiveMetadataOnly() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   const auto admin =
-      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("admin");
   AuthSupportService auth_support;
   AuthHttpService service{AuthHttpSupport(auth_support)};
   const auto insert = [&](const std::string &id, const std::string &token,
@@ -500,7 +500,7 @@ void TestSubjectSyncIdentityAdmission() {
   const auto db_path = temp.path / "controller.sqlite";
   naim::ControllerStore store(db_path.string());
   store.Initialize();
-  const auto admin = store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+  const auto admin = store.CreateBootstrapAdmin("admin");
   const std::string plane = "identity-plane";
   store.ReplaceDesiredState(BuildProtectedDesiredState(plane), 1);
   naim::ServiceAccountRecord account;
@@ -603,10 +603,10 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   const auto admin =
-      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("admin");
 
   naim::AuthSessionRecord service_session;
-  service_session.token = "plane-service-token";
+  service_session.token_hash = naim::ComputeSha256Hex("plane-service-token");
   service_session.user_id = admin.id;
   service_session.session_kind = "service";
   service_session.plane_name = "lt-cypher-ai";
@@ -617,8 +617,8 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
   AuthSupportService auth_support;
   HttpRequest request;
   request.path = "/api/v1/planes/lt-cypher-ai/knowledge-vault/blocks";
-  request.headers["x-naim-session-token"] = service_session.token;
-  const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
+  request.headers["x-naim-session-token"] = "plane-service-token";
+  const auto authenticated = auth_support.AuthenticatePlaneRequest(
       store, request, "lt-cypher-ai");
   Expect(authenticated.has_value(),
          "plane service session should authenticate");
@@ -627,7 +627,7 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
          "plane service session should preserve service scope");
   Expect(
       !auth_support
-           .AuthenticateProtectedPlaneRequest(store, request, "another-plane")
+           .AuthenticatePlaneRequest(store, request, "another-plane")
            .has_value(),
       "plane service session must not authenticate a different plane");
 }
@@ -638,7 +638,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   const auto admin =
-      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("admin");
   AuthSupportService auth_support;
   AuthHttpService service{AuthHttpSupport(auth_support)};
   const auto admin_token =
@@ -689,14 +689,14 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
       "/api/v1/planes/sentinel-analysis/knowledge-vault/blocks";
   plane_request.headers["authorization"] = "Bearer " + token;
   const auto plane_authentication =
-      auth_support.AuthenticateProtectedPlaneRequest(store, plane_request,
+      auth_support.AuthenticatePlaneRequest(store, plane_request,
                                                      "sentinel-analysis");
   Expect(plane_authentication.has_value(),
          "scoped service account should authenticate its plane");
   Expect(plane_authentication->second.principal_id == id,
          "service authentication should preserve the stable account id");
   Expect(!auth_support
-              .AuthenticateProtectedPlaneRequest(store, plane_request,
+              .AuthenticatePlaneRequest(store, plane_request,
                                                  "another-plane")
               .has_value(),
          "service account must not cross plane scope");
@@ -731,7 +731,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
               .has_value(),
          "controller service account must not exceed its scopes");
   Expect(!auth_support
-              .AuthenticateProtectedPlaneRequest(store, controller_request,
+              .AuthenticatePlaneRequest(store, controller_request,
                                                  "sentinel-analysis")
               .has_value(),
          "controller-only service account must not access protected planes");
@@ -766,13 +766,13 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   const auto replacement = rotated.at("token").get<std::string>();
   Expect(replacement != token, "rotation should issue a different token");
   Expect(!auth_support
-              .AuthenticateProtectedPlaneRequest(store, plane_request,
+              .AuthenticatePlaneRequest(store, plane_request,
                                                  "sentinel-analysis")
               .has_value(),
          "rotation should invalidate the old token immediately");
   plane_request.headers["authorization"] = "Bearer " + replacement;
   Expect(auth_support
-             .AuthenticateProtectedPlaneRequest(store, plane_request,
+             .AuthenticatePlaneRequest(store, plane_request,
                                                 "sentinel-analysis")
              .has_value(),
          "replacement token should authenticate");
@@ -785,7 +785,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   Expect(revoked.has_value() && revoked->status_code == 200,
          "service account revocation should succeed");
   Expect(!auth_support
-              .AuthenticateProtectedPlaneRequest(store, plane_request,
+              .AuthenticatePlaneRequest(store, plane_request,
                                                  "sentinel-analysis")
               .has_value(),
          "revoked service account should stop authenticating");
@@ -806,7 +806,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   plane_request.headers["authorization"] = "Bearer " + ensured_token;
   Expect(
       auth_support
-          .AuthenticateProtectedPlaneRequest(store, plane_request,
+          .AuthenticatePlaneRequest(store, plane_request,
                                              "sentinel-analysis")
           .has_value(),
       "ensured service account should authenticate with its replacement token");
@@ -829,7 +829,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   const auto admin =
-      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("admin");
   AuthSupportService auth_support;
   AuthHttpService service{AuthHttpSupport(auth_support)};
   const auto admin_token =
@@ -1044,14 +1044,14 @@ void TestPendingAuthFlowCapacityIsBounded() {
 void TestPersonalEmailSessionAndOriginGuards() {
   auto temp=MakeTempDir("naim-email-http"); const auto db=temp.path/"controller.sqlite";
   naim::ControllerStore store(db.string()); store.Initialize();
-  const auto admin=store.CreateBootstrapAdmin("admin",naim::HashPassword("secret"));
-  naim::AuthSessionRecord session;session.token="email-web-token";session.user_id=admin.id;session.session_kind="web";session.expires_at="2099-01-01 00:00:00";store.InsertAuthSession(session);
+  const auto admin=store.CreateBootstrapAdmin("admin");
+  naim::AuthSessionRecord session;session.token_hash=naim::ComputeSha256Hex("email-web-token");session.user_id=admin.id;session.session_kind="web";session.expires_at="2099-01-01 00:00:00";store.InsertAuthSession(session);
   AuthSupportService auth;HttpRequest request;request.path="/api/v1/me/notifications/email";request.method="GET";
   auto result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==401,"email requires login");
   request.headers["cookie"]="naim.sid=email-web-token";request.method="PUT";request.headers["content-type"]="application/json";request.headers["host"]="naim.example";request.headers["origin"]="https://untrusted.example";request.body=R"({"email":"one@example.com","user_id":999})";
   result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==403,"email rejects cross-origin writes");
   request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
-  session.token="email-service-token";session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code!=200,"service session cannot manage personal email");
+  session.token_hash=naim::ComputeSha256Hex("email-service-token");session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code!=200,"service session cannot manage personal email");
 }
 
 void TestOperatorRoutesRequireAccess() {
@@ -1059,13 +1059,13 @@ void TestOperatorRoutesRequireAccess() {
   const auto db_path = temp.path / "controller.sqlite";
   naim::ControllerStore store(db_path.string());
   store.Initialize();
-  const auto admin = store.CreateBootstrapAdmin("admin", "unused-fixture-hash");
+  const auto admin = store.CreateBootstrapAdmin("admin");
   store.CreateRegistrationInvite(admin.id, "invite-reader", "2099-01-01 00:00:00");
   const auto reader =
-      store.CreateInvitedUser("invite-reader", "reader", "unused-fixture-hash");
+      store.CreateInvitedUser("invite-reader", "reader");
   const auto add_session = [&](const std::string &token, int user_id) {
     naim::AuthSessionRecord session;
-    session.token = token;
+    session.token_hash = naim::ComputeSha256Hex(token);
     session.user_id = user_id;
     session.session_kind = "web";
     session.expires_at = "2099-01-01 00:00:00";
@@ -1136,7 +1136,7 @@ void TestOperatorRoutesRequireAccess() {
     Expect(status("POST", path, "") == 401, std::string(path) + " needs a login");
     Expect(status("POST", path, "reader-web") == 403,
            std::string(path) + " needs an administrator");
-    Expect(status("POST", path, "naim_sa_reader") == 401,
+    Expect(status("POST", path, "naim_sa_reader") == 403,
            std::string(path) + " needs the hostd:write scope");
     Expect(status("POST", path, "admin-web") == 404,
            std::string(path) + " is open to an administrator");
@@ -1148,7 +1148,7 @@ void TestOperatorRoutesRequireAccess() {
   Expect(status("GET", "/api/v1/hostd/hosts", "naim_key_reader_owned") == 404,
          "a key of an ordinary user can read");
   Expect(status("POST", "/api/v1/hostd/hosts/n1/rotate-key",
-                "naim_key_reader_owned") == 401,
+                "naim_key_reader_owned") == 403,
          "a key cannot exceed the role of its owner");
 
   const auto knowledge_refusal = [&](const std::string &path) {
