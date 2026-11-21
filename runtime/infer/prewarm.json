@@ -32,7 +32,7 @@
         }}],
         "tool_choice": "required",
         "parallel_tool_calls": false,
-        "chat_template_kwargs": {"enable_thinking": false},
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "none"},
         "max_tokens": 64,
         "temperature": 0
       }

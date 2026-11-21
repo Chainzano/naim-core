@@ -66,7 +66,8 @@ void TestInteractionPayloadAdaptation() {
       ModelAdapter::AdaptInteractionPayload(
           &payload, Id(model), naim::runtime::ModelAdapterPolicy{thinking_enabled});
       Expect(payload.at("chat_template_kwargs") ==
-                 json{{"enable_thinking", thinking_enabled}},
+                 json{{"enable_thinking", thinking_enabled},
+                      {"reasoning_effort", thinking_enabled ? "high" : "none"}},
              "all model families must use the operator thinking setting");
       Expect(!payload.contains("chat_template") &&
                  !payload.contains("thinking_enabled") &&

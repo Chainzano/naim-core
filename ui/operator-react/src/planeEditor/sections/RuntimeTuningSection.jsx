@@ -145,6 +145,15 @@ export function RuntimeTuningSection() {
                   </InfoLabel>
                 </label>
                 <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmTokenizerMode}>Tokenizer mode</InfoLabel>
+                  <input
+                    className="text-input"
+                    value={form.vllmTokenizerMode}
+                    onChange={bindText("vllmTokenizerMode")}
+                    placeholder="auto, hf, mistral, inkling, ..."
+                  />
+                </label>
+                <label className="field-label">
                   <InfoLabel info={FIELD_INFO.vllmReasoningParser}>Reasoning parser</InfoLabel>
                   <input
                     className="text-input"

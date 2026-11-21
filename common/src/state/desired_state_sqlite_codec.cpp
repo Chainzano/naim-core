@@ -48,6 +48,7 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"prefix_match_unit", settings.prefix_match_unit},
       {"speculative_config_json", settings.speculative_config_json},
       {"compilation_config_json", settings.compilation_config_json},
+      {"tokenizer_mode", settings.tokenizer_mode},
       {"reasoning_parser", settings.reasoning_parser},
       {"tool_call_parser", settings.tool_call_parser},
       {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
@@ -218,6 +219,7 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
       value.value("speculative_config_json", settings.speculative_config_json);
   settings.compilation_config_json =
       value.value("compilation_config_json", settings.compilation_config_json);
+  settings.tokenizer_mode = value.value("tokenizer_mode", settings.tokenizer_mode);
   settings.reasoning_parser = value.value("reasoning_parser", settings.reasoning_parser);
   settings.tool_call_parser = value.value("tool_call_parser", settings.tool_call_parser);
   settings.enable_auto_tool_choice =

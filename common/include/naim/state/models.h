@@ -210,6 +210,7 @@ struct InferenceRuntimeSettings {
   long long kv_cache_memory_bytes = 0;
   bool enforce_eager = false;
   std::string dtype = "auto";
+  std::string tokenizer_mode = "auto";
   std::string quantization;
   std::string quantization_config;
   std::string kv_cache_dtype = "auto";

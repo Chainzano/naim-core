@@ -750,6 +750,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("enforce_eager", state_.inference.enforce_eager);
   state_.inference.dtype =
       runtime_json.value("dtype", state_.inference.dtype);
+  state_.inference.tokenizer_mode =
+      runtime_json.value("tokenizer_mode", state_.inference.tokenizer_mode);
   if (runtime_json.contains("quantization") && !runtime_json.at("quantization").is_null()) {
     state_.inference.quantization = runtime_json.at("quantization").get<std::string>();
   }

@@ -10,7 +10,6 @@ import inspect
 
 REQUIRED_SERVE_OPTIONS = {
     "--attention-backend",
-    "--calculate-kv-scales",
     "--distributed-executor-backend",
     "--enable-auto-tool-choice",
     "--enable-flashinfer-autotune",
@@ -28,6 +27,7 @@ REQUIRED_SERVE_OPTIONS = {
     "--reasoning-parser",
     "--served-model-name",
     "--tensor-parallel-size",
+    "--tokenizer-mode",
     "--tool-call-parser",
     "--trust-remote-code",
 }
@@ -58,7 +58,12 @@ def _serve_options() -> set[str]:
     # uses automatic platform detection.
     vllm.platforms._current_platform = CpuPlatform()
 
-    from vllm.entrypoints.openai.cli_args import make_arg_parser
+    try:
+        # The CUDA image uses a vLLM development build with the parser here.
+        from vllm.entrypoints.common.cli_args import make_arg_parser
+    except ModuleNotFoundError:
+        # ROCm and CPU images keep vLLM 0.26.
+        from vllm.entrypoints.openai.cli_args import make_arg_parser
     from vllm.utils.argparse_utils import FlexibleArgumentParser
 
     parser = make_arg_parser(FlexibleArgumentParser())
@@ -79,7 +84,14 @@ def _require_parameters(callable_object, required: set[str]) -> None:
         )
 
 
-def _validate_runtime_interfaces() -> None:
+def _validate_runtime_interfaces() -> bool:
+    """Validate the interfaces and return True if KV scale calculation exists.
+
+    vLLM 0.26 calculates FP8 KV cache scales at run time. Later vLLM releases
+    removed this function. Then the plane settings calculate_kv_scales and
+    vllm_fp8_scale_policy are not available, and vLLM stops at start with an
+    unknown argument or the NAIM scale hook stops with an import error.
+    """
     options = _serve_options()
     missing_options = REQUIRED_SERVE_OPTIONS - options
     if missing_options:
@@ -114,13 +126,15 @@ def _validate_runtime_interfaces() -> None:
         if not callable(getattr(weight_utils, name, None)):
             raise RuntimeError(f"vLLM weight iterator is missing: {name}")
 
-    for owner, name in (
-        (Attention, "calc_kv_scales"),
-        (MLAAttention, "calc_kv_scales"),
+    kv_scale_calculation = "--calculate-kv-scales" in options
+    hooks = [
         (BaseKVCacheMethod, "process_weights_after_loading"),
         (HybridAttentionMambaModelConfig, "verify_and_update_config"),
         (MambaModelConfig, "verify_and_update_config"),
-    ):
+    ]
+    if kv_scale_calculation:
+        hooks += [(Attention, "calc_kv_scales"), (MLAAttention, "calc_kv_scales")]
+    for owner, name in hooks:
         if not callable(getattr(owner, name, None)):
             raise RuntimeError(f"vLLM runtime hook is missing: {owner.__name__}.{name}")
 
@@ -149,6 +163,7 @@ def _validate_runtime_interfaces() -> None:
 
     for preset in REQUIRED_TURBOQUANT_PRESETS:
         TurboQuantConfig.from_cache_dtype(preset, head_dim=128)
+    return kv_scale_calculation
 
 
 def main() -> None:
@@ -167,11 +182,12 @@ def main() -> None:
     ):
         _require_version(distribution, expected)
 
-    _validate_runtime_interfaces()
+    kv_scale_calculation = _validate_runtime_interfaces()
     print(
         "NAIM vLLM runtime contract is valid: "
         f"vLLM={args.vllm_version}, Transformers={args.transformers_version}, "
-        f"Ray={args.ray_version}, llguidance={args.llguidance_version}"
+        f"Ray={args.ray_version}, llguidance={args.llguidance_version}, "
+        f"KV scale calculation={'yes' if kv_scale_calculation else 'no'}"
     )
 
 

@@ -108,6 +108,7 @@ export const FIELD_INFO = {
   tensorParallelSize: "Number of GPU shards used by vLLM tensor parallelism.",
   pipelineParallelSize: "Number of pipeline stages used by vLLM pipeline parallelism.",
   vllmDtype: "vLLM model dtype. auto lets vLLM choose the model default.",
+  vllmTokenizerMode: "vLLM tokenizer mode. auto uses the Hugging Face tokenizer; some models need their own mode, for example inkling.",
   vllmQuantization: "Optional vLLM weight quantization backend. Leave blank unless the selected model requires one.",
   vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to turboquant_k8v4 by default.",
   vllmKvCacheMemoryBytes: "Optional explicit vLLM KV cache pool size in bytes. Use it to cap preallocated KV memory when TurboQuant otherwise converts savings into excessive token capacity.",

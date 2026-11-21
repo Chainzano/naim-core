@@ -107,6 +107,9 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   if (config.dtype != "auto") {
     add_option("--dtype", config.dtype);
   }
+  if (config.tokenizer_mode != "auto") {
+    add_option("--tokenizer-mode", config.tokenizer_mode);
+  }
   add_option("--quantization", config.quantization);
   add_option("--quantization-config", config.quantization_config);
   if (config.kv_cache_dtype != "auto") {

@@ -82,9 +82,10 @@ if kind == "vllm":
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile(dir=cache) as probe:
         probe.write(b"torch-cache-probe")
+    # The dependency image records the package versions of its backend.
+    contract = Path("/runtime/validation/naim_vllm_runtime_contract.args")
     sys.argv = ["/runtime/validation/naim_vllm_runtime_contract.py",
-                "--vllm-version", "0.26.0", "--transformers-version", "5.13.0",
-                "--ray-version", "2.56.1", "--llguidance-version", "1.7.6"]
+                *contract.read_text(encoding="utf-8").split()]
     runpy.run_path(sys.argv[0], run_name="__main__")
     # The existing parser-only contract selects CPU; no model or GPU is used.
     output = io.StringIO()

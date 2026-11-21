@@ -310,7 +310,8 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
               naim::controller::BuildInteractionUpstreamBodyPayload(
                   resolution, request, stream, resolved, false));
           Expect(upstream.at("chat_template_kwargs") ==
-                     nlohmann::json{{"enable_thinking", plane_thinking}},
+                     nlohmann::json{{"enable_thinking", plane_thinking},
+                                    {"reasoning_effort", plane_thinking ? "high" : "none"}},
                  "upstream template controls must come from the plane");
           Expect(!upstream.contains("thinking_enabled") &&
                      !upstream.contains("thinking_token_budget") &&

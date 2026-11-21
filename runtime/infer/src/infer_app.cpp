@@ -324,6 +324,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("kv_cache_memory_bytes", config.kv_cache_memory_bytes);
   config.enforce_eager = inference.value("enforce_eager", config.enforce_eager);
   config.dtype = inference.value("dtype", config.dtype);
+  config.tokenizer_mode =
+      inference.value("tokenizer_mode", config.tokenizer_mode);
   config.quantization = inference.value("quantization", config.quantization);
   if (config.quantization == "auto") {
     config.quantization.clear();

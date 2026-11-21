@@ -954,6 +954,20 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   if (runtime.contains("dtype") && !runtime.at("dtype").is_string()) {
     throw std::runtime_error("desired-state v2 runtime.dtype must be a string");
   }
+  if (runtime.contains("tokenizer_mode")) {
+    static const std::regex kTokenizerModePattern(R"(^[a-z][a-z0-9_]{0,31}$)");
+    if (!runtime.at("tokenizer_mode").is_string() ||
+        !std::regex_match(runtime.at("tokenizer_mode").get<std::string>(),
+                          kTokenizerModePattern)) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.tokenizer_mode must be a vLLM tokenizer mode name");
+    }
+    if (engine != "vllm" &&
+        runtime.at("tokenizer_mode").get<std::string>() != "auto") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.tokenizer_mode is supported only for vLLM");
+    }
+  }
   if (runtime.contains("quantization") &&
       !runtime.at("quantization").is_string() &&
       !runtime.at("quantization").is_null()) {

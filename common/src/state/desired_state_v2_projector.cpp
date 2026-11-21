@@ -433,6 +433,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
     runtime["compilation_config"] = nlohmann::json::parse(
         state_.inference.compilation_config_json);
   }
+  if (state_.inference.tokenizer_mode != "auto") {
+    runtime["tokenizer_mode"] = state_.inference.tokenizer_mode;
+  }
   if (!state_.inference.reasoning_parser.empty()) {
     runtime["reasoning_parser"] = state_.inference.reasoning_parser;
   }

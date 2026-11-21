@@ -20,7 +20,7 @@ ARG VOICE_MAKER_VLLM_OMNI_REVISION=v0.26.0
 ARG VOICE_MAKER_PIP_FIND_LINKS=/runtime/voice-maker-deps/wheelhouse
 ARG VOICE_MAKER_PIP_NO_INDEX=0
 ARG VOICE_MAKER_TORCH_NO_INDEX=
-# PyTorch pins: the same single source of truth as the vLLM image tree.
+# PyTorch pins of the Voice Maker image. CI reads them from this file.
 ARG NAIM_TORCH_PACKAGES=
 ARG NAIM_TORCH_CUDA_PACKAGES="torch==2.11.0+cu130 torchaudio==2.11.0+cu130"
 ARG NAIM_TORCH_ROCM_PACKAGES="torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"

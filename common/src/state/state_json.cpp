@@ -383,6 +383,7 @@ json DesiredStateToJson(const DesiredState& state) {
            {"kv_cache_memory_bytes", state.inference.kv_cache_memory_bytes},
            {"enforce_eager", state.inference.enforce_eager},
            {"dtype", state.inference.dtype},
+           {"tokenizer_mode", state.inference.tokenizer_mode},
            {"quantization", state.inference.quantization},
            {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
@@ -773,6 +774,8 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("enforce_eager", state.inference.enforce_eager);
     state.inference.dtype =
         inference.value("dtype", state.inference.dtype);
+    state.inference.tokenizer_mode =
+        inference.value("tokenizer_mode", state.inference.tokenizer_mode);
     state.inference.quantization =
         inference.value("quantization", state.inference.quantization);
     state.inference.quantization_config =

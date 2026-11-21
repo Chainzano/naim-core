@@ -56,7 +56,11 @@ def install_turboquant_cache_shape_compat() -> bool:
         TurboQuantAttentionBackend,
     )
 
-    original = TurboQuantAttentionBackend.get_kv_cache_shape
+    # Later vLLM releases do not have this allocation path and do not need
+    # the correction.
+    original = getattr(TurboQuantAttentionBackend, "get_kv_cache_shape", None)
+    if original is None:
+        return False
     if getattr(original, "_naim_turboquant_cache_shape_compat", False):
         return False
 
