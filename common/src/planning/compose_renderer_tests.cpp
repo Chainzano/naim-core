@@ -373,8 +373,8 @@ int compose_renderer_tests() {
     });
   Expect(vllm_infer_it != vllm_plans.front().services.end(),
          "planner should include infer service in vllm compose plan");
-  Expect(!vllm_infer_it->shm_size.has_value(),
-         "single-GPU vllm infer should keep the default shared-memory size");
+  Expect(vllm_infer_it->shm_size == "1g",
+         "single-GPU vllm infer should have enough shared memory for the engine");
   Expect(vllm_infer_it->gpu_devices.size() == 1 && vllm_infer_it->gpu_devices.front() == "0",
          "planner should inherit local worker gpu devices for vllm infer");
   const auto vllm_visible_devices = vllm_infer_it->environment.find("NVIDIA_VISIBLE_DEVICES");
