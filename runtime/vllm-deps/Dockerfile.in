@@ -1,6 +1,8 @@
 ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 # CUDA starts from a vLLM image with Inkling 2 Mini support (vLLM PR 69028),
-# PyTorch 2.14 and Python 3.14. BuildKit sets TARGETARCH.
+# PyTorch 2.14 and Python 3.14. scripts/build-runtime-images.sh sets
+# NAIM_VLLM_ARCH (amd64 or arm64): the BuildKit of Docker 26 on buildhost does not
+# set TARGETARCH for FROM.
 # - ARM64 (GPU01, SM121): the upstream image vllm/vllm-openai:inkling-2-mini,
 #   vLLM commit 7cb5dae. Its ARM64 kernels include SM120 and SM121.
 # - AMD64 (buildhost, RTX PRO 6000, SM120): the upstream AMD64 image has kernels
@@ -10,14 +12,14 @@ ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 # ROCm, CPU and Vulkan keep vLLM 0.26 from their backend wheel.
 ARG VLLM_CUDA_IMAGE_ARM64=vllm/vllm-openai:inkling-2-mini@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e
 ARG VLLM_CUDA_IMAGE_AMD64=registry.example.org/naim/vllm-openai-inkling:retained-eb7981b5-sm120-amd64@sha256:01c36eae412448cc71d6e9fd21135774425517550a3aa545aff2af1dad6d47e2
-ARG TARGETARCH
+ARG NAIM_VLLM_ARCH=
 
 FROM ${GPU_BASE_IMAGE} AS gpu-base
 
 FROM ${VLLM_CUDA_IMAGE_ARM64} AS vllm-cuda-arm64
 FROM ${VLLM_CUDA_IMAGE_AMD64} AS vllm-cuda-amd64
 
-FROM vllm-cuda-${TARGETARCH} AS vllm-base-cuda
+FROM vllm-cuda-${NAIM_VLLM_ARCH} AS vllm-base-cuda
 COPY --from=gpu-base /usr/bin/tini /usr/bin/tini
 
 FROM ${GPU_BASE_IMAGE} AS vllm-base-rocm
@@ -49,7 +51,7 @@ ARG VLLM_PIP_NO_INDEX=0
 
 # Package versions that the runtime contract requires, per backend. The
 # inference role check reads the selected line from the image.
-ARG TARGETARCH
+ARG NAIM_VLLM_ARCH
 ARG VLLM_CUDA_CONTRACT_ARM64="--vllm-version 0.1.dev25855 --transformers-version 5.23.0 --ray-version 2.60.0 --llguidance-version 1.7.6"
 ARG VLLM_CUDA_CONTRACT_AMD64="--vllm-version 0.2.5.dev25464 --transformers-version 5.23.0 --ray-version 2.60.0 --llguidance-version 1.7.6"
 ARG VLLM_WHEEL_CONTRACT="--vllm-version 0.26.0 --transformers-version 5.13.0 --ray-version 2.56.1 --llguidance-version 1.7.6"
@@ -75,10 +77,10 @@ RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
     ) \
     && if [[ "${NAIM_RUNTIME_BACKEND}" == cuda ]]; then \
       python3 -m pip install "${pip_args[@]}" ${VLLM_CUDA_PIP_PACKAGES}; \
-      case "${TARGETARCH}" in \
+      case "${NAIM_VLLM_ARCH}" in \
         arm64) contract="${VLLM_CUDA_CONTRACT_ARM64}" ;; \
         amd64) contract="${VLLM_CUDA_CONTRACT_AMD64}" ;; \
-        *) echo "Unsupported CUDA vLLM architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        *) echo "Unsupported CUDA vLLM architecture: ${NAIM_VLLM_ARCH}" >&2; exit 1 ;; \
       esac; \
     else \
       if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi; \
