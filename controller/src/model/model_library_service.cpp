@@ -395,6 +395,61 @@ std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
   return files;
 }
 
+std::string LexicalPath(const std::string& value) {
+  auto text = std::filesystem::path(value).lexically_normal().generic_string();
+  while (text.size() > 1 && text.back() == '/') {
+    text.pop_back();
+  }
+  return text;
+}
+
+bool PathIsWithin(const std::string& path, const std::string& parent) {
+  const auto child = LexicalPath(path);
+  const auto root = LexicalPath(parent);
+  return child == root || child.starts_with(root == "/" ? root : root + "/");
+}
+
+bool AnyPathExists(const std::vector<std::string>& paths) {
+  for (const auto& path : paths) {
+    std::error_code error;
+    if (std::filesystem::exists(std::filesystem::path(path), error) && !error) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Completed downloads on a node whose output paths are the given item paths
+// or are inside them. The catalog shows these downloads when the Controller
+// host does not have the files.
+std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
+    naim::ControllerStore& store,
+    const std::vector<std::string>& item_paths) {
+  std::vector<naim::ModelLibraryDownloadJobRecord> result;
+  for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
+    if (job.status != "completed" || job.node_name.empty()) {
+      continue;
+    }
+    std::vector<std::string> job_paths =
+        job.retained_output_paths.empty() ? job.target_paths : job.retained_output_paths;
+    if (!job.target_root.empty() && !job.target_subdir.empty()) {
+      job_paths.push_back(
+          (std::filesystem::path(job.target_root) / job.target_subdir).string());
+    }
+    const bool owns_item = std::any_of(
+        job_paths.begin(), job_paths.end(), [&](const std::string& job_path) {
+          return std::any_of(
+              item_paths.begin(), item_paths.end(), [&](const std::string& item_path) {
+                return PathIsWithin(job_path, item_path);
+              });
+        });
+    if (owns_item) {
+      result.push_back(job);
+    }
+  }
+  return result;
+}
+
 }  // namespace
 
 ModelLibraryService::ModelLibraryService(ModelLibrarySupport support)
@@ -725,6 +780,34 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
           {{"status", "conflict"}, {"message", "This model is used by unfinished training."}, {"job_id", job.id}}, {});
   }
 
+  const auto node_jobs = NodeDownloadJobsForItem(store, it->paths);
+  if (!AnyPathExists(it->paths)) {
+    // The files are on another node. A local remove of a missing path does not
+    // fail, so only the Hostd of that node can delete them.
+    std::map<std::string, std::vector<std::string>> job_ids_by_node;
+    for (const auto& job : node_jobs) {
+      job_ids_by_node[job.node_name].push_back(job.id);
+    }
+    if (job_ids_by_node.empty()) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message",
+                "the model files are not on the Controller host, and no node "
+                "has a completed download of them"}},
+          {});
+    }
+    if (job_ids_by_node.size() > 1) {
+      return support_.build_json_response(
+          409,
+          json{{"status", "conflict"},
+               {"message", "more than one node has downloads of this model"}},
+          {});
+    }
+    const auto& [node_name, job_ids] = *job_ids_by_node.begin();
+    return QueueRemoteDelete(store, node_name, it->path, it->paths, job_ids);
+  }
+
   std::vector<std::string> deleted_paths;
   std::error_code error;
   if (it->kind == "directory") {
@@ -748,12 +831,88 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
       deleted_paths.push_back(current_path);
     }
   }
+  // Download records of the deleted files would keep the item in the catalog.
+  for (const auto& job : node_jobs) {
+    RemoveDownloadJobMetadata(job);
+    store.DeleteModelLibraryDownloadJob(job.id);
+  }
   return support_.build_json_response(
       200,
       json{{"status", "deleted"},
            {"path", it->path},
            {"deleted_paths", deleted_paths}},
       {});
+}
+
+HttpResponse ModelLibraryService::QueueRemoteDelete(
+    naim::ControllerStore& store,
+    const std::string& node_name,
+    const std::string& item_path,
+    const std::vector<std::string>& paths,
+    const std::vector<std::string>& job_ids) const {
+  naim::HostAssignment assignment;
+  assignment.node_name = node_name;
+  // One plane name for each item: a second delete of the same item replaces a
+  // queued one.
+  assignment.plane_name =
+      "model-library-delete:" + naim::ComputeSha256Hex(item_path).substr(0, 16);
+  assignment.desired_generation = 0;
+  assignment.max_attempts = 3;
+  assignment.assignment_type = "model-library-delete";
+  assignment.desired_state_json =
+      json{{"item_path", item_path}, {"paths", paths}, {"job_ids", job_ids}}.dump();
+  assignment.status_message = "queued model library delete";
+  assignment.progress_json =
+      json{{"phase", "queued"},
+           {"title", "Model delete queued"},
+           {"detail", "Waiting for the node to delete the model files."},
+           {"percent", 0}}
+          .dump();
+  store.EnqueueHostAssignments(
+      {assignment}, "superseded by a newer model library delete");
+  int assignment_id = 0;
+  for (const auto& queued : store.LoadHostAssignments(
+           node_name, std::nullopt, assignment.plane_name)) {
+    assignment_id = std::max(assignment_id, queued.id);
+  }
+  return support_.build_json_response(
+      202,
+      json{{"status", "queued"},
+           {"message", "The node " + node_name + " deletes the model files."},
+           {"node_name", node_name},
+           {"path", item_path},
+           {"paths", paths},
+           {"assignment_id", assignment_id}},
+      {});
+}
+
+void ModelLibraryService::ApplyRemoteDeleteResult(
+    naim::ControllerStore& store,
+    const naim::HostAssignment& assignment,
+    bool applied,
+    const std::string& message) {
+  const json payload = json::parse(assignment.desired_state_json, nullptr, false);
+  if (!payload.is_object() || !payload.contains("job_ids") ||
+      !payload.at("job_ids").is_array()) {
+    return;
+  }
+  for (const auto& job_id_value : payload.at("job_ids")) {
+    if (!job_id_value.is_string()) {
+      continue;
+    }
+    const auto job_id = job_id_value.get<std::string>();
+    auto job = store.LoadModelLibraryDownloadJob(job_id);
+    if (!job.has_value()) {
+      continue;
+    }
+    if (applied) {
+      store.DeleteModelLibraryDownloadJob(job_id);
+      continue;
+    }
+    job->error_message =
+        "Delete on node " + assignment.node_name + " failed: " + message;
+    store.UpsertModelLibraryDownloadJob(*job);
+  }
 }
 
 HttpResponse ModelLibraryService::EnqueueDownload(
@@ -1573,6 +1732,27 @@ HttpResponse ModelLibraryService::DeleteDownloadJob(
              {"message", "stop the download before deleting it"},
              {"job", BuildJobPayload(*job)}},
         {});
+  }
+
+  std::vector<std::string> job_paths;
+  for (const auto& target_path_text : job->target_paths) {
+    job_paths.push_back(target_path_text);
+    job_paths.push_back(target_path_text + ".part");
+  }
+  if (!job->staging_directory.empty()) {
+    job_paths.push_back(job->staging_directory);
+  }
+  if (!job->node_name.empty() && !AnyPathExists(job_paths)) {
+    // The download ran on another node. Only its Hostd can delete the files.
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    ClearStopRequest(*job_id);
+    return QueueRemoteDelete(
+        store,
+        job->node_name,
+        job->target_paths.empty() ? job->target_root : job->target_paths.front(),
+        job_paths,
+        {*job_id});
   }
 
   std::vector<std::string> deleted_paths;

@@ -22,6 +22,7 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
+#include "state_apply/hostd_model_library_delete.h"
 #include "state_apply/hostd_training_credentials.h"
 #include "state_apply/hostd_training_paths.h"
 #include "state_apply/hostd_training_storage.h"
@@ -483,6 +484,35 @@ void HostdAssignmentService::ApplyClaimedAssignment(
   std::filesystem::path training_credential_file;
 
   try {
+    if (assignment->assignment_type == "model-library-delete") {
+      const auto payload = nlohmann::json::parse(assignment->desired_state_json);
+      // The storage root comes from this node, not from the assignment.
+      const auto receipt =
+          DeleteModelLibraryPaths(payload.value("paths", nlohmann::json::array()), storage_root);
+      if (!backend->UpdateHostAssignmentProgress(
+              assignment->id, {{"model_library_delete", receipt}}) ||
+          !backend->TransitionClaimedHostAssignment(
+              assignment->id,
+              naim::HostAssignmentStatus::Applied,
+              "deleted " + std::to_string(receipt.at("deleted").size()) +
+                  " model library paths; " +
+                  std::to_string(receipt.at("missing").size()) + " were missing"))
+        throw std::runtime_error("The model delete receipt was not accepted.");
+      support_.AppendHostdEvent(
+          *backend,
+          "model-library",
+          "deleted",
+          "deleted model library files on node " + node_name,
+          nlohmann::json{{"item_path", payload.value("item_path", std::string{})},
+                         {"receipt", receipt}},
+          assignment->plane_name,
+          node_name,
+          "",
+          assignment->id,
+          std::nullopt,
+          "info");
+      return;
+    }
     if (assignment->assignment_type == "model-library-download") {
       const auto payload = nlohmann::json::parse(assignment->desired_state_json);
       if (payload.contains("sealed_hugging_face_token")) {
