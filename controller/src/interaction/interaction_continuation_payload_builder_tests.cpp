@@ -52,8 +52,7 @@ void TestBuildPreservesPlaneThinkingForContinuationTurn() {
       for (const auto* text : {"", "Partial answer"}) {
         const auto result = builder.Build(payload, text, policy, true, 200);
         Expect(result.at("chat_template_kwargs") ==
-                   nlohmann::json{{"enable_thinking", thinking_enabled},
-                                  {"reasoning_effort", thinking_enabled ? "high" : "none"}},
+                   nlohmann::json{{"enable_thinking", thinking_enabled}},
                "continuation must preserve the plane thinking setting");
         Expect(!result.contains("reasoning_effort"),
                "continuation must remove alternate thinking controls");

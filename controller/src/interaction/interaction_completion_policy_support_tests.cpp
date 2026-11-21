@@ -310,8 +310,7 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
               naim::controller::BuildInteractionUpstreamBodyPayload(
                   resolution, request, stream, resolved, false));
           Expect(upstream.at("chat_template_kwargs") ==
-                     nlohmann::json{{"enable_thinking", plane_thinking},
-                                    {"reasoning_effort", plane_thinking ? "high" : "none"}},
+                     nlohmann::json{{"enable_thinking", plane_thinking}},
                  "upstream template controls must come from the plane");
           Expect(!upstream.contains("thinking_enabled") &&
                      !upstream.contains("thinking_token_budget") &&
@@ -324,6 +323,21 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                  "all protocols should leave hidden-thinking prose to the Skill");
         }
       }
+      // An Inkling 2 plane gets the same decision as reasoning_effort.
+      auto inkling = resolution;
+      inkling.desired_state.inference.runtime_engine = "vllm";
+      inkling.desired_state.inference.reasoning_parser = "inkling";
+      const auto inkling_policy =
+          support.ResolvePolicy(inkling.desired_state, nlohmann::json::object());
+      const auto inkling_upstream = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              inkling, {{"reasoning_effort", "high"}}, false, inkling_policy, false));
+      Expect(inkling_upstream.at("chat_template_kwargs") ==
+                 nlohmann::json{{"enable_thinking", plane_thinking},
+                                {"reasoning_effort", plane_thinking ? "high" : "none"}},
+             "an Inkling 2 plane should send the plane decision as reasoning_effort");
+      Expect(!inkling_upstream.contains("reasoning_effort"),
+             "the client reasoning_effort field must not reach inference");
     }
   }
   naim::controller::PlaneInteractionResolution resolution;
