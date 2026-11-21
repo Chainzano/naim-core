@@ -481,6 +481,13 @@ build_vllm_deps_image() {
   prepare_vllm_wheelhouse_context
   vllm_deps_build_args+=(--build-arg "GPU_BASE_IMAGE=${gpu_base_tag}")
   vllm_deps_build_args+=(--build-arg "NAIM_RUNTIME_BACKEND=${runtime_backend}")
+  # The CUDA vLLM base image depends on the architecture. Pass it: the
+  # BuildKit of Docker 26 does not set TARGETARCH for FROM.
+  if [[ "${runtime_target_arch}" == arm64 ]]; then
+    vllm_deps_build_args+=(--build-arg "NAIM_VLLM_ARCH=arm64")
+  else
+    vllm_deps_build_args+=(--build-arg "NAIM_VLLM_ARCH=amd64")
+  fi
 
   if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")

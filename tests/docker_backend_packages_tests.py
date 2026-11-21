@@ -147,6 +147,9 @@ class DockerBackendPackagesTests(unittest.TestCase):
                 if arg is not None:
                     declared.add(arg.group(1))
                     continue
+                # A FROM line reads the global ARGs declared before the first FROM.
+                if line.startswith("FROM"):
+                    continue
                 for reference in re.findall(r"\$[{(]?NAIM_[A-Z0-9_]+", line):
                     variable = reference.lstrip("${(")
                     self.assertIn(
@@ -218,7 +221,12 @@ class DockerBackendPackagesTests(unittest.TestCase):
                           vllm_deps)
             self.assertIn(f"{arch.lower()}) contract=\"${{VLLM_CUDA_CONTRACT_{arch}}}\"",
                           vllm_deps)
-        self.assertIn("FROM vllm-cuda-${TARGETARCH} AS vllm-base-cuda", vllm_deps)
+        self.assertIn("FROM vllm-cuda-${NAIM_VLLM_ARCH} AS vllm-base-cuda", vllm_deps)
+        self.assertNotIn("${TARGETARCH}", vllm_deps,
+                         "Docker 26 BuildKit does not set TARGETARCH for FROM")
+        script = read("scripts/build-runtime-images.sh")
+        self.assertIn('--build-arg "NAIM_VLLM_ARCH=amd64"', script)
+        self.assertIn('--build-arg "NAIM_VLLM_ARCH=arm64"', script)
         self.assertIn("FROM vllm-base-@NAIM_RUNTIME_BACKEND@", vllm_deps)
         # tini comes from gpu-base, as in the other runtime images.
         self.assertIn("COPY --from=gpu-base /usr/bin/tini /usr/bin/tini", vllm_deps)
