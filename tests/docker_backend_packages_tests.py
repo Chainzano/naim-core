@@ -206,11 +206,19 @@ class DockerBackendPackagesTests(unittest.TestCase):
 
     def test_cuda_vllm_uses_pinned_upstream_image(self):
         vllm_deps = read("runtime/vllm-deps/Dockerfile.in")
-        pinned = re.search(
-            r"^ARG VLLM_CUDA_IMAGE=vllm/vllm-openai:[^@\s]+@sha256:[0-9a-f]{64}$",
-            vllm_deps, re.M)
-        self.assertIsNotNone(pinned, "the CUDA base image must be pinned by digest")
-        self.assertIn("FROM ${VLLM_CUDA_IMAGE} AS vllm-base-cuda", vllm_deps)
+        # Each architecture has its own vLLM base image, pinned by digest: the
+        # upstream AMD64 image has no SM120 kernels for the buildhost GPUs.
+        for arch, repository in (("ARM64", "vllm/vllm-openai"),
+                                 ("AMD64", "registry.example.org/naim/vllm-openai-inkling")):
+            pinned = re.search(
+                rf"^ARG VLLM_CUDA_IMAGE_{arch}={re.escape(repository)}:[^@\s]+@sha256:[0-9a-f]{{64}}$",
+                vllm_deps, re.M)
+            self.assertIsNotNone(pinned, f"the {arch} CUDA base image must be pinned by digest")
+            self.assertIn(f"FROM ${{VLLM_CUDA_IMAGE_{arch}}} AS vllm-cuda-{arch.lower()}",
+                          vllm_deps)
+            self.assertIn(f"{arch.lower()}) contract=\"${{VLLM_CUDA_CONTRACT_{arch}}}\"",
+                          vllm_deps)
+        self.assertIn("FROM vllm-cuda-${TARGETARCH} AS vllm-base-cuda", vllm_deps)
         self.assertIn("FROM vllm-base-@NAIM_RUNTIME_BACKEND@", vllm_deps)
         # tini comes from gpu-base, as in the other runtime images.
         self.assertIn("COPY --from=gpu-base /usr/bin/tini /usr/bin/tini", vllm_deps)
