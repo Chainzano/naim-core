@@ -131,10 +131,17 @@ class TransformersCompatibilityTests(unittest.TestCase):
 
         # The JIT package list moved out of CMake into the Dockerfile template.
         self.assertNotIn("NAIM_VLLM_JIT_SYSTEM_PACKAGES", cmake)
-        self.assertIn(
-            'cuda) naim_jit_packages="g++ gcc python3-dev cuda-nvcc-13-0 cuda-cudart-dev-13-0 libcurand-dev-13-0"',
-            dockerfile,
-        )
+        # The CUDA base image (upstream vLLM) brings the JIT toolchain; the
+        # build checks that it is present instead of installing a second one.
+        self.assertIn('cuda) naim_jit_packages="" ;;', dockerfile)
+        for check in (
+            "command -v g++",
+            "command -v nvcc",
+            "test -r /usr/local/cuda/include/curand.h",
+            "test -r /usr/local/cuda/include/curand_kernel.h",
+            "/Python.h",
+        ):
+            self.assertIn(check, dockerfile)
 
     def test_installs_named_fast_tokenizer_compatibility_class(self):
         class FakeFastTokenizer:

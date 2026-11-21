@@ -1,24 +1,47 @@
 ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
-FROM ${GPU_BASE_IMAGE}
+# CUDA uses the upstream vLLM image as its base: it contains the vLLM build
+# with Inkling 2 Mini support (vLLM PR 69028, commit 7cb5dae), its PyTorch 2.14
+# and Python 3.14. The digest pins the multi-architecture index of the tag
+# inkling-2-mini; Docker selects the AMD64 or ARM64 image from it. ROCm, CPU
+# and Vulkan keep vLLM 0.26 from their backend wheel on the GPU base image.
+ARG VLLM_CUDA_IMAGE=vllm/vllm-openai:inkling-2-mini@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e
+
+FROM ${GPU_BASE_IMAGE} AS gpu-base
+
+FROM ${VLLM_CUDA_IMAGE} AS vllm-base-cuda
+COPY --from=gpu-base /usr/bin/tini /usr/bin/tini
+
+FROM ${GPU_BASE_IMAGE} AS vllm-base-rocm
+FROM ${GPU_BASE_IMAGE} AS vllm-base-cpu
+FROM ${GPU_BASE_IMAGE} AS vllm-base-vulkan
+
+FROM vllm-base-@NAIM_RUNTIME_BACKEND@
 ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
 ARG NAIM_TORCH_PACKAGES=
 ARG VLLM_BACKEND_WHEEL=
 COPY runtime/common/install-torch-backend.sh /runtime/validation/install-torch-backend.sh
 
-# PyTorch pins are the single source of truth for this image tree: the vLLM and
-# Voice Maker images are built on top of this layer and must not reinstall it.
-# Vulkan has no PyTorch backend, so it resolves to the CPU build.
-ARG NAIM_TORCH_CUDA_PACKAGES="torch==2.11.0+cu130 torchaudio==2.11.0+cu130"
+# PyTorch pins of the ROCm, CPU and Vulkan images. The vLLM image is built on
+# top of this layer and must not reinstall it. Vulkan has no PyTorch backend,
+# so it resolves to the CPU build. The CUDA image keeps the PyTorch build of
+# the upstream vLLM image.
 ARG NAIM_TORCH_ROCM_PACKAGES="torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
 ARG NAIM_TORCH_CPU_PACKAGES="torch==2.10.0 torchaudio==2.10.0"
 
 ARG VLLM_PIP_PACKAGE=vllm==0.26.0
 ARG VLLM_PIP_PACKAGES="vllm==0.26.0 transformers==5.13.0 ray==2.56.1 llguidance==1.7.6"
+# The upstream CUDA image has no Ray; NAIM needs it for the Ray executor.
+ARG VLLM_CUDA_PIP_PACKAGES="ray==2.60.0"
 ARG VLLM_PIP_EXTRA_ARGS=
 ARG VLLM_PIP_RETRIES=20
 ARG VLLM_PIP_TIMEOUT=180
 ARG VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse
 ARG VLLM_PIP_NO_INDEX=0
+
+# Package versions that the runtime contract requires, per backend. The
+# inference role check reads the selected line from the image.
+ARG VLLM_CUDA_CONTRACT="--vllm-version 0.1.dev25855 --transformers-version 5.23.0 --ray-version 2.60.0 --llguidance-version 1.7.6"
+ARG VLLM_WHEEL_CONTRACT="--vllm-version 0.26.0 --transformers-version 5.13.0 --ray-version 2.56.1 --llguidance-version 1.7.6"
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -26,61 +49,63 @@ COPY runtime/infer/vllm/naim_vllm_runtime_contract.py /runtime/validation/naim_v
 
 RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
     --mount=type=bind,source=runtime/vllm/wheelhouse,target=/runtime/vllm/wheelhouse,ro \
+    set -e; \
     case "${NAIM_RUNTIME_BACKEND}" in \
-        cuda) naim_torch_packages="${NAIM_TORCH_CUDA_PACKAGES}" ;; \
+        cuda) naim_torch_packages="" ;; \
         rocm) naim_torch_packages="${NAIM_TORCH_ROCM_PACKAGES}" ;; \
         cpu|vulkan) naim_torch_packages="${NAIM_TORCH_CPU_PACKAGES}" ;; \
         *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
     esac \
-    && if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
-      libgomp1 \
-      python3-pip \
-      python3-venv \
-    && packages="${VLLM_PIP_PACKAGES:-${VLLM_PIP_PACKAGE}}" \
     && pip_args=( \
       --break-system-packages \
       --prefer-binary \
       --retries "${VLLM_PIP_RETRIES}" \
       --timeout "${VLLM_PIP_TIMEOUT}" \
     ) \
-    && if [[ -d "${VLLM_PIP_FIND_LINKS}" ]] && compgen -G "${VLLM_PIP_FIND_LINKS}/*.whl" >/dev/null; then \
-      pip_args+=(--find-links "${VLLM_PIP_FIND_LINKS}"); \
+    && if [[ "${NAIM_RUNTIME_BACKEND}" == cuda ]]; then \
+      python3 -m pip install "${pip_args[@]}" ${VLLM_CUDA_PIP_PACKAGES}; \
+      contract="${VLLM_CUDA_CONTRACT}"; \
+    else \
+      if [[ -z "${NAIM_TORCH_PACKAGES}" ]]; then NAIM_TORCH_PACKAGES="${naim_torch_packages}"; fi; \
+      apt-get update; \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
+        libgomp1 \
+        python3-pip \
+        python3-venv; \
+      packages="${VLLM_PIP_PACKAGES:-${VLLM_PIP_PACKAGE}}"; \
+      if [[ -d "${VLLM_PIP_FIND_LINKS}" ]] && compgen -G "${VLLM_PIP_FIND_LINKS}/*.whl" >/dev/null; then \
+        pip_args+=(--find-links "${VLLM_PIP_FIND_LINKS}"); \
+      fi; \
       if [[ "${VLLM_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
         pip_args+=(--no-index); \
         VLLM_PIP_EXTRA_ARGS=; \
       fi; \
-    fi \
-    && if [[ "${VLLM_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
-      pip_args+=(--no-index); \
-      VLLM_PIP_EXTRA_ARGS=; \
-    fi \
-    && NAIM_TORCH_FIND_LINKS="${VLLM_PIP_FIND_LINKS}" \
-       NAIM_TORCH_NO_INDEX="${VLLM_PIP_NO_INDEX}" \
-       bash /runtime/validation/install-torch-backend.sh \
-    && if [[ "${NAIM_RUNTIME_BACKEND}" == rocm || "${NAIM_RUNTIME_BACKEND}" == cpu || "${NAIM_RUNTIME_BACKEND}" == vulkan ]]; then \
-      if [[ -z "${VLLM_BACKEND_WHEEL}" || "${VLLM_BACKEND_WHEEL}" == */* || \
-            ! -f "${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}" ]]; then \
-        echo 'Set VLLM_BACKEND_WHEEL to a compatible CPU or ROCm wheel in the local wheelhouse.' >&2; \
-        exit 1; \
-      fi; \
-      selected_packages=(); \
-      for package in ${packages}; do \
-        if [[ "${package}" != vllm && "${package}" != vllm\[* && "${package}" != vllm==* ]]; then \
-          selected_packages+=("${package}"); \
+      NAIM_TORCH_PACKAGES="${NAIM_TORCH_PACKAGES}" \
+        NAIM_TORCH_FIND_LINKS="${VLLM_PIP_FIND_LINKS}" \
+        NAIM_TORCH_NO_INDEX="${VLLM_PIP_NO_INDEX}" \
+        bash /runtime/validation/install-torch-backend.sh; \
+      if [[ "${NAIM_RUNTIME_BACKEND}" == rocm || "${NAIM_RUNTIME_BACKEND}" == cpu || "${NAIM_RUNTIME_BACKEND}" == vulkan ]]; then \
+        if [[ -z "${VLLM_BACKEND_WHEEL}" || "${VLLM_BACKEND_WHEEL}" == */* || \
+              ! -f "${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL}" ]]; then \
+          echo 'Set VLLM_BACKEND_WHEEL to a compatible CPU or ROCm wheel in the local wheelhouse.' >&2; \
+          exit 1; \
         fi; \
-      done; \
-      packages="${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL} ${selected_packages[*]}"; \
+        selected_packages=(); \
+        for package in ${packages}; do \
+          if [[ "${package}" != vllm && "${package}" != vllm\[* && "${package}" != vllm==* ]]; then \
+            selected_packages+=("${package}"); \
+          fi; \
+        done; \
+        packages="${VLLM_PIP_FIND_LINKS}/${VLLM_BACKEND_WHEEL} ${selected_packages[*]}"; \
+      fi; \
+      python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages}; \
+      NAIM_TORCH_PACKAGES="${NAIM_TORCH_PACKAGES}" NAIM_TORCH_VALIDATE_ONLY=1 \
+        bash /runtime/validation/install-torch-backend.sh; \
+      contract="${VLLM_WHEEL_CONTRACT}"; \
+      rm -rf /var/lib/apt/lists/*; \
     fi \
-    && python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages} \
-    && NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh \
-    && python3 /runtime/validation/naim_vllm_runtime_contract.py \
-      --vllm-version 0.26.0 \
-      --transformers-version 5.13.0 \
-      --ray-version 2.56.1 \
-      --llguidance-version 1.7.6 \
-    && rm -rf /var/lib/apt/lists/*
+    && printf '%s\n' "${contract}" > /runtime/validation/naim_vllm_runtime_contract.args \
+    && python3 /runtime/validation/naim_vllm_runtime_contract.py ${contract}
 
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8

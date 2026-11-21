@@ -101,6 +101,7 @@ export function buildNewPlaneFormState() {
     tensorParallelSize: 1,
     pipelineParallelSize: 1,
     vllmDtype: "auto",
+    vllmTokenizerMode: "auto",
     vllmQuantization: "",
     vllmKvCacheDtype: "auto",
     vllmTrustRemoteCode: false,
@@ -393,6 +394,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     tensorParallelSize: Number(runtime.tensor_parallel_size ?? defaults.tensorParallelSize),
     pipelineParallelSize: Number(runtime.pipeline_parallel_size ?? defaults.pipelineParallelSize),
     vllmDtype: runtime.dtype || defaults.vllmDtype,
+    vllmTokenizerMode: runtime.tokenizer_mode || defaults.vllmTokenizerMode,
     vllmQuantization: runtime.quantization || "",
     vllmKvCacheDtype: VLLM_KV_CACHE_DTYPES.includes(runtime.kv_cache_dtype)
       ? runtime.kv_cache_dtype

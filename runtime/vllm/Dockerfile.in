@@ -6,21 +6,28 @@ ARG NAIM_ARTIFACT_ARCH=x64
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# FlashInfer JIT-compiles its kernels at first use. Only the CUDA image needs
-# the extra NVIDIA toolchain packages; the other backends compile on CPU.
+# FlashInfer and Triton JIT-compile kernels at first use. The CUDA base image
+# (upstream vLLM) contains the compilers, the CUDA toolkit and the headers of
+# its Python 3.14. Do not install python3-dev there: it is for Python 3.12.
+# The other backends install a C++ compiler and compile on CPU.
 RUN case "${NAIM_RUNTIME_BACKEND}" in \
-        cuda) naim_jit_packages="g++ gcc python3-dev cuda-nvcc-13-0 cuda-cudart-dev-13-0 libcurand-dev-13-0" ;; \
+        cuda) naim_jit_packages="" ;; \
         rocm|cpu|vulkan) naim_jit_packages="g++ gcc python3-dev" ;; \
         *) echo "Unsupported NAIM_RUNTIME_BACKEND=${NAIM_RUNTIME_BACKEND}" >&2; exit 1 ;; \
     esac \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
-      ${naim_jit_packages} \
-    && if [[ "${NAIM_RUNTIME_BACKEND}" == "cuda" ]]; then \
-         test -r /usr/local/cuda/include/curand.h \
-         && test -r /usr/local/cuda/include/curand_kernel.h; \
+    && if [[ -n "${naim_jit_packages}" ]]; then \
+         apt-get update \
+         && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
+           ${naim_jit_packages} \
+         && rm -rf /var/lib/apt/lists/*; \
        fi \
-    && rm -rf /var/lib/apt/lists/*
+    && if [[ "${NAIM_RUNTIME_BACKEND}" == "cuda" ]]; then \
+         command -v g++ >/dev/null \
+         && command -v nvcc >/dev/null \
+         && test -r /usr/local/cuda/include/curand.h \
+         && test -r /usr/local/cuda/include/curand_kernel.h \
+         && test -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')/Python.h"; \
+       fi
 
 COPY runtime/infer /runtime/infer
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/

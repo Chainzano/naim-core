@@ -177,9 +177,12 @@ class DockerBackendPackagesTests(unittest.TestCase):
                     "${NAIM_TORCH_CPU_PACKAGES}",
                     f"{relative}: Vulkan must resolve to the CPU PyTorch packages",
                 )
+                # The CUDA vLLM image keeps the PyTorch build of its
+                # upstream base image.
                 self.assertEqual(
                     case_value(text, "cuda", "naim_torch_packages"),
-                    "${NAIM_TORCH_CUDA_PACKAGES}",
+                    "" if relative.startswith("runtime/vllm-deps/")
+                    else "${NAIM_TORCH_CUDA_PACKAGES}",
                 )
                 self.assertEqual(
                     case_value(text, "rocm", "naim_torch_packages"),
@@ -196,6 +199,24 @@ class DockerBackendPackagesTests(unittest.TestCase):
             vllm_deps,
             "Vulkan vLLM images need the CPU backend wheel like ROCm/CPU",
         )
+
+    def test_cuda_vllm_uses_pinned_upstream_image(self):
+        vllm_deps = read("runtime/vllm-deps/Dockerfile.in")
+        pinned = re.search(
+            r"^ARG VLLM_CUDA_IMAGE=vllm/vllm-openai:[^@\s]+@sha256:[0-9a-f]{64}$",
+            vllm_deps, re.M)
+        self.assertIsNotNone(pinned, "the CUDA base image must be pinned by digest")
+        self.assertIn("FROM ${VLLM_CUDA_IMAGE} AS vllm-base-cuda", vllm_deps)
+        self.assertIn("FROM vllm-base-@NAIM_RUNTIME_BACKEND@", vllm_deps)
+        # tini comes from gpu-base, as in the other runtime images.
+        self.assertIn("COPY --from=gpu-base /usr/bin/tini /usr/bin/tini", vllm_deps)
+        self.assertNotIn("NAIM_TORCH_CUDA_PACKAGES", vllm_deps)
+        self.assertIn("python3 /runtime/validation/naim_vllm_runtime_contract.py ${contract}",
+                      vllm_deps)
+
+        runtime = read("runtime/vllm/Dockerfile.in")
+        self.assertEqual(case_value(runtime, "cuda", "naim_jit_packages"), "",
+                         "python3-dev would install a second Python on the CUDA image")
 
         installer = read("runtime/common/install-torch-backend.sh")
         self.assertIn("cpu|vulkan) torch_index=", installer)

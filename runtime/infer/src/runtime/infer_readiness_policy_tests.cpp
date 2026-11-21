@@ -106,6 +106,17 @@ void VllmLaunchArgumentsAreUnique() {
              nlohmann::json::parse(*std::next(compilation)) ==
                  config.compilation_config,
          "vLLM compilation config should preserve its JSON contract");
+  Expect(std::find(args.begin(), args.end(), "--tokenizer-mode") == args.end(),
+         "vLLM tokenizer mode must be omitted when it is auto");
+  config.tokenizer_mode = "inkling";
+  const auto inkling_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
+      config, "/models/inkling", std::optional<std::string>("inkling"), false, false);
+  const auto tokenizer_mode =
+      std::find(inkling_args.begin(), inkling_args.end(), "--tokenizer-mode");
+  Expect(tokenizer_mode != inkling_args.end() &&
+             std::next(tokenizer_mode) != inkling_args.end() &&
+             *std::next(tokenizer_mode) == "inkling",
+         "vLLM launch arguments should preserve the tokenizer mode");
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 

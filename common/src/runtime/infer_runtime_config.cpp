@@ -378,6 +378,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"kv_cache_memory_bytes", state.inference.kv_cache_memory_bytes},
            {"enforce_eager", state.inference.enforce_eager},
            {"dtype", state.inference.dtype},
+           {"tokenizer_mode", state.inference.tokenizer_mode},
            {"quantization", state.inference.quantization},
            {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},

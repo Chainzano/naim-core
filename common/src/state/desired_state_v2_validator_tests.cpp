@@ -455,6 +455,7 @@ int desired_state_v2_validator_tests() {
             {"enable_prefix_caching", false},
             {"speculative_config", {{"method", "mtp"}, {"num_speculative_tokens", 1}}},
             {"compilation_config", {{"mode", 0}, {"cudagraph_mode", "FULL_DECODE_ONLY"}}},
+            {"tokenizer_mode", "inkling"},
             {"reasoning_parser", "qwen3"},
             {"tool_call_parser", "qwen3_coder"},
             {"enable_auto_tool_choice", true},
@@ -480,6 +481,13 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: TurboQuant should disable FP8 KV scale calculation");
       Expect(!state.inference.enable_prefix_caching,
              "vllm-turboquant: renderer should preserve disabled prefix caching");
+      Expect(state.inference.tokenizer_mode == "inkling",
+             "vllm-turboquant: renderer should keep the tokenizer mode");
+      for (const json& value : {json(""), json("Inkling"), json("a b"), json(true)}) {
+        auto invalid_tokenizer_mode = vllm_turboquant;
+        invalid_tokenizer_mode["runtime"]["tokenizer_mode"] = value;
+        ExpectInvalid(invalid_tokenizer_mode, "vllm-tokenizer-mode-invalid");
+      }
       auto invalid_expert_parallel = vllm_turboquant;
       invalid_expert_parallel["runtime"]["enable_expert_parallel"] = "true";
       ExpectInvalid(invalid_expert_parallel, "vllm-expert-parallel-string");
@@ -538,6 +546,11 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should disable calculate_kv_scales");
       Expect(!runtime_config.at("inference").at("enable_prefix_caching").get<bool>(),
              "vllm-turboquant: runtime config should disable prefix caching");
+      Expect(runtime_config.at("inference").at("tokenizer_mode").get<std::string>() == "inkling",
+             "vllm-turboquant: runtime config should keep the tokenizer mode");
+      Expect(naim::DesiredStateV2Projector::Project(state)
+                     .at("runtime").at("tokenizer_mode") == "inkling",
+             "vllm-turboquant: projection should keep the tokenizer mode");
       Expect(runtime_config.at("inference").at("reasoning_parser").get<std::string>() == "qwen3",
              "vllm-turboquant: runtime config should keep reasoning parser");
       Expect(runtime_config.at("inference").at("tool_call_parser").get<std::string>() == "qwen3_coder",

@@ -138,6 +138,10 @@ export function buildDesiredStateV2FromForm(form) {
       desiredState.runtime.tensor_parallel_size = parseNumber(form.tensorParallelSize, 1);
       desiredState.runtime.pipeline_parallel_size = parseNumber(form.pipelineParallelSize, 1);
       desiredState.runtime.dtype = String(form.vllmDtype || "auto").trim() || "auto";
+      const tokenizerMode = String(form.vllmTokenizerMode || "auto").trim() || "auto";
+      if (tokenizerMode !== "auto") {
+        desiredState.runtime.tokenizer_mode = tokenizerMode;
+      }
       desiredState.runtime.kv_cache_dtype =
         form.turboquantEnabled && String(form.vllmKvCacheDtype || "auto") === "auto"
           ? "turboquant_k8v4"
