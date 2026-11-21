@@ -307,7 +307,9 @@ int model_library_service_tests() {
         "#!/bin/sh\n"
         "set -eu\n"
         "if [ \"$1\" = models ]; then\n"
-        "  printf '%s\\n' '[{\"path\":\"config.json\",\"size\":2},{\"path\":\"nested/model.safetensors\",\"size\":3}]'\n"
+        "  printf '%s\\n' '[{\"path\":\"config.json\",\"size\":2},{\"path\":\"nested/model.safetensors\",\"size\":3},"
+        "{\"path\":\"hf_quant_config.json\",\"size\":2},{\"path\":\"tiktoken/tokenizer.model\",\"size\":2},"
+        "{\"path\":\"README.md\",\"size\":2},{\"path\":\"edit.pt\",\"size\":2}]'\n"
         "  exit 0\n"
         "fi\n"
         "test \"$1\" = download\n"
@@ -510,6 +512,18 @@ int model_library_service_tests() {
             local_hugging_face_repo_root / "gated-model" / "nested" /
             "model.safetensors") == "xet-model",
         "repository download should retain nested model weights");
+    Expect(
+        ReadFile(local_hugging_face_repo_root / "gated-model" / "hf_quant_config.json") ==
+            "xet-model",
+        "repository download should retain the quantization metadata");
+    Expect(
+        ReadFile(local_hugging_face_repo_root / "gated-model" / "tiktoken" /
+                 "tokenizer.model") == "xet-model",
+        "repository download should retain nested tokenizer models");
+    Expect(
+        !fs::exists(local_hugging_face_repo_root / "gated-model" / "README.md") &&
+            !fs::exists(local_hugging_face_repo_root / "gated-model" / "edit.pt"),
+        "repository download should skip files that runtimes do not read");
 
     const auto node_download_response = service.EnqueueDownload(
         db_path.string(),
