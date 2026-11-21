@@ -248,6 +248,106 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
   }
 }
 
+// A client that leaves during a stream must stop only that request: the proxy
+// returns false and closes the upstream connection, so vLLM aborts the
+// generation. Writing to the closed client must not end the process with
+// SIGPIPE, which restarted the whole infer runtime and vLLM on GPU01.
+void TestClientDisconnectStopsUpstream(const std::filesystem::path& root) {
+  naim::infer::RuntimeConfig config;
+  config.control_root = root.string();
+  config.runtime_engine = "vllm";
+  const Socket listener(socket(AF_INET, SOCK_STREAM, 0));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  Check(bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+        "mock bind failed");
+  Check(listen(listener.get(), 1) == 0, "mock listen failed");
+  socklen_t address_size = sizeof(address);
+  Check(getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
+        "mock address lookup failed");
+  const auto body = json{{"model", "test-model"}, {"stream", true},
+                         {"messages", json::array({{{"role", "user"}, {"content", "x"}}})}}.dump();
+  const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: infer.test\r\n"
+      "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+      "\r\nConnection: close\r\n\r\n" + body;
+  int pair[2];
+  Check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "downstream socketpair failed");
+  const Socket proxy_client(pair[0]);
+  const int client = pair[1];
+  bool upstream_closed = false;
+  std::exception_ptr server_error;
+  std::jthread mock([&] {
+    try {
+      WaitReadable(listener.get(), Clock::now() + std::chrono::seconds(2));
+      const Socket peer(accept(listener.get(), nullptr, nullptr));
+      ReadRequest(peer.get());
+      const std::string head =
+          "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+      Check(send(peer.get(), head.data(), head.size(), MSG_NOSIGNAL) > 0, "mock head send failed");
+      const std::string chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n";
+      const auto deadline = Clock::now() + std::chrono::seconds(3);
+      while (Clock::now() < deadline) {
+        if (send(peer.get(), chunk.data(), chunk.size(), MSG_NOSIGNAL) <= 0) {
+          upstream_closed = true;
+          return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    } catch (...) {
+      server_error = std::current_exception();
+    }
+  });
+  std::jthread reader([&] {
+    std::array<char, 256> buffer{};
+    WaitReadable(client, Clock::now() + std::chrono::seconds(2));
+    (void)recv(client, buffer.data(), buffer.size(), 0);
+    close(client);  // The client leaves in the middle of the stream.
+  });
+  const bool proxied = naim::infer::runtime_support::ProxyHttpRequest(
+      config, proxy_client.get(), request,
+      naim::infer::UpstreamTarget{"127.0.0.1", ntohs(address.sin_port)});
+  reader.join();
+  mock.join();
+  if (server_error) std::rethrow_exception(server_error);
+  Check(!proxied, "a stream to a closed client must report a failed proxy");
+  Check(upstream_closed, "the proxy must close the upstream stream after the client left");
+}
+
+bool RunDisconnectCase() {
+  TempDir temp;
+  const auto pid = fork();
+  Check(pid >= 0, "test process fork failed");
+  if (pid == 0) {
+    // Default SIGPIPE action: the production code must not depend on callers.
+    signal(SIGPIPE, SIG_DFL);
+    try {
+      TestClientDisconnectStopsUpstream(temp.path());
+      _exit(0);
+    } catch (const std::exception& error) {
+      std::cerr << "client disconnect: " << error.what() << std::endl;
+      _exit(1);
+    }
+  }
+  const auto deadline = Clock::now() + std::chrono::seconds(8);
+  int status = 0;
+  while (Clock::now() < deadline) {
+    const auto result = waitpid(pid, &status, WNOHANG);
+    if (result == pid) {
+      if (WIFSIGNALED(status))
+        std::cerr << "client disconnect: proxy process ended by signal "
+                  << WTERMSIG(status) << std::endl;
+      return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    if (result < 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  kill(pid, SIGKILL);
+  waitpid(pid, &status, 0);
+  std::cerr << "client disconnect: case timed out\n";
+  return false;
+}
+
 bool RunBoundedCase(bool thinking, bool stream, int token_count = 0) {
   TempDir temp;
   const auto pid = fork();
@@ -293,6 +393,9 @@ int main() {
     for (const bool stream : {false, true})
       for (int count : {7936, 7937, 8193})
         passed = RunBoundedCase(true, stream, count) && passed;
+    const bool disconnect = RunDisconnectCase();
+    std::cout << (disconnect ? "PASS" : "FAIL") << " infer-proxy-client-disconnect" << std::endl;
+    passed = disconnect && passed;
     return passed ? 0 : 1;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

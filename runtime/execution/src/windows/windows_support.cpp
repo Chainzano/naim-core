@@ -501,16 +501,34 @@ void spawn_detached(const std::filesystem::path &executable,
   BOOL in_job = FALSE;
   if (!IsProcessInJob(GetCurrentProcess(), nullptr, &in_job))
     fail("The owner launch job could not be checked");
+  // The owner leaves the job of this process only when that job allows it.
+  // A job without JOB_OBJECT_LIMIT_BREAKAWAY_OK refuses the flag with
+  // ERROR_ACCESS_DENIED, and an outer nested job can refuse it too. In both
+  // cases the owner starts inside the job instead of not starting.
+  bool breakaway = false;
+  if (in_job) {
+    JOBOBJECT_BASIC_LIMIT_INFORMATION limits{};
+    if (QueryInformationJobObject(nullptr, JobObjectBasicLimitInformation,
+                                  &limits, sizeof(limits), nullptr))
+      breakaway =
+          (limits.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) != 0 &&
+          (limits.LimitFlags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) == 0;
+  }
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   startup.dwFlags = STARTF_USESTDHANDLES;
   PROCESS_INFORMATION child{};
-  const auto flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
-                     CREATE_UNICODE_ENVIRONMENT |
-                     (in_job ? CREATE_BREAKAWAY_FROM_JOB : 0);
-  if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr,
-                      FALSE, flags, block.data(), directory.c_str(), &startup,
-                      &child))
+  const DWORD flags =
+      DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+  const auto start = [&](DWORD creation_flags) {
+    return CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr,
+                          FALSE, creation_flags, block.data(),
+                          directory.c_str(), &startup, &child);
+  };
+  BOOL started = start(flags | (breakaway ? CREATE_BREAKAWAY_FROM_JOB : 0));
+  if (!started && breakaway && GetLastError() == ERROR_ACCESS_DENIED)
+    started = start(flags);
+  if (!started)
     fail("The independent execution owner could not be started");
   Handle process(child.hProcess), thread(child.hThread);
 }

@@ -167,7 +167,7 @@ bool SendAll(int fd, const std::string &data) {
   const char *cursor = data.c_str();
   std::size_t remaining = data.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, cursor, remaining, 0);
+    const ssize_t written = send(fd, cursor, remaining, MSG_NOSIGNAL);
     if (written <= 0) {
       return false;
     }
