@@ -276,13 +276,14 @@ void ModelAdapter::AdaptInteractionPayload(
                           "add_generation_prompt", "continue_final_message"}) {
     payload->erase(key);
   }
-  // Chat templates use one of two switches: Qwen and Gemma read
-  // enable_thinking, Inkling 2 reads reasoning_effort ("none" turns thinking
-  // off, "high" is its default). vLLM gives a template only the variables
-  // that it uses, so both switches carry the same plane decision.
-  (*payload)["chat_template_kwargs"] = {
-      {"enable_thinking", policy.thinking_enabled},
-      {"reasoning_effort", policy.thinking_enabled ? "high" : "none"}};
+  (*payload)["chat_template_kwargs"] = {{"enable_thinking", policy.thinking_enabled}};
+  // Inkling 2 reads only reasoning_effort ("none" is the lowest level, "high"
+  // its default). Do not send it to other models: the Qwen3.8 template rejects
+  // values other than xhigh, medium and low when thinking is on.
+  if (policy.reasoning_effort_control) {
+    (*payload)["chat_template_kwargs"]["reasoning_effort"] =
+        policy.thinking_enabled ? "high" : "none";
+  }
 }
 
 void ModelAdapter::AdaptLaunchArgs(

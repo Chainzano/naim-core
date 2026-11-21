@@ -213,7 +213,9 @@ std::string BuildInteractionUpstreamBodyPayload(
   naim::runtime::ModelAdapter::AdaptInteractionPayload(
       &payload,
       model_identity_builder.BuildStatusPreferred(resolution),
-      naim::runtime::ModelAdapterPolicy{thinking_enabled});
+      naim::runtime::ModelAdapterPolicy{
+          thinking_enabled,
+          resolution.desired_state.inference.reasoning_parser == "inkling"});
   if (thinking_enabled && policy.thinking_token_budget.has_value() &&
       resolution.desired_state.inference.runtime_engine == "vllm" &&
       resolution.desired_state.inference.reasoning_parser == "qwen3") {

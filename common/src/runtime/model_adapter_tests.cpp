@@ -66,8 +66,7 @@ void TestInteractionPayloadAdaptation() {
       ModelAdapter::AdaptInteractionPayload(
           &payload, Id(model), naim::runtime::ModelAdapterPolicy{thinking_enabled});
       Expect(payload.at("chat_template_kwargs") ==
-                 json{{"enable_thinking", thinking_enabled},
-                      {"reasoning_effort", thinking_enabled ? "high" : "none"}},
+                 json{{"enable_thinking", thinking_enabled}},
              "all model families must use the operator thinking setting");
       Expect(!payload.contains("chat_template") &&
                  !payload.contains("thinking_enabled") &&
@@ -76,6 +75,19 @@ void TestInteractionPayloadAdaptation() {
       Expect(payload.at("temperature") == 0.7 && payload.at("messages").size() == 1,
              "unrelated request settings must remain intact");
     }
+  }
+  for (const bool thinking_enabled : {false, true}) {
+    json payload = {
+        {"messages", json::array({json{{"role", "user"}, {"content", "Hello"}}})},
+        {"chat_template_kwargs", {{"reasoning_effort", thinking_enabled ? "none" : "high"}}},
+    };
+    ModelAdapter::AdaptInteractionPayload(
+        &payload, Id("OpenUncensored/Inkling-2-Mini-Uncensored"),
+        naim::runtime::ModelAdapterPolicy{thinking_enabled, true});
+    Expect(payload.at("chat_template_kwargs") ==
+               json{{"enable_thinking", thinking_enabled},
+                    {"reasoning_effort", thinking_enabled ? "high" : "none"}},
+           "a reasoning-effort model must get the operator thinking setting as effort");
   }
 }
 

@@ -25,6 +25,9 @@ enum class ModelFamily {
 
 struct ModelAdapterPolicy {
   bool thinking_enabled = false;
+  // The model template reads reasoning_effort (Inkling 2) as its thinking
+  // switch. Other templates can reject this variable.
+  bool reasoning_effort_control = false;
 };
 
 class ModelAdapter final {

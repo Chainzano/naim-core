@@ -733,8 +733,7 @@ void TestRuntimePreservesPlaneThinking() {
               execution.force_stream, execution.resolved_policy,
               execution.structured_output_json));
       Expect(upstream.at("chat_template_kwargs") ==
-                 nlohmann::json{{"enable_thinking", thinking_enabled},
-                                {"reasoning_effort", thinking_enabled ? "high" : "none"}},
+                 nlohmann::json{{"enable_thinking", thinking_enabled}},
              "runtime must not restore client thinking controls");
     }
   }
