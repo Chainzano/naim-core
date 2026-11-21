@@ -961,7 +961,7 @@ bool SendAll(int fd, const std::string& payload) {
   const char* data = payload.c_str();
   std::size_t remaining = payload.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, 0);
+    const ssize_t written = send(fd, data, remaining, MSG_NOSIGNAL);
     if (written <= 0) {
       return false;
     }
@@ -1519,7 +1519,7 @@ void SendResponse(int client_fd, const SimpleResponse& response) {
   const char* data = payload.c_str();
   std::size_t remaining = payload.size();
   while (remaining > 0) {
-    const ssize_t written = send(client_fd, data, remaining, 0);
+    const ssize_t written = send(client_fd, data, remaining, MSG_NOSIGNAL);
     if (written <= 0) {
       break;
     }
@@ -1578,7 +1578,7 @@ bool ProbeUrl(const std::string& url) {
 
   const std::string request =
       "GET " + path + " HTTP/1.1\r\nHost: " + target.host + "\r\nConnection: close\r\n\r\n";
-  if (send(fd, request.c_str(), request.size(), 0) < 0) {
+  if (send(fd, request.c_str(), request.size(), MSG_NOSIGNAL) < 0) {
     close(fd);
     return false;
   }
@@ -1606,7 +1606,7 @@ bool ProbeModelsUrl(const std::string& url) {
   const std::string request =
       "GET /v1/models HTTP/1.1\r\nHost: " + target.host +
       "\r\nConnection: close\r\n\r\n";
-  if (send(fd, request.c_str(), request.size(), 0) < 0) {
+  if (send(fd, request.c_str(), request.size(), MSG_NOSIGNAL) < 0) {
     close(fd);
     return false;
   }
