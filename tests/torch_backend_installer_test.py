@@ -92,7 +92,7 @@ class TorchInstaller(unittest.TestCase):
                        NAIM_ENABLE_ROCM='ON' if backend == 'rocm' else 'OFF')
             result = subprocess.run(['bash', '-c', '''
 source "$1"
-naim_ci_ensure_writable_dir() { :; }
+naim_ci_shared_tree() { :; }
 naim_ci_training_wheelhouse_python_tag() { echo cp312; }
 naim_ci_vllm_wheelhouse_target_args() { :; }
 naim_ci_prepare_training_python_wheelhouse "$2"
