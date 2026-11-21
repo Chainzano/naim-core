@@ -296,10 +296,13 @@ bool IsHuggingFaceRuntimeFile(const std::string& path) {
       filename == "preprocessor_config.json" || filename == "processor_config.json" ||
       filename == "video_preprocessor_config.json" || filename == "vocab.json" ||
       filename == "merges.txt" || filename == "sentencepiece.bpe.model" ||
-      filename == "spiece.model") {
+      filename == "spiece.model" || filename == "tokenizer.model" ||
+      // ModelOpt and Inkling 2 checkpoints keep per-tensor precision here;
+      // vLLM cannot load their quantized weights without it.
+      filename == "hf_quant_config.json") {
     return true;
   }
-  return filename.ends_with(".py");
+  return filename.ends_with(".tiktoken") || filename.ends_with(".py");
 }
 
 std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
