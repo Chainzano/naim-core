@@ -36,7 +36,7 @@ export function useOperatorState() {
   }, [navigationCollapsed]);
   const location = useLocation();
   const navigate = useNavigate();
-  const { act, confirm, prompt } = useFeedback();
+  const { act, confirm, prompt, showSuccess } = useFeedback();
   const appPathname = location.pathname;
   const routeSearch = new URLSearchParams(location.search);
   const routePlane = planeNameFromPath(location.pathname);
@@ -1149,13 +1149,18 @@ export function useOperatorState() {
       }
       setModelLibraryBusy(`delete:${entry.path}`);
       try {
-        await fetchJson(modelLibraryPath(), {
+        const result = await fetchJson(modelLibraryPath(), {
           method: "DELETE",
           headers: {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ path: entry.path }),
         });
+        // Files on another node: its Hostd deletes them, and the item stays in
+        // the catalog until the node reports the result.
+        if (result?.status === "queued") {
+          showSuccess(result.message || "The node deletes the model files.");
+        }
         await refreshModelLibrary();
         await refreshAll(selectedPlane);
       } finally {
@@ -1380,13 +1385,16 @@ export function useOperatorState() {
       }
       setModelLibraryBusy(`job-delete:${job.id}`);
       try {
-        await fetchJson(modelLibraryPath("jobs"), {
+        const result = await fetchJson(modelLibraryPath("jobs"), {
           method: "DELETE",
           headers: {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ job_id: job.id }),
         });
+        if (result?.status === "queued") {
+          showSuccess(result.message || "The node deletes the downloaded files.");
+        }
         await refreshModelLibrary();
       } finally {
         setModelLibraryBusy("");

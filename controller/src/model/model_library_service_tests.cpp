@@ -1699,6 +1699,99 @@ int model_library_service_tests() {
            "an unused ordinary model could not be deleted");
     unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
 
+    // A model of a completed download on another node. The Controller host
+    // has no files, so only the Hostd of that node can delete them. A local
+    // remove of the missing path must not be reported as a deletion.
+    const std::string remote_root = "/naim-remote-only-test/storage";
+    const std::string remote_item = remote_root + "/models/remote-diagnostic";
+    naim::ModelLibraryDownloadJobRecord remote_job;
+    remote_job.id = "remote-delete-job";
+    remote_job.status = "completed";
+    remote_job.phase = "completed";
+    remote_job.model_id = "test/remote-diagnostic";
+    remote_job.node_name = "storage-node-a";
+    remote_job.desired_output_format = "model-directory";
+    remote_job.target_root = remote_root;
+    remote_job.target_subdir = "models/remote-diagnostic";
+    remote_job.target_paths = {remote_item + "/config.json"};
+    remote_job.created_at = "2026-11-21 00:00:00";
+    remote_job.updated_at = remote_job.created_at;
+    store.UpsertModelLibraryDownloadJob(remote_job);
+    const auto catalog_has_remote_item = [&]() {
+      for (const auto& item : service.BuildPayload(db_path.string()).at("items")) {
+        if (item.at("path").get<std::string>() == remote_item) return true;
+      }
+      return false;
+    };
+    Expect(catalog_has_remote_item(), "the remote download must be in the catalog");
+    const auto remote_delete = service.DeleteEntryByPath(
+        db_path.string(),
+        JsonRequest("DELETE", "/api/v1/model-library", {{"path", remote_item}}));
+    Expect(remote_delete.status_code == 202,
+           "a model on another node must be queued to its Hostd: " + remote_delete.body);
+    Expect(nlohmann::json::parse(remote_delete.body).at("status") == "queued",
+           "a queued remote delete must not report a deletion");
+    const auto find_delete_assignment = [&](const std::string& job_id) {
+      std::optional<naim::HostAssignment> found;
+      for (const auto& assignment : store.LoadHostAssignments("storage-node-a", std::nullopt)) {
+        if (assignment.assignment_type != "model-library-delete") continue;
+        const auto payload = nlohmann::json::parse(assignment.desired_state_json);
+        for (const auto& id : payload.at("job_ids")) {
+          if (id == job_id) found = assignment;
+        }
+      }
+      return found;
+    };
+    const auto remote_assignment = find_delete_assignment(remote_job.id);
+    Expect(remote_assignment.has_value() &&
+               remote_assignment->status == naim::HostAssignmentStatus::Pending,
+           "the remote delete must be a pending Hostd assignment");
+    Expect(nlohmann::json::parse(remote_assignment->desired_state_json).at("paths") ==
+               nlohmann::json::array({remote_item}),
+           "the remote delete must name the item path");
+    Expect(catalog_has_remote_item(), "the item must stay until the node reports the delete");
+    ModelLibraryService::ApplyRemoteDeleteResult(store, *remote_assignment, false, "disk error");
+    const auto failed_remote_job = store.LoadModelLibraryDownloadJob(remote_job.id);
+    Expect(failed_remote_job.has_value() &&
+               failed_remote_job->error_message.find("disk error") != std::string::npos,
+           "a failed remote delete must keep the record with the error");
+    ModelLibraryService::ApplyRemoteDeleteResult(store, *remote_assignment, true, "");
+    Expect(!store.LoadModelLibraryDownloadJob(remote_job.id).has_value() &&
+               !catalog_has_remote_item(),
+           "an applied remote delete must remove the item from the catalog");
+    Expect(service.DeleteEntryByPath(
+                   db_path.string(),
+                   JsonRequest("DELETE", "/api/v1/model-library", {{"path", remote_item}}))
+                   .status_code == 404,
+           "a deleted remote item must not be found again");
+
+    // A failed download on another node: its partial files are on that node.
+    naim::ModelLibraryDownloadJobRecord failed_remote_download = remote_job;
+    failed_remote_download.id = "remote-failed-download";
+    failed_remote_download.status = "failed";
+    failed_remote_download.phase = "failed";
+    failed_remote_download.desired_output_format = "gguf";
+    failed_remote_download.target_subdir.clear();
+    failed_remote_download.target_paths = {remote_root + "/gguf/partial.gguf"};
+    store.UpsertModelLibraryDownloadJob(failed_remote_download);
+    const auto remote_job_delete = service.DeleteDownloadJob(
+        db_path.string(),
+        JsonRequest("DELETE", "/api/v1/model-library/jobs",
+                    {{"job_id", failed_remote_download.id}}));
+    Expect(remote_job_delete.status_code == 202,
+           "a download on another node must be deleted by its Hostd: " + remote_job_delete.body);
+    const auto job_assignment = find_delete_assignment(failed_remote_download.id);
+    Expect(job_assignment.has_value() &&
+               nlohmann::json::parse(job_assignment->desired_state_json).at("paths") ==
+                   nlohmann::json::array({remote_root + "/gguf/partial.gguf",
+                                          remote_root + "/gguf/partial.gguf.part"}),
+           "the remote job delete must name the target and partial paths");
+    Expect(store.LoadModelLibraryDownloadJob(failed_remote_download.id).has_value(),
+           "the job record must stay until the node reports the delete");
+    ModelLibraryService::ApplyRemoteDeleteResult(store, *job_assignment, true, "");
+    Expect(!store.LoadModelLibraryDownloadJob(failed_remote_download.id).has_value(),
+           "an applied remote job delete must remove the job record");
+
     unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
     unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");

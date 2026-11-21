@@ -17,6 +17,7 @@
 #include "http/controller_http_types.h"
 #include "model/model_conversion_service.h"
 #include "model/model_library_support.h"
+#include "naim/state/sqlite_store.h"
 
 class ModelLibraryService {
  public:
@@ -48,6 +49,16 @@ class ModelLibraryService {
   HttpResponse DeleteDownloadJob(
       const std::string& db_path,
       const HttpRequest& request) const;
+
+  // Applies the result of a Hostd "model-library-delete" assignment. When the
+  // node removed the files, the download job records of the item are removed,
+  // so the catalog no longer shows it. When it failed, the records stay and
+  // keep the error.
+  static void ApplyRemoteDeleteResult(
+      naim::ControllerStore& store,
+      const naim::HostAssignment& assignment,
+      bool applied,
+      const std::string& message);
 
  private:
   struct ModelLibraryEntry {
@@ -155,6 +166,13 @@ class ModelLibraryService {
   void EnqueueRemoteDownloadAssignment(
       const std::string& db_path,
       const ModelLibraryDownloadJob& job) const;
+  // Queues the delete of files on another node to the Hostd of that node.
+  HttpResponse QueueRemoteDelete(
+      naim::ControllerStore& store,
+      const std::string& node_name,
+      const std::string& item_path,
+      const std::vector<std::string>& paths,
+      const std::vector<std::string>& job_ids) const;
   void StartDownloadJob(const std::string& db_path, const std::string& job_id) const;
 
   ModelLibrarySupport support_;

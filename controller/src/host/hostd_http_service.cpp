@@ -21,6 +21,7 @@
 #include "infra/controller_action.h"
 
 #include "app/controller_time_support.h"
+#include "model/model_library_service.h"
 
 #include "naim/core/host_protocol_limits.h"
 #include "naim/runtime/runtime_status.h"
@@ -1982,6 +1983,10 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           }
         }
       }
+      if (updated && assignment->assignment_type == "model-library-delete") {
+        ModelLibraryService::ApplyRemoteDeleteResult(
+            context.store(), *assignment, true, status_message);
+      }
       if (updated && assignment->assignment_type == "model-training-run") {
         CompleteTrainingJobFromAssignment(
             context.store(),
@@ -2047,6 +2052,10 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
             context.store().UpsertModelLibraryDownloadJob(*job);
           }
         }
+      }
+      if (updated && assignment->assignment_type == "model-library-delete" && !retry) {
+        ModelLibraryService::ApplyRemoteDeleteResult(
+            context.store(), *assignment, false, status_message);
       }
       if (updated && assignment->assignment_type == "model-training-run" && !retry) {
         CompleteTrainingJobFromAssignment(
