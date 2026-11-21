@@ -96,6 +96,10 @@ class DockerBackendPackagesTests(unittest.TestCase):
         self.assertIn("ARG NAIM_RUNTIME_BACKEND", hostd)
         self.assertIn('if [ "${NAIM_RUNTIME_BACKEND}" = vulkan ]', hostd)
         self.assertNotIn("NAIM_GPU_BACKEND", hostd)
+        # Hostd refuses a group-writable security helper.
+        self.assertIn(
+            "COPY --chmod=0644 scripts/naim-runtime-network.py "
+            "/usr/lib/naim/security/runtime-network.py", hostd)
 
     def test_non_cuda_branches_get_no_nvidia_packages(self):
         checks = (
