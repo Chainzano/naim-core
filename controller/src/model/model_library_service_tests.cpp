@@ -1718,7 +1718,9 @@ int model_library_service_tests() {
     remote_job.updated_at = remote_job.created_at;
     store.UpsertModelLibraryDownloadJob(remote_job);
     const auto catalog_has_remote_item = [&]() {
-      for (const auto& item : service.BuildPayload(db_path.string()).at("items")) {
+      // Keep the payload: a range-for over a member of a temporary dangles.
+      const auto payload = service.BuildPayload(db_path.string());
+      for (const auto& item : payload.at("items")) {
         if (item.at("path").get<std::string>() == remote_item) return true;
       }
       return false;
