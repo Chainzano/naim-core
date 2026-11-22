@@ -388,27 +388,45 @@ std::string ModelAdapter::SanitizeVisibleText(
 
 void ModelAdapter::SanitizeChatCompletionPayload(
     json* payload,
-    const ModelIdentity& identity) {
+    const ModelIdentity& identity,
+    bool keep_reasoning) {
   if (payload == nullptr || !payload->is_object() || !payload->contains("choices") ||
       !payload->at("choices").is_array()) {
     return;
   }
+  // vLLM names the reasoning text reasoning_content or, in newer releases,
+  // reasoning. A kept text always leaves as message.reasoning_content.
+  const auto take_reasoning = [](json& object) {
+    std::string text;
+    for (const auto* key : {"reasoning_content", "reasoning"}) {
+      if (text.empty() && object.contains(key) && object.at(key).is_string()) {
+        text = object.at(key).get<std::string>();
+      }
+      object.erase(key);
+    }
+    return text;
+  };
   for (auto& choice : (*payload)["choices"]) {
     if (!choice.is_object()) {
       continue;
     }
+    std::string reasoning = take_reasoning(choice);
     if (choice.contains("message") && choice.at("message").is_object()) {
       auto& message = choice["message"];
       if (message.contains("content") && message.at("content").is_string()) {
         message["content"] = SanitizeVisibleText(
             message.at("content").get<std::string>(), identity);
       }
-      message.erase("reasoning_content");
+      if (const auto own = take_reasoning(message); !own.empty()) {
+        reasoning = own;
+      }
+      if (keep_reasoning && !reasoning.empty()) {
+        message["reasoning_content"] = std::move(reasoning);
+      }
     }
     if (choice.contains("text") && choice.at("text").is_string()) {
       choice["text"] = SanitizeVisibleText(choice.at("text").get<std::string>(), identity);
     }
-    choice.erase("reasoning_content");
   }
 }
 

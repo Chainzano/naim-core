@@ -137,6 +137,8 @@ json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
         *interaction.knowledge_context_token_budget;
   if (interaction.thinking_token_budget)
     result["thinking_token_budget"] = *interaction.thinking_token_budget;
+  if (interaction.reasoning_trace)
+    result["reasoning_trace"] = true;
   for (const auto& [name, profile] : interaction.profiles)
     result["profiles"][name] = ToJson(profile);
   if (interaction.image.has_value()) {
@@ -389,6 +391,7 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
   interaction.response_streaming_enabled = value.value("response_streaming_enabled", true);
   interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
   interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
+  interaction.reasoning_trace = value.value("reasoning_trace", false);
   interaction.intermediate_output_enabled = value.value(
       "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&

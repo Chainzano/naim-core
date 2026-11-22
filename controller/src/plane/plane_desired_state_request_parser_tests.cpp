@@ -134,6 +134,7 @@ void TestOperatorUpdateValidationBoundary() {
                 {"reasoning_summaries_enabled", true}},
            json{{"response_protocol", "invalid"}},
            json{{"response_streaming_enabled", "false"}},
+           json{{"reasoning_trace", "true"}},
            json{{"response_protocol", 7}}}) {
     invalid = valid;
     invalid["interaction"].update(patch);

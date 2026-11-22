@@ -19,7 +19,7 @@ PROVIDED_FIELDS = frozenset("""
 context_mode messages model temperature top_p max_tokens max_completion_tokens
 response_format chat_template_kwargs reasoning_effort presence_penalty frequency_penalty
 seed stop top_k min_p repetition_penalty stream stream_options store auto_skills
-web_lookup_disabled tools tool_choice parallel_tool_calls
+web_lookup_disabled tools tool_choice parallel_tool_calls include_reasoning
 """.split())
 SPEECH_FIELDS = frozenset("""
 input text language preferred_language voice voice_profile instruct instructions
@@ -410,6 +410,8 @@ class Policy:
             validate_tools(data)
             if "stream" in data and type(data["stream"]) is not bool:
                 raise Denied("Invalid stream flag")
+            if "include_reasoning" in data and type(data["include_reasoning"]) is not bool:
+                raise Denied("Invalid reasoning flag")
             if "stream_options" in data:
                 options = data["stream_options"]
                 if (not isinstance(options, dict) or set(options) != {"include_usage"}

@@ -48,9 +48,12 @@ class ModelAdapter final {
   static std::string SanitizeVisibleText(
       std::string text,
       const ModelIdentity& identity);
+  // Removes the model reasoning text. With keep_reasoning, the text stays as
+  // choices[].message.reasoning_content for the interaction layer.
   static void SanitizeChatCompletionPayload(
       nlohmann::json* payload,
-      const ModelIdentity& identity);
+      const ModelIdentity& identity,
+      bool keep_reasoning = false);
 };
 
 std::string ToString(ModelFamily family);

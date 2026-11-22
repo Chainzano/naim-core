@@ -661,10 +661,44 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
             << '\n';
 }
 
+// Infer keeps the non-stream reasoning text only for a trace that the plane
+// allows and the request asks for. The client field never reaches inference.
+void TestReasoningTraceUpstreamFlag() {
+  using nlohmann::json;
+  for (const bool plane : {false, true}) {
+    for (const bool request : {false, true}) {
+      naim::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state.interaction.emplace().reasoning_trace = plane;
+      const json payload{{"context_mode", "provided_only"},
+                         {"messages", json::array({{{"role", "user"},
+                                                    {"content", "Question"}}})},
+                         {"store", false},
+                         {"auto_skills", false},
+                         {"web_lookup_disabled", true},
+                         {"include_reasoning", request}};
+      const auto policy =
+          naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+              resolution.desired_state, payload);
+      for (const bool stream : {false, true}) {
+        const auto body =
+            json::parse(naim::controller::BuildInteractionUpstreamBodyPayload(
+                resolution, payload, stream, policy));
+        Expect(!body.contains("include_reasoning"),
+               "the client reasoning flag must not reach inference");
+        Expect(body.contains("__naim_include_reasoning") ==
+                   (plane && request && !stream),
+               "infer must keep non-stream reasoning only for a requested trace");
+      }
+    }
+  }
+  std::cout << "ok: interaction-reasoning-trace-upstream-flag" << '\n';
+}
+
 }  // namespace
 
 int interaction_completion_policy_support_tests() {
   TestProvidedTranscriptKeepsRolesAndOneInference();
+  TestReasoningTraceUpstreamFlag();
   TestNormalizesConfiguredPolicy();
   TestLargeThinkingBudget();
   TestResolvesExplicitAnalysisLongPolicy();
