@@ -1687,6 +1687,12 @@ void DesiredStateV2Validator::ValidateInteraction() const {
       throw std::runtime_error(
           "invalid interaction.knowledge_context_token_budget");
   }
+  // Below 64 tokens Inkling 2 Mini did not close its reasoning on GPU01.
+  if (interaction.contains("thinking_token_budget")) {
+    const auto &budget = interaction.at("thinking_token_budget");
+    if (!budget.is_number_integer() || budget < 64 || budget > 1048576)
+      throw std::runtime_error("invalid interaction.thinking_token_budget");
+  }
   if (interaction.contains("profiles")) {
     const auto& profiles = interaction.at("profiles");
     if (!profiles.is_object() || profiles.size() > 8)

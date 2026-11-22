@@ -135,6 +135,8 @@ json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
   if (interaction.knowledge_context_token_budget)
     result["knowledge_context_token_budget"] =
         *interaction.knowledge_context_token_budget;
+  if (interaction.thinking_token_budget)
+    result["thinking_token_budget"] = *interaction.thinking_token_budget;
   for (const auto& [name, profile] : interaction.profiles)
     result["profiles"][name] = ToJson(profile);
   if (interaction.image.has_value()) {
@@ -331,6 +333,12 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
       throw std::invalid_argument(
           "invalid interaction.knowledge_context_token_budget");
     interaction.knowledge_context_token_budget = budget.get<int>();
+  }
+  if (value.contains("thinking_token_budget")) {
+    const auto &budget = value.at("thinking_token_budget");
+    if (!budget.is_number_integer() || budget < 64 || budget > 1048576)
+      throw std::invalid_argument("invalid interaction.thinking_token_budget");
+    interaction.thinking_token_budget = budget.get<int>();
   }
   if (value.contains("profiles")) {
     const auto& profiles = value.at("profiles");

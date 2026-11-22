@@ -338,6 +338,30 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
              "an Inkling 2 plane should send the plane decision as reasoning_effort");
       Expect(!inkling_upstream.contains("reasoning_effort"),
              "the client reasoning_effort field must not reach inference");
+      Expect(!inkling_upstream.contains("thinking_token_budget"),
+             "an Inkling 2 plane without a budget must not bound reasoning");
+      // The plane budget bounds Inkling 2 reasoning in both thinking modes;
+      // a client budget is ignored.
+      auto bounded = inkling;
+      bounded.desired_state.interaction->thinking_token_budget = 128;
+      const auto bounded_upstream = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              bounded, {{"thinking_token_budget", 1}}, false, inkling_policy,
+              false));
+      Expect(bounded_upstream.value("thinking_token_budget", 0) == 128,
+             "an Inkling 2 plane should send its thinking_token_budget");
+      // A plane without a reasoning parser gets no budget.
+      auto plain = resolution;
+      plain.desired_state.inference.runtime_engine = "vllm";
+      plain.desired_state.interaction->thinking_token_budget = 128;
+      const auto plain_upstream = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              plain, nlohmann::json::object(), false,
+              support.ResolvePolicy(plain.desired_state,
+                                    nlohmann::json::object()),
+              false));
+      Expect(!plain_upstream.contains("thinking_token_budget"),
+             "a plane without a reasoning parser must not get a budget");
     }
   }
   naim::controller::PlaneInteractionResolution resolution;
