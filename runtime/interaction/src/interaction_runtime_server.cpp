@@ -592,6 +592,11 @@ void InteractionRuntimeServer::HandleClient(naim::platform::SocketHandle client_
         return;
       }
     }
+    std::optional<ScopedInteractionClientCancellation> cancellation;
+    if (request.method == "POST" &&
+        (request.path == "/v1/chat/completions" ||
+         request.path == "/v1/chat/completions/prepare"))
+      cancellation.emplace(client_fd);
     naim::controller::ControllerNetworkManager::SendHttpResponse(
         client_fd,
         HandleRequest(request));

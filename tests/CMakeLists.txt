@@ -9,6 +9,9 @@
 # their dedicated executables).
 
 if(NAIM_ENABLE_TESTS)
+  add_executable(naim-managed-operations-fixture managed_operations_fixture.cpp)
+  target_link_libraries(naim-managed-operations-fixture PRIVATE naim-common)
+  naim_enable_strict_warnings(naim-managed-operations-fixture)
   # enable_testing() is called at the root CMakeLists.txt.
 
   # ---------------------------------------------------------------------------

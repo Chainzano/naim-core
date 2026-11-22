@@ -1,5 +1,6 @@
 #include "interaction/interaction_dispatch_identity.h"
 #include "interaction/interaction_dispatch_policy.h"
+#include "interaction/managed_operations_http_service.h"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -110,6 +111,22 @@ void CancellationAndBounds() {
   Expect(completed == 32 && queue.Pending() == 0, "Queued work was lost");
 }
 void IdentityAndPolicy() {
+  HttpRequest managed;
+  managed.method = "POST";
+  managed.path = "/api/v1/planes/synthetic/agents/analysis-a/invoke";
+  Expect(ManagedOperationsHttpService::IsInvocation(managed),
+         "Managed model work lost disconnect cancellation");
+  managed.path = "/api/v1/planes/synthetic/agents/operator-a/policies/draft";
+  Expect(ManagedOperationsHttpService::IsInvocation(managed),
+         "Policy drafting lost disconnect cancellation");
+  for (const auto* path : {"/api/v1/planes/synthetic/agents/a/other/invoke",
+                           "/api/v1/planes/synthetic/agents/invoke",
+                           "/api/v1/planes/synthetic/agents/a/policies/active",
+                           "/api/v1/planes/synthetic/agents//invoke"}) {
+    managed.path = path;
+    Expect(!ManagedOperationsHttpService::IsInvocation(managed),
+           "Managed cancellation admitted an invalid or unrelated route");
+  }
   Expect(InteractionDispatchJsonPlane(
              "POST", "/api/v1/planes/synthetic/interaction/chat/completions") ==
              "synthetic",

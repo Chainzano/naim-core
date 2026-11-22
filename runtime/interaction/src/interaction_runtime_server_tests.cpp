@@ -334,13 +334,23 @@ class ProvidedPayloadCaptureServer final {
       request_body_ = request.substr(headers_end + 4, length);
     }
     request_received_.store(true);
+    if (mode_ == -3 && request_line_.starts_with("POST /tokenize ")) {
+      const std::string body = R"({"count":42,"max_model_len":8192})";
+      const std::string reply = "HTTP/1.1 200 OK\r\nContent-Type: "
+                                "application/json\r\nContent-Length: " +
+                                std::to_string(body.size()) +
+                                "\r\nConnection: close\r\n\r\n" + body;
+      (void)send(client_fd, reply.data(), reply.size(), 0);
+      naim::platform::CloseSocket(client_fd);
+      Serve();
+      return;
+    }
     if (mode_ >= 14) {
       std::string headers;
       if (mode_ == 15)
-        headers =
-            "HTTP/1.1 200 OK\r\nContent-Type: "
-            "text/event-stream\r\nx-naim-context-mode: "
-            "provided_only\r\nConnection: close\r\n\r\n";
+        headers = "HTTP/1.1 200 OK\r\nContent-Type: "
+                  "text/event-stream\r\nx-naim-context-mode: "
+                  "provided_only\r\nConnection: close\r\n\r\n";
       else if (mode_ == 16)
         headers =
             "HTTP/1.1 100 Continue\r\nx-naim-context-mode: "
@@ -373,9 +383,10 @@ class ProvidedPayloadCaptureServer final {
       return;
     }
     const std::string body =
-        mode_ < 0 ? nlohmann::json{{"count", mode_ == -1 ? 42 : 2000000},
-                                   {"max_model_len", 1048576}}
-                        .dump()
+        mode_ < 0 && mode_ != -3
+            ? nlohmann::json{{"count", mode_ == -1 ? 42 : 2000000},
+                             {"max_model_len", 1048576}}
+                  .dump()
         : json_reply_
             ? R"({"choices":[{"message":{"role":"assistant","content":"{\"answer\":\"public result\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})"
             : "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n"
@@ -386,7 +397,7 @@ class ProvidedPayloadCaptureServer final {
                         ? "{\\\"answer\\\":\\\"public result\\\"}"
                         : "LEAK_PRIVATE_DRAFT") +
         "\"}}]}\n\ndata: [DONE]\n\n";
-    const auto& reply_body = mode_ >= 5 ? controller_body : body;
+    const auto &reply_body = mode_ >= 5 ? controller_body : body;
     std::ostringstream response;
     if (mode_ == 9 || mode_ == 10)
       response << "HTTP/1.1 100 Continue\r\nx-naim-context-mode: "
@@ -753,55 +764,67 @@ nlohmann::json ProvidedPayload() {
 }
 void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
   const std::string secret = "SYNTHETIC_PRIVATE_CONTEXT_DO_NOT_RELEASE";
-  for (const auto& protocol : {"default", "public-v1"}) {
+  for (const auto &protocol : {"default", "public-v1"}) {
     for (const bool wrapped : {false, true}) {
-      TempDir temp;
-      auto state = BuildDesiredState();
-      state.interaction->response_protocol = protocol;
-      state.interaction->response_skill_id = secret;
-      state.interaction->system_prompt = secret;
-      state.interaction->analysis_system_prompt = secret;
-      state.interaction->default_response_language = secret;
-      state.interaction->max_prompt_tokens =
-          0;  // No tokenizer request in this socket fixture.
-      state.skills->factory_skill_ids = {secret};
-      WriteSnapshot(temp.path(), state);
-      ProvidedPayloadCaptureServer capture;
-      naim::interaction_runtime::InteractionRuntimeConfig config;
-      config.plane_name = "test-plane";
-      config.control_root = temp.path().string();
-      config.upstream_base =
-          "http://127.0.0.1:" + std::to_string(capture.port()) + "/v1";
-      naim::interaction_runtime::InteractionRuntimeServer runtime(config);
-      const auto original = ProvidedPayload();
-      auto body = original.dump();
-      if (wrapped) {
-        naim::controller::InteractionRuntimeExecutionRequest request;
-        request.desired_state = state;
-        request.payload = original;
-        // Private state in the controller/runtime envelope must not become
-        // provided messages. The payload itself remains closed.
-        request.status_payload = {{"synthetic_private_knowledge", secret}};
-        request.structured_output_json = true;
-        request.resolved_policy =
-            naim::controller::InteractionCompletionPolicySupport{}
-                .ResolvePolicy(state, original);
-        body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
-            request);
+      for (const bool named_profile : {false, true}) {
+        TempDir temp;
+        auto state = BuildDesiredState();
+        state.interaction->response_protocol = protocol;
+        state.interaction->response_skill_id = secret;
+        state.interaction->system_prompt = secret;
+        state.interaction->analysis_system_prompt = secret;
+        state.interaction->default_response_language = secret;
+        state.interaction->max_prompt_tokens =
+            0; // No tokenizer request in this socket fixture.
+        const auto managed_profile = *state.interaction;
+        state.interaction->profiles.emplace("managed", managed_profile);
+        state.interaction->profiles["managed"].system_prompt =
+            secret + "_profile";
+        state.interaction->profiles["managed"].max_prompt_tokens = 4096;
+        state.interaction->profiles["managed"].completion_policy =
+            naim::InteractionSettings::CompletionPolicy{};
+        state.skills->factory_skill_ids = {secret};
+        WriteSnapshot(temp.path(), state);
+        ProvidedPayloadCaptureServer capture(named_profile ? -3 : 0);
+        naim::interaction_runtime::InteractionRuntimeConfig config;
+        config.plane_name = "test-plane";
+        config.control_root = temp.path().string();
+        config.upstream_base =
+            "http://127.0.0.1:" + std::to_string(capture.port()) + "/v1";
+        naim::interaction_runtime::InteractionRuntimeServer runtime(config);
+        auto original = ProvidedPayload();
+        if (named_profile)
+          original["interaction_profile"] = "managed";
+        auto body = original.dump();
+        if (wrapped) {
+          naim::controller::InteractionRuntimeExecutionRequest request;
+          request.desired_state = state;
+          request.payload = original;
+          // Private state in the controller/runtime envelope must not become
+          // provided messages. The payload itself remains closed.
+          request.status_payload = {{"synthetic_private_knowledge", secret}};
+          request.structured_output_json = true;
+          request.resolved_policy =
+              naim::controller::InteractionCompletionPolicySupport{}
+                  .ResolvePolicy(state, original);
+          body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(
+              request);
+        }
+        const auto response = runtime.ExecuteNonStream(RawChatRequest(body));
+        capture.Wait();
+        Expect(response.status_code == 200 &&
+                   response.headers.at("x-naim-context-mode") ==
+                       "provided_only",
+               "provided context must be confirmed at the final runtime "
+               "transport");
+        const auto actual = nlohmann::json::parse(capture.request_body());
+        Expect(actual.at("messages") == original.at("messages") &&
+                   actual.dump().find(secret) == std::string::npos,
+               "final inference request leaked profile, KV, skills or "
+               "saved-session data");
+        Expect(capture.request_line() == "POST /v1/chat/completions HTTP/1.1",
+               "provided context used a different inference destination");
       }
-      const auto response = runtime.ExecuteNonStream(RawChatRequest(body));
-      capture.Wait();
-      Expect(
-          response.status_code == 200 &&
-              response.headers.at("x-naim-context-mode") == "provided_only",
-          "provided context must be confirmed at the final runtime transport");
-      const auto actual = nlohmann::json::parse(capture.request_body());
-      Expect(actual.at("messages") == original.at("messages") &&
-                 actual.dump().find(secret) == std::string::npos,
-             "final inference request leaked profile, KV, skills or "
-             "saved-session data");
-      Expect(capture.request_line() == "POST /v1/chat/completions HTTP/1.1",
-             "provided context used a different inference destination");
     }
   }
   naim::controller::PlaneInteractionResolution resolution;
@@ -832,7 +855,7 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
       const auto baseline = nlohmann::json::parse(
           naim::controller::BuildInteractionUpstreamBodyPayload(
               resolution, normal, streaming, policy, true));
-      for (const auto* key :
+      for (const auto *key :
            {"model", "max_tokens", "temperature", "top_p", "seed", "stop",
             "chat_template_kwargs", "response_format", "response_mode",
             "stream", "stream_options"})
@@ -843,18 +866,18 @@ void TestProvidedOnlyFinalInferencePayloadAndGenerationPolicy() {
              "normal private path lost its configured enrichment");
     }
   }
-  for (const auto& field : {"session_id", "skill_ids", "knowledge_scope_id",
-                            "tools", "context", "principal",
-                            "interaction_profile"}) {
+  for (const auto &field : {"session_id", "skill_ids", "knowledge_scope_id",
+                            "tools", "context", "principal"}) {
     auto invalid = ProvidedPayload();
     invalid[field] = secret;
     bool denied = false;
     try {
       naim::controller::ProvidedContextPolicy{}.Validate(invalid);
-    } catch (const std::invalid_argument&) {
+    } catch (const std::invalid_argument &) {
       denied = true;
     }
-    Expect(denied, "provided context admitted an invalid field or private reference");
+    Expect(denied,
+           "provided context admitted an invalid field or private reference");
   }
 }
 

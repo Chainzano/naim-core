@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -374,7 +375,45 @@ HttpResponse SendControllerHttpRequest(
     const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers,
     int timeout_ms) {
+  const bool cancellation = ScopedInteractionClientCancellation::Active();
+  return SendControllerHttpRequest(target, method, path_and_query, body, headers,
+      timeout_ms > 0 ? timeout_ms : (cancellation ? 185000 : 0),
+      ControllerHttpBufferPolicy{cancellation, 0});
+}
+
+HttpResponse SendControllerHttpRequest(
+    const naim::controller::ControllerEndpointTarget& target,
+    const std::string& method, const std::string& path_and_query,
+    const std::string& body,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    int timeout_ms, const ControllerHttpBufferPolicy& policy) {
   const SocketHandle fd = ConnectHttpTarget(target);
+  struct SocketOwner {
+    SocketHandle fd;
+    ~SocketOwner() {
+      if (naim::platform::IsSocketValid(fd)) ControllerNetworkManager::CloseSocket(fd);
+    }
+  } owner{fd};
+  const bool bounded = policy.check_client_cancellation || policy.max_response_bytes > 0;
+  const auto deadline = std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 30000);
+  if (bounded && !naim::platform::SetSocketNonBlocking(fd, true))
+    throw ControllerTransportError("failed to configure bounded HTTP transport");
+  const auto wait_for = [&](short events) {
+    if (!bounded) return;
+    while (true) {
+      if (policy.check_client_cancellation) ScopedInteractionClientCancellation::Check();
+      if (std::chrono::steady_clock::now() >= deadline)
+        throw ControllerTransportError("bounded HTTP request deadline exceeded");
+      naim::platform::PollFd ready{};
+      ready.fd = fd;
+      ready.events = events;
+      const auto result = naim::platform::Poll(&ready, 1, 25);
+      if (result < 0 && naim::platform::LastSocketErrorWasInterrupted()) continue;
+      if (result < 0) throw ControllerTransportError("bounded HTTP transport poll failed");
+      if (result > 0) return;
+    }
+  };
 
   if (timeout_ms > 0) {
 #ifdef _WIN32
@@ -384,7 +423,6 @@ HttpResponse SendControllerHttpRequest(
 #endif
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0 ||
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0) {
-      ControllerNetworkManager::CloseSocket(fd);
       throw ControllerTransportError("failed to set local HTTP request timeout");
     }
   }
@@ -415,10 +453,12 @@ HttpResponse SendControllerHttpRequest(
   const char* data = request_text.c_str();
   std::size_t remaining = request_text.size();
   while (remaining > 0) {
+    wait_for(POLLOUT);
     const ssize_t written = naim::platform::SendSocket(fd, data, remaining, SocketSendFlags());
+    if (written < 0 && bounded && (naim::platform::ConnectIsInProgress() ||
+                                  naim::platform::LastSocketErrorWasInterrupted())) continue;
     if (written <= 0) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      ControllerNetworkManager::CloseSocket(fd);
       throw ControllerTransportError("failed to write HTTP request: " + error);
     }
     data += written;
@@ -428,18 +468,23 @@ HttpResponse SendControllerHttpRequest(
   std::string response_text;
   std::array<char, 8192> buffer{};
   while (true) {
+    wait_for(POLLIN);
     const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
+    if (read_count < 0 && bounded && (naim::platform::ConnectIsInProgress() ||
+                                     naim::platform::LastSocketErrorWasInterrupted())) continue;
     if (read_count < 0) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      ControllerNetworkManager::CloseSocket(fd);
       throw ControllerTransportError("failed to read HTTP response: " + error);
     }
     if (read_count == 0) {
       break;
     }
     response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
+    if (policy.max_response_bytes > 0 && response_text.size() > policy.max_response_bytes)
+      throw ControllerTransportError("bounded HTTP response exceeded its size limit");
   }
   ControllerNetworkManager::CloseSocket(fd);
+  owner.fd = naim::platform::kInvalidSocket;
   if (response_text.find("\r\n\r\n") == std::string::npos)
     throw ControllerTransportError("controller response ended before headers");
   auto response = ParseHttpResponse(response_text);

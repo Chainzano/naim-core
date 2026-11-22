@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -36,6 +37,18 @@ HttpResponse SendControllerHttpRequest(
     const std::string &body = "",
     const std::vector<std::pair<std::string, std::string>> &headers = {},
     int timeout_ms = 0);
+
+struct ControllerHttpBufferPolicy {
+  bool check_client_cancellation = false;
+  std::size_t max_response_bytes = 0;
+};
+
+HttpResponse SendControllerHttpRequest(
+    const naim::controller::ControllerEndpointTarget& target,
+    const std::string& method, const std::string& path_and_query,
+    const std::string& body,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    int timeout_ms, const ControllerHttpBufferPolicy& policy);
 
 naim::controller::InteractionStreamingUpstreamConnection
 OpenInteractionStreamRequest(

@@ -137,7 +137,7 @@ void SeedRemoteHost(
   store.UpsertRegisteredHost(host);
 }
 
-naim::controller::InteractionPlaneResolver MakeResolver() {
+naim::controller::InteractionPlaneResolver MakeResolver(bool probes_ready = false) {
   return naim::controller::InteractionPlaneResolver(
       [](const naim::DesiredState& desired_state) {
         return naim::controller::InteractionRuntimeSupportService{}
@@ -159,8 +159,8 @@ naim::controller::InteractionPlaneResolver MakeResolver() {
             .ResolvePlaneLocalInteractionTarget(desired_state);
       },
       [](naim::ControllerStore&, const naim::DesiredState&) { return 0; },
-      [](const std::optional<naim::controller::ControllerEndpointTarget>&,
-         const std::string&) { return false; },
+      [probes_ready](const std::optional<naim::controller::ControllerEndpointTarget>&,
+         const std::string&) { return probes_ready; },
       [](const naim::DesiredState&, const std::string&) {
         return std::optional<std::string>{};
       });
@@ -327,9 +327,56 @@ void TestIpv6ConfiguredRemoteRouteFallsBackToHostd() {
   std::cout << "ok: interaction-plane-resolver-ipv6-direct-fallback" << '\n';
 }
 
-}  // namespace
+void TestProbedReplicaWithoutHostObservation() {
+  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME",
+                                     std::optional<std::string>("buildhost"));
+  for (const bool multiple : {false, true}) {
+    const auto db_path = MakeTempDbPath(multiple ? "multiple-probed-replicas"
+                                                 : "one-probed-replica");
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    auto state = BuildRemotePlaneState();
+    state.inference.runtime_engine = "vllm";
+    state.inference.distributed_backend = "mp";
+    for (int index = 0; index < (multiple ? 2 : 1); ++index) {
+      naim::InstanceSpec worker;
+      worker.name = "worker-probed-" + std::to_string(index);
+      worker.role = naim::InstanceRole::Worker;
+      worker.node_name = "buildhost";
+      worker.plane_name = state.plane_name;
+      worker.gpu_device = std::to_string(index);
+      worker.gpu_fraction = 1.0;
+      worker.private_disk_size_gb = 1;
+      worker.environment["NAIM_INFER_INSTANCE_NAME"] =
+          "infer-probed-" + std::to_string(index);
+      state.instances.push_back(worker);
+    }
+    store.ReplaceDesiredState(state, 1);
+    store.UpdatePlaneState(state.plane_name, "running");
+    const auto unavailable = MakeResolver().Resolve(db_path, state.plane_name);
+    Expect(!unavailable.status_payload.value("ready", true),
+           "failed probes must keep the plane unavailable");
+    const auto probed = MakeResolver(true).Resolve(db_path, state.plane_name);
+    Expect(!probed.observation.has_value(),
+           "fixture must have no host observation");
+    Expect(probed.status_payload.value("ready", false) == !multiple,
+           "one probed endpoint can establish only one replica: " +
+               std::to_string(multiple) + " reason=" +
+               probed.status_payload.value("reason", "") + " expected=" +
+               probed.status_payload.at("replica_groups_expected").dump() +
+               " ready=" +
+               probed.status_payload.at("replica_groups_ready").dump());
+    Expect(probed.status_payload.at("replica_groups_expected") == 1 &&
+               probed.status_payload.at("worker_group_expected") ==
+                   (multiple ? 2 : 1),
+           "fixture must retain its distributed worker count");
+  }
+}
+
+} // namespace
 
 int interaction_plane_resolver_tests() {
+  TestProbedReplicaWithoutHostObservation();
   TestRemoteLoopbackInteractionUsesHostdProxy();
   TestConfiguredControllerNodeUsesDirectLoopbackRoute();
   TestConfiguredRemoteNodeUsesTrustedDirectRoute();
