@@ -10,6 +10,7 @@
 #include "browsing/interaction_browsing_service.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_model_identity_builder.h"
+#include "interaction/interaction_reasoning_trace.h"
 #include "interaction/interaction_response_features.h"
 #include "interaction/interaction_utf8_payload_sanitizer.h"
 #include "naim/runtime/model_adapter.h"
@@ -179,6 +180,15 @@ std::string BuildInteractionUpstreamBodyPayload(
       resolution.desired_state.interaction->max_prompt_tokens > 0)
     payload["__naim_max_prompt_tokens"] =
         resolution.desired_state.interaction->max_prompt_tokens;
+  // A stream carries the reasoning deltas unchanged. Infer removes the
+  // reasoning text of a non-stream response unless this flag is set.
+  const bool keep_reasoning =
+      !force_stream &&
+      InteractionReasoningTrace::Requested(resolution.desired_state, payload);
+  payload.erase("include_reasoning");
+  payload.erase(InteractionReasoningTrace::kUpstreamPayloadKey);
+  if (keep_reasoning)
+    payload[InteractionReasoningTrace::kUpstreamPayloadKey] = true;
   payload.erase("skill_ids");
   payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");

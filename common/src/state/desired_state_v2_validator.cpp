@@ -1730,7 +1730,8 @@ void DesiredStateV2Validator::ValidateInteraction() const {
   if (protocol != "default" && protocol != "public-v1")
     throw std::runtime_error("interaction.response_protocol must be default or public-v1");
   for (const auto* field : {"response_streaming_enabled", "action_explanations_enabled",
-                            "thinking_enabled", "reasoning_summaries_enabled"}) {
+                            "thinking_enabled", "reasoning_summaries_enabled",
+                            "reasoning_trace"}) {
     if (interaction.contains(field) && !interaction.at(field).is_boolean())
       throw std::runtime_error(std::string("interaction.") + field + " must be boolean");
   }

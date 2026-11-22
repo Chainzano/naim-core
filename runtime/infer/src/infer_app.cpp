@@ -1095,10 +1095,16 @@ bool ProxyHttpRequest(
     const UpstreamTarget& upstream) {
   HttpRequest request =
       naim::infer::runtime_support::ParseHttpRequest(request_data);
+  // The interaction layer sets this flag only for a requested reasoning trace
+  // on a plane that allows it.
+  bool keep_reasoning = false;
   if (request.method == "POST" && request.path == "/v1/chat/completions") {
     auto payload = json::parse(request.body);
     const int limit = payload.value("__naim_max_prompt_tokens", 0);
     payload.erase("__naim_max_prompt_tokens");
+    keep_reasoning = payload.contains("__naim_include_reasoning") &&
+                     payload.at("__naim_include_reasoning") == true;
+    payload.erase("__naim_include_reasoning");
     request.body = payload.dump();
     if (limit > 0) {
       auto token_request = request;
@@ -1167,7 +1173,8 @@ bool ProxyHttpRequest(
         naim::runtime::ModelAdapter::SanitizeChatCompletionPayload(
             &payload,
             naim::runtime::ModelAdapter::IdentityFromActiveModelJson(
-                LoadActiveModel(config)));
+                LoadActiveModel(config)),
+            keep_reasoning);
         response->body = payload.dump();
       } catch (const std::exception&) {
       }

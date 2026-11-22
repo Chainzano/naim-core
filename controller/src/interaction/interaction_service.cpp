@@ -16,6 +16,7 @@
 #include "infra/controller_local_node.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_model_identity_builder.h"
+#include "interaction/interaction_reasoning_trace.h"
 #include "interaction/interaction_replica_group_summary_builder.h"
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
@@ -544,6 +545,15 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
   if (!payload.contains("auto_skills")) {
     payload["auto_skills"] = true;
   }
+  if (payload.contains("include_reasoning") &&
+      !payload.at("include_reasoning").is_boolean()) {
+    return InteractionValidationError{
+        "malformed_request",
+        "include_reasoning must be a boolean",
+        false,
+        nlohmann::json{{"field", "include_reasoning"}},
+    };
+  }
 
   context->payload = std::move(payload);
   return std::nullopt;
@@ -736,6 +746,11 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
               }),
       };
     }
+    nlohmann::json structured_message{
+        {"role", "assistant"},
+        {"content", result.content},
+    };
+    result.reasoning.AttachTo(&structured_message);
     return {
         200,
         nlohmann::json{
@@ -746,11 +761,7 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
             {"choices",
              nlohmann::json::array({nlohmann::json{
                  {"index", 0},
-                 {"message",
-                  nlohmann::json{
-                      {"role", "assistant"},
-                      {"content", result.content},
-                  }},
+                 {"message", std::move(structured_message)},
                  {"finish_reason", "stop"},
              }})},
             {"usage", session_payload.at("usage")},
@@ -780,10 +791,11 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
         },
     };
   }
-  const nlohmann::json assistant_message =
+  nlohmann::json assistant_message =
       result.assistant_message.is_object() && !result.assistant_message.empty()
           ? result.assistant_message
           : nlohmann::json{{"role", "assistant"}, {"content", result.content}};
+  result.reasoning.AttachTo(&assistant_message);
   return {
       200,
       nlohmann::json{
@@ -1009,14 +1021,16 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
   const InteractionRequestContractSupport request_contract_support;
   const auto skills_session_id =
       request_contract_support.RequestSkillsSessionId(request_context);
+  nlohmann::json message =
+      session.assistant_message.is_object() && !session.assistant_message.empty()
+          ? session.assistant_message
+          : nlohmann::json{{"role", "assistant"}, {"content", session.content}};
+  session.reasoning.AttachTo(&message);
   return nlohmann::json{
       {"request_id", request_id},
       {"model", session.model},
       {"finish_reason", session.final_finish_reason},
-      {"message",
-       session.assistant_message.is_object() && !session.assistant_message.empty()
-           ? session.assistant_message
-           : nlohmann::json{{"role", "assistant"}, {"content", session.content}}},
+      {"message", std::move(message)},
       {"latency_ms", session.total_latency_ms},
       {"usage", session_payload.at("usage")},
       {"session", session_payload},
@@ -1098,6 +1112,8 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
                           ? request_identity_support.GenerateSessionId()
                           : request_context.conversation_session_id;
   const auto session_started_at = std::chrono::steady_clock::now();
+  const bool reasoning_trace = InteractionReasoningTrace::Requested(
+      resolution.desired_state, original_payload);
 
   nlohmann::json current_payload = original_payload;
   for (int segment_index = 0;; ++segment_index) {
@@ -1159,6 +1175,9 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     const InteractionUpstreamEventParser upstream_event_parser;
     nlohmann::json assistant_message =
         upstream_event_parser.ExtractAssistantMessage(upstream_payload);
+    // The reasoning text never stays in the assistant message.
+    const std::string segment_reasoning =
+        InteractionReasoningTrace::Take(&assistant_message);
     const bool has_tool_calls =
         upstream_event_parser.HasToolCalls(assistant_message);
     bool marker_seen_in_segment = false;
@@ -1197,6 +1216,9 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     }
     result.model = upstream_payload.value("model", result.model);
     result.content += clean_text;
+    if (reasoning_trace) {
+      result.reasoning.Append(segment_reasoning);
+    }
     if (assistant_message.is_object() && !assistant_message.empty()) {
       if (!has_tool_calls) {
         assistant_message["content"] = clean_text;
@@ -1677,6 +1699,7 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         break;
       }
       session.content += segment.cleaned_text;
+      session.reasoning.Append(segment.reasoning);
       if (segment.assistant_message.is_object() &&
           !segment.assistant_message.empty()) {
         session.assistant_message = segment.assistant_message;
@@ -1993,6 +2016,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
   };
 
   const bool trace_enabled = IntermediateOutputEnabled(resolution);
+  const bool reasoning_trace = InteractionReasoningTrace::Requested(
+      resolution.desired_state, request_context.payload);
   const auto emit_trace = [&](const std::string& stage,
                               const std::string& status,
                               const std::string& summary,
@@ -2026,6 +2051,13 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
         bool marker_seen_in_fallback = false;
         result.assistant_message =
             upstream_event_parser.ExtractAssistantMessage(fallback_payload);
+        // The fallback response replaces partial stream reasoning.
+        result.reasoning = InteractionReasoningTrace{};
+        const std::string fallback_reasoning =
+            InteractionReasoningTrace::Take(&result.assistant_message);
+        if (reasoning_trace) {
+          result.reasoning.Append(fallback_reasoning);
+        }
         const bool has_tool_calls =
             upstream_event_parser.HasToolCalls(result.assistant_message);
         const std::string fallback_text = request_context.structured_output_json
@@ -2318,6 +2350,9 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
             std::string delta_text;
             if (choice.contains("delta") && choice.at("delta").is_object()) {
               const nlohmann::json& delta = choice.at("delta");
+              if (reasoning_trace) {
+                result.reasoning.Append(InteractionReasoningTrace::Text(delta));
+              }
               if (delta.contains("content")) {
                 const nlohmann::json& content = delta.at("content");
                 if (content.is_string()) {

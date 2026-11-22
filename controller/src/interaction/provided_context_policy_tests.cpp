@@ -95,6 +95,7 @@ int provided_context_policy_tests() {
   payload["parallel_tool_calls"] = true;
   payload["stream"] = true;
   payload["stream_options"] = {{"include_usage", true}};
+  payload["include_reasoning"] = true;
   const auto exact = payload.dump();
   policy.Validate(payload);
   Expect(payload.dump() == exact, "Validation changed roles, image, call "
@@ -119,6 +120,9 @@ int provided_context_policy_tests() {
   }
   invalid = payload;
   invalid["parallel_tool_calls"] = "true";
+  Rejected(invalid);
+  invalid = payload;
+  invalid["include_reasoning"] = 1;
   Rejected(invalid);
   for (const auto &choice :
        {json("auto"), json("none"), json("required"),

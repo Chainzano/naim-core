@@ -129,8 +129,29 @@ void TestSanitizers() {
       payload["choices"][0]["message"]["content"].get<std::string>() == "ready",
       "expected chat payload sanitation");
   Expect(
-      !payload["choices"][0]["message"].contains("reasoning_content"),
+      !payload["choices"][0]["message"].contains("reasoning_content") &&
+          !payload["choices"][0].contains("reasoning_content"),
       "expected reasoning_content removal");
+
+  // Newer vLLM names the field reasoning. It is removed by default and kept
+  // as reasoning_content only for a requested trace.
+  const json newer = {
+      {"choices",
+       json::array({json{{"message", json{{"role", "assistant"},
+                                          {"content", "ready"},
+                                          {"reasoning", "steps"}}}}})}};
+  auto stripped = newer;
+  ModelAdapter::SanitizeChatCompletionPayload(&stripped, Id("inkling"));
+  Expect(!stripped["choices"][0]["message"].contains("reasoning") &&
+             !stripped["choices"][0]["message"].contains("reasoning_content"),
+         "expected reasoning removal");
+  auto kept = newer;
+  ModelAdapter::SanitizeChatCompletionPayload(&kept, Id("inkling"), true);
+  Expect(kept["choices"][0]["message"].value("reasoning_content", "") ==
+                 "steps" &&
+             !kept["choices"][0]["message"].contains("reasoning") &&
+             kept["choices"][0]["message"].value("content", "") == "ready",
+         "expected normalized reasoning_content for a requested trace");
 }
 
 }  // namespace
