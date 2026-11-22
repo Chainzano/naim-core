@@ -271,7 +271,8 @@ bool Sensitive(std::string name) {
       name == "max_num_batched_tokens" ||
       name == "max_total_completion_tokens" ||
       name == "num_speculative_tokens" ||
-      name == "knowledge_context_token_budget";
+      name == "knowledge_context_token_budget" ||
+      name == "thinking_token_budget";
   return (!public_token_field && name.find("token") != std::string::npos) ||
          name.find("secret") != std::string::npos ||
          name.find("password") != std::string::npos ||

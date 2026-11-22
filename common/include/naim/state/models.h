@@ -313,6 +313,10 @@ struct InteractionSettings {
   std::map<std::string, InteractionSettings> profiles;
   int max_prompt_tokens = 0;
   std::optional<int> knowledge_context_token_budget;
+  // Upper bound of reasoning tokens per model call (vLLM thinking_token_budget).
+  // It applies to a model that reasons in every turn (Inkling 2 also reasons
+  // at reasoning_effort none) and to a Qwen 3 plane with thinking on.
+  std::optional<int> thinking_token_budget;
   struct CompletionPolicy {
     std::string response_mode = "normal";
     int max_tokens = 512;

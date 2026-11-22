@@ -216,10 +216,20 @@ std::string BuildInteractionUpstreamBodyPayload(
       naim::runtime::ModelAdapterPolicy{
           thinking_enabled,
           resolution.desired_state.inference.reasoning_parser == "inkling"});
-  if (thinking_enabled && policy.thinking_token_budget.has_value() &&
-      resolution.desired_state.inference.runtime_engine == "vllm" &&
-      resolution.desired_state.inference.reasoning_parser == "qwen3") {
-    payload["thinking_token_budget"] = *policy.thinking_token_budget;
+  // A budget bounds reasoning only where the model reasons: a Qwen 3 plane
+  // with thinking on, or Inkling 2, which reasons also at reasoning_effort
+  // none. A recovery budget of the policy has priority over the plane budget.
+  const auto &parser = resolution.desired_state.inference.reasoning_parser;
+  const bool reasons =
+      parser == "inkling" || (thinking_enabled && parser == "qwen3");
+  if (reasons && resolution.desired_state.inference.runtime_engine == "vllm") {
+    if (thinking_enabled && parser == "qwen3" &&
+        policy.thinking_token_budget.has_value())
+      payload["thinking_token_budget"] = *policy.thinking_token_budget;
+    else if (resolution.desired_state.interaction &&
+             resolution.desired_state.interaction->thinking_token_budget)
+      payload["thinking_token_budget"] =
+          *resolution.desired_state.interaction->thinking_token_budget;
   }
   payload["stream"] = force_stream;
   if (force_stream &&
