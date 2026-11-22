@@ -225,7 +225,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
                 "model": "admitted-model", "temperature": .17, "max_tokens": 731,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": {"type": "json_object"}, "stream": False,
-                "stream_options": {"include_usage": True}}
+                "stream_options": {"include_usage": True}, "include_reasoning": True}
 
     async def send(self, body=None, path=PREFIX + "/interaction/chat/completions", **kwargs):
         headers = kwargs.pop("headers", {"Authorization": "Bearer " + HEAD})
@@ -329,7 +329,8 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
                            ("tools", [{"type": "function", "function": {"name": "observe", "strict": 1}}]),
                            ("tools", [{"type": "function", "function": {"name": "observe", "parameters": []}}]),
                            ("tool_choice", {}), ("tool_choice", {"type": "function", "function": {"name": ""}}),
-                           ("parallel_tool_calls", 1), ("thinking_budget_tokens", 91)):
+                           ("parallel_tool_calls", 1), ("thinking_budget_tokens", 91),
+                           ("include_reasoning", 1)):
             invalid.append({**payload, key: value})
         changed = copy.deepcopy(payload)
         changed["messages"][2]["content"][1]["image_url"]["url"] = "https://unrelated.invalid/" + PRIVATE

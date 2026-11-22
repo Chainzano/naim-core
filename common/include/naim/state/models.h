@@ -335,6 +335,10 @@ struct InteractionSettings {
   bool response_streaming_enabled = true;
   bool action_explanations_enabled = false;
   bool reasoning_summaries_enabled = false;
+  // Diagnostic trace: a request with include_reasoning=true gets the model
+  // reasoning text as choices[0].message.reasoning_content. Default protocol
+  // only; the text is bounded and the controller does not store it.
+  bool reasoning_trace = false;
   std::string response_protocol = "default";
   std::string response_skill_id;
   std::optional<double> default_temperature;

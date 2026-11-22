@@ -191,7 +191,8 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             "tools",
                                             "tool_choice",
                                             "parallel_tool_calls",
-                                            "interaction_profile"};
+                                            "interaction_profile",
+                                            "include_reasoning"};
   for (const auto &item : payload.items())
     Require(fields.contains(item.key()), item.key(),
             "unsupported field in provided-only context");
@@ -208,6 +209,9 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
     Require(profile.is_string() && !profile.get_ref<const std::string&>().empty(),
             "interaction_profile", "expected a named profile");
   }
+  if (payload.contains("include_reasoning"))
+    Require(payload.at("include_reasoning").is_boolean(), "include_reasoning",
+            "expected a boolean");
   if (payload.contains("stream_options")) {
     const auto &options = payload.at("stream_options");
     Require(options.is_object() && options.size() == 1 &&

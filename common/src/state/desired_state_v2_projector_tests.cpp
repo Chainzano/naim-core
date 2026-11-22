@@ -9,6 +9,7 @@
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/desired_state_sqlite_codec.h"
+#include "naim/state/state_json_settings_codecs.h"
 
 namespace {
 
@@ -356,6 +357,7 @@ int desired_state_v2_projector_tests() {
     const auto restored = naim::DesiredStateSqliteCodec::DeserializeInteractionSettings(
         json{{"max_prompt_tokens", 4096}, {"knowledge_context_token_budget", 512},
              {"thinking_token_budget", 128}, {"thinking_enabled", false}, {"response_streaming_enabled", false},
+             {"reasoning_trace", true},
              {"completion_policy", {{"max_tokens", 31}}},
              {"long_completion_policy", {{"max_tokens", 47}}},
              {"analysis_completion_policy", {{"max_tokens", 59}}},
@@ -363,6 +365,11 @@ int desired_state_v2_projector_tests() {
     Expect(restored && restored->max_prompt_tokens == 4096 &&
                restored->knowledge_context_token_budget == 512 &&
                restored->thinking_token_budget == 128 &&
+               restored->reasoning_trace &&
+               naim::StateJsonSettingsCodecs::ToJson(*restored).value(
+                   "reasoning_trace", false) &&
+               !naim::StateJsonSettingsCodecs::ToJson(naim::InteractionSettings{})
+                    .contains("reasoning_trace") &&
                !restored->thinking_enabled && !restored->response_streaming_enabled &&
                restored->completion_policy->max_tokens == 31 &&
                restored->long_completion_policy->max_tokens == 47 &&

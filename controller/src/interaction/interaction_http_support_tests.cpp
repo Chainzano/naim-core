@@ -14,6 +14,7 @@
 #include "interaction/interaction_http_support.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_http_service.h"
+#include "interaction/interaction_reasoning_trace.h"
 #include "interaction/interaction_sse_frame_builder.h"
 #include "interaction/interaction_service.h"
 #include "interaction/interaction_text_post_processor.h"
@@ -633,6 +634,157 @@ void TestDefaultStreamRetainsFinalAnswer() {
   std::cout << "ok: interaction-default-stream-retains-final-answer" << '\n';
 }
 
+void TestReasoningTraceBound() {
+  naim::controller::InteractionReasoningTrace trace;
+  // A two-byte UTF-8 character crosses the byte limit and is not split.
+  trace.Append(std::string(naim::controller::InteractionReasoningTrace::kMaxBytes - 1, 'a'));
+  trace.Append("\xC3\xA9 tail");
+  nlohmann::json message = {{"role", "assistant"}, {"content", "x"}};
+  trace.AttachTo(&message);
+  Expect(message.at("reasoning_content").get<std::string>().size() ==
+                 naim::controller::InteractionReasoningTrace::kMaxBytes - 1 &&
+             message.value("reasoning_content_truncated", false),
+         "reasoning trace must stop at its byte limit on a UTF-8 boundary");
+  nlohmann::json empty = {{"role", "assistant"}, {"content", "x"}};
+  naim::controller::InteractionReasoningTrace{}.AttachTo(&empty);
+  Expect(!empty.contains("reasoning_content") &&
+             !empty.contains("reasoning_content_truncated"),
+         "an empty reasoning trace must not change the message");
+  std::cout << "ok: interaction-reasoning-trace-bound" << '\n';
+}
+
+// The reasoning text reaches the client only when the plane allows the trace
+// and the request asks for it. It never stays in the stored assistant message.
+void TestReasoningTraceNeedsPlaneAndRequest() {
+  const naim::controller::InteractionUpstreamEventParser parser;
+  const naim::controller::InteractionTextPostProcessor text_processor;
+  for (const bool plane : {false, true}) {
+    for (const bool request : {false, true}) {
+      const bool returned = plane && request;
+      auto resolution = BuildToolTestResolution();
+      resolution.desired_state.interaction->reasoning_trace = plane;
+      naim::controller::InteractionRequestContext context;
+      context.payload = {{"messages", nlohmann::json::array()}};
+      if (request)
+        context.payload["include_reasoning"] = true;
+
+      // Non-stream response with the older field name.
+      const naim::controller::InteractionSessionExecutor session_executor(
+          [](const auto&, auto, bool, const auto&, bool) {
+            return std::string("{}");
+          },
+          [](const auto&, const auto&, const auto&, const auto&) {
+            const nlohmann::json body = {
+                {"model", "qwen"},
+                {"choices",
+                 nlohmann::json::array(
+                     {{{"index", 0},
+                       {"message",
+                        {{"role", "assistant"},
+                         {"content", "Answer"},
+                         {"reasoning_content", "SECRET-STEPS"}}},
+                       {"finish_reason", "stop"}}})}};
+            return naim::controller::InteractionUpstreamResponse{
+                200, body.dump(), {}};
+          },
+          [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
+          [&](const auto& payload) {
+            return text_processor.ExtractInteractionText(payload);
+          },
+          [&](const auto& payload) {
+            return parser.ExtractInteractionFinishReason(payload);
+          },
+          [&](const std::string& input, const std::string& marker, bool* seen) {
+            return text_processor.RemoveCompletionMarkers(input, marker, seen);
+          },
+          [](const auto&, int) { return false; },
+          [](const auto&, const auto&) { return true; },
+          [](const auto&, const auto&, const auto&, bool, int) {
+            return nlohmann::json::object();
+          });
+      const auto session = session_executor.Execute(resolution, context);
+      const auto response =
+          naim::controller::InteractionSessionPresenter{}.BuildResponseSpec(
+              resolution, context, session);
+      const auto& message = response.payload.at("choices").at(0).at("message");
+      Expect(message.at("content") == "Answer",
+             "the visible answer must not change with the reasoning trace");
+      Expect(returned ? message.value("reasoning_content", "") == "SECRET-STEPS"
+                      : response.payload.dump().find("SECRET") ==
+                            std::string::npos,
+             "non-stream reasoning must follow the plane and request flags");
+      Expect(response.payload.at("session").at("assistant_message").dump().find(
+                 "SECRET") == std::string::npos,
+             "the session assistant message must not carry reasoning");
+
+      // Stream deltas with the newer field name.
+      const naim::controller::InteractionStreamSegmentExecutor segment_executor(
+          [](const auto&, auto, bool, const auto&, bool) {
+            return std::string("{}");
+          },
+          [](const auto&, const auto&, const auto&, const auto&) {
+            naim::controller::InteractionStreamingUpstreamConnection stream;
+            stream.initial_body =
+                "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"reasoning\":\"SECRET-\"}}]}\n\n"
+                "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"reasoning\":\"STEPS\"}}]}\n\n"
+                "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"content\":\"Answer\"},\"finish_reason\":\"stop\"}]}\n\n"
+                "data: [DONE]\n\n";
+            stream.read_next_chunk = [] { return std::string{}; };
+            stream.close = [] {};
+            return stream;
+          },
+          [](const auto&, const auto&, const auto&, const auto&) {
+            return naim::controller::InteractionUpstreamResponse{500, "", {}};
+          },
+          [&](std::string text) {
+            return text_processor.SanitizeInteractionText(std::move(text));
+          },
+          [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
+          [&](const auto& payload) {
+            return text_processor.ExtractInteractionText(payload);
+          },
+          [&](const auto& payload) {
+            return parser.ExtractInteractionFinishReason(payload);
+          });
+      const naim::controller::InteractionStreamSessionExecutor stream_executor(
+          [](const auto&, int) { return false; },
+          [](const auto&, const auto&) { return true; },
+          [](const auto&, const auto&, const auto&, bool, int) {
+            return nlohmann::json::object();
+          });
+      naim::controller::ResolvedInteractionPolicy policy;
+      std::string events;
+      nlohmann::json terminal;
+      const auto send = [&](const std::string& event, const nlohmann::json& payload) {
+        if (event == "complete")
+          terminal = payload;
+        else
+          events += payload.dump();
+        return true;
+      };
+      stream_executor.Execute(
+          "req-trace", "session-trace", "tool-plane", resolution, context, policy,
+          [&](const auto& payload, int index) {
+            return segment_executor.Execute(
+                resolution, context, policy, "session-trace", "req-trace",
+                payload, index, [](const auto&, const auto&) { return true; },
+                send);
+          },
+          send, [] { return true; });
+      Expect(terminal.at("message").at("content") == "Answer",
+             "the streamed answer must not change with the reasoning trace");
+      Expect(returned ? terminal.at("message").value("reasoning_content", "") ==
+                            "SECRET-STEPS"
+                      : terminal.dump().find("SECRET") == std::string::npos,
+             "stream reasoning must follow the plane and request flags");
+      Expect(events.find("SECRET") == std::string::npos &&
+                 terminal.at("session").dump().find("SECRET") == std::string::npos,
+             "only the terminal message may carry the reasoning text");
+    }
+  }
+  std::cout << "ok: interaction-reasoning-trace-needs-plane-and-request" << '\n';
+}
+
 void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
   const auto root = std::filesystem::temp_directory_path() /
                     ("naim-stream-" + naim::RandomTokenBase64(8));
@@ -803,5 +955,7 @@ int interaction_http_support_tests() {
   TestStreamSegmentMergesToolCallDeltas(true);
   TestDefaultStreamRetainsFinalAnswer();
   TestStreamSessionDoesNotCompareFirstSegmentWithItself();
+  TestReasoningTraceBound();
+  TestReasoningTraceNeedsPlaneAndRequest();
   return 0;
 }

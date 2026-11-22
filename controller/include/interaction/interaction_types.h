@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "interaction/interaction_reasoning_trace.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
@@ -125,6 +126,8 @@ struct StreamedInteractionSegmentResult {
   double context_compression_ratio = 1.0;
   nlohmann::json webgateway_summary = nlohmann::json::object();
   nlohmann::json webgateway_policy = nlohmann::json::object();
+  // Kept only for a requested trace; assistant_message never carries it.
+  InteractionReasoningTrace reasoning;
 };
 
 struct InteractionSessionResult {
@@ -151,6 +154,8 @@ struct InteractionSessionResult {
   nlohmann::json webgateway_summary = nlohmann::json::object();
   nlohmann::json webgateway_policy = nlohmann::json::object();
   nlohmann::json effective_completion_policy = nullptr;
+  // Kept only for a requested trace; assistant_message never carries it.
+  InteractionReasoningTrace reasoning;
 };
 
 struct InteractionRequestContext {
