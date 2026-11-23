@@ -60,13 +60,21 @@ inline nlohmann::json ResponseFeatures(const PlaneInteractionResolution &r) {
                                      : !enabled ? "disabled_by_plane"
                                                 : ""}};
   };
+  auto thinking = feature(settings.thinking_enabled, thinking_supported,
+                          "reasoning_parser_required");
+  // Inkling 2 has no thinking off level: reasoning_effort none still opens a
+  // thinking block. The plane switch only selects the lowest effort.
+  if (!settings.thinking_enabled &&
+      r.desired_state.inference.reasoning_parser == "inkling") {
+    thinking["effective"] = true;
+    thinking["reason"] = "model_minimum_reasoning";
+  }
   return {{"response_streaming",
            feature(settings.response_streaming_enabled, true, "")},
           {"action_explanations",
            feature(settings.action_explanations_enabled, public_protocol,
                    "public_protocol_required")},
-          {"thinking", feature(settings.thinking_enabled, thinking_supported,
-                               "reasoning_parser_required")},
+          {"thinking", std::move(thinking)},
           {"reasoning_summaries",
            feature(settings.reasoning_summaries_enabled,
                    public_protocol && thinking_supported &&

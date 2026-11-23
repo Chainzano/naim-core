@@ -426,6 +426,17 @@ void TestThinkingCapabilityMatchesExecution() {
       }
     }
   }
+  // Inkling 2 reasons also at reasoning_effort none.
+  for (const bool enabled : {false, true}) {
+    naim::controller::PlaneInteractionResolution resolution;
+    resolution.desired_state.interaction.emplace();
+    resolution.desired_state.interaction->thinking_enabled = enabled;
+    resolution.desired_state.inference.reasoning_parser = "inkling";
+    const auto thinking = naim::controller::ResponseFeatures(resolution).at("thinking");
+    Expect(thinking.at("enabled") == enabled && thinking.at("effective") == true &&
+               thinking.at("reason") == (enabled ? "" : "model_minimum_reasoning"),
+           "an Inkling plane must report thinking as effective in both modes");
+  }
   std::cout << "ok: interaction-thinking-capability-matches-execution" << '\n';
 }
 

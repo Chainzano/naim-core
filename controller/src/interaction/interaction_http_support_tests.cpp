@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -785,6 +787,131 @@ void TestReasoningTraceNeedsPlaneAndRequest() {
   std::cout << "ok: interaction-reasoning-trace-needs-plane-and-request" << '\n';
 }
 
+// Inkling 2 with a thinking budget: vLLM ends a thinking block at the budget,
+// and the model opens a new block. The block tokens give no stream frame, so
+// "answer" and "The" are adjacent deltas. The trace must be the exact join of
+// all reasoning deltas, also when reads split frames and UTF-8 characters.
+void TestReasoningTraceKeepsEveryDelta() {
+  const naim::controller::InteractionUpstreamEventParser parser;
+  const naim::controller::InteractionTextPostProcessor text_processor;
+  const std::vector<std::string> reasoning = {
+      "The user asks", " to cancel", " the", " current", " test", " request",
+      " first", ",", " then", " answer", "The", " historical", " input", " \"",
+      "Ожи", "дай", " отмены", "\" was", " cancel", "led", ".\n\n", "No",
+      " tools", " needed", "."};
+  const auto frame = [](const nlohmann::json& delta) {
+    const nlohmann::json chunk = {
+        {"id", "chatcmpl-1"},
+        {"object", "chat.completion.chunk"},
+        {"model", "OpenUncensored/Inkling-2-Mini-Uncensored"},
+        {"choices",
+         nlohmann::json::array({{{"index", 0},
+                                 {"delta", delta},
+                                 {"logprobs", nullptr},
+                                 {"finish_reason", nullptr}}})}};
+    return "data: " + chunk.dump() + "\n\n";
+  };
+  std::string sse = frame({{"role", "assistant"}, {"content", ""}});
+  std::string expected;
+  for (const auto& text : reasoning) {
+    sse += frame({{"reasoning", text}});
+    expected += text;
+  }
+  sse += frame({{"content", "6+1 = 7."}});
+  sse += "data: " +
+         nlohmann::json{{"model", "OpenUncensored/Inkling-2-Mini-Uncensored"},
+                        {"choices",
+                         nlohmann::json::array(
+                             {{{"index", 0},
+                               {"delta", nlohmann::json::object()},
+                               {"finish_reason", "stop"}}})}}
+             .dump() +
+         "\n\n";
+  sse += "data: [DONE]\n\n";
+
+  for (const bool chunked : {false, true}) {
+    for (const std::size_t piece : {std::size_t{1}, std::size_t{7}, std::size_t{4096}}) {
+      std::string wire;
+      if (chunked) {
+        // Transfer chunks do not align with SSE frames.
+        for (std::size_t at = 0; at < sse.size(); at += 13) {
+          const auto part = sse.substr(at, 13);
+          std::ostringstream size;
+          size << std::hex << part.size();
+          wire += size.str() + "\r\n" + part + "\r\n";
+        }
+        wire += "0\r\n\r\n";
+      } else {
+        wire = sse;
+      }
+      auto resolution = BuildToolTestResolution();
+      resolution.desired_state.interaction->reasoning_trace = true;
+      naim::controller::InteractionRequestContext context;
+      context.payload = {{"messages", nlohmann::json::array()},
+                         {"include_reasoning", true}};
+      const naim::controller::InteractionStreamSegmentExecutor segment_executor(
+          [](const auto&, auto, bool, const auto&, bool) {
+            return std::string("{}");
+          },
+          [&](const auto&, const auto&, const auto&, const auto&) {
+            naim::controller::InteractionStreamingUpstreamConnection stream;
+            stream.chunked_transfer = chunked;
+            auto offset = std::make_shared<std::size_t>(0);
+            stream.read_next_chunk = [wire, piece, offset] {
+              const auto part = wire.substr(std::min(*offset, wire.size()), piece);
+              *offset += part.size();
+              return part;
+            };
+            stream.close = [] {};
+            return stream;
+          },
+          [](const auto&, const auto&, const auto&, const auto&) {
+            return naim::controller::InteractionUpstreamResponse{500, "", {}};
+          },
+          [&](std::string text) {
+            return text_processor.SanitizeInteractionText(std::move(text));
+          },
+          [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
+          [&](const auto& payload) {
+            return text_processor.ExtractInteractionText(payload);
+          },
+          [&](const auto& payload) {
+            return parser.ExtractInteractionFinishReason(payload);
+          });
+      const naim::controller::InteractionStreamSessionExecutor stream_executor(
+          [](const auto&, int) { return false; },
+          [](const auto&, const auto&) { return true; },
+          [](const auto&, const auto&, const auto&, bool, int) {
+            return nlohmann::json::object();
+          });
+      naim::controller::ResolvedInteractionPolicy policy;
+      nlohmann::json terminal;
+      const auto send = [&](const std::string& event, const nlohmann::json& payload) {
+        if (event == "complete")
+          terminal = payload;
+        return true;
+      };
+      stream_executor.Execute(
+          "req-splice", "session-splice", "tool-plane", resolution, context, policy,
+          [&](const auto& payload, int index) {
+            return segment_executor.Execute(
+                resolution, context, policy, "session-splice", "req-splice",
+                payload, index, [](const auto&, const auto&) { return true; },
+                send);
+          },
+          send, [] { return true; });
+      Expect(terminal.at("message").at("content") == "6+1 = 7.",
+             "the answer after split reasoning deltas must stay complete");
+      Expect(terminal.at("message").value("reasoning_content", "") == expected &&
+                 !terminal.at("message").contains("reasoning_content_truncated"),
+             "reasoning_content must be the exact join of all reasoning deltas "
+             "(chunked=" + std::to_string(chunked) +
+                 ", read size=" + std::to_string(piece) + ")");
+    }
+  }
+  std::cout << "ok: interaction-reasoning-trace-keeps-every-delta" << '\n';
+}
+
 void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
   const auto root = std::filesystem::temp_directory_path() /
                     ("naim-stream-" + naim::RandomTokenBase64(8));
@@ -957,5 +1084,6 @@ int interaction_http_support_tests() {
   TestStreamSessionDoesNotCompareFirstSegmentWithItself();
   TestReasoningTraceBound();
   TestReasoningTraceNeedsPlaneAndRequest();
+  TestReasoningTraceKeepsEveryDelta();
   return 0;
 }
