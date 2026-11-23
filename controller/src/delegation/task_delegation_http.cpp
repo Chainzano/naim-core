@@ -4,6 +4,7 @@
 #include "app/controller_time_support.h"
 #include "auth/auth_support_service.h"
 #include "mcp/mcp_keys.h"
+#include "naim/planning/node_load.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "telemetry/telemetry_live_store.h"
@@ -362,7 +363,12 @@ Json TaskDelegationHttp::CheckedProfile(const Json &profile) {
 
 Json TaskDelegationHttp::Capabilities(const std::string &operation) const {
   Json result = Json::array();
-  const auto workload = TelemetryLiveStore::Instance().BuildTotalWorkload();
+  const naim::NodeLoadSnapshot controller_load = naim::ToNodeLoadSnapshot(
+      TelemetryLiveStore::Instance().BuildTotalWorkload(),
+      // Controller-level live aggregate: not freshness-classified, so no
+      // frame timestamp (observed_at_ms = 0).
+      /*node_name=*/std::string{},
+      /*observed_at_ms=*/0);
   for (const auto &profile : Profiles()) {
     if (!operation.empty() && profile.at("operation") != operation)
       continue;
@@ -392,9 +398,10 @@ Json TaskDelegationHttp::Capabilities(const std::string &operation) const {
         ready = false;
       }
     }
-    const auto load = profile.at("backend") == "cpu"
-                          ? workload.cpu
-                          : std::max(workload.cpu, workload.gpu);
+    const double load = profile.at("backend") == "cpu"
+                            ? controller_load.cpu
+                            : std::max(controller_load.cpu,
+                                       controller_load.gpu);
     result.push_back(
         {{"operation", profile.at("operation")},
          {"runtime", profile.at("runtime")},

@@ -58,6 +58,8 @@ int runtime_status_tests();
 int plane_skills_service_tests();
 int skills_factory_service_tests();
 int telemetry_live_store_tests();
+int telemetry_workload_tests();
+int node_selection_bench_tests();
 int training_service_tests();
 int training_workflow_tests();
 int training_storage_tests();
@@ -110,6 +112,8 @@ int web_ui_service_tests();
 int assignment_repository_tests();
 int compose_renderer_tests();
 int execution_plan_tests();
+int node_load_tests();
+int node_freshness_tests();
 int desired_state_v2_projector_tests();
 int event_repository_tests();
 int hostd_repo_root_support_tests();
@@ -193,6 +197,8 @@ int main(int argc, char** argv) {
         {"interaction_runtime_server_tests", interaction_runtime_server_tests},
         {"model_adapter_tests", model_adapter_tests},
         {"execution_plan_tests", execution_plan_tests},
+        {"node_load_tests", node_load_tests},
+        {"node_freshness_tests", node_freshness_tests},
         {"interaction_public_response_tests",
          interaction_public_response_tests},
         {"interaction_text_post_processor_tests",
@@ -331,6 +337,8 @@ int main(int argc, char** argv) {
         {"read_model_service_tests", read_model_service_tests},
         {"runtime_status_tests", runtime_status_tests},
         {"telemetry_live_store_tests", telemetry_live_store_tests},
+        {"telemetry_workload_tests", telemetry_workload_tests},
+        {"node_selection_bench_tests", node_selection_bench_tests},
         {"worker_group_topology_tests", worker_group_topology_tests},
         {"prompt_token_budget_tests", prompt_token_budget_tests},
         {"provided_context_policy_tests", provided_context_policy_tests},
@@ -362,6 +370,8 @@ int main(int argc, char** argv) {
     knowledge_contract_tests();
     compose_renderer_tests();
     execution_plan_tests();
+    node_load_tests();
+    node_freshness_tests();
     model_adapter_tests();
     desired_state_v2_projector_tests();
     assignment_repository_tests();
@@ -423,6 +433,8 @@ int main(int argc, char** argv) {
     plane_skills_service_tests();
     skills_factory_service_tests();
     telemetry_live_store_tests();
+    telemetry_workload_tests();
+    node_selection_bench_tests();
     training_service_tests();
     training_workflow_tests();
     training_storage_tests();
