@@ -610,7 +610,14 @@ Json WorkspaceTaskHost::State(const std::string &operation_id) {
       TaskFile::exists(folder, "cancelled", {}) &&
       !TaskFile::exists(folder, "record.json", {}))
     return closed_creation(operation_id);
-  auto record = host.read(folder);
+  // The creation thread replaces record.json under record.lock. Read it under
+  // the same lock. The lock is released before the worker.lock below, so the
+  // lock order does not change.
+  Json record;
+  {
+    const RecordLock lock(folder / "record.lock");
+    record = host.read(folder);
+  }
   if (record.at("status") == "creating") {
     const RecordLock lease(folder / "worker.lock", false);
     if (!lease)
