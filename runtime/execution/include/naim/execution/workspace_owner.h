@@ -30,6 +30,9 @@ public:
   ~WorkspaceOwnerServer();
   WorkspaceOwnerServer(const WorkspaceOwnerServer &) = delete;
   WorkspaceOwnerServer &operator=(const WorkspaceOwnerServer &) = delete;
+  // True when no call runs, the last call ended more than the grace period
+  // ago and, on Windows, no Head process that called this owner still runs.
+  bool Idle(std::chrono::milliseconds grace) const;
 
 private:
   struct Impl;

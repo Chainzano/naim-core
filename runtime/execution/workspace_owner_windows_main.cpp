@@ -3,12 +3,17 @@
 #include "naim/execution/detail/windows_support.h"
 #include "naim/execution/task_files.h"
 #include "naim/execution/workspace_owner.h"
+#include <chrono>
 #include <io.h>
 #include <iostream>
 
 using namespace naim::execution;
 namespace win = naim::execution::detail::windows;
 namespace {
+// The owner stops when all Heads that called it are closed and no call came
+// for this period. A Head starts a new owner on its next workspace call.
+constexpr std::chrono::minutes idle_exit{5};
+constexpr DWORD idle_check_ms = 10000;
 HANDLE shutdown_event = nullptr;
 BOOL WINAPI console_stop(DWORD) {
   return shutdown_event && SetEvent(shutdown_event);
@@ -86,7 +91,9 @@ int wmain(int argc, wchar_t **argv) {
       win::fail("The workspace owner stop event is unavailable");
     shutdown_event = event.get();
     SetConsoleCtrlHandler(console_stop, TRUE);
-    WaitForSingleObject(event.get(), INFINITE);
+    while (WaitForSingleObject(event.get(), idle_check_ms) == WAIT_TIMEOUT &&
+           !server.Idle(idle_exit)) {
+    }
     SetConsoleCtrlHandler(console_stop, FALSE);
     shutdown_event = nullptr;
     return 0;

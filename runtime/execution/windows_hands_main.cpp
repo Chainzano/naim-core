@@ -3,6 +3,7 @@
 #include "naim/execution/detail/windows_support.h"
 #include "naim/execution/local_hands.h"
 #include "naim/execution/windows_hands_task.h"
+#include <array>
 #include <atomic>
 #include <io.h>
 #include <iostream>
@@ -118,9 +119,34 @@ int serve(const std::filesystem::path &path) {
         shutdown_event = nullptr;
       }
     } handler_guard;
+    // The task stops with its owner. The grant check runs when a file in the
+    // grant folder changes, with a periodic check as a fallback.
+    win::Handle owner(OpenProcess(SYNCHRONIZE, FALSE,
+                                  source.at("ownerProcessId").get<DWORD>()));
+    if (!owner)
+      win::fail("The task owner process is unavailable");
+    const HANDLE grant_change = FindFirstChangeNotificationW(
+        authorization.parent_path().c_str(), FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (grant_change == INVALID_HANDLE_VALUE)
+      win::fail("The task grant notification is unavailable");
+    struct ChangeGuard {
+      HANDLE handle;
+      ~ChangeGuard() { FindCloseChangeNotification(handle); }
+    } change_guard{grant_change};
+    const std::array<HANDLE, 3> signals{event.get(), owner.get(), grant_change};
     status("ready");
     bool write_revoked = false;
-    while (WaitForSingleObject(event.get(), 250) == WAIT_TIMEOUT) {
+    for (;;) {
+      const auto signal = WaitForMultipleObjects(
+          static_cast<DWORD>(signals.size()), signals.data(), FALSE, 5000);
+      if (signal == WAIT_FAILED)
+        win::fail("The task owner wait failed");
+      if (signal == WAIT_OBJECT_0 || signal == WAIT_OBJECT_0 + 1)
+        break;
+      if (signal == WAIT_OBJECT_0 + 2 &&
+          !FindNextChangeNotification(grant_change))
+        win::fail("The task grant notification failed");
       try {
         authority(false);
       } catch (const std::exception &) {
