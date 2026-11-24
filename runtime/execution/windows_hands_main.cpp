@@ -5,8 +5,10 @@
 #include "naim/execution/windows_hands_task.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <io.h>
 #include <iostream>
+#include <mutex>
 #include <thread>
 
 using namespace naim::execution;
@@ -103,10 +105,29 @@ int serve(const std::filesystem::path &path) {
     if (task.BindingId() != source.at("bindingId").get<std::string>())
       throw std::invalid_argument(
           "The Windows service has another task binding");
+    // After a Head stop, the task keeps its files for later reads. It exits
+    // when no call came for this period.
+    constexpr auto stopped_idle = std::chrono::minutes(2);
+    std::mutex activity;
+    auto last_call = std::chrono::steady_clock::now();
+    bool head_stopped = false;
     LocalHandsServer server(endpoint, source.at("headSid").get<std::string>(),
                             task.BindingId(),
                             [&](const auto &operation, const auto &argument) {
-                              return task.Call(operation, argument);
+                              struct Activity {
+                                std::mutex &mutex;
+                                std::chrono::steady_clock::time_point &time;
+                                ~Activity() {
+                                  const std::lock_guard lock(mutex);
+                                  time = std::chrono::steady_clock::now();
+                                }
+                              } record{activity, last_call};
+                              auto result = task.Call(operation, argument);
+                              if (operation == "scope_stop") {
+                                const std::lock_guard lock(activity);
+                                head_stopped = true;
+                              }
+                              return result;
                             });
     win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!event)
@@ -162,6 +183,10 @@ int serve(const std::filesystem::path &path) {
           write_revoked = true;
         }
       }
+      const std::lock_guard lock(activity);
+      if (head_stopped &&
+          std::chrono::steady_clock::now() - last_call >= stopped_idle)
+        break;
     }
     task.Shutdown();
     status("stopped");
