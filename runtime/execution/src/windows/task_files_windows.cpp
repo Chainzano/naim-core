@@ -115,6 +115,12 @@ std::uintmax_t length(const BY_HANDLE_FILE_INFORMATION &state) {
   return (static_cast<std::uintmax_t>(state.nFileSizeHigh) << 32) |
          state.nFileSizeLow;
 }
+// True when the open file has no name any more because a rename replaced it.
+bool replaced(HANDLE file) {
+  return !GetFinalPathNameByHandleW(file, nullptr, 0,
+                                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) &&
+         GetLastError() == ERROR_NOT_FOUND;
+}
 void protect(HANDLE file, const TaskFilePolicy &policy, bool regular) {
   const auto metadata = win::information(file);
   if (regular && ((metadata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
@@ -304,10 +310,22 @@ TaskFile::TaskFile(const std::filesystem::path &root,
     : cancellation_(policy.cancellation),
       cancellation_probe_(policy.cancellation_probe) {
   auto parent = parent_directory(root, target, policy);
-  auto file = win::open_relative(parent.directory(), parent.name, GENERIC_READ,
-                                 false, false, false, false, true,
-                                 policy.allow_concurrent_writes);
-  protect(file.get(), policy, true);
+  // A writer replaces a file with a rename. A reader that opened the old file
+  // then has no final path, and protect() fails with ERROR_NOT_FOUND. Open the
+  // name again: it now refers to the new file.
+  win::Handle file;
+  for (int attempt = 1;; ++attempt) {
+    file = win::open_relative(parent.directory(), parent.name, GENERIC_READ,
+                              false, false, false, false, true,
+                              policy.allow_concurrent_writes);
+    try {
+      protect(file.get(), policy, true);
+      break;
+    } catch (const std::runtime_error &) {
+      if (attempt == 3 || !replaced(file.get()))
+        throw;
+    }
+  }
   descriptor_ = ::_open_osfhandle(reinterpret_cast<intptr_t>(file.get()),
                                   _O_RDONLY | _O_BINARY | _O_NOINHERIT);
   if (descriptor_ < 0)

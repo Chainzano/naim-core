@@ -14,6 +14,11 @@
 #include <winternl.h>
 
 namespace naim::execution::detail::windows {
+namespace {
+// A sharing violation is retried for at most about 100 ms.
+constexpr int sharing_attempts = 20;
+constexpr DWORD sharing_wait_ms = 5;
+} // namespace
 void fail(const char *operation, DWORD code) {
   throw std::runtime_error(std::string(operation) + " (Windows error " +
                            std::to_string(code) + ")");
@@ -369,10 +374,19 @@ Handle open_relative(HANDLE parent, const std::wstring &name,
       directory ? FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
                 : FILE_SHARE_READ | (delete_share ? FILE_SHARE_DELETE : 0) |
                       (write_share ? FILE_SHARE_WRITE : 0);
-  const auto status =
-      create_file(&raw, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
-                  &attributes, &result, nullptr, FILE_ATTRIBUTE_NORMAL, sharing,
-                  create ? (exclusive ? 2UL : 3UL) : 1UL, options, nullptr, 0);
+  // Another process can hold the name for a short time: a writer between its
+  // rename and close, or a scanner. Retry a sharing violation briefly.
+  NTSTATUS status = 0;
+  for (int attempt = 1;; ++attempt) {
+    status = create_file(&raw, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
+                         &attributes, &result, nullptr, FILE_ATTRIBUTE_NORMAL,
+                         sharing, create ? (exclusive ? 2UL : 3UL) : 1UL,
+                         options, nullptr, 0);
+    if (status >= 0 || attempt == sharing_attempts ||
+        to_error(status) != ERROR_SHARING_VIOLATION)
+      break;
+    Sleep(sharing_wait_ms);
+  }
   if (status < 0) {
     const auto error = to_error(status);
     if (allow_missing &&
@@ -412,17 +426,25 @@ void rename_relative(HANDLE file, HANDLE parent, const std::wstring &name,
       GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
   if (!set_information)
     throw std::runtime_error("Relative native rename is unavailable");
-  IO_STATUS_BLOCK result{};
-  const auto status = set_information(
-      file, &result, rename, static_cast<ULONG>(storage.size()),
-      static_cast<FILE_INFORMATION_CLASS>(65)); // FileRenameInformationEx
-  if (status < 0) {
-    using Error = ULONG(WINAPI *)(NTSTATUS);
-    const auto to_error = reinterpret_cast<Error>(GetProcAddress(
-        GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError"));
+  using Error = ULONG(WINAPI *)(NTSTATUS);
+  static const auto to_error = reinterpret_cast<Error>(
+      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError"));
+  NTSTATUS status = 0;
+  for (int attempt = 1;; ++attempt) {
+    IO_STATUS_BLOCK result{};
+    status = set_information(
+        file, &result, rename, static_cast<ULONG>(storage.size()),
+        static_cast<FILE_INFORMATION_CLASS>(65)); // FileRenameInformationEx
+    // A reader or scanner can hold the replaced file without delete sharing
+    // for a short time. Retry that sharing violation briefly.
+    if (status >= 0 || !to_error || attempt == sharing_attempts ||
+        to_error(status) != ERROR_SHARING_VIOLATION)
+      break;
+    Sleep(sharing_wait_ms);
+  }
+  if (status < 0)
     fail("The task file could not be published",
          to_error ? to_error(status) : ERROR_GEN_FAILURE);
-  }
 }
 void remove_handle(HANDLE file) {
   FILE_DISPOSITION_INFO disposition{TRUE};
