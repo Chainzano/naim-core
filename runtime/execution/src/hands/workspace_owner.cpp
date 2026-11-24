@@ -3,6 +3,7 @@
 #include "naim/execution/workspace_file_protocol.h"
 #include "naim/execution/workspace_import.h"
 #include "naim/execution/workspace_task_router.h"
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -49,8 +50,55 @@ struct WorkspaceOwnerServer::Impl {
   std::mutex mutex;
   std::map<std::string, std::shared_ptr<WorkspaceTaskRouter>> owners;
   std::map<std::string, std::shared_ptr<WorkspaceImports>> import_owners;
+  // Activity for the idle exit: running calls, the end of the last call and
+  // the Head processes that called this owner.
+  mutable std::mutex activity_mutex;
+  std::size_t running_calls = 0;
+  std::chrono::steady_clock::time_point last_call =
+      std::chrono::steady_clock::now();
+#if defined(_WIN32)
+  mutable std::map<DWORD, detail::windows::Handle> heads;
+#endif
   // Destroy the transport first. It joins admitted calls before owners stop.
   std::unique_ptr<LocalHandsServer> server;
+
+  struct ActiveCall {
+    Impl &owner;
+    explicit ActiveCall(Impl &impl) : owner(impl) {
+      const std::lock_guard lock(owner.activity_mutex);
+      ++owner.running_calls;
+    }
+    ~ActiveCall() {
+      const std::lock_guard lock(owner.activity_mutex);
+      --owner.running_calls;
+      owner.last_call = std::chrono::steady_clock::now();
+    }
+    ActiveCall(const ActiveCall &) = delete;
+    ActiveCall &operator=(const ActiveCall &) = delete;
+  };
+  void ObserveHead([[maybe_unused]] std::uint32_t process_id) {
+#if defined(_WIN32)
+    const std::lock_guard lock(activity_mutex);
+    if (heads.contains(process_id))
+      return;
+    detail::windows::Handle process(
+        OpenProcess(SYNCHRONIZE, FALSE, process_id));
+    if (process)
+      heads.emplace(process_id, std::move(process));
+#endif
+  }
+  bool Idle(std::chrono::milliseconds grace) const {
+    const std::lock_guard lock(activity_mutex);
+#if defined(_WIN32)
+    std::erase_if(heads, [](const auto &head) {
+      return WaitForSingleObject(head.second.get(), 0) == WAIT_OBJECT_0;
+    });
+    if (!heads.empty())
+      return false;
+#endif
+    return running_calls == 0 &&
+           std::chrono::steady_clock::now() - last_call >= grace;
+  }
 
   explicit Impl(WorkspaceOwnerConfig settings) : config(std::move(settings)) {
     if (!config.source_owners || config.source_owners > 4096 ||
@@ -86,6 +134,9 @@ struct WorkspaceOwnerServer::Impl {
     // SDK's existing 1 MiB operation payload; allow bounded envelope overhead.
     limits.frame_bytes = 2 * 1024 * 1024;
     limits.frame_timeout = std::chrono::seconds(35);
+    limits.client_process = [this](std::uint32_t process_id) {
+      ObserveHead(process_id);
+    };
     server = std::make_unique<LocalHandsServer>(
         config.endpoint,
 #if defined(_WIN32)
@@ -101,6 +152,7 @@ struct WorkspaceOwnerServer::Impl {
         limits);
   }
   Json Call(const std::string &operation, const Json &request) {
+    const ActiveCall active(*this);
     if (operation == "owner_health") {
       if (!request.empty())
         throw std::invalid_argument("Owner health has no request fields");
@@ -233,6 +285,9 @@ struct WorkspaceOwnerServer::Impl {
 WorkspaceOwnerServer::WorkspaceOwnerServer(WorkspaceOwnerConfig config)
     : impl_(std::make_unique<Impl>(std::move(config))) {}
 WorkspaceOwnerServer::~WorkspaceOwnerServer() = default;
+bool WorkspaceOwnerServer::Idle(std::chrono::milliseconds grace) const {
+  return impl_->Idle(grace);
+}
 
 WorkspaceOwnerClient::WorkspaceOwnerClient(std::filesystem::path endpoint,
                                            std::uint64_t owner_uid)

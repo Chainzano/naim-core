@@ -88,6 +88,26 @@ std::wstring pipe_name(const std::filesystem::path &endpoint) {
   return L"\\\\.\\pipe\\naim-execution-" + win::wide(win::current_user_sid()) +
          L"-" + win::wide(workspace_file_content_sha256(win::utf8(path)));
 }
+// Waits for the event without a polling period. A stop request or the
+// deadline ends the wait. Returns true only when the event is signaled.
+bool wait_signal(HANDLE event, std::stop_token stop,
+                 Clock::time_point deadline) {
+  win::Handle cancel(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  if (!cancel)
+    win::fail("The execution cancel event is unavailable");
+  const std::stop_callback callback(stop, [&] { SetEvent(cancel.get()); });
+  DWORD timeout = INFINITE;
+  if (deadline != Clock::time_point::max()) {
+    const auto remaining =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+    timeout = static_cast<DWORD>(
+        std::clamp<std::int64_t>(remaining.count(), 0, INFINITE - 1));
+  }
+  const std::array<HANDLE, 2> handles{event, cancel.get()};
+  return WaitForMultipleObjects(static_cast<DWORD>(handles.size()),
+                                handles.data(), FALSE,
+                                timeout) == WAIT_OBJECT_0;
+}
 void transfer(HANDLE pipe, char *data, std::size_t size, bool write,
               Clock::time_point deadline, std::stop_token stop) {
   win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -107,9 +127,7 @@ void transfer(HANDLE pipe, char *data, std::size_t size, bool write,
     if (!ready) {
       if (GetLastError() != ERROR_IO_PENDING)
         win::fail("The execution channel failed; the effect is not retried");
-      while (!stop.stop_requested() && Clock::now() < deadline &&
-             WaitForSingleObject(event.get(), 10) == WAIT_TIMEOUT) {
-      }
+      wait_signal(event.get(), stop, deadline);
       const bool cancelled = stop.stop_requested() || Clock::now() >= deadline;
       if (cancelled)
         CancelIoEx(pipe, &operation);
@@ -217,6 +235,12 @@ struct LocalHandsServer::Impl {
         const auto request = receive(connection.pipe.get(), limits.frame_bytes,
                                      Clock::now() + limits.frame_timeout, stop);
         verify_client(connection.pipe.get(), sid);
+        if (limits.client_process) {
+          ULONG client = 0;
+          if (!GetNamedPipeClientProcessId(connection.pipe.get(), &client))
+            win::fail("The execution client process is unavailable");
+          limits.client_process(client);
+        }
         if (!request.is_object() || request.size() != 4 ||
             request.at("bindingId") != binding_id ||
             !request.at("argument").is_object())
@@ -283,9 +307,7 @@ struct LocalHandsServer::Impl {
         if (!ConnectNamedPipe(pipe.get(), &operation)) {
           const auto error = GetLastError();
           if (error == ERROR_IO_PENDING) {
-            while (WaitForSingleObject(event.get(), 10) == WAIT_TIMEOUT &&
-                   !stop.stop_requested()) {
-            }
+            wait_signal(event.get(), stop, Clock::time_point::max());
             if (stop.stop_requested())
               CancelIoEx(pipe.get(), &operation);
             DWORD ignored = 0;

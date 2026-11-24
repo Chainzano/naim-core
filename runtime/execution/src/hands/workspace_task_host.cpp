@@ -344,6 +344,8 @@ struct WorkspaceTaskHost::Impl {
         detail::windows::fail("The Windows runtime root is unavailable");
       system.resize(size);
       service["headSid"] = detail::windows::current_user_sid();
+      // The task process stops when this owner process exits.
+      service["ownerProcessId"] = GetCurrentProcessId();
       auto runtime_path =
           detail::path_bytes(config.git_executable.parent_path());
       for (const auto &path : config.public_runtime)

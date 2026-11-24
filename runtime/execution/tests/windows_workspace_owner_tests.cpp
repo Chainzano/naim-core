@@ -33,9 +33,11 @@ void revoke(const std::filesystem::path &root) {
     grant["write"] = false;
     TaskFile::write(path.parent_path(), path.filename(), grant.dump(), {});
   }
+  // The worker sees the grant change at once. Its fallback check runs only
+  // every 5 s, so this limit also checks the change notification.
   for (auto &worker : workers)
     if (worker)
-      expect(WaitForSingleObject(worker.get(), 5000) == WAIT_OBJECT_0,
+      expect(WaitForSingleObject(worker.get(), 2000) == WAIT_OBJECT_0,
              "A revoked task worker did not stop");
 }
 void check(const std::filesystem::path &root,
@@ -67,8 +69,12 @@ void check(const std::filesystem::path &root,
                            operation, argument, binding, approved, 10s);
       };
   try {
+    expect(server->Idle(0ms) && !server->Idle(1h),
+           "A new owner has an incorrect idle state");
     const auto prepared = call("scope_prepare", {{"access", "change"}});
     expect(prepared.at("status") == "ok", prepared.dump());
+    expect(!server->Idle(0ms),
+           "The owner is idle while the Head that called it runs");
     const std::string operation = "windows-task-create-0001";
     call("scope_create",
          {{"sourceId", prepared.at("sourceId")},

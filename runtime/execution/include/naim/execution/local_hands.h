@@ -15,6 +15,9 @@ struct LocalHandsLimits {
   std::size_t frame_bytes = 1024 * 1024;
   std::size_t connections = 16, workers = 4, blocking_workers = 4;
   std::chrono::milliseconds frame_timeout{30000};
+  // Windows only: receives the process ID of each authenticated client
+  // before its request runs. The workspace owner uses it to find its Heads.
+  std::function<void(std::uint32_t)> client_process;
 };
 
 // One endpoint has one trusted Head identity and task binding. Peer identity

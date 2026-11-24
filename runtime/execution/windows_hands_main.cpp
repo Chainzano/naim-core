@@ -3,9 +3,12 @@
 #include "naim/execution/detail/windows_support.h"
 #include "naim/execution/local_hands.h"
 #include "naim/execution/windows_hands_task.h"
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <io.h>
 #include <iostream>
+#include <mutex>
 #include <thread>
 
 using namespace naim::execution;
@@ -102,10 +105,29 @@ int serve(const std::filesystem::path &path) {
     if (task.BindingId() != source.at("bindingId").get<std::string>())
       throw std::invalid_argument(
           "The Windows service has another task binding");
+    // After a Head stop, the task keeps its files for later reads. It exits
+    // when no call came for this period.
+    constexpr auto stopped_idle = std::chrono::minutes(2);
+    std::mutex activity;
+    auto last_call = std::chrono::steady_clock::now();
+    bool head_stopped = false;
     LocalHandsServer server(endpoint, source.at("headSid").get<std::string>(),
                             task.BindingId(),
                             [&](const auto &operation, const auto &argument) {
-                              return task.Call(operation, argument);
+                              struct Activity {
+                                std::mutex &mutex;
+                                std::chrono::steady_clock::time_point &time;
+                                ~Activity() {
+                                  const std::lock_guard lock(mutex);
+                                  time = std::chrono::steady_clock::now();
+                                }
+                              } record{activity, last_call};
+                              auto result = task.Call(operation, argument);
+                              if (operation == "scope_stop") {
+                                const std::lock_guard lock(activity);
+                                head_stopped = true;
+                              }
+                              return result;
                             });
     win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!event)
@@ -118,9 +140,34 @@ int serve(const std::filesystem::path &path) {
         shutdown_event = nullptr;
       }
     } handler_guard;
+    // The task stops with its owner. The grant check runs when a file in the
+    // grant folder changes, with a periodic check as a fallback.
+    win::Handle owner(OpenProcess(SYNCHRONIZE, FALSE,
+                                  source.at("ownerProcessId").get<DWORD>()));
+    if (!owner)
+      win::fail("The task owner process is unavailable");
+    const HANDLE grant_change = FindFirstChangeNotificationW(
+        authorization.parent_path().c_str(), FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (grant_change == INVALID_HANDLE_VALUE)
+      win::fail("The task grant notification is unavailable");
+    struct ChangeGuard {
+      HANDLE handle;
+      ~ChangeGuard() { FindCloseChangeNotification(handle); }
+    } change_guard{grant_change};
+    const std::array<HANDLE, 3> signals{event.get(), owner.get(), grant_change};
     status("ready");
     bool write_revoked = false;
-    while (WaitForSingleObject(event.get(), 250) == WAIT_TIMEOUT) {
+    for (;;) {
+      const auto signal = WaitForMultipleObjects(
+          static_cast<DWORD>(signals.size()), signals.data(), FALSE, 5000);
+      if (signal == WAIT_FAILED)
+        win::fail("The task owner wait failed");
+      if (signal == WAIT_OBJECT_0 || signal == WAIT_OBJECT_0 + 1)
+        break;
+      if (signal == WAIT_OBJECT_0 + 2 &&
+          !FindNextChangeNotification(grant_change))
+        win::fail("The task grant notification failed");
       try {
         authority(false);
       } catch (const std::exception &) {
@@ -136,6 +183,10 @@ int serve(const std::filesystem::path &path) {
           write_revoked = true;
         }
       }
+      const std::lock_guard lock(activity);
+      if (head_stopped &&
+          std::chrono::steady_clock::now() - last_call >= stopped_idle)
+        break;
     }
     task.Shutdown();
     status("stopped");
