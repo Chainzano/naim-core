@@ -38,15 +38,24 @@ describe("plane reasoning limits", () => {
     expect(form.reasoningEndText).toBe("I must answer now.");
   });
 
-  it("sends no limits when they are off or the parser has no end marker", () => {
+  it("sends no limits when they are off", () => {
     expect(buildDesiredStateV2FromForm(inklingForm()).interaction.reasoning).toBeUndefined();
-    const other = buildDesiredStateV2FromForm(inklingForm({
-      vllmReasoningParser: "deepseek_r1",
-      reasoningLimitsEnabled: true,
-      reasoningEndText: "I must answer now.",
-    }));
-    expect(other.interaction.reasoning).toBeUndefined();
-    expect(other.runtime.reasoning_end_text).toBeUndefined();
+  });
+
+  it("applies to every engine and parser", () => {
+    for (const overrides of [
+      { vllmReasoningParser: "deepseek_r1" },
+      { vllmReasoningParser: "" },
+      { runtimeEngine: "llama.cpp", distributedBackend: "llama_rpc", vllmReasoningParser: "" },
+    ]) {
+      const state = buildDesiredStateV2FromForm(inklingForm({
+        ...overrides,
+        reasoningLimitsEnabled: true,
+        reasoningEndText: "I must answer now.",
+      }));
+      expect(state.interaction.reasoning).toEqual({ instant_budget: 128, standard_budget: 192 });
+      expect(state.runtime.reasoning_end_text).toBe("I must answer now.");
+    }
   });
 
   it("rejects an instant limit above the standard limit and markup in the phrase", () => {

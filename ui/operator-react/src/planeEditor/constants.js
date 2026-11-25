@@ -119,7 +119,7 @@ export const FIELD_INFO = {
   reasoningInstantBudget: "Reasoning tokens for a request in the instant mode: the fastest answer.",
   reasoningStandardBudget: "Reasoning tokens for a request in the standard mode, the default mode of a request.",
   reasoningEndText:
-    "Sentence that the model writes when a limit ends its reasoning, before the answer. vLLM adds the end marker of the reasoning parser.",
+    "Sentence that the model writes when a limit ends its reasoning, before the answer. vLLM and llama.cpp add their reasoning end marker.",
   vllmToolCallParser: "Optional vLLM tool-call parser used with automatic tool choice.",
   vllmEnableAutoToolChoice: "Enable vLLM automatic tool selection. Requires a tool-call parser.",
   vllmLanguageModelOnly: "Start multimodal-capable models in language-model-only mode for text-first deployments.",

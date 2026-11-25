@@ -1047,7 +1047,6 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   }
   if (runtime.contains("reasoning_end_text")) {
     const auto& text = runtime.at("reasoning_end_text");
-    const auto parser = runtime.value("reasoning_parser", std::string{});
     const auto valid_text = [](const std::string& value) {
       if (value.empty() || value.size() > 160 ||
           value.find("<") != std::string::npos)
@@ -1060,11 +1059,6 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       throw std::runtime_error(
           "desired-state v2 runtime.reasoning_end_text must be one line of "
           "1 to 160 bytes without markup");
-    }
-    if (engine != "vllm" || (parser != "inkling" && parser != "qwen3")) {
-      throw std::runtime_error(
-          "desired-state v2 runtime.reasoning_end_text needs vLLM with the "
-          "inkling or qwen3 reasoning parser");
     }
   }
   if (runtime.contains("speculative_config")) {

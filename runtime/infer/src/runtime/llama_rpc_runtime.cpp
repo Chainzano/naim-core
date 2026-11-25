@@ -304,6 +304,12 @@ int LlamaRpcRuntime::Run() {
         rpc_servers,
     };
     naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
+    // llama-server writes this message before its end-of-thinking tag when a
+    // request reasoning budget is spent.
+    if (!config_.reasoning_end_text.empty()) {
+      args.push_back("--reasoning-budget-message");
+      args.push_back(config_.reasoning_end_text);
+    }
     if (!rpc_devices.empty()) {
       args.push_back("--device");
       args.push_back(rpc_devices);

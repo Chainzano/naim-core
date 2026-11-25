@@ -234,24 +234,31 @@ std::string BuildInteractionUpstreamBodyPayload(
       naim::runtime::ModelAdapterPolicy{
           thinking_enabled,
           resolution.desired_state.inference.reasoning_parser == "inkling"});
-  // A budget bounds reasoning only where the model reasons: a Qwen 3 plane
-  // with thinking on, or Inkling 2, which reasons also at reasoning_effort
-  // none. A recovery budget of the policy has priority over the plane budget.
-  // The request mode selects the plane budget; the mode high has none.
+  // The request mode selects the plane reasoning budget; the mode high has
+  // none. vLLM bounds reasoning only where the model reasons: a plane with a
+  // reasoning parser and thinking on, or Inkling 2, which reasons also at
+  // reasoning_effort none. A Qwen 3 recovery budget of the policy has
+  // priority. llama-server takes the budget as thinking_budget_tokens.
   const auto &parser = resolution.desired_state.inference.reasoning_parser;
+  const auto &engine = resolution.desired_state.inference.runtime_engine;
+  std::optional<int> plane_budget;
+  if (resolution.desired_state.interaction &&
+      resolution.desired_state.interaction->reasoning &&
+      reasoning_mode != "high")
+    plane_budget =
+        reasoning_mode == "instant"
+            ? resolution.desired_state.interaction->reasoning->instant
+            : resolution.desired_state.interaction->reasoning->standard;
   const bool reasons =
-      parser == "inkling" || (thinking_enabled && parser == "qwen3");
-  if (reasons && resolution.desired_state.inference.runtime_engine == "vllm") {
+      parser == "inkling" || (thinking_enabled && !parser.empty());
+  if (engine == "vllm" && reasons) {
     if (thinking_enabled && parser == "qwen3" &&
         policy.thinking_token_budget.has_value())
       payload["thinking_token_budget"] = *policy.thinking_token_budget;
-    else if (resolution.desired_state.interaction &&
-             resolution.desired_state.interaction->reasoning &&
-             reasoning_mode != "high")
-      payload["thinking_token_budget"] =
-          reasoning_mode == "instant"
-              ? resolution.desired_state.interaction->reasoning->instant
-              : resolution.desired_state.interaction->reasoning->standard;
+    else if (plane_budget)
+      payload["thinking_token_budget"] = *plane_budget;
+  } else if (engine == "llama.cpp" && plane_budget) {
+    payload["thinking_budget_tokens"] = *plane_budget;
   }
   payload["stream"] = force_stream;
   if (force_stream &&

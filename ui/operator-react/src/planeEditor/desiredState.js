@@ -156,9 +156,6 @@ export function buildDesiredStateV2FromForm(form) {
       if (String(form.vllmReasoningParser || "").trim()) {
         desiredState.runtime.reasoning_parser = String(form.vllmReasoningParser || "").trim();
       }
-      if (reasoningControlsAvailable(form) && String(form.reasoningEndText || "").trim()) {
-        desiredState.runtime.reasoning_end_text = String(form.reasoningEndText).trim();
-      }
       if (String(form.vllmToolCallParser || "").trim()) {
         desiredState.runtime.tool_call_parser = String(form.vllmToolCallParser || "").trim();
       }
@@ -252,6 +249,10 @@ export function buildDesiredStateV2FromForm(form) {
       supported_response_languages: DEFAULT_SUPPORTED_RESPONSE_LANGUAGES,
       follow_user_language: Boolean(form.followUserLanguage),
     };
+    if (reasoningControlsAvailable(form) && String(form.reasoningEndText || "").trim()) {
+      desiredState.runtime = desiredState.runtime || {};
+      desiredState.runtime.reasoning_end_text = String(form.reasoningEndText).trim();
+    }
     if (reasoningControlsAvailable(form) && form.reasoningLimitsEnabled) {
       desiredState.interaction.reasoning = {
         instant_budget: parseNumber(form.reasoningInstantBudget, 128),

@@ -42,13 +42,10 @@ export const REASONING_BUDGET_MIN = 64;
 export const REASONING_BUDGET_MAX = 2048;
 export const REASONING_BUDGET_STEP = 32;
 
-// The plane bounds reasoning only for vLLM parsers with a known end marker.
+// Reasoning limits are a plane setting of every LLM plane. vLLM and
+// llama.cpp apply them in their own way.
 export function reasoningControlsAvailable(form) {
-  return (
-    form?.planeMode === "llm" &&
-    form?.runtimeEngine === "vllm" &&
-    ["inkling", "qwen3"].includes(String(form?.vllmReasoningParser || "").trim())
-  );
+  return form?.planeMode === "llm";
 }
 
 export function validatePlaneV2Form(form) {

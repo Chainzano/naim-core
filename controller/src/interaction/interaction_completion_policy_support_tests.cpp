@@ -380,6 +380,18 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
               false));
       Expect(!plain_upstream.contains("thinking_token_budget"),
              "a plane without a reasoning parser must not get a budget");
+      // llama-server takes the plane budget of the request mode.
+      auto llama = plain;
+      llama.desired_state.inference.runtime_engine = "llama.cpp";
+      const auto llama_upstream = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              llama, {{"reasoning_mode", "instant"}}, false,
+              support.ResolvePolicy(llama.desired_state,
+                                    nlohmann::json::object()),
+              false));
+      Expect(llama_upstream.value("thinking_budget_tokens", 0) == 128 &&
+                 !llama_upstream.contains("thinking_token_budget"),
+             "a llama.cpp plane should send the instant budget to llama-server");
     }
   }
   naim::controller::PlaneInteractionResolution resolution;
