@@ -367,9 +367,23 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
         rejected = true;
       }
       Expect(rejected, "an unknown reasoning mode must be rejected");
+      // Any reasoning parser with thinking on gets the plane budget.
+      auto parsed = resolution;
+      parsed.desired_state.inference.runtime_engine = "vllm";
+      parsed.desired_state.interaction->reasoning =
+          naim::InteractionSettings::ReasoningBudgets{128, 192};
+      const auto parsed_upstream = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              parsed, nlohmann::json::object(), false,
+              support.ResolvePolicy(parsed.desired_state,
+                                    nlohmann::json::object()),
+              false));
+      Expect(parsed_upstream.contains("thinking_token_budget") == plane_thinking,
+             "a reasoning parser should get the budget only with thinking on");
       // A plane without a reasoning parser gets no budget.
       auto plain = resolution;
       plain.desired_state.inference.runtime_engine = "vllm";
+      plain.desired_state.inference.reasoning_parser.clear();
       plain.desired_state.interaction->reasoning =
           naim::InteractionSettings::ReasoningBudgets{128, 192};
       const auto plain_upstream = nlohmann::json::parse(
