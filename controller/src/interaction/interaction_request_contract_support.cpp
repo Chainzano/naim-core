@@ -204,9 +204,10 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
            profile.knowledge_context_token_budget
                ? nlohmann::json(*profile.knowledge_context_token_budget)
                : nlohmann::json(nullptr)},
-          {"thinking_token_budget",
-           profile.thinking_token_budget
-               ? nlohmann::json(*profile.thinking_token_budget)
+          {"reasoning",
+           profile.reasoning
+               ? nlohmann::json{{"instant_budget", profile.reasoning->instant},
+                                {"standard_budget", profile.reasoning->standard}}
                : nlohmann::json(nullptr)}};
     }
   }

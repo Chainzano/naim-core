@@ -117,6 +117,33 @@ void VllmLaunchArgumentsAreUnique() {
              std::next(tokenizer_mode) != inkling_args.end() &&
              *std::next(tokenizer_mode) == "inkling",
          "vLLM launch arguments should preserve the tokenizer mode");
+  Expect(std::find(inkling_args.begin(), inkling_args.end(),
+                  "--reasoning-config") == inkling_args.end(),
+         "vLLM reasoning config must be omitted without an end text");
+  auto ended = config;
+  ended.reasoning_parser = "inkling";
+  ended.reasoning_end_text = "I must answer now.";
+  const auto ended_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
+      ended, "/models/inkling", std::optional<std::string>("inkling"), false,
+      false);
+  const auto reasoning =
+      std::find(ended_args.begin(), ended_args.end(), "--reasoning-config");
+  Expect(reasoning != ended_args.end() &&
+             std::next(reasoning) != ended_args.end() &&
+             nlohmann::json::parse(*std::next(reasoning)) ==
+                 nlohmann::json{{"reasoning_end_str",
+                                 "\n\nI must answer now.\n<|end_message|>"}},
+         "vLLM reasoning config should end with the Inkling end marker");
+  ended.reasoning_parser = "deepseek_r1";
+  bool rejected = false;
+  try {
+    naim::infer::VllmLaunchArgumentBuilder{}.Build(
+        ended, "/models/other", std::optional<std::string>("other"), false,
+        false);
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  Expect(rejected, "a reasoning end text needs a known end marker");
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 

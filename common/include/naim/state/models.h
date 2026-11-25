@@ -220,6 +220,9 @@ struct InferenceRuntimeSettings {
   std::string speculative_config_json;
   std::string compilation_config_json;
   std::string reasoning_parser;
+  // Text that vLLM writes when a reasoning budget ends the reasoning, before
+  // the end marker of the parser. Empty: only the end marker.
+  std::string reasoning_end_text;
   std::string tool_call_parser;
   bool enable_auto_tool_choice = false;
   bool language_model_only = false;
@@ -313,10 +316,15 @@ struct InteractionSettings {
   std::map<std::string, InteractionSettings> profiles;
   int max_prompt_tokens = 0;
   std::optional<int> knowledge_context_token_budget;
-  // Upper bound of reasoning tokens per model call (vLLM thinking_token_budget).
-  // It applies to a model that reasons in every turn (Inkling 2 also reasons
-  // at reasoning_effort none) and to a Qwen 3 plane with thinking on.
-  std::optional<int> thinking_token_budget;
+  // Reasoning token budgets of the request modes instant and standard (vLLM
+  // thinking_token_budget). The mode high has no budget. They apply to a
+  // model that reasons in every turn (Inkling 2 also reasons at
+  // reasoning_effort none) and to a Qwen 3 plane with thinking on.
+  struct ReasoningBudgets {
+    int instant = 128;
+    int standard = 192;
+  };
+  std::optional<ReasoningBudgets> reasoning;
   struct CompletionPolicy {
     std::string response_mode = "normal";
     int max_tokens = 512;

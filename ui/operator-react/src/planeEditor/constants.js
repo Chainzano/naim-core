@@ -114,6 +114,12 @@ export const FIELD_INFO = {
   vllmKvCacheMemoryBytes: "Optional explicit vLLM KV cache pool size in bytes. Use it to cap preallocated KV memory when TurboQuant otherwise converts savings into excessive token capacity.",
   vllmTrustRemoteCode: "Allow vLLM to execute model repository custom code. Enable only for trusted model sources.",
   vllmReasoningParser: "Optional vLLM reasoning parser passed to the OpenAI-compatible server.",
+  reasoningLimitsEnabled:
+    "Bound the reasoning tokens of a request in the instant and standard modes. The high mode always reasons without a limit.",
+  reasoningInstantBudget: "Reasoning tokens for a request in the instant mode: the fastest answer.",
+  reasoningStandardBudget: "Reasoning tokens for a request in the standard mode, the default mode of a request.",
+  reasoningEndText:
+    "Sentence that the model writes when a limit ends its reasoning, before the answer. vLLM adds the end marker of the reasoning parser.",
   vllmToolCallParser: "Optional vLLM tool-call parser used with automatic tool choice.",
   vllmEnableAutoToolChoice: "Enable vLLM automatic tool selection. Requires a tool-call parser.",
   vllmLanguageModelOnly: "Start multimodal-capable models in language-model-only mode for text-first deployments.",

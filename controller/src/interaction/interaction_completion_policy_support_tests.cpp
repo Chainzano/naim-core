@@ -340,20 +340,38 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
              "the client reasoning_effort field must not reach inference");
       Expect(!inkling_upstream.contains("thinking_token_budget"),
              "an Inkling 2 plane without a budget must not bound reasoning");
-      // The plane budget bounds Inkling 2 reasoning in both thinking modes;
-      // a client budget is ignored.
+      // The request mode selects the plane budget of Inkling 2 reasoning in
+      // both thinking modes; a client budget is ignored, and high has none.
       auto bounded = inkling;
-      bounded.desired_state.interaction->thinking_token_budget = 128;
-      const auto bounded_upstream = nlohmann::json::parse(
-          naim::controller::BuildInteractionUpstreamBodyPayload(
-              bounded, {{"thinking_token_budget", 1}}, false, inkling_policy,
-              false));
-      Expect(bounded_upstream.value("thinking_token_budget", 0) == 128,
-             "an Inkling 2 plane should send its thinking_token_budget");
+      bounded.desired_state.interaction->reasoning =
+          naim::InteractionSettings::ReasoningBudgets{128, 192};
+      const auto budget_for = [&](const nlohmann::json &request) {
+        return nlohmann::json::parse(
+            naim::controller::BuildInteractionUpstreamBodyPayload(
+                bounded, request, false, inkling_policy, false));
+      };
+      Expect(budget_for({{"thinking_token_budget", 1}})
+                     .value("thinking_token_budget", 0) == 192,
+             "the default standard mode should send the standard budget");
+      Expect(budget_for({{"reasoning_mode", "instant"}})
+                     .value("thinking_token_budget", 0) == 128,
+             "the instant mode should send the instant budget");
+      const auto high = budget_for({{"reasoning_mode", "high"}});
+      Expect(!high.contains("thinking_token_budget") &&
+                 !high.contains("reasoning_mode"),
+             "the high mode must not bound reasoning or reach inference");
+      bool rejected = false;
+      try {
+        budget_for({{"reasoning_mode", "fast"}});
+      } catch (const std::invalid_argument &) {
+        rejected = true;
+      }
+      Expect(rejected, "an unknown reasoning mode must be rejected");
       // A plane without a reasoning parser gets no budget.
       auto plain = resolution;
       plain.desired_state.inference.runtime_engine = "vllm";
-      plain.desired_state.interaction->thinking_token_budget = 128;
+      plain.desired_state.interaction->reasoning =
+          naim::InteractionSettings::ReasoningBudgets{128, 192};
       const auto plain_upstream = nlohmann::json::parse(
           naim::controller::BuildInteractionUpstreamBodyPayload(
               plain, nlohmann::json::object(), false,

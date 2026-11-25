@@ -1,4 +1,5 @@
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, DEFAULT_SUPPORTED_RESPONSE_LANGUAGES, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_ENGINE, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_LANGUAGES, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
+import { reasoningControlsAvailable } from "./validation.js";
 import { buildDesiredStateAppFromEntry, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, parseEnvText, parseGpuMemoryText, parseNumber } from "./formHelpers.js";
 
 export function buildDesiredStateV2FromForm(form) {
@@ -155,6 +156,9 @@ export function buildDesiredStateV2FromForm(form) {
       if (String(form.vllmReasoningParser || "").trim()) {
         desiredState.runtime.reasoning_parser = String(form.vllmReasoningParser || "").trim();
       }
+      if (reasoningControlsAvailable(form) && String(form.reasoningEndText || "").trim()) {
+        desiredState.runtime.reasoning_end_text = String(form.reasoningEndText).trim();
+      }
       if (String(form.vllmToolCallParser || "").trim()) {
         desiredState.runtime.tool_call_parser = String(form.vllmToolCallParser || "").trim();
       }
@@ -248,6 +252,12 @@ export function buildDesiredStateV2FromForm(form) {
       supported_response_languages: DEFAULT_SUPPORTED_RESPONSE_LANGUAGES,
       follow_user_language: Boolean(form.followUserLanguage),
     };
+    if (reasoningControlsAvailable(form) && form.reasoningLimitsEnabled) {
+      desiredState.interaction.reasoning = {
+        instant_budget: parseNumber(form.reasoningInstantBudget, 128),
+        standard_budget: parseNumber(form.reasoningStandardBudget, 192),
+      };
+    }
     if (String(form.interactionImage || "").trim()) {
       desiredState.interaction.image = String(form.interactionImage || "").trim();
     }

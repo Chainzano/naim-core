@@ -3054,3 +3054,21 @@ a.ghost-button { display:inline-flex; align-items:center; justify-content:center
 .user-admin-detail-grid .list-column { align-content:start; }
 .user-admin-detail-grid h4 { margin:0; }
 #access-user-detail { margin-block-start:14px; }
+
+.reasoning-budget-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.reasoning-budget-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--blue);
+}
+
+.reasoning-budget-value {
+  min-width: 88px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}

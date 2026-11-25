@@ -346,6 +346,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("compilation_config", config.compilation_config);
   config.reasoning_parser =
       inference.value("reasoning_parser", config.reasoning_parser);
+  config.reasoning_end_text =
+      inference.value("reasoning_end_text", config.reasoning_end_text);
   config.tool_call_parser =
       inference.value("tool_call_parser", config.tool_call_parser);
   config.enable_auto_tool_choice =
@@ -372,6 +374,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("trust_remote_code", config.trust_remote_code);
   config.reasoning_parser =
       inference.value("reasoning_parser", config.reasoning_parser);
+  config.reasoning_end_text =
+      inference.value("reasoning_end_text", config.reasoning_end_text);
   config.tool_call_parser =
       inference.value("tool_call_parser", config.tool_call_parser);
   config.enable_auto_tool_choice =

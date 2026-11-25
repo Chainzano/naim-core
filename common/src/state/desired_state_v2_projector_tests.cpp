@@ -356,7 +356,8 @@ void ExpectExecutionNodeProjection(const json& source, const std::string& name) 
 int desired_state_v2_projector_tests() {
     const auto restored = naim::DesiredStateSqliteCodec::DeserializeInteractionSettings(
         json{{"max_prompt_tokens", 4096}, {"knowledge_context_token_budget", 512},
-             {"thinking_token_budget", 128}, {"thinking_enabled", false}, {"response_streaming_enabled", false},
+             {"reasoning", {{"instant_budget", 128}, {"standard_budget", 192}}},
+             {"thinking_enabled", false}, {"response_streaming_enabled", false},
              {"reasoning_trace", true},
              {"completion_policy", {{"max_tokens", 31}}},
              {"long_completion_policy", {{"max_tokens", 47}}},
@@ -364,7 +365,10 @@ int desired_state_v2_projector_tests() {
              {"analysis_long_completion_policy", {{"max_tokens", 71}}}}.dump());
     Expect(restored && restored->max_prompt_tokens == 4096 &&
                restored->knowledge_context_token_budget == 512 &&
-               restored->thinking_token_budget == 128 &&
+               restored->reasoning && restored->reasoning->instant == 128 &&
+               restored->reasoning->standard == 192 &&
+               naim::StateJsonSettingsCodecs::ToJson(*restored).at("reasoning") ==
+                   json{{"instant_budget", 128}, {"standard_budget", 192}} &&
                restored->reasoning_trace &&
                naim::StateJsonSettingsCodecs::ToJson(*restored).value(
                    "reasoning_trace", false) &&
@@ -378,7 +382,12 @@ int desired_state_v2_projector_tests() {
            "persisted interaction settings lost fields or policies");
     for (const auto& invalid : {json{{"max_prompt_tokens", -1}},
                                 json{{"response_protocol", "unknown"}},
-                                json{{"thinking_token_budget", 32}},
+                                json{{"reasoning", {{"instant_budget", 32},
+                                                    {"standard_budget", 192}}}},
+                                json{{"reasoning", {{"instant_budget", 256},
+                                                    {"standard_budget", 192}}}},
+                                json{{"thinking_token_budget", 128},
+                                     {"reasoning", {{"instant_budget", 128}}}},
                                 json{{"profiles", json::array()}}}) {
       bool rejected = false;
       try {

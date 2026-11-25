@@ -396,6 +396,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
                 : nlohmann::json::parse(
                       state.inference.compilation_config_json)},
            {"reasoning_parser", state.inference.reasoning_parser},
+           {"reasoning_end_text", state.inference.reasoning_end_text},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
            {"language_model_only", state.inference.language_model_only},
@@ -410,6 +411,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"flashinfer_autotune", state.inference.flashinfer_autotune},
            {"trust_remote_code", state.inference.trust_remote_code},
            {"reasoning_parser", state.inference.reasoning_parser},
+           {"reasoning_end_text", state.inference.reasoning_end_text},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
            {"language_model_only", state.inference.language_model_only},

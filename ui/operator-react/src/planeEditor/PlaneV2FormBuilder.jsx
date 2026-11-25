@@ -16,6 +16,7 @@ import { ModelEngineSection } from "./sections/ModelEngineSection.jsx";
 import { NetworkingSection } from "./sections/NetworkingSection.jsx";
 import { OverridesSection } from "./sections/OverridesSection.jsx";
 import { PlacementSection } from "./sections/PlacementSection.jsx";
+import { ReasoningSection } from "./sections/ReasoningSection.jsx";
 import { RuntimeTuningSection } from "./sections/RuntimeTuningSection.jsx";
 import { SkillsSourcesSection } from "./sections/SkillsSourcesSection.jsx";
 import { StorageSection } from "./sections/StorageSection.jsx";
@@ -484,6 +485,7 @@ export function PlaneV2FormBuilder({
   }
 
   const showStep = (key) => !step || step === key;
+  const updateForm = (update) => updatePlaneDialogForm(setDialog, update);
   const context = {
     addExtraApp,
     assignmentSummary,
@@ -518,6 +520,7 @@ export function PlaneV2FormBuilder({
     selectKnowledgeIds,
     selectLocalModel,
     selectVoiceListenerModel,
+    updateForm,
     selectVoiceMakerModel,
     ttsModelLibraryItems,
     selectedFactoryGroupPath,
@@ -562,6 +565,7 @@ export function PlaneV2FormBuilder({
             <VoiceFeaturesSection />
             <SkillsSourcesSection />
             <InteractionDefaultsSection />
+            <ReasoningSection />
           </>
         ) : null}
         {showStep("advanced") ? (

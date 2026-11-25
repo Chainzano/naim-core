@@ -2,6 +2,7 @@
 #include "interaction/provided_context_policy.h"
 
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -175,6 +176,13 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("application_result_schema");
   payload.erase("interaction_profile");
   payload.erase("interaction_profile_revision");
+  const auto reasoning_mode =
+      payload.value("reasoning_mode", std::string("standard"));
+  if (reasoning_mode != "instant" && reasoning_mode != "standard" &&
+      reasoning_mode != "high")
+    throw std::invalid_argument(
+        "reasoning_mode must be instant, standard or high");
+  payload.erase("reasoning_mode");
   payload.erase("__naim_max_prompt_tokens");
   if (resolution.desired_state.interaction &&
       resolution.desired_state.interaction->max_prompt_tokens > 0)
@@ -229,6 +237,7 @@ std::string BuildInteractionUpstreamBodyPayload(
   // A budget bounds reasoning only where the model reasons: a Qwen 3 plane
   // with thinking on, or Inkling 2, which reasons also at reasoning_effort
   // none. A recovery budget of the policy has priority over the plane budget.
+  // The request mode selects the plane budget; the mode high has none.
   const auto &parser = resolution.desired_state.inference.reasoning_parser;
   const bool reasons =
       parser == "inkling" || (thinking_enabled && parser == "qwen3");
@@ -237,9 +246,12 @@ std::string BuildInteractionUpstreamBodyPayload(
         policy.thinking_token_budget.has_value())
       payload["thinking_token_budget"] = *policy.thinking_token_budget;
     else if (resolution.desired_state.interaction &&
-             resolution.desired_state.interaction->thinking_token_budget)
+             resolution.desired_state.interaction->reasoning &&
+             reasoning_mode != "high")
       payload["thinking_token_budget"] =
-          *resolution.desired_state.interaction->thinking_token_budget;
+          reasoning_mode == "instant"
+              ? resolution.desired_state.interaction->reasoning->instant
+              : resolution.desired_state.interaction->reasoning->standard;
   }
   payload["stream"] = force_stream;
   if (force_stream &&

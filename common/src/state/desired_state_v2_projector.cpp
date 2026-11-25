@@ -439,6 +439,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (!state_.inference.reasoning_parser.empty()) {
     runtime["reasoning_parser"] = state_.inference.reasoning_parser;
   }
+  if (!state_.inference.reasoning_end_text.empty()) {
+    runtime["reasoning_end_text"] = state_.inference.reasoning_end_text;
+  }
   if (!state_.inference.tool_call_parser.empty()) {
     runtime["tool_call_parser"] = state_.inference.tool_call_parser;
   }
@@ -477,6 +480,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
   }
   if (!state_.inference.reasoning_parser.empty()) {
     runtime["reasoning_parser"] = state_.inference.reasoning_parser;
+  }
+  if (!state_.inference.reasoning_end_text.empty()) {
+    runtime["reasoning_end_text"] = state_.inference.reasoning_end_text;
   }
   if (!state_.inference.tool_call_parser.empty()) {
     runtime["tool_call_parser"] = state_.inference.tool_call_parser;

@@ -780,6 +780,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
   }
   state_.inference.reasoning_parser =
       runtime_json.value("reasoning_parser", state_.inference.reasoning_parser);
+  state_.inference.reasoning_end_text = runtime_json.value(
+      "reasoning_end_text", state_.inference.reasoning_end_text);
   state_.inference.tool_call_parser =
       runtime_json.value("tool_call_parser", state_.inference.tool_call_parser);
   state_.inference.enable_auto_tool_choice =
@@ -806,6 +808,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("trust_remote_code", state_.inference.trust_remote_code);
   state_.inference.reasoning_parser =
       runtime_json.value("reasoning_parser", state_.inference.reasoning_parser);
+  state_.inference.reasoning_end_text = runtime_json.value(
+      "reasoning_end_text", state_.inference.reasoning_end_text);
   state_.inference.tool_call_parser =
       runtime_json.value("tool_call_parser", state_.inference.tool_call_parser);
   state_.inference.enable_auto_tool_choice =
