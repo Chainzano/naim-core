@@ -1013,3 +1013,55 @@ test("administrators reset node onboarding from the node page", async ({ page })
   await expect(overview.getByText("fixture-onboarding-key-not-real")).toBeVisible();
   expect(reset).toBe(1);
 });
+
+async function captureReasoning(page, name) {
+  if (!process.env.NAIM_PRISM_GALLERY) return;
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(process.env.NAIM_PRISM_GALLERY, { recursive: true });
+  const section = page.locator("details.plane-advanced-section").filter({
+    has: page.getByText("Reasoning", { exact: true }),
+  }).last();
+  await section.scrollIntoViewIfNeeded();
+  const size = page.viewportSize();
+  await section.screenshot({
+    path: `${process.env.NAIM_PRISM_GALLERY}/${test.info().project.name}-${size.width}-${name}.png`,
+  });
+}
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 768, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`reasoning limits are a plane setting at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneEditor(page, viewport);
+    await openEditorStep(page, "Features");
+    await expect(page.getByText("Reasoning", { exact: true })).toBeVisible();
+    const limits = page.getByRole("checkbox", { name: "Limit reasoning in instant and standard modes" });
+    await expect(limits).not.toBeChecked();
+    await expect(page.getByRole("slider", { name: "Instant" })).toHaveCount(0);
+    await captureReasoning(page, "reasoning-off");
+
+    await limits.check();
+    const instant = page.getByRole("slider", { name: "Instant" });
+    const standard = page.getByRole("slider", { name: "Standard" });
+    await expect(instant).toHaveValue("128");
+    await expect(standard).toHaveValue("192");
+    await expect(page.getByText("No limit", { exact: true })).toBeVisible();
+    // The instant limit pulls the standard limit up, never above it.
+    await instant.fill("512");
+    await expect(standard).toHaveValue("512");
+    await standard.fill("256");
+    await expect(instant).toHaveValue("256");
+    await page.getByRole("textbox", { name: /^Closing phrase/ }).fill("I must answer now.");
+    await expect(page.getByText("A change restarts the inference runtime.")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await captureReasoning(page, "reasoning-limits");
+
+    await openEditorStep(page, "Advanced");
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const generated = JSON.parse(await page.locator("#plane-editor-json").inputValue());
+    expect(generated.interaction.reasoning).toEqual({ instant_budget: 256, standard_budget: 256 });
+    expect(generated.runtime.reasoning_end_text).toBe("I must answer now.");
+  });
+}

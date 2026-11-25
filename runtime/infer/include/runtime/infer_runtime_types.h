@@ -49,6 +49,7 @@ struct RuntimeConfig {
   nlohmann::json speculative_config = nlohmann::json::object();
   nlohmann::json compilation_config = nlohmann::json::object();
   std::string reasoning_parser;
+  std::string reasoning_end_text;
   std::string tool_call_parser;
   bool enable_auto_tool_choice = false;
   bool language_model_only = false;

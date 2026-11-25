@@ -116,6 +116,20 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     add_option("--kv-cache-dtype", config.kv_cache_dtype);
   }
   add_option("--reasoning-parser", config.reasoning_parser);
+  // At a reasoning budget vLLM writes reasoning_end_str. A transition
+  // sentence before the end marker closes the reasoning, so the answer does
+  // not start after a broken sentence.
+  // Without a reasoning parser vLLM does not separate reasoning, so there is
+  // no reasoning end to close.
+  if (!config.reasoning_end_text.empty() && !config.reasoning_parser.empty()) {
+    const std::string marker =
+        config.reasoning_parser == "inkling" ? "<|end_message|>" : "</think>";
+    add_option("--reasoning-config",
+               nlohmann::json{{"reasoning_end_str",
+                               "\n\n" + config.reasoning_end_text + "\n" +
+                                   marker}}
+                   .dump());
+  }
   add_option("--tool-call-parser", config.tool_call_parser);
   add_flag("--enable-auto-tool-choice", config.enable_auto_tool_choice);
   add_flag("--language-model-only", config.language_model_only);

@@ -38,6 +38,16 @@ export function responseFeatureRequirements(form) {
   };
 }
 
+export const REASONING_BUDGET_MIN = 64;
+export const REASONING_BUDGET_MAX = 2048;
+export const REASONING_BUDGET_STEP = 32;
+
+// Reasoning limits are a plane setting of every LLM plane. vLLM and
+// llama.cpp apply them in their own way.
+export function reasoningControlsAvailable(form) {
+  return form?.planeMode === "llm";
+}
+
 export function validatePlaneV2Form(form) {
   const errors = [];
   const warnings = [];
@@ -111,6 +121,27 @@ export function validatePlaneV2Form(form) {
       if (!String(form?.voiceListenerModelPath || "").trim()) {
         errors.push("Voice Listener requires a Whisper model.");
       }
+    }
+    if (reasoningControlsAvailable(form) && form?.reasoningLimitsEnabled) {
+      const instant = Number(form?.reasoningInstantBudget);
+      const standard = Number(form?.reasoningStandardBudget);
+      const valid = (value) =>
+        Number.isInteger(value) &&
+        value >= REASONING_BUDGET_MIN &&
+        value <= REASONING_BUDGET_MAX;
+      if (!valid(instant) || !valid(standard) || instant > standard) {
+        errors.push(
+          `Reasoning limits must be from ${REASONING_BUDGET_MIN} to ${REASONING_BUDGET_MAX} tokens, and instant must not exceed standard.`,
+        );
+      }
+    }
+    const reasoningEndText = String(form?.reasoningEndText || "").trim();
+    if (
+      reasoningControlsAvailable(form) &&
+      reasoningEndText &&
+      (reasoningEndText.length > 160 || /[<\u0000-\u001f]/.test(reasoningEndText))
+    ) {
+      errors.push("The reasoning closing phrase must be one line of at most 160 characters without markup.");
     }
     if (form?.voiceMakerEnabled && !String(form?.voiceMakerModelPath || "").trim()) {
       errors.push("Voice Maker requires a TTS model.");

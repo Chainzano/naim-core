@@ -1045,6 +1045,22 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.prefix_match_unit requires prefix caching");
     }
   }
+  if (runtime.contains("reasoning_end_text")) {
+    const auto& text = runtime.at("reasoning_end_text");
+    const auto valid_text = [](const std::string& value) {
+      if (value.empty() || value.size() > 160 ||
+          value.find("<") != std::string::npos)
+        return false;
+      for (const unsigned char letter : value)
+        if (letter < 0x20 || letter == 0x7f) return false;
+      return true;
+    };
+    if (!text.is_string() || !valid_text(text.get<std::string>())) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.reasoning_end_text must be one line of "
+          "1 to 160 bytes without markup");
+    }
+  }
   if (runtime.contains("speculative_config")) {
     const auto& speculative = runtime.at("speculative_config");
     if (!speculative.is_object()) {
@@ -1688,10 +1704,19 @@ void DesiredStateV2Validator::ValidateInteraction() const {
           "invalid interaction.knowledge_context_token_budget");
   }
   // Below 64 tokens Inkling 2 Mini did not close its reasoning on GPU01.
-  if (interaction.contains("thinking_token_budget")) {
-    const auto &budget = interaction.at("thinking_token_budget");
-    if (!budget.is_number_integer() || budget < 64 || budget > 1048576)
-      throw std::runtime_error("invalid interaction.thinking_token_budget");
+  if (interaction.contains("reasoning")) {
+    const auto &reasoning = interaction.at("reasoning");
+    const auto valid = [&](const char *name) {
+      if (!reasoning.contains(name)) return false;
+      const auto &budget = reasoning.at(name);
+      return budget.is_number_integer() && budget >= 64 && budget <= 65536;
+    };
+    if (!reasoning.is_object() || reasoning.size() != 2 ||
+        !valid("instant_budget") || !valid("standard_budget") ||
+        reasoning.at("instant_budget") > reasoning.at("standard_budget"))
+      throw std::runtime_error(
+          "interaction.reasoning needs instant_budget and standard_budget "
+          "from 64 to 65536, and instant_budget not above standard_budget");
   }
   if (interaction.contains("profiles")) {
     const auto& profiles = interaction.at("profiles");

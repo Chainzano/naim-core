@@ -401,6 +401,7 @@ json DesiredStateToJson(const DesiredState& state) {
                 : nlohmann::json::parse(
                       state.inference.compilation_config_json)},
            {"reasoning_parser", state.inference.reasoning_parser},
+           {"reasoning_end_text", state.inference.reasoning_end_text},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
            {"language_model_only", state.inference.language_model_only},
@@ -415,6 +416,7 @@ json DesiredStateToJson(const DesiredState& state) {
            {"flashinfer_autotune", state.inference.flashinfer_autotune},
            {"trust_remote_code", state.inference.trust_remote_code},
            {"reasoning_parser", state.inference.reasoning_parser},
+           {"reasoning_end_text", state.inference.reasoning_end_text},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
            {"language_model_only", state.inference.language_model_only},
@@ -796,6 +798,8 @@ DesiredState DesiredStateFromJson(const json& value) {
     }
     state.inference.reasoning_parser =
         inference.value("reasoning_parser", state.inference.reasoning_parser);
+    state.inference.reasoning_end_text = inference.value(
+        "reasoning_end_text", state.inference.reasoning_end_text);
     state.inference.tool_call_parser =
         inference.value("tool_call_parser", state.inference.tool_call_parser);
     state.inference.enable_auto_tool_choice =
@@ -822,6 +826,8 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("trust_remote_code", state.inference.trust_remote_code);
     state.inference.reasoning_parser =
         inference.value("reasoning_parser", state.inference.reasoning_parser);
+    state.inference.reasoning_end_text = inference.value(
+        "reasoning_end_text", state.inference.reasoning_end_text);
     state.inference.tool_call_parser =
         inference.value("tool_call_parser", state.inference.tool_call_parser);
     state.inference.enable_auto_tool_choice =

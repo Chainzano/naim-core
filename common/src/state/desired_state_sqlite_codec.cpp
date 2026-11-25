@@ -50,6 +50,7 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"compilation_config_json", settings.compilation_config_json},
       {"tokenizer_mode", settings.tokenizer_mode},
       {"reasoning_parser", settings.reasoning_parser},
+      {"reasoning_end_text", settings.reasoning_end_text},
       {"tool_call_parser", settings.tool_call_parser},
       {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
       {"language_model_only", settings.language_model_only},
@@ -221,6 +222,8 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
       value.value("compilation_config_json", settings.compilation_config_json);
   settings.tokenizer_mode = value.value("tokenizer_mode", settings.tokenizer_mode);
   settings.reasoning_parser = value.value("reasoning_parser", settings.reasoning_parser);
+  settings.reasoning_end_text =
+      value.value("reasoning_end_text", settings.reasoning_end_text);
   settings.tool_call_parser = value.value("tool_call_parser", settings.tool_call_parser);
   settings.enable_auto_tool_choice =
       value.value("enable_auto_tool_choice", settings.enable_auto_tool_choice);
