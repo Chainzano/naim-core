@@ -1,0 +1,67 @@
+{
+  "name": "equal_replay",
+  "chain": [
+    {
+      "skillId": "probe",
+      "version": 1,
+      "entrypoint": "skill:Probe",
+      "effects": [
+        "none"
+      ],
+      "ctxGroups": [],
+      "files": {
+        "skill.py": "from naim_skill import Skill\n\n\nclass Probe(Skill):\n    skill_id = \"probe\"\n    effects = frozenset(['none'])\n\n    def execute(self, args, ctx):\n        return {\"value\": ctx.random(), \"now\": ctx.now().isoformat()}\n"
+      }
+    }
+  ],
+  "journal": [
+    {
+      "seq": 0,
+      "op": "random.float",
+      "args": {},
+      "ok": true,
+      "value": 0.25,
+      "error": "",
+      "receipt": null
+    },
+    {
+      "seq": 1,
+      "op": "clock.now",
+      "args": {},
+      "ok": true,
+      "value": "2026-11-26T10:00:00+00:00",
+      "error": "",
+      "receipt": null
+    }
+  ],
+  "expect": {
+    "status": "completed",
+    "result": {
+      "status": "ok",
+      "data": {
+        "value": 0.25,
+        "now": "2026-11-26T10:00:00+00:00"
+      }
+    },
+    "journal": [
+      {
+        "seq": 0,
+        "op": "random.float",
+        "args": {},
+        "ok": true,
+        "value": 0.25,
+        "error": "",
+        "receipt": null
+      },
+      {
+        "seq": 1,
+        "op": "clock.now",
+        "args": {},
+        "ok": true,
+        "value": "2026-11-26T10:00:00+00:00",
+        "error": "",
+        "receipt": null
+      }
+    ]
+  }
+}

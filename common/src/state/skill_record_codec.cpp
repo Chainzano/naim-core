@@ -46,7 +46,7 @@ json EncodeSkillVersion(const SkillVersionRecord& version) {
     extends = {{"skill_id", version.extends->skill_id},
                {"version", version.extends->version}};
   }
-  return json{{"format", 2},
+  json encoded{{"format", 2},
               {"skill_id", version.skill_id},
               {"version", version.version},
               {"kind", version.kind},
@@ -69,6 +69,10 @@ json EncodeSkillVersion(const SkillVersionRecord& version) {
               {"review_problems_json", version.review_problems_json},
               {"created_at", version.created_at},
               {"reviewed_at", version.reviewed_at}};
+  // A version stored before the field keeps the same encoding, so that a
+  // review of it does not change its content.
+  if (version.ctx_groups) encoded["ctx_groups"] = *version.ctx_groups;
+  return encoded;
 }
 
 SkillVersionRecord DecodeSkillVersion(const json& data) {
@@ -90,6 +94,9 @@ SkillVersionRecord DecodeSkillVersion(const json& data) {
   data.at("input_schema_json").get_to(version.input_schema_json);
   data.at("output_schema_json").get_to(version.output_schema_json);
   data.at("effects").get_to(version.effects);
+  if (data.contains("ctx_groups")) {
+    version.ctx_groups = data.at("ctx_groups").get<std::vector<std::string>>();
+  }
   data.at("limits_json").get_to(version.limits_json);
   for (const auto& file : data.at("package_files")) {
     version.package_files.push_back({file.at("path").get<std::string>(),

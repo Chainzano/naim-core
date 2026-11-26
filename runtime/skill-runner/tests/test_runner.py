@@ -1,6 +1,7 @@
 """Tests of the skill executor: protocol, journal, contract and limits.
 
-The tests use bubblewrap when it is available (NAIM_SKILL_RUNNER_SANDBOX).
+The tests use the sandbox of the platform when it is available
+(NAIM_SKILL_LAUNCHER, see fixtures.launcher_name).
 """
 
 from __future__ import annotations
@@ -143,6 +144,37 @@ class RunnerTests(PackageTestCase):
         self.assertEqual(outcome.status, "failed")
         self.assertTrue(outcome.violation.startswith("undeclared_effect"))
 
+    def test_undeclared_group_is_a_violation(self):
+        package = self.package("probe", {"skill.py": single_skill(
+            "probe", 'return {"hits": ctx.knowledge.search("x")}', ("read",))},
+            effects=("read",), ctx_groups=frozenset({"files"}))
+        outcome = self.runner().run([package], {}, input_schema=ANY_INPUT,
+                                    output_schema=ANY_OUTPUT)
+        self.assertEqual((outcome.status, outcome.violation),
+                         ("failed", "undeclared_group: knowledge.search"))
+        # clock and random need no group.
+        clock = self.package("probe", {"skill.py": single_skill(
+            "probe", 'return {"now": ctx.now().isoformat()}')},
+            ctx_groups=frozenset())
+        self.assertEqual(self.runner().run(
+            [clock], {}, input_schema=ANY_INPUT,
+            output_schema=ANY_OUTPUT).status, "completed")
+
+    def test_child_declares_the_groups_of_its_parent(self):
+        table, report = self.csv_chain()
+        report = report.__class__(report.skill_id, report.version,
+                                  report.entrypoint, report.effects,
+                                  report.directory, frozenset({"knowledge"}))
+        with self.assertRaisesRegex(ValueError, "ctxGroups of its parent"):
+            self.runner().run([table, report], {"grantId": "g", "path": "x"},
+                              input_schema=CSV_INPUT, output_schema=CSV_OUTPUT)
+        unknown = table.__class__(table.skill_id, table.version,
+                                  table.entrypoint, table.effects,
+                                  table.directory, frozenset({"disk"}))
+        with self.assertRaisesRegex(ValueError, "Unknown ctxGroups"):
+            self.runner().run([unknown], {}, input_schema=ANY_INPUT,
+                              output_schema=ANY_OUTPUT)
+
     def test_invalid_arguments_do_not_start_the_program(self):
         outcome = self.runner().run(
             self.csv_chain(), {"grantId": 7}, input_schema=CSV_INPUT,
@@ -184,7 +216,7 @@ class RunnerTests(PackageTestCase):
         chain = self.csv_chain()
         wrong = chain[-1].__class__(chain[-1].skill_id, 3, chain[-1].entrypoint,
                                     frozenset({"read", "write"}),
-                                    chain[-1].directory)
+                                    chain[-1].directory, chain[-1].ctx_groups)
         outcome = self.runner().run([chain[0], wrong], {"grantId": "g",
                                                         "path": "x"},
                                     input_schema=CSV_INPUT,

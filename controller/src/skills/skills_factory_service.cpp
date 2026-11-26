@@ -26,8 +26,9 @@ constexpr std::size_t kMaxGroupPathBytes = 512;
 constexpr std::size_t kMaxReasonBytes = 2000;
 constexpr std::size_t kMaxTestReportBytes = 16000;
 // The static checks of the skill runner. The tests are one more check.
-const std::vector<std::string> kProgramChecks{"syntax", "imports",   "calls",   "attributes",
-                                              "determinism", "hierarchy", "package", "schemas"};
+const std::vector<std::string> kProgramChecks{"syntax",      "imports",   "calls",
+                                              "attributes",  "determinism", "hierarchy",
+                                              "ctx_groups",  "package",   "schemas"};
 
 std::vector<std::string> LoadPlaneNamesUsingSkill(const std::vector<naim::DesiredState>& states,
                                                   const std::string& skill_id) {
@@ -184,18 +185,29 @@ std::string SkillChainProblem(naim::ControllerStore& store,
   return "";
 }
 
-json BuildSkillRunnerChain(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {
+std::vector<naim::SkillVersionRecord> SkillRunnerVersions(naim::ControllerStore& store,
+                                                          const naim::SkillVersionRecord& version) {
   auto chain = ParentChain(store, version);
   chain.push_back(version);
+  return chain;
+}
+
+json SkillRunnerPackage(const naim::SkillVersionRecord& version) {
+  return json{{"skillId", version.skill_id},
+              {"version", version.version},
+              {"entrypoint", version.entrypoint},
+              {"effects", version.effects},
+              {"ctxGroups", version.ctx_groups.value_or(std::vector<std::string>{})}};
+}
+
+json BuildSkillRunnerChain(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {
   json packages = json::array();
-  for (const auto& item : chain) {
+  for (const auto& item : SkillRunnerVersions(store, version)) {
     const auto blob = store.LoadSkillPackage(item.package_sha256);
     if (!blob) throw std::runtime_error("the package " + item.package_sha256 + " is missing");
-    packages.push_back({{"skillId", item.skill_id},
-                        {"version", item.version},
-                        {"entrypoint", item.entrypoint},
-                        {"effects", item.effects},
-                        {"files", json::parse(blob->content).at("files")}});
+    auto package = SkillRunnerPackage(item);
+    package["files"] = json::parse(blob->content).at("files");
+    packages.push_back(std::move(package));
   }
   return packages;
 }
@@ -210,12 +222,22 @@ void RequireChainRules(naim::ControllerStore& store, const naim::SkillVersionRec
   }
   const auto& parent = chain.back();
   // The parent code runs in the call of the child, and the executor checks
-  // the effects of the called version. So the child declares them all.
+  // the effects and the ctx groups of the called version. So the child
+  // declares them all.
   for (const auto& effect : parent.effects) {
     if (effect != "none" &&
         std::find(version.effects.begin(), version.effects.end(), effect) ==
             version.effects.end()) {
       throw std::invalid_argument("the child skill must declare the parent effect " + effect);
+    }
+  }
+  if (!parent.ctx_groups || !version.ctx_groups) {
+    throw std::invalid_argument("the parent and the child skill need ctxGroups");
+  }
+  for (const auto& group : *parent.ctx_groups) {
+    if (std::find(version.ctx_groups->begin(), version.ctx_groups->end(), group) ==
+        version.ctx_groups->end()) {
+      throw std::invalid_argument("the child skill must declare the parent ctx group " + group);
     }
   }
 }

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -11,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -25,6 +27,8 @@ namespace naim::controller {
 // the tools of skill creation when the plane lets the model create skills.
 // The controller runs them itself between model calls. Context operations
 // that only the client can do go to the client as the tool call naim_ctx.
+// A program whose data is on the device runs in the client executor: the
+// controller replaces its skill_run call with the tool call naim_skill_exec.
 
 inline constexpr int kMaxPlaneToolRounds = 8;
 // A background skill creation job has more plane rounds than a response.
@@ -42,12 +46,13 @@ inline constexpr const char* kSkillDraftTool = "skill_draft";
 inline constexpr const char* kSkillRevokeTool = "skill_revoke";
 inline constexpr const char* kSkillCreateBackgroundTool = "skill_create_background";
 inline constexpr const char* kNaimCtxTool = "naim_ctx";
+inline constexpr const char* kNaimSkillExecTool = "naim_skill_exec";
 
 // The plane owns these tool names. A client tool with one of them is rejected.
 bool IsReservedPlaneToolName(std::string_view name);
 
-// The client capabilities of the request field naim_ctx.capabilities.
-bool IsNaimCtxCapability(std::string_view capability);
+// The function name of a tool call or tool definition, or "".
+std::string PlaneToolCallName(const nlohmann::json& call);
 
 // Cuts text to at most max_bytes without splitting a UTF-8 character.
 std::string TruncateUtf8(std::string text, std::size_t max_bytes);
@@ -188,11 +193,13 @@ class PlaneTools final {
     std::string summary;
     std::vector<std::string> allowed_effects;
   };
-  // A suspended call that the client answered in this request.
+  // A suspended call that the client answered in this request: a naim_ctx
+  // operation of a plane call, or the naim_skill_exec result of a device call.
   struct Resume {
     std::string call_id;
     int seq = 0;
     nlohmann::json client_content;
+    bool device = false;
   };
 
   // Returns nullptr when the request needs no plane tools: the plane has no
@@ -221,11 +228,13 @@ class PlaneTools final {
   const std::string& model() const { return model_; }
   const std::string& job_session_id() const { return job_session_id_; }
   const std::vector<std::string>& capabilities() const { return capabilities_; }
+  const std::optional<NaimCtxExecutor>& executor() const { return executor_; }
   const std::vector<Resume>& resumes() const { return resumes_; }
   const std::set<std::string>& referenced_calls() const {
     return referenced_calls_;
   }
-  // The history has a naim_ctx call that the model must not see.
+  // The history has a naim_ctx or naim_skill_exec call that the model must
+  // not see.
   bool has_naim_ctx() const { return has_naim_ctx_; }
   const Skill* FindSkill(const std::string& skill_id) const;
   bool HasCapability(const std::string& capability) const;
@@ -250,6 +259,7 @@ class PlaneTools final {
   std::string model_;
   std::string job_session_id_;
   std::vector<std::string> capabilities_;
+  std::optional<NaimCtxExecutor> executor_;
   std::vector<Resume> resumes_;
   std::set<std::string> referenced_calls_;
   bool has_naim_ctx_ = false;
@@ -287,7 +297,10 @@ class SkillAuthoring final {
   // The last fault that was not a failed draft, for example a skill runner
   // that did not answer.
   std::string last_error;
+  // skill_draft calls (the bound of a creation) and the drafts that became
+  // a SkillsFactory version (the attempts of a job).
   int drafts = 0;
+  int versions = 0;
   bool approved = false;
 
   // The creation must stop. A response never stops.
@@ -325,9 +338,10 @@ class PlaneToolsLoop final {
     // One role tool message per finished plane call.
     nlohmann::json results = nlohmann::json::array();
     // The model message as the client sees it: every call, and a naim_ctx
-    // call in place of each suspended skill_run call.
+    // or naim_skill_exec call in place of each suspended skill_run call.
     nlohmann::json client_view = nlohmann::json::object();
-    // The calls that the client answers: client tools and naim_ctx calls.
+    // The calls that the client answers: client tools, naim_ctx and
+    // naim_skill_exec calls.
     nlohmann::json client_message = nlohmann::json::object();
   };
 
@@ -335,9 +349,10 @@ class PlaneToolsLoop final {
                  PlaneToolsProgressFn progress);
 
   // Resumes the suspended calls that the client answered and rewrites the
-  // history in payload["messages"] for the model: each naim_ctx call becomes
-  // its skill_run call with the final result. Returns the client message when
-  // a call needs the client again; the model is not called then. Throws
+  // history in payload["messages"] for the model: each naim_ctx and
+  // naim_skill_exec call becomes its skill_run call with the final result.
+  // Returns the client message when a call needs the client again; the model
+  // is not called then. Throws
   // InteractionUpstreamHttpError 409 skill_call_running when another request
   // runs a call.
   std::optional<nlohmann::json> Begin(nlohmann::json* payload);
@@ -355,7 +370,8 @@ class PlaneToolsLoop final {
  private:
   struct Drive {
     nlohmann::json content;
-    std::optional<nlohmann::json> naim_ctx_call;
+    // A naim_ctx or naim_skill_exec call that the client answers.
+    std::optional<nlohmann::json> client_call;
   };
 
   nlohmann::json ReadSkill(const nlohmann::json& arguments) const;
@@ -369,12 +385,38 @@ class PlaneToolsLoop final {
   // skips the version checks that a new call has just done.
   Drive DriveCall(naim::SkillCallRecord call, nlohmann::json journal,
                   const nlohmann::json& arguments, bool admitted);
+  // Checks the naim_skill_exec result of a claimed device call and finishes
+  // the call. An `unavailable` client runs the call once in the plane.
+  Drive FinishDeviceCall(naim::SkillCallRecord call, const nlohmann::json& client_content);
   nlohmann::json RewriteHistory(const nlohmann::json& messages) const;
 
   std::shared_ptr<const PlaneTools> tools_;
   PlaneToolsProgressFn progress_;
   int rounds_ = 0;
 };
+
+// The answer of a skill call route: the HTTP status and a JSON body, or the
+// raw JSON text of a package blob.
+struct PlaneSkillCallReply {
+  int status_code = 200;
+  nlohmann::json body = nlohmann::json::object();
+  std::optional<std::string> raw;
+};
+
+// The error answer of a skill call route: {"error": code, "message"}.
+PlaneSkillCallReply SkillCallRouteError(int status, const std::string& code,
+                                        const std::string& message);
+
+// GET .../interaction/skill-calls/<id>/packages/<sha256>: the package blob of
+// a version in the chain of an open device call of the caller; else 404.
+PlaneSkillCallReply LoadSkillCallPackage(const PlaneTools& tools, const std::string& call_id,
+                                         const std::string& sha256);
+
+// POST .../interaction/skill-calls/<id>/ctx {"seq","op","args"}: one
+// knowledge or http operation of an open device call of the caller, done by
+// the controller backends. A stored seq answers its stored entry again.
+PlaneSkillCallReply ServeSkillCallCtx(const PlaneTools& tools, const std::string& call_id,
+                                      const nlohmann::json& body);
 
 // Hides the stream deltas of plane tool calls from the client. The visible
 // calls get indexes 0, 1, 2... in the order they are shown.

@@ -29,8 +29,10 @@ const std::set<std::string>& Effects() {
 
 // Plane maxima of the limits. The defaults are the same values.
 const std::map<std::string, int>& LimitMaxima() {
-  static const std::map<std::string, int> limits{
-      {"timeout_ms", 30000}, {"memory_mb", 512}, {"output_kb", 256}, {"ctx_calls", 50}};
+  static const std::map<std::string, int> limits{{"timeout_ms", kSkillTimeoutMs},
+                                                 {"memory_mb", kSkillMemoryMb},
+                                                 {"output_kb", kSkillOutputKb},
+                                                 {"ctx_calls", kSkillCtxCalls}};
   return limits;
 }
 
@@ -57,10 +59,11 @@ std::string LowerAscii(std::string value) {
 // change case, so the Russian names are listed in both forms.
 void RequireUsageSections(const std::string& usage) {
   const std::array<std::pair<const char*, std::vector<std::string>>, 4> sections{{
-      {"Когда применять / When to use", {"Когда применять", "когда применять", "when to use"}},
-      {"Аргументы / Arguments", {"Аргументы", "аргументы", "arguments"}},
-      {"Результат / Result", {"Результат", "результат", "result"}},
-      {"Ограничения / Limits", {"Ограничения", "ограничения", "limits"}},
+      {"\"## When to use\" (or \"## Когда применять\")",
+       {"Когда применять", "когда применять", "when to use"}},
+      {"\"## Arguments\" (or \"## Аргументы\")", {"Аргументы", "аргументы", "arguments"}},
+      {"\"## Result\" (or \"## Результат\")", {"Результат", "результат", "result"}},
+      {"\"## Limits\" (or \"## Ограничения\")", {"Ограничения", "ограничения", "limits"}},
   }};
   std::vector<std::string> headings;
   std::size_t start = 0;
@@ -81,7 +84,7 @@ void RequireUsageSections(const std::string& usage) {
         return heading.rfind(name, 0) == 0;
       });
     });
-    if (!found) Invalid("usage needs the section " + std::string(label));
+    if (!found) Invalid("usage needs the Markdown heading line " + std::string(label));
   }
 }
 
@@ -137,6 +140,20 @@ std::vector<std::string> EffectList(const json& payload) {
     Invalid("the effect none cannot be combined with other effects");
   }
   return {effects.begin(), effects.end()};
+}
+
+std::vector<std::string> CtxGroupList(const json& payload) {
+  if (!payload.contains("ctxGroups") || !payload.at("ctxGroups").is_array()) {
+    Invalid("ctxGroups must be an array of files, devices, ui, knowledge or http");
+  }
+  std::set<std::string> groups;
+  for (const auto& item : payload.at("ctxGroups")) {
+    if (!item.is_string() || !IsSkillCtxGroup(item.get<std::string>())) {
+      Invalid("ctxGroups must be files, devices, ui, knowledge or http");
+    }
+    if (!groups.insert(item.get<std::string>()).second) Invalid("ctxGroups items repeat");
+  }
+  return {groups.begin(), groups.end()};
 }
 
 std::string LimitsText(const json& payload) {
@@ -263,6 +280,21 @@ json ParseObject(const std::string& text) {
 
 }  // namespace
 
+const SkillOperation* FindSkillOperation(const std::string& name) {
+  for (const auto& operation : kSkillOperations) {
+    if (name == operation.name) return &operation;
+  }
+  return nullptr;
+}
+
+bool IsSkillCtxGroup(const std::string& group) {
+  return IsDeviceCtxGroup(group) || group == "knowledge" || group == "http";
+}
+
+bool IsDeviceCtxGroup(const std::string& group) {
+  return group == "files" || group == "devices" || group == "ui";
+}
+
 bool IsProgramSkillId(const std::string& skill_id) {
   static const std::regex pattern("^[a-z][a-z0-9-]{0,63}$");
   return std::regex_match(skill_id, pattern);
@@ -282,8 +314,8 @@ ParsedSkillVersion ParseSkillVersionInput(const json& payload, const std::string
   record.created_at = created_at;
   static const std::set<std::string> instructions_fields{"kind", "usage", "matchTerms", "author"};
   static const std::set<std::string> program_fields{
-      "kind",    "usage",  "extends", "entrypoint", "inputSchema", "outputSchema",
-      "effects", "limits", "package", "author"};
+      "kind",   "usage",     "extends", "entrypoint", "inputSchema", "outputSchema",
+      "effects", "ctxGroups", "limits", "package",   "author"};
   if (record.kind == "instructions") {
     for (const auto& [name, value] : payload.items()) {
       if (!instructions_fields.contains(name)) Invalid("instructions versions have no " + name);
@@ -320,6 +352,7 @@ ParsedSkillVersion ParseSkillVersionInput(const json& payload, const std::string
   record.input_schema_json = SchemaText(payload, "inputSchema");
   record.output_schema_json = SchemaText(payload, "outputSchema");
   record.effects = EffectList(payload);
+  record.ctx_groups = CtxGroupList(payload);
   record.limits_json = LimitsText(payload);
   ParsePackage(payload, record.entrypoint, parsed);
   return parsed;
@@ -359,6 +392,7 @@ json SkillVersionJson(const naim::SkillVersionRecord& version) {
   result["inputSchema"] = ParseObject(version.input_schema_json);
   result["outputSchema"] = ParseObject(version.output_schema_json);
   result["effects"] = version.effects;
+  result["ctxGroups"] = version.ctx_groups ? json(*version.ctx_groups) : json(nullptr);
   result["limits"] = ParseObject(version.limits_json);
   result["package"] = {{"files", files}, {"sha256", version.package_sha256}};
   result["tests"] = ParseObject(version.tests_json);

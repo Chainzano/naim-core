@@ -256,6 +256,11 @@ Json Op(const char *id, const char *module, const char *method,
       field("effects", "array",
             "Program only: none, read, write, network, device.", false);
       fields["effects"]["items"] = {{"type", "string"}};
+      field("ctxGroups", "array",
+            "Program only: the ctx groups that the code uses: files, devices, "
+            "ui, knowledge, http. A child declares the groups of its parent.",
+            false);
+      fields["ctxGroups"]["items"] = {{"type", "string"}};
       field("limits", "object",
             "Program only: timeout_ms, memory_mb, output_kb, ctx_calls.",
             false);

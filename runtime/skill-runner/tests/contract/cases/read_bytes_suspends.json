@@ -1,0 +1,39 @@
+{
+  "name": "read_bytes_suspends",
+  "chain": [
+    {
+      "skillId": "probe",
+      "version": 1,
+      "entrypoint": "skill:Probe",
+      "effects": [
+        "read"
+      ],
+      "ctxGroups": [
+        "files"
+      ],
+      "files": {
+        "skill.py": "from naim_skill import Skill\n\n\nclass Probe(Skill):\n    skill_id = \"probe\"\n    effects = frozenset(['read'])\n\n    def execute(self, args, ctx):\n        data = ctx.files.read_bytes(args[\"grantId\"], args[\"path\"])\n        return {\"size\": len(data)}\n"
+      }
+    }
+  ],
+  "arguments": {
+    "grantId": "g",
+    "path": "report.pdf"
+  },
+  "expect": {
+    "status": "suspended",
+    "journal": [],
+    "pending": {
+      "seq": 0,
+      "op": "files.read_bytes",
+      "args": {
+        "grantId": "g",
+        "path": "report.pdf",
+        "offset": 0,
+        "length": 2097152
+      },
+      "effect": "read",
+      "group": "files"
+    }
+  }
+}

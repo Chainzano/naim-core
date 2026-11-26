@@ -1,0 +1,27 @@
+{
+  "name": "ctx_groups_check",
+  "mode": "check",
+  "chain": [
+    {
+      "skillId": "probe",
+      "version": 1,
+      "entrypoint": "skill:Probe",
+      "effects": [
+        "read"
+      ],
+      "ctxGroups": [],
+      "files": {
+        "skill.py": "from naim_skill import Skill\n\n\nclass Probe(Skill):\n    skill_id = \"probe\"\n    effects = frozenset(['read'])\n\n    def execute(self, args, ctx):\n        return {\"files\": ctx.files.list(args[\"grantId\"])}\n"
+      }
+    }
+  ],
+  "expect": {
+    "passed": false,
+    "problems": [
+      {
+        "check": "ctx_groups",
+        "path": "skill.py"
+      }
+    ]
+  }
+}

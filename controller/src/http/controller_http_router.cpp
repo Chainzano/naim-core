@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdint>
 #include <ctime>
+#include <iostream>
 #include <limits>
 #include <string_view>
 
@@ -30,6 +31,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/plane_runtime_token.h"
+#include "skills/plane_skill_call_http_service.h"
 #include "skills/skill_authoring_service.h"
 
 using nlohmann::json;
@@ -682,6 +684,52 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           request_contract_support.BuildInteractionResponseHeaders(request_id));
     } catch (const std::exception&) {
       return build_error(500, "subject_bind_unavailable", "subject binding unavailable");
+    }
+  }
+  // The routes of client program executors: packages and ctx operations of
+  // device calls, and skill runs without a model turn.
+  for (const std::string_view marker : {"/interaction/skill-calls/", "/interaction/skill-runs"}) {
+    const auto marker_pos = remainder.find(marker);
+    if (marker_pos == std::string::npos || marker_pos == 0) continue;
+    const std::string plane_name = remainder.substr(0, marker_pos);
+    const std::string route = remainder.substr(marker_pos + std::string("/interaction/").size());
+    const auto respond_error = [&](int status_code, const std::string &code,
+                                   const std::string &message) {
+      return deps_.build_json_response(status_code, json{{"error", code}, {"message", message}},
+                                       {});
+    };
+    try {
+      naim::ControllerStore store(db_path_);
+      store.Initialize();
+      if (!store.LoadPlane(plane_name).has_value()) {
+        return respond_error(404, "plane_not_found", "plane '" + plane_name + "' not found");
+      }
+      const auto authenticated =
+          auth_support_.AuthenticatePlaneRequest(store, request, plane_name);
+      if (!authenticated.has_value()) {
+        return respond_error(401, "unauthorized", kPlaneCredentialMessage);
+      }
+      const auto principal = ResolveInteractionRequestPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value()) {
+        return respond_error(403, "subject_scope_forbidden",
+                             "external subject requires a scoped service account");
+      }
+      const PlaneSkillCallHttpService skill_calls(
+          [this](const std::string &plane, const InteractionRequestContext &context,
+                 std::optional<InteractionValidationError> *error) {
+            return PlaneTools::Prepare(interaction_service_.ResolvePlane(db_path_, plane), context,
+                                       interaction_service_.MakePlaneToolsBackends(), error);
+          });
+      if (auto response = skill_calls.Handle(plane_name, route, request, principal->owner_kind,
+                                             principal->owner_user_id)) {
+        return *response;
+      }
+      return respond_error(404, "not_found", "unknown route");
+    } catch (const std::exception &error) {
+      // The cause goes to the log, not to the caller.
+      std::cerr << "[naim-controller] skill call route: " << error.what() << "\n";
+      return respond_error(500, "internal_error", "the skill call route failed");
     }
   }
   // Background skill creation jobs: the owner reads and cancels its jobs; an

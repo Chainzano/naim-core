@@ -19,6 +19,15 @@ namespace naim::controller {
 std::string SkillChainProblem(naim::ControllerStore& store,
                               const naim::SkillVersionRecord& version);
 
+// The versions from the root skill to `version`. Throws
+// std::invalid_argument for a broken chain.
+std::vector<naim::SkillVersionRecord> SkillRunnerVersions(
+    naim::ControllerStore& store, const naim::SkillVersionRecord& version);
+
+// One runner chain item without its files: skillId, version, entrypoint,
+// effects and ctxGroups.
+nlohmann::json SkillRunnerPackage(const naim::SkillVersionRecord& version);
+
 // The runner chain of a program version: the versions from the root skill to
 // `version`, each with its package files.
 nlohmann::json BuildSkillRunnerChain(naim::ControllerStore& store,

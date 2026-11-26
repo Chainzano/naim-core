@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -170,6 +171,17 @@ struct InteractionSessionResult {
   nlohmann::json skill_authoring = nlohmann::json::array();
 };
 
+// naim_ctx.executor: the program skill executor of the client. The
+// controller sends a program call to the client (naim_skill_exec) only when
+// the runtime and the library set match the version and the chain fits.
+struct NaimCtxExecutor {
+  std::string runtime;
+  std::string libs;
+  // appcontainer, bubblewrap or seatbelt.
+  std::string sandbox;
+  std::int64_t max_package_bytes = 0;
+};
+
 struct InteractionRequestContext {
   std::string request_id;
   int skills_resolve_ms = 0;
@@ -192,6 +204,8 @@ struct InteractionRequestContext {
   int dispatch_timeout_ms = 90000;
   // naim_ctx.capabilities: the context operations that the client does.
   std::vector<std::string> naim_ctx_capabilities;
+  // naim_ctx.executor, or empty when the client has no program executor.
+  std::optional<NaimCtxExecutor> naim_ctx_executor;
   // The plane tools of this request, or null.
   std::shared_ptr<const PlaneTools> plane_tools;
   // The notices of finished background skill creation jobs of the owner and

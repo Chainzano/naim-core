@@ -8,10 +8,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 18170 skillrunner \
     && useradd --system --uid 18170 --gid 18170 --no-create-home skillrunner
-COPY runtime/skill-runner/requirements.txt /runtime/skill-runner/requirements.txt
+# The hashed lock of the platform: the same libraries as on clients.
+COPY runtime/skill-runner/locks /runtime/skill-runner/locks
 RUN python3 -m venv /opt/naim-skill-venv \
-    && /opt/naim-skill-venv/bin/pip install --no-cache-dir \
-        -r /runtime/skill-runner/requirements.txt
+    && /opt/naim-skill-venv/bin/pip install --no-cache-dir --require-hashes \
+        --only-binary=:all: \
+        -r "/runtime/skill-runner/locks/linux-$(uname -m).txt"
 COPY runtime/skill-runner /runtime/skill-runner
 # Mount point of the cgroup2 file system of the call cgroups.
 RUN mkdir -p /run/naim-cgroup

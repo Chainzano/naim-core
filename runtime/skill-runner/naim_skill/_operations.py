@@ -14,6 +14,14 @@ EFFECTS = frozenset({"none", "read", "write", "network", "device"})
 # journal, so that a replay gives the program the same values.
 EXECUTOR_GROUPS = frozenset({"clock", "random"})
 
+# Groups that a version declares in `ctxGroups`. The controller places a call
+# by them: `files`, `devices` and `ui` hold user data on the client device.
+# The executor refuses an operation of a group that the version does not
+# declare.
+CTX_GROUPS = frozenset({"files", "devices", "ui", "knowledge", "http"})
+# The largest part of a file that one files.read_bytes operation returns.
+MAX_READ_BYTES = 2 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class Operation:

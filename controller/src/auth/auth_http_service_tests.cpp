@@ -1367,6 +1367,70 @@ void TestSkillAuthoringJobRoutes() {
 } // namespace
 
 
+// The routes of client executors: plane credential, method and route checks
+// before any plane resolution.
+void TestSkillCallRoutes() {
+  auto temp = MakeTempDir("naim-skill-call-routes");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin = store.CreateBootstrapAdmin("admin");
+  naim::AuthSessionRecord session;
+  session.token_hash = naim::ComputeSha256Hex("calls-web");
+  session.user_id = admin.id;
+  session.session_kind = "web";
+  session.expires_at = "2099-01-01 00:00:00";
+  store.InsertAuthSession(session);
+  const std::string plane = "calls-plane";
+  store.ReplaceDesiredState(BuildProtectedDesiredState(plane), 1);
+  AuthSupportService auth;
+  naim::controller::ControllerRuntimeSupportService runtime;
+  naim::controller::DesiredStatePolicyService policy;
+  naim::controller::InteractionRuntimeSupportService interaction_runtime;
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  naim::controller::ControllerHealthService health;
+  naim::controller::ControllerHttpRouter::Deps deps;
+  deps.build_json_response = [](int status, const json &payload,
+                                const std::map<std::string, std::string> &headers) {
+    HttpResponse response;
+    response.status_code = status;
+    response.body = payload.dump();
+    response.headers = headers;
+    return response;
+  };
+  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
+                                                std::nullopt, false, auth, interaction, health,
+                                                {}, {}, std::move(deps));
+  const auto call = [&](const std::string &method, const std::string &path, bool signed_in) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    request.body = "{}";
+    if (signed_in) request.headers["cookie"] = "naim.sid=calls-web";
+    const auto response = router.HandleRequest(request);
+    return std::make_pair(response.status_code, json::parse(response.body, nullptr, false));
+  };
+  const std::string base = "/api/v1/planes/" + plane + "/interaction/";
+  const std::string id(32, 'a');
+  for (const auto &route : std::vector<std::string>{"skill-runs", "skill-calls/" + id + "/ctx"}) {
+    Expect(call("POST", base + route, false).first == 401,
+           "a skill call route needs the plane credential");
+  }
+  Expect(call("GET", base + "skill-calls/" + id + "/packages/" + std::string(64, 'b'), false)
+                 .first == 401,
+         "the package route needs the plane credential");
+  Expect(call("GET", base + "skill-runs", true).first == 405,
+         "skill-runs accepts POST only");
+  Expect(call("POST", base + "skill-calls/" + id + "/packages/x", true).first == 405,
+         "the package route accepts GET only");
+  const auto unknown = call("POST", base + "skill-calls/" + id + "/other", true);
+  Expect(unknown.first == 404 && unknown.second.at("error") == "not_found",
+         "an unknown skill call route is not found");
+  Expect(call("POST", "/api/v1/planes/missing-plane/interaction/skill-runs", true).first == 404,
+         "an unknown plane is not found");
+  std::cout << "ok: skill-call-routes" << '\n';
+}
+
 int auth_http_service_tests() {
   TestSshVerifyCanIssueCookieOnlySession();
   TestUserStorageAdminApiAndSecuredChallengeGuards();
@@ -1379,6 +1443,7 @@ int auth_http_service_tests() {
   TestPersonalEmailSessionAndOriginGuards();
   TestOperatorRoutesRequireAccess();
   TestSkillAuthoringJobRoutes();
+  TestSkillCallRoutes();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 }

@@ -131,7 +131,8 @@ const char* kUsage =
     "## Результат\nИтог.\n## Ограничения\nТолько CSV.\n";
 
 json ProgramVersion(const std::string& class_name, const std::vector<std::string>& effects,
-                    const std::optional<std::pair<std::string, int>>& extends = std::nullopt) {
+                    const std::optional<std::pair<std::string, int>>& extends = std::nullopt,
+                    const std::vector<std::string>& ctx_groups = {"files"}) {
   json payload{
       {"kind", "program"},
       {"usage", kUsage},
@@ -139,6 +140,7 @@ json ProgramVersion(const std::string& class_name, const std::vector<std::string
       {"inputSchema", {{"type", "object"}}},
       {"outputSchema", {{"type", "object"}}},
       {"effects", effects},
+      {"ctxGroups", ctx_groups},
       {"package",
        {{"files",
          {{{"path", "skill.py"}, {"contentBase64", Base64("class " + class_name + ": pass\n")}},
@@ -307,8 +309,17 @@ void TestProgramValidation() {
   auto author = payload;
   author["author"]["createdIn"] = "cascade";
   refused(author, "cascade versions come only from the controller");
+  auto no_groups = payload;
+  no_groups.erase("ctxGroups");
+  refused(no_groups, "a program version declares ctxGroups");
+  for (const auto& groups : {json::array({"disk"}), json::array({"files", "files"}), json("files")}) {
+    auto wrong = payload;
+    wrong["ctxGroups"] = groups;
+    refused(wrong, "ctxGroups are unique files, devices, ui, knowledge or http");
+  }
 
   const auto version = service.CreateVersion(fixture.db_path, "csv-report", payload);
+  Expect(version.at("ctxGroups") == json::array({"files"}), "the version JSON has ctxGroups");
   Expect(version.at("runtime").at("libraries") == "naim-skill-libs-2026.11" &&
              version.at("limits").at("ctx_calls") == 50 &&
              version.at("package").at("files").size() == 2 &&
@@ -328,6 +339,14 @@ void TestProgramValidation() {
           "a child declares the parent effects");
   refused(ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("parent", 9)),
           "the parent version must exist");
+  refused(ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("parent", 1), {"knowledge"}),
+          "a child declares the parent ctx groups");
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  const auto chain =
+      naim::controller::BuildSkillRunnerChain(store, *store.LoadSkillVersion("parent", 1));
+  Expect(chain.at(0).at("ctxGroups") == json::array({"files"}),
+         "the runner chain carries the ctx groups");
   std::cout << "ok: skills-factory-program-validation" << '\n';
 }
 

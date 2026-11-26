@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from naim_skill._operations import CTX_GROUPS
+
 PACKAGE_LIMIT = 1024 * 1024
 SKILL_ID = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 ENTRYPOINT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):([A-Za-z_][A-Za-z0-9_]*)$")
@@ -78,11 +80,13 @@ def _own_receiver(node: ast.AST) -> bool:
 
 class _ModuleChecker(ast.NodeVisitor):
     def __init__(self, path: str, allowed_skills: frozenset[str],
-                 test_file: bool, depth: int) -> None:
+                 test_file: bool, depth: int,
+                 ctx_groups: frozenset[str]) -> None:
         self.path = path
         self.allowed_skills = allowed_skills
         self.test_file = test_file
         self.depth = depth
+        self.ctx_groups = ctx_groups
         self.aliases: dict[str, str] = {}
         self.problems: list[Problem] = []
 
@@ -178,6 +182,13 @@ class _ModuleChecker(ast.NodeVisitor):
                 and node.value.id == "ctx"):
             self.problem("determinism", node,
                          f".{attribute} differs between runs; use ctx.now()")
+        # `ctx.files` and the other groups need the group in ctxGroups. The
+        # executor refuses an undeclared group at run time too.
+        if (attribute in CTX_GROUPS and attribute not in self.ctx_groups
+                and not self.test_file and isinstance(node.value, ast.Name)
+                and node.value.id == "ctx"):
+            self.problem("ctx_groups", node,
+                         f"ctx.{attribute} needs '{attribute}' in ctxGroups")
         self.nondeterministic(node, self.dotted(node))
         self.generic_visit(node)
 
@@ -252,12 +263,18 @@ def _check_entrypoint(tree: ast.Module, class_name: str, path: str,
 
 
 def check_package(directory: Path, skill_id: str, entrypoint: str,
-                  ancestors: tuple[str, ...] = ()) -> list[Problem]:
+                  ancestors: tuple[str, ...] = (),
+                  ctx_groups: frozenset[str] = frozenset()) -> list[Problem]:
     """Check one skill package. Return the problems; empty means passed.
 
     `ancestors` are the skill ids of the parent chain, nearest parent first.
+    `ctx_groups` are the context groups that the version declares.
     """
     problems: list[Problem] = []
+    unknown = ctx_groups - CTX_GROUPS
+    if unknown:
+        problems.append(Problem("ctx_groups", "", 0, "Unknown ctxGroups: "
+                                + ", ".join(sorted(unknown))))
     if not SKILL_ID.match(skill_id):
         problems.append(Problem("package", "", 0, f"Invalid skill id {skill_id}"))
     match = ENTRYPOINT.match(entrypoint)
@@ -303,7 +320,7 @@ def check_package(directory: Path, skill_id: str, entrypoint: str,
             continue
         test_file = relative.split("/")[0] == "tests"
         checker = _ModuleChecker(relative, allowed_skills, test_file,
-                                 relative.count("/"))
+                                 relative.count("/"), ctx_groups)
         try:
             checker.visit(tree)
         except RecursionError:

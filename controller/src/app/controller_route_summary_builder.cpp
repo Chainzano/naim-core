@@ -87,6 +87,9 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                    "/api/v1/planes/<plane>/subjects/memory/search",
                    "/api/v1/planes/<plane>/interaction/chat/completions",
                    "/api/v1/planes/<plane>/interaction/chat/completions/stream",
+                   "/api/v1/planes/<plane>/interaction/skill-runs",
+                   "/api/v1/planes/<plane>/interaction/skill-calls/<id>/ctx",
+                   "/api/v1/planes/<plane>/interaction/skill-calls/<id>/packages/<sha256>",
                });
   if (webgateway_routes_enabled) {
     AppendRoutes(routes,

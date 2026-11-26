@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 import textwrap
 import unittest
 import zlib
 from pathlib import Path
 
-from naim_skill_runner import (BubblewrapLauncher, SkillPackage,
-                               UnsandboxedLauncher)
+from naim_skill._operations import CTX_GROUPS
+from naim_skill_runner import BubblewrapLauncher, SkillPackage
+from naim_skill_runner.launchers import make_launcher
+from naim_skill_runner.seccomp_filter import build_filter
 
 TABLE_READ = '''
 import csv
@@ -207,18 +210,32 @@ def minimal_pdf(pages: list[str]) -> bytes:
     return bytes(output)
 
 
-def sandbox_mode() -> str:
-    """`bwrap` runs the executor tests in bubblewrap, `none` without it."""
-    mode = os.environ.get("NAIM_SKILL_RUNNER_SANDBOX", "")
-    if mode:
-        return mode
-    return "bwrap" if shutil.which("bwrap") else "none"
+def launcher_name() -> str:
+    """The launcher of the executor tests: NAIM_SKILL_LAUNCHER, else the
+    sandbox of this platform when it is available, else `none`."""
+    name = os.environ.get("NAIM_SKILL_LAUNCHER", "")
+    if name:
+        return name
+    if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file():
+        return "seatbelt"
+    return "bubblewrap" if shutil.which("bwrap") else "none"
+
+
+def seccomp_filter() -> bytes | None:
+    """The seccomp filter of this host, or None without libseccomp."""
+    try:
+        return build_filter()
+    except Exception:  # No system Python with libseccomp bindings.
+        return None
 
 
 def launcher():
-    if sandbox_mode() == "bwrap":
-        return BubblewrapLauncher()
-    return UnsandboxedLauncher()
+    if launcher_name() == "bubblewrap":
+        # The executor tests also run on hosts without libseccomp.
+        return BubblewrapLauncher(seccomp_filter=seccomp_filter())
+    return make_launcher(launcher_name(), helper=Path(helper)
+                         if (helper := os.environ.get(
+                             "NAIM_SKILL_SANDBOX_HELPER")) else None)
 
 
 class PackageTestCase(unittest.TestCase):
@@ -231,7 +248,8 @@ class PackageTestCase(unittest.TestCase):
 
     def package(self, skill_id: str, files: dict[str, str | bytes],
                 version: int = 1, effects: tuple[str, ...] = ("none",),
-                entrypoint: str = "skill:TestSkill") -> SkillPackage:
+                entrypoint: str = "skill:TestSkill",
+                ctx_groups: frozenset[str] = CTX_GROUPS) -> SkillPackage:
         directory = self.root / f"{skill_id}-{version}"
         shutil.rmtree(directory, ignore_errors=True)
         for name, content in files.items():
@@ -244,22 +262,26 @@ class PackageTestCase(unittest.TestCase):
                                 encoding="utf-8")
         directory.mkdir(parents=True, exist_ok=True)
         return SkillPackage(skill_id, version, entrypoint, frozenset(effects),
-                            directory)
+                            directory, frozenset(ctx_groups))
 
     def csv_chain(self) -> list[SkillPackage]:
         table = self.package("table-read", {"skill.py": TABLE_READ},
                              version=2, effects=("read",),
-                             entrypoint="skill:TableSkill")
+                             entrypoint="skill:TableSkill",
+                             ctx_groups=frozenset({"files"}))
         report = self.package("csv-report", {
             "skill.py": CSV_REPORT,
             "tests/test_skill.py": CSV_REPORT_TEST},
-            version=3, effects=("read",), entrypoint="skill:CsvReportSkill")
+            version=3, effects=("read",), entrypoint="skill:CsvReportSkill",
+            ctx_groups=frozenset({"files"}))
         return [table, report]
 
     def pdf_chain(self) -> list[SkillPackage]:
         text = self.package("pdf-text", {"skill.py": PDF_TEXT},
-                            effects=("read",), entrypoint="skill:PdfTextSkill")
+                            effects=("read",), entrypoint="skill:PdfTextSkill",
+                            ctx_groups=frozenset({"files"}))
         count = self.package("pdf-word-count", {"skill.py": PDF_WORD_COUNT},
                              effects=("read",),
-                             entrypoint="skill:PdfWordCountSkill")
+                             entrypoint="skill:PdfWordCountSkill",
+                             ctx_groups=frozenset({"files"}))
         return [text, count]

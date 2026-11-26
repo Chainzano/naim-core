@@ -405,6 +405,59 @@ nlohmann::json ContractMetadata(const PlaneInteractionResolution& resolution,
 
 }  // namespace
 
+bool IsNaimCtxCapability(std::string_view capability) {
+  return capability == "files" || capability == "devices" || capability == "ui";
+}
+
+std::optional<std::pair<std::string, std::string>> ParseNaimCtx(
+    const nlohmann::json& value, std::vector<std::string>* capabilities,
+    std::optional<NaimCtxExecutor>* executor) {
+  const auto invalid = std::make_pair(std::string("naim_ctx"),
+                                      std::string("naim_ctx must be an object with a capabilities "
+                                                  "array and an optional executor"));
+  if (!value.is_object()) return invalid;
+  for (const auto& [key, item] : value.items()) {
+    if (key != "capabilities" && key != "executor") return invalid;
+  }
+  const auto items = value.value("capabilities", nlohmann::json::array());
+  if (!items.is_array()) return invalid;
+  capabilities->clear();
+  for (const auto& capability : items) {
+    if (!capability.is_string() || !IsNaimCtxCapability(capability.get<std::string>()) ||
+        std::find(capabilities->begin(), capabilities->end(), capability.get<std::string>()) !=
+            capabilities->end()) {
+      return std::make_pair(std::string("naim_ctx.capabilities"),
+                            std::string("naim_ctx.capabilities items must be unique: files, "
+                                        "devices or ui"));
+    }
+    capabilities->push_back(capability.get<std::string>());
+  }
+  executor->reset();
+  if (!value.contains("executor")) return std::nullopt;
+  const auto& shape = value.at("executor");
+  // The texts go back to the client in naim_skill_exec: short names only.
+  const auto text = [&](const char* key) {
+    return shape.contains(key) && shape.at(key).is_string() &&
+           !shape.at(key).get_ref<const std::string&>().empty() &&
+           shape.at(key).get_ref<const std::string&>().size() <= 64;
+  };
+  const bool exact = shape.is_object() && shape.size() == 4 && text("runtime") && text("libs") &&
+                     text("sandbox") && shape.contains("maxPackageBytes") &&
+                     shape.at("maxPackageBytes").is_number_integer();
+  const auto sandbox = exact ? shape.at("sandbox").get<std::string>() : std::string{};
+  const auto bytes = exact ? shape.at("maxPackageBytes").get<std::int64_t>() : 0;
+  if (!exact || (sandbox != "appcontainer" && sandbox != "bubblewrap" && sandbox != "seatbelt") ||
+      bytes < kMinExecutorPackageBytes || bytes > kMaxExecutorPackageBytes) {
+    return std::make_pair(std::string("naim_ctx.executor"),
+                          std::string("naim_ctx.executor must be {runtime, libs, sandbox: "
+                                      "appcontainer, bubblewrap or seatbelt, maxPackageBytes: "
+                                      "1 MiB to 64 MiB}"));
+  }
+  *executor = NaimCtxExecutor{shape.at("runtime").get<std::string>(),
+                              shape.at("libs").get<std::string>(), sandbox, bytes};
+  return std::nullopt;
+}
+
 nlohmann::json InteractionRequestValidator::ParsePayload(
     const std::string& body) const {
   return body.empty() ? nlohmann::json::object() : nlohmann::json::parse(body);
@@ -725,35 +778,15 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
     };
   }
   if (payload.contains("naim_ctx")) {
-    const auto& naim_ctx = payload.at("naim_ctx");
-    const auto capabilities =
-        naim_ctx.is_object() ? naim_ctx.value("capabilities", nlohmann::json::array())
-                             : nlohmann::json(nullptr);
-    if (!naim_ctx.is_object() || !capabilities.is_array() ||
-        naim_ctx.size() != (naim_ctx.contains("capabilities") ? 1U : 0U)) {
+    if (const auto invalid =
+            ParseNaimCtx(payload.at("naim_ctx"), &context->naim_ctx_capabilities,
+                         &context->naim_ctx_executor)) {
       return InteractionValidationError{
           "malformed_request",
-          "naim_ctx must be an object with a capabilities array",
+          invalid->second,
           false,
-          nlohmann::json{{"field", "naim_ctx"}},
+          nlohmann::json{{"field", invalid->first}},
       };
-    }
-    context->naim_ctx_capabilities.clear();
-    for (const auto& capability : capabilities) {
-      if (!capability.is_string() ||
-          !IsNaimCtxCapability(capability.get<std::string>()) ||
-          std::find(context->naim_ctx_capabilities.begin(),
-                    context->naim_ctx_capabilities.end(),
-                    capability.get<std::string>()) !=
-              context->naim_ctx_capabilities.end()) {
-        return InteractionValidationError{
-            "malformed_request",
-            "naim_ctx.capabilities items must be unique: files, devices or ui",
-            false,
-            nlohmann::json{{"field", "naim_ctx.capabilities"}},
-        };
-      }
-      context->naim_ctx_capabilities.push_back(capability.get<std::string>());
     }
     payload.erase("naim_ctx");
   }

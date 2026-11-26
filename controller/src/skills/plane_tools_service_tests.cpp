@@ -99,7 +99,7 @@ void TestRequestValidation() {
     World world(std::string("validation-") + protocol);
     world.resolution.desired_state.interaction->response_protocol = protocol;
     const InteractionRequestValidator validator;
-    for (const auto* name : {"skill_run", "skill_read", "naim_ctx"}) {
+    for (const auto* name : {"skill_run", "skill_read", "naim_ctx", "naim_skill_exec"}) {
       auto payload = UserPayload("hi");
       payload["tools"].push_back({{"type", "function"}, {"function", {{"name", name}}}});
       InteractionRequestContext context;
@@ -847,7 +847,7 @@ void TestStoredKnowledgeScope() {
 void TestRootSkillOfChain() {
   World world("root");
   const auto factory = MakeFactory();
-  auto child = ProgramVersion("Skill", {"read"});
+  auto child = ProgramVersion("Skill", {"read"}, json::object(), {"files", "knowledge"});
   child["extends"] = {{"skillId", "kv-count"}, {"version", 1}};
   factory.CreateVersion(world.db_path, "mixed", child);
   factory.ApproveVersion(world.db_path, "mixed", 2);
@@ -1447,13 +1447,63 @@ void TestPublicProgressScanThisTurn() {
              Call("read-2", "read_company", json::object())},
             &payloads, &events);
   Expect(payloads.size() >= 2 &&
-             payloads.at(1).at("tool_choice").at("function").at("name") == "report_progress",
+             payloads.at(1).at("tool_choice") == "required" &&
+             payloads.at(1).at("tools").size() == 1 &&
+             payloads.at(1).at("tools").at(0).at("function").at("name") == "report_progress",
          "an action explanation of an earlier turn does not count");
   std::cout << "ok: plane-tools-public-progress-scan" << '\n';
 }
 
 
 }  // namespace
+
+// public-v1 on llama.cpp: a model that writes text after a plane round gets
+// a retry that forces finish_response with a string tool_choice and one tool.
+void TestPublicRetryAfterPlaneRound() {
+  World world("public-retry");
+  world.resolution.desired_state.interaction->response_protocol = "public-v1";
+  json payload{{"messages", json::array({{{"role", "user"}, {"content", "count"}}})},
+               {"tools", json::array()}};
+  auto context = Context(world, payload);
+  Expect(context.plane_tools->SystemInstruction().find("call finish_response") !=
+             std::string::npos,
+         "the public-v1 plane prompt names the final call");
+  std::vector<json> payloads;
+  ResolvedInteractionPolicy policy;
+  const auto result = ExecutePublicResponseWithRunner(
+      world.resolution, context, policy,
+      [&](const json& request, int, const auto&) {
+        payloads.push_back(request);
+        StreamedInteractionSegmentResult segment;
+        segment.summary.finish_reason = "tool_calls";
+        if (payloads.size() == 1) {
+          segment.assistant_message = ToolCalls(json::array({Call(
+              "run-1", "skill_run", {{"skillId", "kv-count"}, {"arguments", json::object()}})}));
+        } else if (payloads.size() == 2) {
+          segment.summary.finish_reason = "stop";
+          segment.assistant_message = Text("Two hits.");
+        } else {
+          segment.assistant_message = ToolCalls(json::array(
+              {Call("finish-1", "finish_response",
+                    {{"text", "Two hits."}, {"result", {{"hits", 2}}}})}));
+        }
+        return segment;
+      },
+      [](const std::string&, const json&) { return true; });
+  Expect(result.completion_status == "completed" && result.content == "Two hits." &&
+             result.public_response.at("result") == json::object(),
+         "the retry completes, and a result without a result schema is {}");
+  Expect(payloads.size() == 3 && payloads.at(1).at("tool_choice") == "required" &&
+             payloads.at(1).at("tools").size() > 1 &&
+             payloads.at(2).at("tool_choice") == "required" &&
+             payloads.at(2).at("tools").size() == 1 &&
+             payloads.at(2).at("tools").at(0).at("function").at("name") == "finish_response",
+         "the retry forces finish_response with tool_choice required and only that tool");
+  for (const auto& request : payloads) {
+    Expect(request.at("tool_choice").is_string(), "no request uses a named tool_choice");
+  }
+  std::cout << "ok: plane-tools-public-retry" << '\n';
+}
 
 int plane_tools_service_tests() {
   TestAvailability();
@@ -1478,5 +1528,6 @@ int plane_tools_service_tests() {
   TestRevokeThroughUpstream();
   TestPersistOnlyUnfinished();
   TestPublicProgressScanThisTurn();
+  TestPublicRetryAfterPlaneRound();
   return 0;
 }

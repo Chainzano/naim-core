@@ -16,7 +16,8 @@ using sqlite_store_support::ToOptionalColumnInt;
 constexpr const char* kSkillCallColumns =
     "id, plane_name, owner_kind, owner_user_id, session_id, knowledge_json, tool_call_id, "
     "skill_id, version, package_sha256, arguments_json, journal_json, pending_json, status, "
-    "result_json, duration_ms, created_at, updated_at, expires_at";
+    "result_json, duration_ms, placement, client_journal_json, revision, created_at, "
+    "updated_at, expires_at";
 
 // The time format of the other expiring rows of this store.
 constexpr const char* kNow = "strftime('%Y-%m-%d %H:%M:%S', 'now')";
@@ -43,9 +44,12 @@ SkillCallRecord ReadSkillCall(sqlite3_stmt* statement) {
   call.status = ToColumnText(statement, 13);
   call.result_json = ToColumnText(statement, 14);
   call.duration_ms = sqlite3_column_int(statement, 15);
-  call.created_at = ToColumnText(statement, 16);
-  call.updated_at = ToColumnText(statement, 17);
-  call.expires_at = ToColumnText(statement, 18);
+  call.placement = ToColumnText(statement, 16);
+  call.client_journal_json = ToColumnText(statement, 17);
+  call.revision = sqlite3_column_int(statement, 18);
+  call.created_at = ToColumnText(statement, 19);
+  call.updated_at = ToColumnText(statement, 20);
+  call.expires_at = ToColumnText(statement, 21);
   return call;
 }
 
@@ -63,7 +67,8 @@ void ControllerStore::InsertSkillCall(const SkillCallRecord& call) {
   SqliteStatement statement(
       AsSqlite(db_),
       std::string("INSERT INTO skill_calls(") + kSkillCallColumns +
-          ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, " +
+          ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18, "
+          "?19, 0, " +
           kNow + ", " + kNow + ", COALESCE(NULLIF(?17, ''), " + kOpenExpiry + "));");
   statement.BindText(1, call.id);
   statement.BindText(2, call.plane_name);
@@ -82,6 +87,8 @@ void ControllerStore::InsertSkillCall(const SkillCallRecord& call) {
   statement.BindText(15, call.result_json);
   statement.BindInt(16, call.duration_ms);
   statement.BindText(17, call.expires_at);
+  statement.BindText(18, call.placement);
+  statement.BindText(19, call.client_journal_json);
   statement.StepDone();
 }
 
@@ -97,15 +104,19 @@ std::optional<SkillCallRecord> ControllerStore::LoadSkillCall(const std::string&
   return ReadSkillCall(statement.raw());
 }
 
-bool ControllerStore::UpdateSkillCall(const SkillCallRecord& call,
+bool ControllerStore::UpdateSkillCall(SkillCallRecord& call,
                                       const std::string& expected_status) {
   const bool finished = Finished(call.status);
   SqliteStatement statement(
       AsSqlite(db_),
       std::string("UPDATE skill_calls SET journal_json = ?2, pending_json = ?3, status = ?4, "
-                  "result_json = ?5, duration_ms = ?6, updated_at = ") +
-          kNow + ", expires_at = " + (finished ? kFinishedExpiry : kOpenExpiry) +
-          " WHERE id = ?1 AND status = ?7;");
+                  "result_json = ?5, duration_ms = ?6, placement = ?8, client_journal_json = ?9, "
+                  "revision = revision + 1, updated_at = ") +
+          kNow + ", expires_at = " +
+          (finished ? std::string(kFinishedExpiry)
+                    : std::string("CASE WHEN ?8 = 'device' THEN expires_at ELSE ") + kOpenExpiry +
+                          " END") +
+          " WHERE id = ?1 AND status = ?7 AND revision = ?10;");
   statement.BindText(1, call.id);
   // The journal is needed only to run the call again.
   statement.BindText(2, finished ? std::string("[]") : call.journal_json);
@@ -114,8 +125,13 @@ bool ControllerStore::UpdateSkillCall(const SkillCallRecord& call,
   statement.BindText(5, call.result_json);
   statement.BindInt(6, call.duration_ms);
   statement.BindText(7, expected_status);
+  statement.BindText(8, call.placement);
+  statement.BindText(9, call.client_journal_json);
+  statement.BindInt(10, call.revision);
   statement.StepDone();
-  return sqlite3_changes(AsSqlite(db_)) == 1;
+  if (sqlite3_changes(AsSqlite(db_)) != 1) return false;
+  ++call.revision;
+  return true;
 }
 
 }  // namespace naim

@@ -30,7 +30,8 @@ def request_package(package: SkillPackage) -> dict:
              for path in sorted(package.directory.rglob("*")) if path.is_file()]
     return {"skillId": package.skill_id, "version": package.version,
             "entrypoint": package.entrypoint,
-            "effects": sorted(package.effects), "files": files}
+            "effects": sorted(package.effects),
+            "ctxGroups": sorted(package.ctx_groups), "files": files}
 
 
 class ServiceTests(PackageTestCase):
@@ -77,7 +78,7 @@ class ServiceTests(PackageTestCase):
             with self.subTest(path=path):
                 package = {"skillId": "probe", "version": 1,
                            "entrypoint": "skill:Probe", "effects": ["none"],
-                           "files": [{"path": path, "contentBase64": ""}]}
+                           "ctxGroups": [], "files": [{"path": path, "contentBase64": ""}]}
                 status, reply = self.call("/v1/check", {"chain": [package]})
                 self.assertEqual(status, HTTPStatus.BAD_REQUEST, reply)
 
@@ -85,7 +86,7 @@ class ServiceTests(PackageTestCase):
         data = base64.b64encode(b"0" * (PACKAGE_LIMIT + 1)).decode()
         package = {"skillId": "probe", "version": 1,
                    "entrypoint": "skill:Probe", "effects": ["none"],
-                   "files": [{"path": "data.bin", "contentBase64": data}]}
+                   "ctxGroups": [], "files": [{"path": "data.bin", "contentBase64": data}]}
         status, reply = self.call("/v1/check", {"chain": [package]})
         self.assertEqual(status, HTTPStatus.BAD_REQUEST)
         self.assertIn("too large", reply["message"])

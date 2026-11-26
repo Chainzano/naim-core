@@ -38,6 +38,7 @@ json Draft(const std::string& skill_id, const std::vector<std::string>& effects,
       {"inputSchema", {{"type", "object"}}},
       {"outputSchema", {{"type", "object"}}},
       {"effects", effects},
+      {"ctxGroups", json::array({"knowledge"})},
       {"files",
        json::array({{{"path", "skill.py"},
                      {"content", "from naim_skill import Skill\n\n\nclass MadeSkill(Skill):\n"
@@ -284,7 +285,7 @@ void TestAuthoringOwnership() {
          "the model cannot change a model skill that another plane uses");
   store.DeletePlane("other-plane");
   factory.CreateSkill(world.db_path, json{{"id", "op-child"}, {"name", "operator child"}});
-  auto child = ProgramVersion("Skill", {"read"});
+  auto child = ProgramVersion("Skill", {"read"}, json::object(), {"files", "knowledge"});
   child["extends"] = {{"skillId", "made-own"}, {"version", 2}};
   factory.CreateVersion(world.db_path, "op-child", child);
   factory.ApproveVersion(world.db_path, "op-child", 1);
@@ -851,6 +852,38 @@ void TestAuthoringPublic() {
 }
 }  // namespace
 
+// Both rule texts carry what a draft needs, and a rejected draft gives the
+// model the violation of the test run.
+void TestAuthoringRulesAndViolation() {
+  for (const bool background : {false, true}) {
+    const auto rules = SkillAuthoringInstruction(background);
+    for (const auto* item :
+         {"## When to use", "## Arguments", "## Result", "## Limits", "\"module:Class\"",
+          "skill_id = \"<skillId>\"", "Choose it in the first draft", "ctxGroups",
+          "from skills.<skillId with '_' for '-'>.<module> import <Class>", "context_for(",
+          "execute(self, args, ctx)", "ctx.files.read_bytes(", "A complete draft",
+          "\"entrypoint\": \"skill:WordCountSkill\"", "skill_id = \\\"word-count\\\"",
+          "tests/test_skill.py", "violation text"}) {
+      Expect(rules.find(item) != std::string::npos,
+             std::string(background ? "background" : "response") + " rules need: " + item);
+    }
+  }
+  Expect(SkillAuthoringInstruction(false).find("skill_create_background") != std::string::npos &&
+             SkillAuthoringInstruction(true).find("Do not talk to a user") != std::string::npos,
+         "each rule text keeps its own part");
+
+  World world("authoring-violation", true, true);
+  world.test_violation = "WordCountSkill.skill_id must be made-words";
+  auto context = Context(world, UserPayload("make"));
+  PlaneToolsLoop loop(context.plane_tools, {});
+  auto results =
+      PlaneRound(loop, json::array({Call("d1", "skill_draft", Draft("made-words", {"read"}))}));
+  Expect(results.at("d1").at("status") == "rejected" &&
+             results.at("d1").at("tests").at("violation") == world.test_violation,
+         "the draft result passes the violation of the test run to the model");
+  std::cout << "ok: plane-tools-authoring-rules" << '\n';
+}
+
 int skill_authoring_service_tests() {
   TestAuthoringSwitch();
   TestAuthoringDraft();
@@ -861,5 +894,6 @@ int skill_authoring_service_tests() {
   TestAuthoringWorkerThread();
   TestAuthoringJobTimeLimit();
   TestAuthoringPublic();
+  TestAuthoringRulesAndViolation();
   return 0;
 }

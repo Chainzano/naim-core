@@ -11,10 +11,8 @@ effect happens twice and no process waits for a client between requests.
 from __future__ import annotations
 
 import json
-import os
+import queue
 import random
-import selectors
-import signal
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -26,12 +24,17 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
-from naim_skill._operations import EFFECTS, OPERATIONS, Operation
+from naim_skill._operations import (CTX_GROUPS, EFFECTS, EXECUTOR_GROUPS,
+                                    OPERATIONS, Operation)
 from naim_skill._skill import STATUSES
 
 from .checks import SKILL_ID, module_name
 from .sandbox import Launched, Launcher, PackageMount
 
+# The runtime and the pinned library set of this executor. The controller
+# sends a call to a client executor only when both names match the version.
+RUNTIME = "python-3.13"
+LIBRARIES = "naim-skill-libs-2026.11"
 MAX_DEPTH = 4
 # Line limits by message type. The limit applies before the line is parsed,
 # because a parsed JSON value can need much more memory than its text.
@@ -43,6 +46,11 @@ STDERR_LIMIT = 16 * 1024
 LOG_LIMIT = 100
 PROGRESS_LIMIT = 50
 PROGRESS_INTERVAL = 0.2
+# Read chunks of the program output that wait for the session. The bound
+# keeps a program that writes without a stop from filling the memory.
+CHUNK_SIZE = 65536
+CHUNKS_IN_FLIGHT = 16
+STOP_TIMEOUT = 5.0
 
 
 def canonical(value: Any) -> str:
@@ -83,6 +91,8 @@ class SkillPackage:
     entrypoint: str
     effects: frozenset[str]
     directory: Path
+    # The context groups that the version declares (`ctxGroups`).
+    ctx_groups: frozenset[str] = frozenset()
 
     def start_record(self) -> dict[str, Any]:
         return {"skillId": self.skill_id, "version": self.version,
@@ -241,7 +251,11 @@ def _violation(message: dict[str, Any],
 
 
 class _Session:
-    """Line protocol with one program process, bounded by a deadline."""
+    """Line protocol with one program process, bounded by a deadline.
+
+    Threads read stdout and stderr and write stdin, so the session works with
+    the pipes of every platform.
+    """
 
     def __init__(self, launched: Launched, deadline: float,
                  result_limit: int) -> None:
@@ -252,17 +266,30 @@ class _Session:
         self.buffer = bytearray()
         self.stderr = bytearray()
         self.limit_error = ""
-        self._stderr_thread = threading.Thread(target=self._drain_stderr,
-                                               daemon=True)
-        self._stderr_thread.start()
-        self._out = self.process.stdout.fileno()
-        self._in = self.process.stdin.fileno()
-        os.set_blocking(self._in, False)
+        self._eof = False
+        self._chunks: queue.Queue[bytes] = queue.Queue(CHUNKS_IN_FLIGHT)
+        self._threads = [threading.Thread(target=target, daemon=True)
+                         for target in (self._read_stdout, self._drain_stderr)]
+        for thread in self._threads:
+            thread.start()
+
+    def _read_stdout(self) -> None:
+        stream = self.process.stdout
+        try:
+            for chunk in iter(lambda: stream.read1(CHUNK_SIZE), b""):
+                self._chunks.put(chunk)
+        except (OSError, ValueError):
+            pass
+        self._chunks.put(b"")
 
     def _drain_stderr(self) -> None:
-        for chunk in iter(lambda: self.process.stderr.read1(4096), b""):
-            self.stderr += chunk
-            del self.stderr[:-STDERR_LIMIT]
+        stream = self.process.stderr
+        try:
+            for chunk in iter(lambda: stream.read1(4096), b""):
+                self.stderr += chunk
+                del self.stderr[:-STDERR_LIMIT]
+        except (OSError, ValueError):
+            pass
 
     def _remaining(self) -> float:
         remaining = self.deadline - time.monotonic()
@@ -271,17 +298,21 @@ class _Session:
         return remaining
 
     def send(self, message: dict[str, Any]) -> None:
-        data = memoryview((canonical(message) + "\n").encode("utf-8"))
-        with selectors.DefaultSelector() as selector:
-            selector.register(self._in, selectors.EVENT_WRITE)
-            while data:
-                if not selector.select(self._remaining()):
-                    continue
-                try:
-                    written = os.write(self._in, data)
-                except BrokenPipeError:
-                    return  # The program ended; receive() reports it.
-                data = data[written:]
+        data = (canonical(message) + "\n").encode("utf-8")
+
+        def write() -> None:
+            try:
+                self.process.stdin.write(data)
+                self.process.stdin.flush()
+            except (OSError, ValueError):
+                pass  # The program ended; receive() reports it.
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        writer.join(self._remaining())
+        if writer.is_alive():
+            # The program does not read. stop() ends it and the write.
+            raise _Stop(error="timeout")
 
     def _check_size(self, size: int) -> None:
         """Stop when the current line is larger than its message type allows.
@@ -298,16 +329,18 @@ class _Session:
             raise _Stop(error="message_limit")
 
     def receive(self) -> dict[str, Any] | None:
-        with selectors.DefaultSelector() as selector:
-            selector.register(self._out, selectors.EVENT_READ)
-            while b"\n" not in self.buffer:
-                self._check_size(len(self.buffer))
-                if not selector.select(self._remaining()):
-                    continue
-                chunk = os.read(self._out, 65536)
-                if not chunk:
-                    return None
-                self.buffer += chunk
+        while b"\n" not in self.buffer:
+            self._check_size(len(self.buffer))
+            if self._eof:
+                return None
+            try:
+                chunk = self._chunks.get(timeout=self._remaining())
+            except queue.Empty:
+                continue
+            if not chunk:
+                self._eof = True
+                continue
+            self.buffer += chunk
         self._check_size(self.buffer.index(b"\n"))
         line, _, rest = bytes(self.buffer).partition(b"\n")
         self.buffer = bytearray(rest)
@@ -322,13 +355,17 @@ class _Session:
 
     def stop(self) -> str:
         if self.process.poll() is None:
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            self.launched.kill(self.process)
         self.process.wait()
         self.limit_error = self.launched.limit_error()
-        self._stderr_thread.join(timeout=5)
+        # The reader ends at the end of the output; it can wait for space.
+        stopped = time.monotonic() + STOP_TIMEOUT
+        while self._threads[0].is_alive() and time.monotonic() < stopped:
+            try:
+                self._chunks.get(timeout=0.05)
+            except queue.Empty:
+                pass
+        self._threads[1].join(timeout=STOP_TIMEOUT)
         for stream in (self.process.stdin, self.process.stdout,
                        self.process.stderr):
             try:
@@ -344,6 +381,7 @@ class _CallState:
     journal: list[JournalEntry]
     replay: int
     effects: frozenset[str]
+    groups: frozenset[str]
     limits: Limits
     deadline: float
     journal_bytes: int = 0
@@ -375,11 +413,19 @@ class SkillRunner:
         ids = [package.skill_id for package in chain]
         if len(set(ids)) != len(ids):
             raise ValueError("The skill chain has a cycle")
+        parent_groups: frozenset[str] = frozenset()
         for package in chain:
             if not SKILL_ID.match(package.skill_id):
                 raise ValueError(f"Invalid skill id {package.skill_id}")
             if not package.effects <= EFFECTS:
                 raise ValueError(f"Unknown effects in {package.skill_id}")
+            if not package.ctx_groups <= CTX_GROUPS:
+                raise ValueError(f"Unknown ctxGroups in {package.skill_id}")
+            # The parent code runs in the call of the child.
+            if not parent_groups <= package.ctx_groups:
+                raise ValueError(f"{package.skill_id} must declare the "
+                                 "ctxGroups of its parent")
+            parent_groups = package.ctx_groups
             if not package.directory.is_dir():
                 raise ValueError(f"No package folder for {package.skill_id}")
 
@@ -387,7 +433,8 @@ class SkillRunner:
                 started: float) -> _Session:
         mounts = [PackageMount(module_name(package.skill_id),
                                package.directory) for package in chain]
-        launched = self.launcher.start(mounts, limits.memory_mb)
+        launched = self.launcher.start(mounts, limits.memory_mb,
+                                       limits.timeout_ms)
         return _Session(launched, started + limits.timeout_ms / 1000,
                         limits.output_kb * 1024 + MESSAGE_ENVELOPE)
 
@@ -425,7 +472,8 @@ class SkillRunner:
             return Outcome("failed", journal=tuple(journal),
                            error=f"invalid_arguments: {error.message}")
         state = _CallState(list(journal), len(journal), chain[-1].effects,
-                           limits, started + limits.timeout_ms / 1000,
+                           chain[-1].ctx_groups, limits,
+                           started + limits.timeout_ms / 1000,
                            sum(len(canonical(entry.to_json()))
                                for entry in journal))
         session = self._launch(chain, limits, started)
@@ -487,6 +535,9 @@ class SkillRunner:
         if operation.effect != "none" and operation.effect not in state.effects:
             raise _Stop(violation=f"undeclared_effect: {op} needs "
                                   f"'{operation.effect}'")
+        if operation.group not in EXECUTOR_GROUPS \
+                and operation.group not in state.groups:
+            raise _Stop(violation=f"undeclared_group: {op}")
         state.calls += 1
         if state.calls > state.limits.ctx_calls:
             raise _Stop(error="ctx_call_limit")

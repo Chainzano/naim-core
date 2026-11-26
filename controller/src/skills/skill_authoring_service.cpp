@@ -130,19 +130,58 @@ std::uint64_t& WakeGeneration() {
 
 }  // namespace
 
+namespace {
+
+// The rules of a program package for skill_draft: the same in a response and
+// in a background job.
+constexpr const char* kProgramRules = R"rules(skill_draft fields:
+- skillId: a-z, 0-9 and '-', starts with a letter, at most 64 characters. Choose it in the first draft and keep it in every later draft of the same skill.
+- name: a short name.
+- usage: Markdown, at most 4 KB, with the four heading lines "## When to use", "## Arguments", "## Result" and "## Limits", each followed by text.
+- entrypoint: "module:Class", for example "skill:WordCountSkill" for the class WordCountSkill in the file skill.py of the package root.
+- inputSchema and outputSchema: JSON Schema objects with "type": "object". The data of the result must match outputSchema.
+- effects: the effects that the code uses: none, read, write, network, device. A child declares all effects of its parent.
+- ctxGroups: the ctx groups that the code uses: files, devices, ui, knowledge, http; [] when the code uses only ctx.now and ctx.random. A child declares all groups of its parent. The controller runs a skill with files, devices or ui on the device of the user when the device can run it.
+- extends: {"skillId", "version"} of the parent, or no field.
+- files: [{"path", "content"}]: the module of the entrypoint and at least one test file "tests/test_<name>.py" with unittest tests.
+
+Python rules (Python 3.13):
+- The class inherits naim_skill.Skill or the class of the parent. Import the parent as "from skills.<parent id with '_' for '-'>.<module> import <Class>".
+- The class sets skill_id = "<skillId>" (the same text as the skillId field) and effects = frozenset({...}) (the same effects as the effects field).
+- Override execute(self, args, ctx) -> dict. Optional: validate(self, args) -> question text or None, summarize(self, data) -> one line. Do not override run.
+- Use only ctx for files, knowledge, web pages, devices and applications: ctx.files.list(grant_id, path), ctx.files.read_text(grant_id, path), ctx.files.read_bytes(grant_id, path, offset=0, length=None), ctx.files.write_text(grant_id, path, text), ctx.knowledge.search(query, limit), ctx.knowledge.read(block_id), ctx.knowledge.put(key, value, title=None, expires_in_seconds=None), ctx.knowledge.get(key), ctx.knowledge.delete(key), ctx.http.get(url), ctx.devices.command(device_id, command, arguments), ctx.ui.action(name, arguments), ctx.now(), ctx.random(), ctx.progress(stage, percent), ctx.log(message).
+- Allowed modules: abc, base64, bisect, calendar, collections, copy, csv, dataclasses, datetime, decimal, difflib, enum, fractions, functools, hashlib, heapq, html, io, itertools, json, math, numbers, re, statistics, string, struct, textwrap, typing, unicodedata, zlib, zoneinfo, and the libraries jsonschema, numpy, openpyxl, pandas, pydantic, pypdf, dateutil, docx. The tests can also use unittest and naim_skill.testing.
+- Not allowed: open, eval, exec, getattr, setattr, global state, private attributes, the clock and random values outside ctx.
+- In the tests, import the skill as "from skills.<skillId with '_' for '-'>.<module> import <Class>", make a context with naim_skill.testing.context_for(<Class>, files={...}, knowledge=[...], http={...}) and call <Class>().run(args, ctx). The result has .status ("ok", "error" or "needs_input") and .data.
+- A rejected draft gives the problems, the test report and the violation text. Fix the cause and send the whole draft again.
+
+A complete draft (skill_draft arguments):
+{"skillId": "word-count", "name": "Word count",
+ "usage": "## When to use\nCount the words of a text.\n## Arguments\ntext: the text.\n## Result\nwords: the number of words.\n## Limits\nPlain text only.\n",
+ "entrypoint": "skill:WordCountSkill",
+ "inputSchema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}},
+ "outputSchema": {"type": "object", "required": ["words"], "properties": {"words": {"type": "integer"}}},
+ "effects": ["none"], "ctxGroups": [],
+ "files": [{"path": "skill.py", "content": "from naim_skill import Skill\n\n\nclass WordCountSkill(Skill):\n    skill_id = \"word-count\"\n    effects = frozenset({\"none\"})\n\n    def execute(self, args, ctx):\n        return {\"words\": len(args[\"text\"].split())}\n"},
+           {"path": "tests/test_skill.py", "content": "import unittest\n\nfrom naim_skill.testing import context_for\nfrom skills.word_count.skill import WordCountSkill\n\n\nclass WordCountTests(unittest.TestCase):\n    def test_count(self):\n        result = WordCountSkill().run({\"text\": \"a b c\"}, context_for(WordCountSkill))\n        self.assertEqual(result.status, \"ok\")\n        self.assertEqual(result.data, {\"words\": 3})\n"}]})rules";
+
+}  // namespace
+
 std::string SkillAuthoringInstruction(bool background) {
   if (!background) {
-    return "You can create a program skill when a task needs a new program. Call skill_draft "
-           "with the package; the controller checks and tests it in a sandbox and approves it "
-           "only when all checks and tests pass. You have at most 5 drafts for one skill in "
-           "one response. When the creation can take long, call skill_create_background and "
-           "answer the user without waiting. When the user asks to create a skill and use it, "
-           "create it with skill_draft and call it with skill_run after the approval. Call "
-           "skill_revoke for a version of a skill that a model created in this plane when its "
-           "results are wrong. Only skills that a model created in this plane can get new "
-           "versions.";
+    return std::string(
+               "You can create a program skill when a task needs a new program. Call "
+               "skill_draft with the package; the controller checks and tests it in a sandbox "
+               "and approves it only when all checks and tests pass. You have at most 5 drafts "
+               "for one skill in one response. When the creation can take long, call "
+               "skill_create_background and answer the user without waiting. When the user "
+               "asks to create a skill and use it, create it with skill_draft and call it with "
+               "skill_run after the approval. Call skill_revoke for a version of a skill that a "
+               "model created in this plane when its results are wrong. Only skills that a "
+               "model created in this plane can get new versions.\n\n") +
+           kProgramRules;
   }
-  return R"rules(You create one NAIM program skill for this plane. Do not talk to a user. Only create the skill.
+  return std::string(R"rules(You create one NAIM program skill for this plane. Do not talk to a user. Only create the skill.
 
 Steps:
 1. Read the task. If a program skill of this plane fits as the parent, call skill_read with includePackage to get its code.
@@ -150,22 +189,7 @@ Steps:
 3. If the draft is rejected, read the problems and the test report, fix the code and call skill_draft again with the same skillId. You have at most 5 drafts.
 4. When a draft is approved, stop and write one line about the skill.
 
-skill_draft fields:
-- skillId: a-z, 0-9 and '-', starts with a letter, at most 64 characters. Choose it in the first draft.
-- name: a short name. usage: Markdown with the sections "## When to use", "## Arguments", "## Result" and "## Limits", at most 4 KB.
-- entrypoint "module:Class", for example "skill:CsvTotalSkill". The module file is in the package root.
-- inputSchema and outputSchema: JSON Schema objects with "type": "object". The data of the result must match outputSchema.
-- effects: the effects that the code uses: none, read, write, network, device. A child declares all effects of its parent.
-- extends: {"skillId", "version"} of the parent, or no field.
-- files: [{"path", "content"}]. The tests are in "tests/test_<name>.py" and use unittest.
-
-Python rules (Python 3.13):
-- The class inherits naim_skill.Skill or the class of the parent. Import the parent as "from skills.<parent id with '_' for '-'>.<module> import <Class>". Import this skill in the tests as "from skills.<skill id with '_' for '-'>.<module> import <Class>".
-- Set "effects = frozenset({...})" on the class. Override execute(self, args, ctx) -> dict. Optional: validate(self, args) -> question text or None, summarize(self, data) -> one line. Do not override run.
-- Use only ctx for files, knowledge, web pages, devices and applications: ctx.files.list(grant_id, path), ctx.files.read_text(grant_id, path), ctx.files.read_bytes(grant_id, path), ctx.files.write_text(grant_id, path, text), ctx.knowledge.search(query, limit), ctx.knowledge.read(block_id), ctx.knowledge.put(key, value, title=None, expires_in_seconds=None), ctx.knowledge.get(key), ctx.knowledge.delete(key), ctx.http.get(url), ctx.devices.command(device_id, command, arguments), ctx.ui.action(name, arguments), ctx.now(), ctx.random(), ctx.progress(stage, percent), ctx.log(message).
-- Allowed modules: abc, base64, bisect, calendar, collections, copy, csv, dataclasses, datetime, decimal, difflib, enum, fractions, functools, hashlib, heapq, html, io, itertools, json, math, numbers, re, statistics, string, struct, textwrap, typing, unicodedata, zlib, zoneinfo, and the libraries jsonschema, numpy, openpyxl, pandas, pydantic, pypdf, dateutil, docx. The tests can also use unittest and naim_skill.testing.
-- Not allowed: open, eval, exec, getattr, setattr, global state, private attributes, the clock and random values outside ctx.
-- In the tests, make a context with naim_skill.testing.context_for(<Class>, files={...}, knowledge=[...], http={...}) and call <Class>().run(args, ctx).)rules";
+)rules") + kProgramRules;
 }
 
 void AddSkillPackage(naim::ControllerStore& store, const naim::SkillVersionRecord& version,
@@ -332,7 +356,8 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
               {"attempt", attempts},
               {"attemptsLeft", kMaxAuthoringAttempts - attempts},
               {"problems", json::array()},
-              {"tests", {{"total", 0}, {"failed", 0}, {"report", ""}}},
+              {"tests", {{"total", 0}, {"failed", 0}, {"report", ""}, {"violation", ""},
+                         {"error", ""}}},
               {"runnable", false},
               {"missingEffects", json::array()}};
   const auto report = [&](const std::string& stage) {
@@ -386,7 +411,7 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
   if (!authoring.job_id.empty()) author["jobId"] = authoring.job_id;
   json payload{{"kind", "program"}, {"package", {{"files", files}}}, {"author", author}};
   for (const auto* key :
-       {"usage", "entrypoint", "inputSchema", "outputSchema", "effects", "limits"}) {
+       {"usage", "entrypoint", "inputSchema", "outputSchema", "effects", "ctxGroups", "limits"}) {
     if (arguments.contains(key)) payload[key] = arguments.at(key);
   }
   if (!extends.is_null()) payload["extends"] = extends;
@@ -421,6 +446,7 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
     return reject(json::array({Problem("input", ReplyMessage(draft))}));
   }
   const int version = draft.body.at("version").get<int>();
+  ++authoring.versions;
   result["version"] = version;
   report("checks");
   const auto review = factory(scope.db_path, "POST",
@@ -442,9 +468,13 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
   const auto checks = review.body.value("review", json::object()).value("checks", json::array());
   const auto tests = review.body.value("tests", json::object());
   if (tests.is_object() && !tests.empty()) {
+    // The violation and the error say why a package did not load or run,
+    // for example a wrong skill_id.
     result["tests"] = {{"total", tests.value("total", 0)},
                        {"failed", tests.value("failed", 0)},
-                       {"report", tests.value("report", std::string{})}};
+                       {"report", tests.value("report", std::string{})},
+                       {"violation", tests.value("violation", std::string{})},
+                       {"error", tests.value("error", std::string{})}};
     report("tests");
   }
   const auto& review_status = review.body.value("review", json::object());
@@ -797,7 +827,9 @@ bool SkillAuthoringWorker::RunOne() {
     failure = error.what();
   }
   auto finished = *job;
-  finished.attempts = authoring->drafts;
+  // The attempts of a job are its drafts that became versions; a draft that
+  // the input rules refused made no version.
+  finished.attempts = authoring->versions;
   // An approved draft or 5 failed drafts decide the job.
   const bool decided = authoring->approved || authoring->drafts >= kMaxAuthoringAttempts;
   // A job that the controller stop ended before a decision stays running;
