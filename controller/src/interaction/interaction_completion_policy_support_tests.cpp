@@ -356,10 +356,32 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
       Expect(budget_for({{"reasoning_mode", "instant"}})
                      .value("thinking_token_budget", 0) == 128,
              "the instant mode should send the instant budget");
+      // High has no plane limit, but it keeps a quarter of max_tokens (at
+      // least 256) for the answer.
       const auto high = budget_for({{"reasoning_mode", "high"}});
-      Expect(!high.contains("thinking_token_budget") &&
-                 !high.contains("reasoning_mode"),
-             "the high mode must not bound reasoning or reach inference");
+      const int answer_room =
+          inkling_policy.policy.max_tokens - std::max(256, inkling_policy.policy.max_tokens / 4);
+      Expect(!high.contains("reasoning_mode") &&
+                 (answer_room > 192
+                      ? high.value("thinking_token_budget", 0) == answer_room
+                      : !high.contains("thinking_token_budget")),
+             "the high mode must keep room for the answer only");
+      auto small_policy = inkling_policy;
+      small_policy.policy.max_tokens = 400;
+      Expect(!nlohmann::json::parse(
+                  naim::controller::BuildInteractionUpstreamBodyPayload(
+                      bounded, {{"reasoning_mode", "high"}}, false,
+                      small_policy, false))
+                  .contains("thinking_token_budget"),
+             "high must not go below the standard limit");
+      auto large_policy = inkling_policy;
+      large_policy.policy.max_tokens = 2048;
+      Expect(nlohmann::json::parse(
+                 naim::controller::BuildInteractionUpstreamBodyPayload(
+                     bounded, {{"reasoning_mode", "high"}}, false,
+                     large_policy, false))
+                     .value("thinking_token_budget", 0) == 1536,
+             "high with max_tokens 2048 must end the reasoning at 1536");
       const auto automatic = budget_for({{"reasoning_mode", "auto"}});
       Expect(automatic.value("thinking_token_budget", 0) == 192 &&
                  !automatic.contains("reasoning_mode"),

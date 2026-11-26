@@ -1,6 +1,7 @@
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/provided_context_policy.h"
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -236,8 +237,10 @@ std::string BuildInteractionUpstreamBodyPayload(
       naim::runtime::ModelAdapterPolicy{
           thinking_enabled,
           resolution.desired_state.inference.reasoning_parser == "inkling"});
-  // The request mode selects the plane reasoning budget; the mode high has
-  // none. vLLM bounds reasoning only where the model reasons: a plane with a
+  // The request mode selects the plane reasoning budget. The mode high has
+  // no plane limit, but it keeps room for the answer: without it a long
+  // reasoning can use all max_tokens and give no answer. vLLM bounds
+  // reasoning only where the model reasons: a plane with a
   // reasoning parser and thinking on, or Inkling 2, which reasons also at
   // reasoning_effort none. A Qwen 3 recovery budget of the policy has
   // priority. llama-server takes the budget as thinking_budget_tokens.
@@ -245,12 +248,17 @@ std::string BuildInteractionUpstreamBodyPayload(
   const auto &engine = resolution.desired_state.inference.runtime_engine;
   std::optional<int> plane_budget;
   if (resolution.desired_state.interaction &&
-      resolution.desired_state.interaction->reasoning &&
-      reasoning_mode != "high")
-    plane_budget =
-        reasoning_mode == "instant"
-            ? resolution.desired_state.interaction->reasoning->instant
-            : resolution.desired_state.interaction->reasoning->standard;
+      resolution.desired_state.interaction->reasoning) {
+    const auto &budgets = *resolution.desired_state.interaction->reasoning;
+    if (reasoning_mode == "instant")
+      plane_budget = budgets.instant;
+    else if (reasoning_mode != "high")
+      plane_budget = budgets.standard;
+    else if (const int room = policy.max_tokens -
+                              std::max(256, policy.max_tokens / 4);
+             room > budgets.standard)
+      plane_budget = room;
+  }
   const bool reasons =
       parser == "inkling" || (thinking_enabled && !parser.empty());
   if (engine == "vllm" && reasons) {
