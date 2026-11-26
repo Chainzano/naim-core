@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "naim/state/sqlite_store.h"
+#include "skills/built_in_skill_seed.h"
 
 namespace naim::controller {
 
@@ -278,19 +279,13 @@ inline std::vector<std::string> CodeAgentCommonSkillIds() {
 }
 
 inline void EnsureCodeAgentCommonSkillRecords(naim::ControllerStore& store) {
+  std::vector<BuiltInInstructionsSkill> skills;
   for (const auto& definition : CodeAgentCommonSkillDefinitions()) {
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        definition.id,
-        definition.name,
-        definition.group_path,
-        definition.description,
-        definition.content,
-        definition.match_terms,
-        false,
-        "",
-        "",
-    });
+    skills.push_back({definition.id, definition.name, definition.group_path,
+                      BuiltInUsage(definition.description, definition.content),
+                      definition.match_terms});
   }
+  EnsureBuiltInInstructionsSkills(store, skills);
 }
 
 }  // namespace naim::controller

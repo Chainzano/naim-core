@@ -10,16 +10,19 @@
 
 #include "http/controller_http_transport.h"
 #include "skills/plane_skills_target_resolver.h"
+#include "skills/skill_version_input.h"
 
 namespace naim::controller {
 
 namespace {
 
+// An instructions skill with a current version that may run. The first line
+// of the usage text has the weight of the former description.
 struct ContextualSkillCandidate {
   std::string id;
   std::string name;
-  std::string description;
-  std::string content;
+  std::string usage_summary;
+  std::string usage;
   std::vector<std::string> match_terms;
   bool internal = false;
 };
@@ -248,17 +251,35 @@ std::vector<ContextualSkillCandidate> LoadCandidatesFromSkillArray(
         !item.at("enabled").get<bool>()) {
       continue;
     }
+    // Program skills are never selected lexically. A skill without a
+    // current version or with a blocked current version is not available.
+    if (!item.contains("kind") || !item.at("kind").is_string() ||
+        item.at("kind").get<std::string>() != "instructions") {
+      continue;
+    }
+    if (!item.contains("version") || !item.at("version").is_number_integer() ||
+        item.at("version").get<int>() <= 0) {
+      continue;
+    }
+    if (item.contains("blocked_reason") && item.at("blocked_reason").is_string() &&
+        !item.at("blocked_reason").get<std::string>().empty()) {
+      continue;
+    }
     const bool internal =
         item.contains("internal") && item.at("internal").is_boolean() &&
         item.at("internal").get<bool>();
     if (internal && !include_internal) {
       continue;
     }
+    const std::string usage =
+        item.contains("usage") && item.at("usage").is_string()
+            ? item.at("usage").get<std::string>()
+            : std::string{};
     candidates.push_back(ContextualSkillCandidate{
         item.value("id", std::string{}),
         item.value("name", std::string{}),
-        item.value("description", std::string{}),
-        item.value("content", std::string{}),
+        UsageSummary(usage),
+        usage,
         ParseStringArray(item.value("match_terms", nlohmann::json::array())),
         internal,
     });
@@ -334,16 +355,16 @@ int ScoreCandidate(
   const auto match_term_tokens = TokenizeTermList(candidate.match_terms);
   const auto id_terms = TokenizeRelevantTerms(candidate.id);
   const auto name_terms = TokenizeRelevantTerms(candidate.name);
-  const auto description_terms = TokenizeRelevantTerms(candidate.description);
-  const auto content_terms = TokenizeRelevantTerms(candidate.content);
+  const auto summary_terms = TokenizeRelevantTerms(candidate.usage_summary);
+  const auto usage_terms = TokenizeRelevantTerms(candidate.usage);
 
   int score = 0;
   std::vector<std::string> matched_match_terms;
   std::vector<std::string> matched_match_phrases;
   std::vector<std::string> matched_id_terms;
   std::vector<std::string> matched_name_terms;
-  std::vector<std::string> matched_description_terms;
-  std::vector<std::string> matched_content_terms;
+  std::vector<std::string> matched_summary_terms;
+  std::vector<std::string> matched_usage_terms;
 
   const std::string full_name = NormalizeSkillText(candidate.name);
   if (!candidate.name.empty() &&
@@ -382,15 +403,15 @@ int ScoreCandidate(
       score += 5;
       continue;
     }
-    if (std::find(description_terms.begin(), description_terms.end(), term) !=
-        description_terms.end()) {
-      matched_description_terms.push_back(term);
+    if (std::find(summary_terms.begin(), summary_terms.end(), term) !=
+        summary_terms.end()) {
+      matched_summary_terms.push_back(term);
       score += 3;
       continue;
     }
-    if (std::find(content_terms.begin(), content_terms.end(), term) !=
-        content_terms.end()) {
-      matched_content_terms.push_back(term);
+    if (std::find(usage_terms.begin(), usage_terms.end(), term) !=
+        usage_terms.end()) {
+      matched_usage_terms.push_back(term);
       score += 1;
     }
   }
@@ -402,11 +423,11 @@ int ScoreCandidate(
     score = 0;
   }
 
-  if (matched_description_terms.size() > 4) {
-    score -= static_cast<int>(matched_description_terms.size() - 4);
+  if (matched_summary_terms.size() > 4) {
+    score -= static_cast<int>(matched_summary_terms.size() - 4);
   }
-  if (matched_content_terms.size() > 4) {
-    score -= static_cast<int>(matched_content_terms.size() - 4);
+  if (matched_usage_terms.size() > 4) {
+    score -= static_cast<int>(matched_usage_terms.size() - 4);
   }
 
   if (rationale != nullptr) {
@@ -423,12 +444,12 @@ int ScoreCandidate(
     if (!matched_name_terms.empty()) {
       parts.push_back("name terms: " + JoinTerms(matched_name_terms));
     }
-    if (!matched_description_terms.empty()) {
+    if (!matched_summary_terms.empty()) {
       parts.push_back(
-          "description terms: " + JoinTerms(matched_description_terms));
+          "usage summary terms: " + JoinTerms(matched_summary_terms));
     }
-    if (!matched_content_terms.empty()) {
-      parts.push_back("content terms: " + JoinTerms(matched_content_terms));
+    if (!matched_usage_terms.empty()) {
+      parts.push_back("usage terms: " + JoinTerms(matched_usage_terms));
     }
     *rationale = JoinTerms(parts);
   }

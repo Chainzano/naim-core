@@ -1,15 +1,10 @@
 import { CHAT_LANGUAGE_OPTIONS } from "./constants.js";
 import { compactBytes } from "./format.js";
 
-export function buildEmptySkillForm() {
+// Binding of a Skills Factory skill to one plane.
+export function buildEmptySkillBindingForm() {
   return {
     id: "",
-    name: "",
-    groupPath: "",
-    description: "",
-    content: "",
-    matchTermsText: "",
-    internal: false,
     enabled: true,
     sessionIdsText: "",
     naimLinksText: "",

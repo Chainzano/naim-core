@@ -6,15 +6,19 @@
 #include <cctype>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "naim/core/platform_compat.h"
+#include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 #include "browsing/interaction_browsing_service.h"
 #include "interaction/interaction_completion_policy_support.h"
@@ -23,6 +27,9 @@
 #include "browsing/plane_browsing_service.h"
 #include "plane/plane_dashboard_skills_summary_service.h"
 #include "skills/knowledge_vault_common_skills.h"
+#include "naim/security/crypto_utils.h"
+#include "plane/plane_mutation_service.h"
+#include "skills/plane_skill_catalog_service.h"
 #include "skills/plane_skill_contextual_resolver_service.h"
 #include "skills/plane_skills_service.h"
 
@@ -1466,6 +1473,27 @@ naim::DesiredState BuildDesiredStateWithBrowsingPort(
   return desired_state;
 }
 
+// A complete desired state that the store can save and load again.
+naim::DesiredState BuildStoredDesiredState(
+  const std::string& plane_name,
+  const std::vector<std::string>& factory_skill_ids) {
+  json value{
+    {"version", 2},
+    {"plane_name", plane_name},
+    {"plane_mode", "llm"},
+    {"model",
+     {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+      {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+      {"served_model_name", plane_name + "-model"}}},
+    {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+    {"infer", {{"replicas", 1}}},
+    {"skills", {{"enabled", true}, {"factory_skill_ids", factory_skill_ids}}},
+    {"app", {{"enabled", false}}},
+  };
+  naim::DesiredStateV2Validator::ValidateOrThrow(value);
+  return naim::DesiredStateV2Renderer::Render(value);
+}
+
 naim::DesiredState BuildDesiredState(
   const std::string& plane_name,
   const std::vector<std::string>& factory_skill_ids,
@@ -1503,6 +1531,35 @@ const json& BrowsingSummary(
   const naim::controller::InteractionRequestContext& request_context) {
   return request_context.payload.at(
     naim::controller::InteractionBrowsingService::kSummaryPayloadKey);
+}
+
+std::string UsageText(const std::string& summary, const std::string& body) {
+  return summary + "\n\n" + body;
+}
+
+// Saves a skill with an approved instructions version as its current version.
+void SaveInstructionsSkill(
+  naim::ControllerStore& store,
+  const std::string& id,
+  const std::string& name,
+  const std::string& usage,
+  const std::vector<std::string>& match_terms,
+  const std::string& blocked_reason = "") {
+  naim::SkillsFactorySkillRecord skill;
+  skill.id = id;
+  skill.name = name;
+  skill.current_version = 1;
+  skill.blocked_reason = blocked_reason;
+  naim::SkillVersionRecord version;
+  version.skill_id = id;
+  version.version = 1;
+  version.kind = "instructions";
+  version.usage = usage;
+  version.match_terms = match_terms;
+  version.author_json = R"({"createdIn":"operator"})";
+  version.review_status = "approved";
+  version.review_checks = {"validated"};
+  store.SaveSkillsFactorySkill(skill, {version});
 }
 
 std::string MakeTempDbPath() {
@@ -1652,10 +1709,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-root-cause-debug"},
             {"name", "root-cause-debug"},
-            {"description",
-             "Debug bugs by reproducing them, isolating the invariant, and validating the root cause."},
-            {"content",
-             "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
+              "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.")},
             {"match_terms", json::array({"debug", "regression", "root cause"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1691,8 +1749,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-safe-change"},
             {"name", "safe-change"},
-            {"description", "Limit changes to the smallest safe patch."},
-            {"content", "Keep the patch minimal and avoid unrelated edits."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Limit changes to the smallest safe patch.",
+              "Keep the patch minimal and avoid unrelated edits.")},
             {"match_terms", json::array({"safe patch", "minimal change"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1721,18 +1782,20 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-repo-map"},
             {"name", "repo-map"},
-            {"description",
-             "Build a fast repository map before non-trivial changes."},
-            {"content",
-             "Map the repository structure, entry points, and major dependencies before editing."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Build a fast repository map before non-trivial changes.",
+              "Map the repository structure, entry points, and major dependencies before editing.")},
             {"match_terms", json::array({"repository map", "карта репозитория"})},
             {"enabled", true}},
        json{{"id", "code-agent-test-first-fix"},
             {"name", "test-first-fix"},
-            {"description",
-             "Explain a test-first bug-fix approach without starting execution unless the user explicitly asks for it."},
-            {"content",
-             "First define the failing regression test, then make the smallest safe patch."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Explain a test-first bug-fix approach without starting execution unless the user explicitly asks for it.",
+              "First define the failing regression test, then make the smallest safe patch.")},
             {"match_terms", json::array({"test first", "failing regression test"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1764,10 +1827,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-deploy-path-check"},
             {"name", "deploy-path-check"},
-            {"description",
-             "Explain the real deployment path and required live verification steps before executing them."},
-            {"content",
-             "Describe rollout order, rebuild requirements, restarts, pull steps, and live verification."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Explain the real deployment path and required live verification steps before executing them.",
+              "Describe rollout order, rebuild requirements, restarts, pull steps, and live verification.")},
             {"match_terms", json::array({"deployment path", "live verification steps"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1797,10 +1861,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-state-schema-guard"},
             {"name", "state-schema-guard"},
-            {"description",
-             "Protect desired-state, projectors, validators, renderers, and store changes as one contract."},
-            {"content",
-             "Review desired-state schema changes together with the projector, validator, renderer, and store."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Protect desired-state, projectors, validators, renderers, and store changes as one contract.",
+              "Review desired-state schema changes together with the projector, validator, renderer, and store.")},
             {"match_terms",
              json::array({"desired-state schema", "projector validator renderer store"})},
             {"enabled", true}}}));
@@ -1852,10 +1917,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-root-cause-debug"},
             {"name", "root-cause-debug"},
-            {"description",
-             "Debug bugs by reproducing them, isolating the invariant, and validating the root cause."},
-            {"content",
-             "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
+              "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.")},
             {"match_terms", json::array({"debug", "regression", "root cause"})},
             {"enabled", false}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1883,10 +1949,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "code-agent-root-cause-debug"},
             {"name", "root-cause-debug"},
-            {"description",
-             "Debug bugs by reproducing them, isolating the invariant, and validating the root cause."},
-            {"content",
-             "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
+              "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.")},
             {"match_terms", json::array({"debug", "regression", "root cause"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1918,26 +1985,29 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-auth-session"},
             {"name", "demoexchange-auth-session"},
-            {"description",
-             "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation."},
-            {"content",
-             "Check whether the active DemoExchange session is valid and whether the Access cookie is required."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation.",
+              "Check whether the active DemoExchange session is valid and whether the Access cookie is required.")},
             {"match_terms", json::array({"авторизация", "сессия", "access cookie"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-user-streams"},
             {"name", "demoexchange-user-streams"},
-            {"description",
-             "Use for DemoExchange Socket.IO rooms such as balances and user_orders."},
-            {"content",
-             "Explain protected rooms, public rooms, and Socket.IO room names."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange Socket.IO rooms such as balances and user_orders.",
+              "Explain protected rooms, public rooms, and Socket.IO room names.")},
             {"match_terms", json::array({"socket.io rooms", "user_orders", "balances"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-account-balances"},
             {"name", "demoexchange-account-balances"},
-            {"description",
-             "Use for DemoExchange balances, available balances, and totals."},
-            {"content",
-             "Explain balance endpoints and when login is required."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange balances, available balances, and totals.",
+              "Explain balance endpoints and when login is required.")},
             {"match_terms", json::array({"balances", "балансы", "available balances"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -1966,14 +2036,20 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "skill-alpha"},
             {"name", "generic skill alpha"},
-            {"description", "Generic description with no domain hints."},
-            {"content", "Generic content."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Generic description with no domain hints.",
+              "Generic content.")},
             {"match_terms", json::array({"logout", "session end", "выйди", "выйти"})},
             {"enabled", true}},
        json{{"id", "skill-beta"},
             {"name", "generic skill beta"},
-            {"description", "Generic description with no domain hints."},
-            {"content", "Generic content."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Generic description with no domain hints.",
+              "Generic content.")},
             {"match_terms", json::array({"subscribe", "follow", "подпиши"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2000,15 +2076,21 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "skill-internal"},
             {"name", "technical support skill"},
-            {"description", "Internal-only orchestration helper."},
-            {"content", "Never expose this support-layer skill directly to end users."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Internal-only orchestration helper.",
+              "Never expose this support-layer skill directly to end users.")},
             {"match_terms", json::array({"session", "cookie", "handshake"})},
             {"internal", true},
             {"enabled", true}},
        json{{"id", "skill-public"},
             {"name", "public skill"},
-            {"description", "Normal user-facing skill."},
-            {"content", "Handle public requests."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Normal user-facing skill.",
+              "Handle public requests.")},
             {"match_terms", json::array({"public"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2035,8 +2117,11 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "skill-internal"},
             {"name", "technical support skill"},
-            {"description", "Internal-only orchestration helper."},
-            {"content", "Never expose this support-layer skill directly to end users."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Internal-only orchestration helper.",
+              "Never expose this support-layer skill directly to end users.")},
             {"match_terms", json::array({"session", "cookie", "handshake"})},
             {"internal", true},
             {"enabled", true}}}));
@@ -2066,19 +2151,21 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-spot-order-clarification"},
             {"name", "demoexchange-spot-order-clarification"},
-            {"description",
-             "Use when the user wants to place, inspect, or cancel a DemoExchange spot order."},
-            {"content",
-             "Clarify limit order parameters, pairId, side, amount, rate, and require confirmation."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when the user wants to place, inspect, or cancel a DemoExchange spot order.",
+              "Clarify limit order parameters, pairId, side, amount, rate, and require confirmation.")},
             {"match_terms",
              json::array({"лимитный ордер", "покупку btc", "подтверждение"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-market-data"},
             {"name", "demoexchange-market-data"},
-            {"description",
-             "Use for public pairs, charts, trades, and order book."},
-            {"content",
-             "Explain pairs, chart endpoints, and public market-data rooms."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for public pairs, charts, trades, and order book.",
+              "Explain pairs, chart endpoints, and public market-data rooms.")},
             {"match_terms", json::array({"pairs", "charts", "order book"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2107,26 +2194,29 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-market-data"},
             {"name", "demoexchange-market-data"},
-            {"description",
-             "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data."},
-            {"content",
-             "Prefer this skill for public pairs, public order book, public trades, and public market streams."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data.",
+              "Prefer this skill for public pairs, public order book, public trades, and public market streams.")},
             {"match_terms", json::array({"публичные пары", "order book", "public trades"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-user-streams"},
             {"name", "demoexchange-user-streams"},
-            {"description",
-             "Use for authenticated DemoExchange Socket.IO user rooms such as balances, user_orders, and user_trades."},
-            {"content",
-             "Protected rooms require the Access cookie and are for account-specific streams."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for authenticated DemoExchange Socket.IO user rooms such as balances, user_orders, and user_trades.",
+              "Protected rooms require the Access cookie and are for account-specific streams.")},
             {"match_terms", json::array({"authenticated rooms", "user_orders", "balances"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-spot-order-clarification"},
             {"name", "demoexchange-spot-order-clarification"},
-            {"description",
-             "Use when the user wants to create, inspect, or cancel a DemoExchange spot order."},
-            {"content",
-             "Collect limit-order parameters and require explicit confirmation."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when the user wants to create, inspect, or cancel a DemoExchange spot order.",
+              "Collect limit-order parameters and require explicit confirmation.")},
             {"match_terms", json::array({"spot order", "limit order", "confirmation"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2155,18 +2245,20 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-account-balances"},
             {"name", "demoexchange-account-balances"},
-            {"description",
-             "Use for DemoExchange balances, available balances, and totals."},
-            {"content",
-             "Explain balances endpoints and whether login is required."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange balances, available balances, and totals.",
+              "Explain balances endpoints and whether login is required.")},
             {"match_terms", json::array({"доступные балансы", "balances", "available balances"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-auth-session"},
             {"name", "demoexchange-auth-session"},
-            {"description",
-             "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation."},
-            {"content",
-             "Check whether the active DemoExchange session is valid and whether the Access cookie is required."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation.",
+              "Check whether the active DemoExchange session is valid and whether the Access cookie is required.")},
             {"match_terms", json::array({"login", "session", "access cookie"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2195,18 +2287,20 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-copy-trading-discovery"},
             {"name", "demoexchange-copy-trading-discovery"},
-            {"description",
-             "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL."},
-            {"content",
-             "Discovery is read-only and should not be confused with follow or subscribe actions."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL.",
+              "Discovery is read-only and should not be confused with follow or subscribe actions.")},
             {"match_terms", json::array({"найди", "сравни", "копитрейдинг", "roi", "drawdown"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
             {"name", "demoexchange-copy-trading-actions"},
-            {"description",
-             "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action."},
-            {"content",
-             "These are write actions and need explicit confirmation."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action.",
+              "These are write actions and need explicit confirmation.")},
             {"match_terms", json::array({"follow", "subscribe", "подпиши"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2235,18 +2329,20 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
             {"name", "demoexchange-copy-trading-actions"},
-            {"description",
-             "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action."},
-            {"content",
-             "These are write actions and need explicit confirmation."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action.",
+              "These are write actions and need explicit confirmation.")},
             {"match_terms", json::array({"подпиши", "subscribe", "follow"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-copy-trading-discovery"},
             {"name", "demoexchange-copy-trading-discovery"},
-            {"description",
-             "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL."},
-            {"content",
-             "Discovery is read-only and should not be confused with follow or subscribe actions."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL.",
+              "Discovery is read-only and should not be confused with follow or subscribe actions.")},
             {"match_terms", json::array({"discover", "compare", "roi", "drawdown"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2275,18 +2371,20 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-auth-session"},
             {"name", "demoexchange-auth-session"},
-            {"description",
-             "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and logout confirmation."},
-            {"content",
-             "Check the current session, explain logout, and require confirmation before state-changing session actions."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and logout confirmation.",
+              "Check the current session, explain logout, and require confirmation before state-changing session actions.")},
             {"match_terms", json::array({"выйди", "сессии", "logout"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
             {"name", "demoexchange-copy-trading-actions"},
-            {"description",
-             "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action."},
-            {"content",
-             "These are write actions and need explicit confirmation."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action.",
+              "These are write actions and need explicit confirmation.")},
             {"match_terms", json::array({"follow", "subscribe", "подпиши"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2315,27 +2413,30 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-demoexchange-user-streams"},
             {"name", "demoexchange-user-streams"},
-            {"description",
-             "Use for protected DemoExchange Socket.IO user rooms such as balances, user_orders, user_trades, and authenticated private channels."},
-            {"content",
-             "Explain protected user rooms and the Access cookie requirement."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for protected DemoExchange Socket.IO user rooms such as balances, user_orders, user_trades, and authenticated private channels.",
+              "Explain protected user rooms and the Access cookie requirement.")},
             {"match_terms",
              json::array({"пользовательские websocket-каналы", "приватных обновлений", "балансов", "ордеров"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-account-balances"},
             {"name", "demoexchange-account-balances"},
-            {"description",
-             "Use for DemoExchange balances, available balances, and totals."},
-            {"content",
-             "Explain balances endpoints and whether login is required."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for DemoExchange balances, available balances, and totals.",
+              "Explain balances endpoints and whether login is required.")},
             {"match_terms", json::array({"balances", "балансы", "available balances"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-demoexchange-market-data"},
             {"name", "demoexchange-market-data"},
-            {"description",
-             "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data."},
-            {"content",
-             "Prefer this skill for public market feeds."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data.",
+              "Prefer this skill for public market feeds.")},
             {"match_terms", json::array({"public pairs", "order book", "market feeds"})},
             {"enabled", true}}}));
     auto desired_state = BuildDesiredState("catalog-plane", {});
@@ -2364,19 +2465,21 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-market-overview-report"},
             {"name", "market-overview-report"},
-            {"description",
-             "Use when a request asks for the current state of the broader crypto market or a market overview."},
-            {"content",
-             "Answer with a broad market view using the supplied market package."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when a request asks for the current state of the broader crypto market or a market overview.",
+              "Answer with a broad market view using the supplied market package.")},
             {"match_terms",
              json::array({"обзор рынка", "состояние рынка", "market overview"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-market-asset-report"},
             {"name", "asset-market-report"},
-            {"description",
-             "Use when a request asks for the current state of one tracked asset such as BTC or ETH."},
-            {"content",
-             "Answer with a single-asset report and keep broader and venue data distinct."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when a request asks for the current state of one tracked asset such as BTC or ETH.",
+              "Answer with a single-asset report and keep broader and venue data distinct.")},
             {"match_terms",
              json::array({"отчет по btc", "report on btc", "state of eth"})},
             {"enabled", true}}}));
@@ -2412,28 +2515,31 @@ int plane_skills_service_tests() {
     SkillRuntimeTestServer runtime(json::array(
       {json{{"id", "lt-cypher-market-forecast"},
             {"name", "asset-market-forecast"},
-            {"description",
-             "Use when a request asks for a short-term forecast or directional view for BTC or ETH using CoinGecko and DemoExchange."},
-            {"content",
-             "Give a probabilistic short-term forecast and state the main invalidation risk."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when a request asks for a short-term forecast or directional view for BTC or ETH using CoinGecko and DemoExchange.",
+              "Give a probabilistic short-term forecast and state the main invalidation risk.")},
             {"match_terms",
              json::array({"прогноз", "куда дальше", "bullish or bearish"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-market-asset-report"},
             {"name", "asset-market-report"},
-            {"description",
-             "Use when a request asks for the current state of one tracked asset such as BTC or ETH."},
-            {"content",
-             "Answer with a single-asset report and keep broader and venue data distinct."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when a request asks for the current state of one tracked asset such as BTC or ETH.",
+              "Answer with a single-asset report and keep broader and venue data distinct.")},
             {"match_terms",
              json::array({"отчет по btc", "report on btc", "state of eth"})},
             {"enabled", true}},
        json{{"id", "lt-cypher-market-source-mix"},
             {"name", "asset-source-mix"},
-            {"description",
-             "Use when a request explicitly asks to compare or mix CoinGecko and DemoExchange for the same asset."},
-            {"content",
-             "Explain where CoinGecko and DemoExchange agree or diverge."},
+            {"kind", "instructions"},
+            {"version", 1},
+            {"usage", UsageText(
+              "Use when a request explicitly asks to compare or mix CoinGecko and DemoExchange for the same asset.",
+              "Explain where CoinGecko and DemoExchange agree or diverge.")},
             {"match_terms",
              json::array({"смешай coingecko и demoexchange", "coingecko vs demoexchange"})},
             {"enabled", true}}}));
@@ -2466,15 +2572,11 @@ int plane_skills_service_tests() {
     const auto desired_state = BuildDesiredState(
       "catalog-plane", {"code-agent-root-cause-debug"});
     store.ReplaceDesiredState(desired_state, 1);
-    naim::SkillsFactorySkillRecord record;
-    record.id = "code-agent-root-cause-debug";
-    record.name = "root-cause-debug";
-    record.description =
-      "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.";
-    record.content =
-      "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.";
-    record.match_terms = {"debug", "regression", "root cause"};
-    store.UpsertSkillsFactorySkill(record);
+    SaveInstructionsSkill(
+      store, "code-agent-root-cause-debug", "root-cause-debug",
+      UsageText("Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
+                "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path."),
+      {"debug", "regression", "root cause"});
 
     naim::controller::PlaneInteractionResolution resolution;
     resolution.db_path = db_path;
@@ -2512,8 +2614,11 @@ int plane_skills_service_tests() {
       common_skills.push_back(json{
                                    {"id", definition.id},
                                    {"name", definition.name},
-                                   {"description", definition.description},
-                                   {"content", definition.content},
+                                   {"kind", "instructions"},
+                                   {"version", 1},
+                                   {"usage", UsageText(
+                                     definition.description,
+                                     definition.content)},
                                    {"match_terms", definition.match_terms},
                                    {"enabled", true},
                                    });
@@ -2667,13 +2772,11 @@ int plane_skills_service_tests() {
       "interaction-plane", {"lt-demoapp-market-asset-report"});
     desired_state.instances =
       BuildDesiredStateWithSkillsPort("127.0.0.1", 9).instances;
-    naim::SkillsFactorySkillRecord record;
-    record.id = "lt-demoapp-market-asset-report";
-    record.name = "asset-market-report";
-    record.description = "Use for current state reports of one tracked asset.";
-    record.content = "Use factual market data and separate venue-specific data.";
-    record.match_terms = {"ситуация по bnb", "текущий срез", "current asset report"};
-    store.UpsertSkillsFactorySkill(record);
+    SaveInstructionsSkill(
+      store, "lt-demoapp-market-asset-report", "asset-market-report",
+      UsageText("Use for current state reports of one tracked asset.",
+                "Use factual market data and separate venue-specific data."),
+      {"ситуация по bnb", "текущий срез", "current asset report"});
 
     naim::controller::PlaneSkillsService skills_service;
     naim::controller::InteractionRequestContext request_context;
@@ -2717,13 +2820,11 @@ int plane_skills_service_tests() {
       "interaction-plane", {"lt-demoapp-market-asset-report"});
     desired_state.instances =
       BuildDesiredStateWithSkillsPort("127.0.0.1", 9).instances;
-    naim::SkillsFactorySkillRecord record;
-    record.id = "lt-demoapp-market-asset-report";
-    record.name = "asset-market-report";
-    record.description = "Use for current state reports of one tracked asset.";
-    record.content = "Use factual market data and separate venue-specific data.";
-    record.match_terms = {"ситуация по bnb", "текущий срез", "current asset report"};
-    store.UpsertSkillsFactorySkill(record);
+    SaveInstructionsSkill(
+      store, "lt-demoapp-market-asset-report", "asset-market-report",
+      UsageText("Use for current state reports of one tracked asset.",
+                "Use factual market data and separate venue-specific data."),
+      {"ситуация по bnb", "текущий срез", "current asset report"});
 
     naim::controller::PlaneSkillsService skills_service;
     naim::controller::InteractionRequestContext request_context;
@@ -2756,13 +2857,11 @@ int plane_skills_service_tests() {
       "interaction-plane", {"lt-demoapp-market-asset-report"});
     desired_state.instances =
       BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-    naim::SkillsFactorySkillRecord record;
-    record.id = "lt-demoapp-market-asset-report";
-    record.name = "asset-market-report";
-    record.description = "Use for current state reports of one tracked asset.";
-    record.content = "Use factual market data and separate venue-specific data.";
-    record.match_terms = {"current asset report"};
-    store.UpsertSkillsFactorySkill(record);
+    SaveInstructionsSkill(
+      store, "lt-demoapp-market-asset-report", "asset-market-report",
+      UsageText("Use for current state reports of one tracked asset.",
+                "Use factual market data and separate venue-specific data."),
+      {"current asset report"});
 
     naim::controller::PlaneSkillsService skills_service;
     naim::controller::InteractionRequestContext request_context;
@@ -3806,6 +3905,226 @@ int plane_skills_service_tests() {
         parsed.at("response_format").at("json_schema").value("strict", false),
       "payload builder should preserve validated JSON Schema for guided decoding");
     std::cout << "ok: interaction-payload-builder-preserves-json-schema" << '\n';
+  }
+
+  {
+    const json catalog = json::array({
+      json{{"id", "refund-policy"},
+           {"name", "refund-policy"},
+           {"kind", "instructions"},
+           {"version", 2},
+           {"usage", UsageText("Answer refund questions.", "Use the refund policy rules.")},
+           {"match_terms", json::array({"refund policy"})},
+           {"enabled", true}},
+      json{{"id", "refund-report"},
+           {"name", "refund-report"},
+           {"kind", "program"},
+           {"version", 1},
+           {"usage", "## When to use\nBuild a refund report."},
+           {"match_terms", json::array({"refund policy"})},
+           {"enabled", true}},
+      json{{"id", "refund-blocked"},
+           {"name", "refund-blocked"},
+           {"kind", "instructions"},
+           {"version", 1},
+           {"blocked_reason", "parent version revoked"},
+           {"usage", "Refund policy notes."},
+           {"match_terms", json::array({"refund policy"})},
+           {"enabled", true}},
+      json{{"id", "refund-draft"},
+           {"name", "refund-draft"},
+           {"kind", "instructions"},
+           {"version", 0},
+           {"usage", "Refund policy draft."},
+           {"match_terms", json::array({"refund policy"})},
+           {"enabled", true}},
+    });
+    const auto selection =
+      naim::controller::PlaneSkillContextualResolverService().ResolveFromSkillCatalog(
+        json{{"skills", catalog}},
+        json{{"prompt", "What does the refund policy say about late returns?"}});
+    Expect(
+      selection.candidate_count == 1 && selection.mode == "contextual" &&
+        selection.selected_skill_ids == std::vector<std::string>{"refund-policy"},
+      "lexical selection should use only available instructions skills");
+    std::cout << "ok: contextual-resolver-skips-program-blocked-and-unapproved-skills" << '\n';
+  }
+
+  {
+    const auto instruction = naim::controller::PlaneSkillsService::BuildSystemInstruction(
+      json::array({
+        json{{"id", "refund-policy"},
+             {"name", "Refund policy"},
+             {"kind", "instructions"},
+             {"usage", "Use the refund policy rules."}},
+        json{{"id", "refund-report"},
+             {"name", "Refund report"},
+             {"kind", "program"},
+             {"usage", "## When to use\nBuild a refund report."}},
+      }));
+    Expect(
+      instruction ==
+        "Skills currently applied for this request:\n\nSkill: Refund policy\n"
+        "Instructions:\nUse the refund policy rules.",
+      "prompt injection should contain only the usage of instructions skills");
+    std::cout << "ok: system-instruction-uses-usage-of-instructions-skills" << '\n';
+  }
+
+  {
+    SkillRuntimeTestServer runtime(json::array({
+      json{{"id", "refund-policy"},
+           {"name", "Refund policy"},
+           {"kind", "instructions"},
+           {"version", 1},
+           {"usage", "Use the refund policy rules."},
+           {"match_terms", json::array()},
+           {"source", "explicit"}},
+      json{{"id", "refund-report"},
+           {"name", "Refund report"},
+           {"kind", "program"},
+           {"version", 1},
+           {"usage", "## When to use\nBuild a refund report."},
+           {"match_terms", json::array()},
+           {"source", "explicit"}},
+    }));
+    const std::string db_path = MakeTempDbPath();
+    fs::remove(db_path);
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    auto desired_state =
+      BuildDesiredState("interaction-plane", {"refund-policy", "refund-report"});
+    desired_state.instances =
+      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+    naim::controller::PlaneSkillsService skills_service;
+    naim::controller::InteractionRequestContext request_context;
+    request_context.payload = json{
+      {"skill_ids", json::array({"refund-policy", "refund-report"})},
+      {"messages", json::array({json{{"role", "user"}, {"content", "Check my refund."}}})},
+    };
+    naim::controller::PlaneInteractionResolution resolution;
+    resolution.db_path = db_path;
+    resolution.desired_state = desired_state;
+
+    const auto error = skills_service.ResolveInteractionSkills(resolution, &request_context);
+    Expect(!error.has_value(), "explicit program skills should be skipped without an error");
+    const auto applied = request_context.payload.at(
+      naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey);
+    Expect(
+      applied.size() == 1 && applied.at(0).value("id", std::string{}) == "refund-policy",
+      "only instructions skills should be applied");
+    const auto instruction = request_context.payload
+      .at(naim::controller::PlaneSkillsService::kSystemInstructionPayloadKey)
+      .get<std::string>();
+    Expect(
+      instruction.find("Skill: Refund policy\nInstructions:\nUse the refund policy rules.") !=
+          std::string::npos &&
+        instruction.find("refund report") == std::string::npos &&
+        instruction.find("Refund report") == std::string::npos,
+      "program skills should not be injected into the prompt");
+    std::cout << "ok: interaction-program-skill-not-injected" << '\n';
+  }
+
+  {
+    const std::string db_path = MakeTempDbPath();
+    fs::remove(db_path);
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    store.ReplaceDesiredState(BuildStoredDesiredState("package-plane", {"csv-report"}), 1);
+
+    const auto save_program = [&store](
+                                const std::string& id,
+                                const std::string& content,
+                                std::optional<naim::SkillVersionRef> extends) {
+      naim::SkillPackageBlob blob{naim::ComputeSha256Hex(content), content};
+      naim::SkillsFactorySkillRecord skill;
+      skill.id = id;
+      skill.name = id;
+      skill.current_version = 1;
+      naim::SkillVersionRecord version;
+      version.skill_id = id;
+      version.version = 1;
+      version.kind = "program";
+      version.usage = "## When to use\nTest.";
+      version.extends = std::move(extends);
+      version.entrypoint = "skill:Skill";
+      version.package_files = {{"skill.py", naim::ComputeSha256Hex("x"), 1}};
+      version.package_sha256 = blob.sha256;
+      version.review_status = "approved";
+      store.SaveSkillsFactorySkill(skill, {version}, {blob});
+      return blob;
+    };
+    const auto root = save_program(
+      "table-read", R"({"files":[{"path":"skill.py","contentBase64":"cm9vdA=="}]})", std::nullopt);
+    const auto child = save_program(
+      "csv-report",
+      R"({"files":[{"path":"skill.py","contentBase64":"Y2hpbGQ="}]})",
+      naim::SkillVersionRef{"table-read", 1});
+    const auto other = save_program(
+      "other-skill", R"({"files":[{"path":"skill.py","contentBase64":"b3RoZXI="}]})", std::nullopt);
+
+    naim::controller::PlaneSkillCatalogService catalog(
+      naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
+      {});
+    const auto list = catalog.BuildListPayload(db_path, "package-plane");
+    const auto& item = list.at("skills").at(0);
+    Expect(
+      list.at("skills").size() == 1 && item.value("id", std::string{}) == "csv-report" &&
+        item.value("current_version", 0) == 1 && item.value("enabled", false) &&
+        item.at("current").value("kind", std::string{}) == "program" &&
+        item.at("current").at("package").value("sha256", std::string{}) == child.sha256 &&
+        item.at("chain").size() == 1 &&
+        item.at("chain").at(0).value("skillId", std::string{}) == "table-read",
+      "plane catalog should list the current version and its chain");
+    Expect(
+      catalog.LoadPackageBlob(db_path, "package-plane", child.sha256) == child.content &&
+        catalog.LoadPackageBlob(db_path, "package-plane", root.sha256) == root.content,
+      "plane package endpoint should return packages of bound skills and their chain");
+    bool foreign_refused = false;
+    try {
+      (void)catalog.LoadPackageBlob(db_path, "package-plane", other.sha256);
+    } catch (const std::runtime_error& error) {
+      foreign_refused = std::string(error.what()).find("not found") != std::string::npos;
+    }
+    Expect(foreign_refused, "plane package endpoint should refuse packages of other skills");
+    bool malformed_refused = false;
+    try {
+      (void)catalog.LoadPackageBlob(db_path, "package-plane", "../secret");
+    } catch (const std::invalid_argument&) {
+      malformed_refused = true;
+    }
+    Expect(malformed_refused, "plane package endpoint should refuse a malformed sha256");
+    bool content_refused = false;
+    try {
+      (void)catalog.UpdateBinding(
+        db_path, "package-plane", "csv-report", json{{"usage", "changed"}}, "");
+    } catch (const std::invalid_argument&) {
+      content_refused = true;
+    }
+    Expect(content_refused, "plane binding patch should refuse skill content fields");
+    std::cout << "ok: plane-skill-catalog-package-scope" << '\n';
+  }
+
+  {
+    const std::string db_path = MakeTempDbPath();
+    fs::remove(db_path);
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    store.ReplaceDesiredState(BuildStoredDesiredState("blocked-plane", {"refund-policy"}), 1);
+    SaveInstructionsSkill(
+      store, "refund-policy", "Refund policy", "Use the refund policy rules.",
+      {"refund policy"}, "parent version revoked");
+    naim::controller::PlaneSkillCatalogService catalog(
+      naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
+      {});
+    const auto item = catalog.BuildSkillPayload(db_path, "blocked-plane", "refund-policy");
+    Expect(
+      item.value("blocked_reason", std::string{}) == "parent version revoked" &&
+        item.at("current").value("usage", std::string{}) == "Use the refund policy rules." &&
+        item.at("current").at("matchTerms") == json::array({"refund policy"}) &&
+        item.at("session_ids").empty() && item.at("chain").empty(),
+      "plane catalog should show the blocked reason and the current version");
+    std::cout << "ok: plane-skill-catalog-blocked-skill" << '\n';
   }
 
   return 0;

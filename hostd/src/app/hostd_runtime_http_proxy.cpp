@@ -267,7 +267,8 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
     if (method == "GET" && route == "/health") {
       return true;
     }
-    if (route == "/v1/skills" && (method == "GET" || method == "POST")) {
+    // The skills replica changes only through /v1/sync from the controller.
+    if (route == "/v1/skills" && method == "GET") {
       return true;
     }
     if (route == "/v1/skills/resolve" && method == "POST") {
@@ -276,9 +277,7 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
     if (route == "/v1/sync" && method == "POST") {
       return true;
     }
-    if (route.rfind("/v1/skills/", 0) == 0 &&
-        (method == "GET" || method == "PUT" || method == "PATCH" ||
-         method == "DELETE")) {
+    if (route.rfind("/v1/skills/", 0) == 0 && method == "GET") {
       return true;
     }
     return false;

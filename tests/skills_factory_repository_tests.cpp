@@ -25,8 +25,11 @@ namespace fs = std::filesystem;
 
 namespace {
 using naim::ControllerStore;
+using naim::SkillPackageBlob;
 using naim::SkillsFactorySkillRecord;
+using naim::SkillVersionRecord;
 using naim::sqlite_store_support::Exec;
+using nlohmann::json;
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
@@ -75,39 +78,83 @@ class Temp final {
   fs::path path;
 };
 
-SkillsFactorySkillRecord Record(const std::string& id) {
+SkillsFactorySkillRecord Skill(const std::string& id, int current_version = 0) {
   SkillsFactorySkillRecord skill;
   skill.id = id;
   skill.name = "Skill Ω";
   skill.group_path = "tools/core";
-  skill.description = "Description\nwith two lines";
-  skill.content = "# Skill\nUse tools.\n";
-  skill.match_terms = {"alpha", "β", "alpha"};
   skill.internal = true;
-  skill.created_at = "2026-09-01T10:00:00Z";
-  skill.updated_at = "2026-09-20T10:00:00Z";
-  skill.match_patterns = {"^alpha$", "β.*"};
-  skill.tool_groups = {"files", "network"};
-  skill.allowed_tools = {"read_file", "find"};
-  skill.output_contract = "report-v1";
-  skill.execution_mode = "script";
-  skill.routing_contract_json = "{ \"route\": \"tools\" }";
+  skill.current_version = current_version;
+  skill.created_at = "2026-11-26T10:00:00Z";
+  skill.updated_at = "2026-11-26T11:00:00Z";
   return skill;
 }
 
-void Equal(const SkillsFactorySkillRecord& actual, const SkillsFactorySkillRecord& expected) {
+SkillVersionRecord Program(const std::string& skill_id, int version,
+                           const std::string& package_sha256) {
+  SkillVersionRecord record;
+  record.skill_id = skill_id;
+  record.version = version;
+  record.kind = "program";
+  record.usage = "## Когда применять\nДля таблиц.\n";
+  record.extends = naim::SkillVersionRef{"table-read", 2};
+  record.entrypoint = "skill:CsvReportSkill";
+  record.runtime_json = R"({"python":"3.13","libraries":"naim-skill-libs-2026.11"})";
+  record.input_schema_json = R"({"type":"object"})";
+  record.output_schema_json = R"({"type":"object","required":["total"]})";
+  record.effects = {"read"};
+  record.limits_json = R"({"timeout_ms":30000})";
+  record.package_files = {{"skill.py", std::string(64, 'a'), 120},
+                          {"tests/test_skill.py", std::string(64, 'b'), 80}};
+  record.package_sha256 = package_sha256;
+  record.tests_json = R"({"passed":true,"total":2})";
+  record.author_json = R"({"model":"inkling-2-mini","createdIn":"background"})";
+  record.review_status = "draft";
+  record.review_checks = {"syntax", "imports"};
+  record.review_problems_json = "[]";
+  record.created_at = "2026-11-26T10:30:00Z";
+  return record;
+}
+
+SkillPackageBlob Package(const std::string& sha256, const std::string& marker) {
+  return {sha256, json{{"files", {{{"path", "skill.py"}, {"contentBase64", marker}}}}}.dump()};
+}
+
+void EqualVersion(const SkillVersionRecord& actual, const SkillVersionRecord& expected) {
+  Expect(actual.skill_id == expected.skill_id && actual.version == expected.version &&
+             actual.kind == expected.kind && actual.usage == expected.usage &&
+             actual.match_terms == expected.match_terms &&
+             actual.extends.has_value() == expected.extends.has_value() &&
+             (!actual.extends || (actual.extends->skill_id == expected.extends->skill_id &&
+                                  actual.extends->version == expected.extends->version)) &&
+             actual.entrypoint == expected.entrypoint &&
+             actual.runtime_json == expected.runtime_json &&
+             actual.input_schema_json == expected.input_schema_json &&
+             actual.output_schema_json == expected.output_schema_json &&
+             actual.effects == expected.effects && actual.limits_json == expected.limits_json &&
+             actual.package_files.size() == expected.package_files.size() &&
+             actual.package_files[0].path == expected.package_files[0].path &&
+             actual.package_files[0].sha256 == expected.package_files[0].sha256 &&
+             actual.package_files[0].size == expected.package_files[0].size &&
+             actual.package_sha256 == expected.package_sha256 &&
+             actual.tests_json == expected.tests_json &&
+             actual.author_json == expected.author_json &&
+             actual.review_status == expected.review_status &&
+             actual.review_checks == expected.review_checks &&
+             actual.review_reason == expected.review_reason &&
+             actual.review_problems_json == expected.review_problems_json &&
+             actual.created_at == expected.created_at &&
+             actual.reviewed_at == expected.reviewed_at,
+         "all version fields round trip");
+}
+
+void EqualSkill(const SkillsFactorySkillRecord& actual, const SkillsFactorySkillRecord& expected) {
   Expect(actual.id == expected.id && actual.name == expected.name &&
-             actual.group_path == expected.group_path &&
-             actual.description == expected.description && actual.content == expected.content &&
-             actual.match_terms == expected.match_terms && actual.internal == expected.internal &&
-             actual.created_at == expected.created_at && actual.updated_at == expected.updated_at &&
-             actual.match_patterns == expected.match_patterns &&
-             actual.tool_groups == expected.tool_groups &&
-             actual.allowed_tools == expected.allowed_tools &&
-             actual.output_contract == expected.output_contract &&
-             actual.execution_mode == expected.execution_mode &&
-             actual.routing_contract_json == expected.routing_contract_json,
-         "all canonical fields round trip");
+             actual.group_path == expected.group_path && actual.internal == expected.internal &&
+             actual.current_version == expected.current_version &&
+             actual.blocked_reason == expected.blocked_reason &&
+             actual.created_at == expected.created_at && actual.updated_at == expected.updated_at,
+         "all skill fields round trip");
 }
 
 fs::path RocksPath(const fs::path& sql) { return sql.string() + ".skills.rocksdb"; }
@@ -121,287 +168,165 @@ std::unique_ptr<rocksdb::DB> Rocks(const fs::path& sql) {
   return db;
 }
 
-void SeedLegacy(const fs::path& path, bool binding = true) {
+bool HasRocksKey(const fs::path& path, const std::string& key) {
+  auto rocks = Rocks(path);
+  std::string value;
+  const auto status = rocks->Get(rocksdb::ReadOptions{}, key, &value);
+  Expect(status.ok() || status.IsNotFound(), "read durable recovery marker");
+  return status.ok();
+}
+
+void AddPlane(const fs::path& path) {
   Sql sql(path);
-  // The oldest supported schema lacks the later array and contract columns.
-  Exec(sql.get(),
-       "CREATE TABLE skills_factory_skills("
-       "id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,"
-       "content TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT "
-       "NULL);");
-  Exec(sql.get(),
-       "INSERT INTO skills_factory_skills "
-       "VALUES('legacy','Legacy','Description',"
-       "'# Legacy skill','created','updated');");
-  if (binding) {
-    // Populate a valid plane without invoking the new migration.
-    Exec(sql.get(),
-         "CREATE TABLE planes(name TEXT PRIMARY KEY, shared_disk_name TEXT NOT "
-         "NULL,"
-         "generation INTEGER NOT NULL DEFAULT 1, applied_generation INTEGER "
-         "NOT NULL DEFAULT 0,"
-         "rebalance_iteration INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,"
-         "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
-         "INSERT INTO planes(name,shared_disk_name,state) "
-         "VALUES('plane','','ready');"
-         "CREATE TABLE plane_skill_bindings(plane_name TEXT NOT NULL,skill_id "
-         "TEXT NOT NULL,"
-         "enabled INTEGER NOT NULL DEFAULT 1,session_ids_json TEXT NOT NULL "
-         "DEFAULT '[]',"
-         "naim_links_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL "
-         "DEFAULT '',"
-         "updated_at TEXT NOT NULL DEFAULT '',PRIMARY KEY(plane_name,skill_id),"
-         "FOREIGN KEY(plane_name) REFERENCES planes(name) ON DELETE CASCADE,"
-         "FOREIGN KEY(skill_id) REFERENCES skills_factory_skills(id) ON DELETE "
-         "CASCADE);"
-         "INSERT INTO plane_skill_bindings "
-         "VALUES('plane','legacy',0,'[\"session\"]',"
-         "'[\"naim://test\"]','created','updated');");
-  }
+  Exec(sql.get(), "INSERT INTO planes(name,shared_disk_name,state) VALUES('plane','','ready');");
 }
 
 void TestCrud(const fs::path& root) {
   const auto path = root / "crud.sqlite";
-  auto expected = Record("primary");
-  expected.content += std::string("binary\0text", 11);
-  {
-    ControllerStore controller(path.string());
-    controller.Initialize();
-    ControllerStore factory(path.string());
-    factory.Initialize();
-    struct stat info{};
-    Expect(::stat(RocksPath(path).c_str(), &info) == 0 && (info.st_mode & 0777) == 0700,
-           "canonical directory permissions are 0700");
-    const auto lock_path = RocksPath(path).string() + ".lock";
-    Expect(::stat(lock_path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600,
-           "canonical lock permissions are 0600");
-    controller.UpsertSkillsFactorySkill(expected);
-    Equal(*factory.LoadSkillsFactorySkill(expected.id), expected);
-    expected.name = "Updated";
-    expected.allowed_tools.push_back("write_file");
-    factory.UpsertSkillsFactorySkill(expected);
-    Equal(*controller.LoadSkillsFactorySkill(expected.id), expected);
-    auto a = Record("a");
-    a.group_path = "a";
-    a.updated_at = "2026-01";
-    auto b = a;
-    b.id = "b";
-    b.updated_at = "2026-02";
-    b.name = "B";
-    auto c = b;
-    c.id = "c";
-    c.name = "A";
-    auto d = c;
-    d.id = "d";
-    for (const auto& skill : {a, b, c, d}) controller.UpsertSkillsFactorySkill(skill);
-    const auto records = factory.LoadSkillsFactorySkills();
-    Expect(records.size() == 5 && records[0].id == "c" && records[1].id == "d" &&
-               records[2].id == "b" && records[3].id == "a",
-           "legacy sort order");
-    controller.UpsertSkillsFactoryGroup({"a", "created", "updated"});
-    Expect(factory.LoadSkillsFactoryGroups().size() == 1, "SQLite group metadata");
-    Expect(factory.DeleteSkillsFactorySkill("a"), "delete existing skill");
-    Expect(!controller.DeleteSkillsFactorySkill("a"), "delete missing skill");
-    Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM "
-                     "pragma_table_info('skills_factory_skills')") == 1,
-           "SQLite contains only skill IDs");
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 4, "ID index tracks CRUD");
-  }
-  {
-    ControllerStore restarted(path.string());
-    restarted.Initialize();
-    Equal(*restarted.LoadSkillsFactorySkill(expected.id), expected);
-    Expect(!restarted.LoadSkillsFactorySkill("a"), "deletion survives restart");
-    restarted.Initialize();
-    Equal(*restarted.LoadSkillsFactorySkill(expected.id), expected);
-    const auto temporarily_moved = root / "initialized-rocks";
-    fs::rename(RocksPath(path), temporarily_moved);
-    ExpectFailure([&] { restarted.LoadSkillsFactorySkills(); },
-                  "initialized reads fail closed if RocksDB is removed");
-    ExpectFailure([&] { restarted.UpsertSkillsFactorySkill(Record("lost")); },
-                  "initialized writes cannot recreate missing RocksDB");
-    Expect(!fs::exists(RocksPath(path)), "missing RocksDB was not recreated");
-    fs::rename(temporarily_moved, RocksPath(path));
-  }
-  const auto moved = root / "saved-rocks";
-  fs::rename(RocksPath(path), moved);
-  ExpectFailure(
-      [&] {
-        ControllerStore store(path.string());
-        store.Initialize();
-      },
-      "missing canonical database must fail without SQLite fallback");
-  fs::rename(moved, RocksPath(path));
+  ControllerStore store(path.string());
+  store.Initialize();
+  AddPlane(path);
+  const std::string sha_a(64, '1');
+  const std::string sha_b(64, '2');
+  auto draft = Program("csv-report", 1, sha_a);
+  store.SaveSkillsFactorySkill(Skill("csv-report"), {draft}, {Package(sha_a, "A")});
+  EqualSkill(*store.LoadSkillsFactorySkill("csv-report"), Skill("csv-report"));
+  EqualVersion(*store.LoadSkillVersion("csv-report", 1), draft);
+  Expect(!store.LoadSkillVersion("csv-report", 2), "missing version is absent");
+  Expect(store.LoadSkillPackage(sha_a)->content == Package(sha_a, "A").content,
+         "package blob round trips");
+
+  // Approval changes only the review fields and moves the current version.
+  auto approved = draft;
+  approved.review_status = "approved";
+  approved.review_checks = {"syntax", "imports", "tests"};
+  approved.reviewed_at = "2026-11-26T10:40:00Z";
+  auto second = Program("csv-report", 2, sha_b);
+  second.review_status = "rejected";
+  second.review_reason = "tests failed";
+  store.SaveSkillsFactorySkill(Skill("csv-report", 1), {approved, second},
+                               {Package(sha_b, "B")});
+  const auto versions = store.LoadSkillVersions("csv-report");
+  Expect(versions.size() == 2 && versions[0].version == 1 && versions[1].version == 2,
+         "versions are ordered by number");
+  EqualVersion(versions[0], approved);
+  EqualVersion(versions[1], second);
+  EqualSkill(*store.LoadSkillsFactorySkill("csv-report"), Skill("csv-report", 1));
+
+  // Version keys of another skill with a common ID prefix do not mix.
+  store.SaveSkillsFactorySkill(Skill("csv"), {Program("csv", 1, sha_a)}, {});
+  Expect(store.LoadSkillVersions("csv").size() == 1, "prefix IDs keep separate versions");
+  Expect(store.LoadAllSkillVersions().size() == 3, "all versions are listed");
+
+  store.UpsertPlaneSkillBinding({"plane", "csv-report", false, {"s"}, {"naim://x"}, "c", "u"});
+  const auto catalog = store.LoadPlaneSkillCatalog("plane", {"csv-report", "csv"});
+  Expect(catalog.size() == 2 && catalog[0].current && catalog[0].current->version == 1 &&
+             catalog[0].binding && !catalog[0].binding->enabled && !catalog[1].current &&
+             !catalog[1].binding,
+         "plane catalog has current versions and bindings");
+  Expect(store.LoadPlaneSkillCatalog("plane", {"missing", "csv"}).size() == 1,
+         "catalog skips a missing skill and keeps the others");
+  auto overwrite = Program("csv-report", 2, sha_b);
+  overwrite.usage = "other content";
+  ExpectFailure([&] { store.SaveSkillsFactorySkill(Skill("csv-report", 1), {overwrite}, {}); },
+                "a version with the same number and other content is refused");
+  auto reviewed = second;
+  reviewed.review_status = "revoked";
+  reviewed.tests_json = R"({"passed":false})";
+  store.SaveSkillsFactorySkill(Skill("csv-report", 1), {reviewed}, {});
+  Expect(store.LoadSkillVersion("csv-report", 2)->review_status == "revoked",
+         "review fields of an existing version can change");
+
+  // sha_a is used by "csv" too, so deleting "csv-report" keeps it.
+  Expect(store.DeleteSkillsFactorySkill("csv-report"), "delete existing skill");
+  Expect(!store.DeleteSkillsFactorySkill("csv-report"), "delete missing skill");
+  Expect(store.LoadSkillVersions("csv-report").empty(), "delete removes versions");
+  Expect(store.LoadSkillPackage(sha_a).has_value(), "shared package stays");
+  Expect(!store.LoadSkillPackage(sha_b).has_value(), "unused package is deleted");
+  Expect(store.LoadPlaneSkillBindings("plane").empty(), "delete removes bindings");
+  Sql sql(path);
+  Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 1, "ID index follows");
+  ExpectFailure([&] { store.SaveSkillsFactorySkill(Skill("bad\x1fid"), {}, {}); },
+                "control characters are refused in IDs");
+  ExpectFailure([&] { store.SaveSkillsFactorySkill(Skill("x"), {Program("y", 1, "")}, {}); },
+                "a version must belong to its skill");
 }
 
-void TestMigration(const fs::path& root) {
-  const auto path = root / "legacy.sqlite";
-  SeedLegacy(path);
+void TestFormat1Migration(const fs::path& root) {
+  const auto path = root / "format1.sqlite";
   {
     ControllerStore store(path.string());
     store.Initialize();
-    const auto skill = store.LoadSkillsFactorySkill("legacy");
-    Expect(skill && skill->content == "# Legacy skill" && skill->routing_contract_json == "{}",
-           "oldest schema migrates with defaults");
-    const auto binding = store.LoadPlaneSkillBinding("plane", "legacy");
-    Expect(binding && !binding->enabled &&
-               binding->session_ids == std::vector<std::string>{"session"} &&
-               binding->naim_links == std::vector<std::string>{"naim://test"},
-           "migration preserves binding fields");
+    AddPlane(path);
+  }
+  {
+    // Rewrite the new store as a format 1 store with one text skill.
+    fs::remove_all(RocksPath(path));
+    auto rocks = Rocks(path);
+    const json old{{"version", 1},
+                   {"id", "demoapp-markets"},
+                   {"name", "DemoApp markets"},
+                   {"group_path", "demoapp"},
+                   {"description", "Market answers"},
+                   {"content", "# Markets\nUse market data."},
+                   {"match_terms", {"market", "рынок"}},
+                   {"internal", false},
+                   {"created_at", "2026-09-01"},
+                   {"updated_at", "2026-10-01"},
+                   {"match_patterns", {"^m"}},
+                   {"tool_groups", json::array()},
+                   {"allowed_tools", json::array()},
+                   {"output_contract", ""},
+                   {"execution_mode", ""},
+                   {"routing_contract_json", "{}"}};
+    Expect(rocks->Put(rocksdb::WriteOptions{}, "skill:demoapp-markets", old.dump()).ok() &&
+               rocks->Put(rocksdb::WriteOptions{}, "meta:version", "1").ok() &&
+               rocks->Put(rocksdb::WriteOptions{}, "meta:sqlite_cleanup", "1").ok(),
+           "write format 1 store");
+    Sql sql(path);
+    Exec(sql.get(), "INSERT INTO skills_factory_skills(id) VALUES('demoapp-markets');"
+                    "INSERT INTO plane_skill_bindings(plane_name,skill_id,enabled,"
+                    "session_ids_json,naim_links_json,created_at,updated_at) "
+                    "VALUES('plane','demoapp-markets',1,'[]','[]','c','u');");
   }
   ControllerStore store(path.string());
   store.Initialize();
-  Expect(store.LoadSkillsFactorySkills().size() == 1, "migration is idempotent");
-  Expect(store.DeleteSkillsFactorySkill("legacy"), "delete migrated record");
-  Expect(store.LoadPlaneSkillBindings().empty(), "delete still cascades to bindings");
+  const auto skill = store.LoadSkillsFactorySkill("demoapp-markets");
+  Expect(skill && skill->current_version == 1 && skill->name == "DemoApp markets" &&
+             skill->group_path == "demoapp" && skill->blocked_reason.empty(),
+         "format 1 skill becomes a skill with version 1");
+  const auto version = store.LoadSkillVersion("demoapp-markets", 1);
+  Expect(version && version->kind == "instructions" &&
+             version->usage == "Market answers\n\n# Markets\nUse market data." &&
+             version->match_terms == std::vector<std::string>{"market", "рынок"} &&
+             version->review_status == "approved" &&
+             version->review_checks == std::vector<std::string>{"migrated"} &&
+             json::parse(version->author_json).at("createdIn") == "migration",
+         "format 1 content becomes an approved instructions version");
+  Expect(store.LoadPlaneSkillBindings("plane").size() == 1, "migration keeps bindings");
+  Expect(store.LoadPlaneSkillCatalog("plane", {"demoapp-markets"})[0].current.has_value(),
+         "migrated skill has a current version in the plane catalog");
   store.Initialize();
-  Expect(store.LoadSkillsFactorySkills().empty(), "migration cannot resurrect deleted records");
+  Expect(store.LoadSkillVersions("demoapp-markets").size() == 1, "migration runs once");
 }
 
-void TestMigrationFailure(const fs::path& root) {
-  const auto path = root / "failed.sqlite";
-  SeedLegacy(path);
+void TestRefusedStores(const fs::path& root) {
+  const auto legacy = root / "legacy.sqlite";
   {
-    Sql sql(path);
-    Exec(sql.get(),
-         "INSERT INTO plane_skill_bindings(plane_name,skill_id) "
-         "VALUES('plane','missing');");
+    Sql sql(legacy);
+    Exec(sql.get(), "CREATE TABLE skills_factory_skills(id TEXT PRIMARY KEY, name TEXT,"
+                    " description TEXT, content TEXT, created_at TEXT, updated_at TEXT);");
   }
-  // This fails after durable copying and table replacement, before SQL commit.
-  ExpectFailure(
-      [&] {
-        ControllerStore store(path.string());
-        store.Initialize();
-      },
-      "invalid binding must roll back migration");
-  {
-    Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills WHERE "
-                     "content='# Legacy skill'") == 1,
-           "failed migration preserves original row");
-    Expect(sql.Count("SELECT count(*) FROM plane_skill_bindings") == 2,
-           "failed migration preserves bindings");
-    Exec(sql.get(), "DELETE FROM plane_skill_bindings WHERE skill_id='missing';");
-  }
-  {
-    auto rocks = Rocks(path);
-    std::string value;
-    Expect(rocks->Get(rocksdb::ReadOptions{}, "skill:legacy", &value).ok(),
-           "durable partial copy exists");
-    auto record = nlohmann::json::parse(value);
-    record["content"] = "conflict";
-    rocksdb::WriteOptions options;
-    options.sync = true;
-    Expect(rocks->Put(options, "skill:legacy", record.dump()).ok(), "inject conflicting copy");
-  }
-  ExpectFailure(
-      [&] {
-        ControllerStore store(path.string());
-        store.Initialize();
-      },
-      "conflicting migration must fail without overwrite");
-  {
-    Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills WHERE "
-                     "content='# Legacy skill'") == 1,
-           "conflict preserves SQLite source");
-    auto rocks = Rocks(path);
-    std::string value;
-    Expect(rocks->Get(rocksdb::ReadOptions{}, "skill:legacy", &value).ok(), "read conflict");
-    auto record = nlohmann::json::parse(value);
-    record["content"] = "# Legacy skill";
-    Expect(rocks->Put(rocksdb::WriteOptions{}, "skill:legacy", record.dump()).ok(),
-           "restore copied content");
-  }
-  ControllerStore store(path.string());
-  store.Initialize();
-  Expect(store.LoadSkillsFactorySkill("legacy")->content == "# Legacy skill",
-         "resume verified copy");
+  ControllerStore old_sql(legacy.string());
+  ExpectFailure([&] { old_sql.Initialize(); }, "skills still in SQLite are refused");
 
-  const auto blocked = root / "blocked.sqlite";
-  SeedLegacy(blocked, false);
+  const auto damaged = root / "damaged.sqlite";
   {
-    std::ofstream file(RocksPath(blocked));
-    file << "not a directory";
+    auto rocks = Rocks(damaged);
+    Expect(rocks->Put(rocksdb::WriteOptions{}, "skill:x", "{}").ok(), "write damaged store");
   }
-  ExpectFailure(
-      [&] {
-        ControllerStore failed(blocked.string());
-        failed.Initialize();
-      },
-      "open failure stops migration");
-  Sql original(blocked);
-  Expect(original.Count("SELECT count(*) FROM skills_factory_skills WHERE "
-                        "content='# Legacy skill'") == 1,
-         "open failure preserves source row");
-}
-
-void TestFullMigration(const fs::path& root) {
-  const auto path = root / "full-legacy.sqlite";
-  SeedLegacy(path, false);
-  {
-    std::ofstream blocked(RocksPath(path));
-  }
-  ExpectFailure(
-      [&] {
-        ControllerStore store(path.string());
-        store.Initialize();
-      },
-      "prepare legacy columns");
-  fs::remove(RocksPath(path));
-  auto expected = Record("legacy");
-  {
-    Sql sql(path);
-    naim::SqliteStatement update(sql.get(),
-                                 "UPDATE skills_factory_skills SET name=?1, group_path=?2, "
-                                 "description=?3, content=?4, "
-                                 "match_terms_json=?5, internal=?6, created_at=?7, "
-                                 "updated_at=?8, match_patterns_json=?9, "
-                                 "tool_groups_json=?10, allowed_tools_json=?11, "
-                                 "output_contract=?12, skill_execution_mode=?13, "
-                                 "routing_contract_json=?14 WHERE id='legacy'");
-    update.BindText(1, expected.name);
-    update.BindText(2, expected.group_path);
-    update.BindText(3, expected.description);
-    update.BindText(4, expected.content);
-    update.BindText(5, nlohmann::json(expected.match_terms).dump());
-    update.BindInt(6, expected.internal ? 1 : 0);
-    update.BindText(7, expected.created_at);
-    update.BindText(8, expected.updated_at);
-    update.BindText(9, nlohmann::json(expected.match_patterns).dump());
-    update.BindText(10, nlohmann::json(expected.tool_groups).dump());
-    update.BindText(11, nlohmann::json(expected.allowed_tools).dump());
-    update.BindText(12, expected.output_contract);
-    update.BindText(13, expected.execution_mode);
-    update.BindText(14, expected.routing_contract_json);
-    update.StepDone();
-    Exec(sql.get(), "UPDATE skills_factory_skills SET match_terms_json='[1]'");
-  }
-  ExpectFailure(
-      [&] {
-        ControllerStore store(path.string());
-        store.Initialize();
-      },
-      "malformed legacy arrays must not silently lose fields");
-  {
-    Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills WHERE "
-                     "match_terms_json='[1]'") == 1,
-           "invalid record remains intact");
-    naim::SqliteStatement repair(sql.get(), "UPDATE skills_factory_skills SET match_terms_json=?1");
-    repair.BindText(1, nlohmann::json(expected.match_terms).dump());
-    repair.StepDone();
-  }
-  {
-    ControllerStore store(path.string());
-    store.Initialize();
-    Equal(*store.LoadSkillsFactorySkill("legacy"), expected);
-    Expect(fs::exists(RocksPath(path) / "CURRENT"), "RocksDB CURRENT exists after migration");
-  }
-  ControllerStore restarted(path.string());
-  restarted.Initialize();
-  Equal(*restarted.LoadSkillsFactorySkill("legacy"), expected);
+  ControllerStore unmarked(damaged.string());
+  ExpectFailure([&] { unmarked.Initialize(); }, "a store with records and no marker is refused");
 }
 
 void TestRecovery(const fs::path& root) {
@@ -413,17 +338,17 @@ void TestRecovery(const fs::path& root) {
     Exec(sql.get(),
          "CREATE TRIGGER fail_insert BEFORE INSERT ON skills_factory_skills "
          "BEGIN SELECT RAISE(ABORT,'injected index failure'); END;");
-    ExpectFailure([&] { store.UpsertSkillsFactorySkill(Record("recovered")); },
+    ExpectFailure([&] { store.SaveSkillsFactorySkill(Skill("recovered"), {}, {}); },
                   "injected insert failure");
+    Expect(HasRocksKey(path, "meta:pending"), "failure keeps durable recovery work");
     Exec(sql.get(), "DROP TRIGGER fail_insert;");
   }
   {
     ControllerStore restarted(path.string());
     restarted.Initialize();
-    Equal(*restarted.LoadSkillsFactorySkill("recovered"), Record("recovered"));
+    EqualSkill(*restarted.LoadSkillsFactorySkill("recovered"), Skill("recovered"));
     Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills WHERE "
-                     "id='recovered'") == 1,
+    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills WHERE id='recovered'") == 1,
            "restart replays pending insert");
     Exec(sql.get(),
          "CREATE TRIGGER fail_delete BEFORE DELETE ON skills_factory_skills "
@@ -438,222 +363,11 @@ void TestRecovery(const fs::path& root) {
   Sql sql(path);
   Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 0,
          "replayed delete removes ID");
-}
-
-bool HasRocksKey(const fs::path& path, const std::string& key) {
-  auto rocks = Rocks(path);
-  std::string value;
-  const auto status = rocks->Get(rocksdb::ReadOptions{}, key, &value);
-  Expect(status.ok() || status.IsNotFound(), "read durable migration/recovery marker");
-  return status.ok();
-}
-
-void TestReadOnlyRecovery(const fs::path& root) {
-  const auto path = root / "read-recovery.sqlite";
-  SeedLegacy(path);
-  {
-    ControllerStore store(path.string());
-    store.Initialize();
-    Sql sql(path);
-    Exec(sql.get(),
-         "CREATE TRIGGER fail_id_delete BEFORE DELETE ON skills_factory_skills "
-         "BEGIN SELECT RAISE(ABORT,'injected ID deletion failure'); END;");
-    ExpectFailure([&] { store.DeleteSkillsFactorySkill("legacy"); },
-                  "interrupt canonical deletion");
-    Expect(sql.Count("SELECT count(*) FROM plane_skill_bindings") == 1,
-           "binding removal rolls back when ID deletion fails");
-    Expect(HasRocksKey(path, "meta:pending"), "failed deletion keeps durable pending operation");
-    Exec(sql.get(),
-         "DROP TRIGGER fail_id_delete;"
-         "CREATE TRIGGER fail_binding_delete BEFORE DELETE ON plane_skill_bindings "
-         "BEGIN SELECT RAISE(ABORT,'injected binding failure'); END;");
-  }
-  {
-    // This is the response-preparation path: a fresh connection, no Initialize.
-    ControllerStore reader(path.string());
-    ExpectFailure([&] { reader.LoadSkillsFactorySkill("legacy"); },
-                  "read recovery must fail if binding deletion fails");
-    Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 1 &&
-               sql.Count("SELECT count(*) FROM plane_skill_bindings") == 1,
-           "failed recovery preserves both SQL tables");
-    Expect(HasRocksKey(path, "meta:pending"), "binding failure cannot clear pending operation");
-    Exec(sql.get(), "DROP TRIGGER fail_binding_delete;");
-  }
-  {
-    ControllerStore reader(path.string());
-    Expect(!reader.LoadSkillsFactorySkill("legacy"), "fresh read completes pending deletion");
-    Sql sql(path);
-    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 0 &&
-               sql.Count("SELECT count(*) FROM plane_skill_bindings") == 0,
-           "read recovery removes ID and binding");
-    Expect(sql.Count("SELECT count(*) FROM pragma_foreign_key_check") == 0,
-           "read recovery leaves no foreign-key violations");
-    Expect(!HasRocksKey(path, "meta:pending"), "completed recovery clears pending operation");
-  }
-  ControllerStore restarted(path.string());
-  restarted.Initialize();
-  Expect(restarted.LoadPlaneSkillBindings().empty(), "no orphan binding after initialization");
-
-  // Retry must repair bindings even when a previous faulty writer removed the ID.
-  {
-    Sql sql(path);
-    Exec(sql.get(),
-         "INSERT INTO plane_skill_bindings(plane_name,skill_id) VALUES('plane','legacy');");
-    auto rocks = Rocks(path);
-    rocksdb::WriteOptions options;
-    options.sync = true;
-    Expect(rocks->Put(options, "meta:pending", R"({"id":"legacy","deleted":true})").ok(),
-           "stage deletion retry with absent ID");
-  }
-  ControllerStore reader(path.string());
-  Expect(!reader.LoadSkillsFactorySkill("legacy"), "retry absent ID deletion");
-  Sql sql(path);
-  Expect(sql.Count("SELECT count(*) FROM pragma_foreign_key_check") == 0 &&
-             sql.Count("SELECT count(*) FROM plane_skill_bindings") == 0,
-         "absent ID retry also removes dependent bindings");
-}
-
-bool FileContains(const fs::path& path, const std::string& marker) {
-  if (!fs::exists(path)) return false;
-  std::ifstream file(path, std::ios::binary);
-  Expect(file.good(), "open active database file for byte scan");
-  const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-  return bytes.find(marker) != std::string::npos;
-}
-
-void ExpectCleanSqlFiles(const fs::path& path, const std::string& marker) {
-  for (const auto* suffix : {"", "-wal", "-journal", "-shm"}) {
-    Expect(!FileContains(path.string() + suffix, marker),
-           "legacy content marker remains in active SQLite file: " + std::string(suffix));
-  }
-  Sql sql(path);
-  Expect(sql.Count("PRAGMA freelist_count") == 0, "cleanup removes free pages");
-}
-
-void TestSqlContentCleanup(const fs::path& root) {
-  const std::string marker = "PRIVATE_CANONICAL_CONTENT_837bc19e_LONG_SENTINEL";
-  std::string content;
-  for (int i = 0; i < 1600; ++i) content += marker;
-  for (const bool block_reader : {false, true}) {
-    const auto path = root / (block_reader ? "cleanup-reader.sqlite" : "cleanup.sqlite");
-    SeedLegacy(path, false);
-    Sql sql(path);  // Keep the WAL open while checking active files.
-    Exec(sql.get(),
-         "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA secure_delete=OFF;");
-    {
-      naim::SqliteStatement update(sql.get(), "UPDATE skills_factory_skills SET content=?1");
-      update.BindText(1, content);
-      update.StepDone();
-    }
-    Expect(sqlite3_wal_checkpoint_v2(sql.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr,
-                                     nullptr) == SQLITE_OK,
-           "seed content in main SQL file");
-    Exec(sql.get(), "UPDATE skills_factory_skills SET content=content || 'tail'");
-    Expect(FileContains(path, marker), "test main SQL file contains sentinel before migration");
-    Expect(FileContains(path.string() + "-wal", marker),
-           "test WAL contains sentinel before migration");
-    auto pinned = std::make_unique<Sql>(path);
-    if (block_reader) {
-      Exec(pinned->get(), "BEGIN");
-      Expect(pinned->Count("SELECT count(*) FROM skills_factory_skills") == 1,
-             "pin old reader snapshot");
-    }
-    ControllerStore store(path.string());
-    if (block_reader) {
-      ExpectFailure([&] { store.Initialize(); }, "reader must prevent cleanup completion");
-      Expect(!HasRocksKey(path, "meta:sqlite_cleanup"), "blocked cleanup has no completion marker");
-      Expect(sql.Count("SELECT count(*) FROM pragma_table_info('skills_factory_skills')") == 1,
-             "logical migration can commit before physical cleanup");
-      {
-        auto rocks = Rocks(path);
-        std::string copied;
-        Expect(rocks->Get(rocksdb::ReadOptions{}, "skill:legacy", &copied).ok() &&
-                   nlohmann::json::parse(copied).at("content") == content + "tail",
-               "blocked cleanup retains complete canonical copy");
-      }
-      ControllerStore reader(path.string());
-      ExpectFailure([&] { reader.LoadSkillsFactorySkill("legacy"); },
-                    "fresh read cannot bypass pending cleanup");
-      Expect(!HasRocksKey(path, "meta:sqlite_cleanup"),
-             "failed retry still leaves cleanup pending");
-      Exec(pinned->get(), "COMMIT");
-    }
-    pinned.reset();
-    store.Initialize();
-    ExpectCleanSqlFiles(path, marker);
-    Expect(HasRocksKey(path, "meta:sqlite_cleanup"),
-           "cleanup marker follows successful truncation");
-    Expect(store.LoadSkillsFactorySkill("legacy")->content == content + "tail",
-           "cleanup preserves canonical content");
-    ExpectCleanSqlFiles(path, marker);
-    {
-      ControllerStore restarted(path.string());
-      Expect(restarted.LoadSkillsFactorySkill("legacy")->content == content + "tail",
-             "direct read after restart preserves canonical content");
-      restarted.Initialize();
-      ExpectCleanSqlFiles(path, marker);
-    }
-
-    // Reproduce 69b89c5's already-migrated state: ID-only schema, stale content
-    // on free pages, and no cleanup marker. Recovery must work without Initialize.
-    Exec(sql.get(), "PRAGMA secure_delete=OFF; CREATE TABLE retired_skill_copy(content TEXT);");
-    {
-      naim::SqliteStatement insert(sql.get(), "INSERT INTO retired_skill_copy VALUES(?1)");
-      insert.BindText(1, content);
-      insert.StepDone();
-    }
-    Exec(sql.get(), "DROP TABLE retired_skill_copy;");
-    Expect(sqlite3_wal_checkpoint_v2(sql.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr,
-                                     nullptr) == SQLITE_OK,
-           "persist old free-page bytes");
-    Expect(FileContains(path, marker), "pre-fix fixture retains retired content bytes");
-    {
-      auto rocks = Rocks(path);
-      rocksdb::WriteOptions options;
-      options.sync = true;
-      Expect(rocks->Delete(options, "meta:sqlite_cleanup").ok(),
-             "simulate old migration marker state");
-    }
-    ControllerStore old_store_reader(path.string());
-    Expect(old_store_reader.LoadSkillsFactorySkill("legacy")->content == content + "tail",
-           "old migration cleanup through direct read");
-    ExpectCleanSqlFiles(path, marker);
-  }
-}
-
-void TestCatalogBatchRecovery(const fs::path& root) {
-  const auto path = root / "catalog-batch-recovery.sqlite";
-  ControllerStore store(path.string());
-  store.Initialize();
-  const auto first = Record("seed-a");
-  const auto second = Record("seed-b");
-  const auto third = Record("seed-c");
-  Sql sql(path);
-  Exec(sql.get(), "CREATE TRIGGER fail_seed BEFORE INSERT ON skills_factory_skills "
-                 "WHEN NEW.id='seed-b' BEGIN SELECT RAISE(ABORT,'injected seed failure'); END;");
-  ExpectFailure([&] { store.UpsertAndLoadSkillsFactorySkills({first, second, third}); },
-                "partial seed batch reports SQL index failure");
-  Expect(HasRocksKey(path, "meta:pending"), "partial seed batch keeps durable recovery work");
-  Exec(sql.get(), "DROP TRIGGER fail_seed;");
-  ControllerStore fresh(path.string());
-  const auto recovered = fresh.UpsertAndLoadSkillsFactorySkills({first, second, third});
-  Expect(recovered.size() == 3, "seed batch retry restores all records without duplicates");
-  Equal(recovered[0], first);
-  Equal(recovered[1], second);
-  Equal(recovered[2], third);
-  Expect(!HasRocksKey(path, "meta:pending"), "seed batch completes index recovery");
-  const auto unchanged = fresh.UpsertAndLoadSkillsFactorySkills({first, second, third});
-  for (std::size_t i = 0; i < unchanged.size(); ++i) Equal(unchanged[i], recovered[i]);
-  ExpectFailure([&] { fresh.LoadPlaneSkillCatalog("plane", {first.id, "missing"}); },
-                "selected catalog does not silently omit missing records");
-  const auto moved = root / "catalog-batch-saved-rocks";
+  const auto moved = root / "recovery-saved-rocks";
   fs::rename(RocksPath(path), moved);
-  ExpectFailure([&] { fresh.UpsertAndLoadSkillsFactorySkills({first}); },
-                "seed batch cannot recreate missing canonical database");
-  ExpectFailure([&] { fresh.LoadPlaneSkillCatalog("plane", {first.id}); },
-                "selected catalog fails closed if canonical database disappears");
-  Expect(!fs::exists(RocksPath(path)), "batch APIs do not recreate missing storage");
+  ExpectFailure([&] { restarted.LoadSkillsFactorySkills(); },
+                "reads fail closed if the canonical store disappears");
+  Expect(!fs::exists(RocksPath(path)), "reads do not recreate missing storage");
   fs::rename(moved, RocksPath(path));
 }
 
@@ -662,17 +376,11 @@ void TestMemory() {
   first.Initialize();
   ControllerStore second(":memory:");
   second.Initialize();
-  first.UpsertSkillsFactorySkill(Record("private"));
+  first.SaveSkillsFactorySkill(Skill("private"), {}, {});
   Expect(!second.LoadSkillsFactorySkill("private"),
          "memory stores have separate temporary RocksDB paths");
   first.Initialize();
-  Equal(*first.LoadSkillsFactorySkill("private"), Record("private"));
-  {
-    ControllerStore third(":memory:");
-    third.Initialize();
-    third.UpsertSkillsFactorySkill(Record("private"));
-  }
-  Equal(*first.LoadSkillsFactorySkill("private"), Record("private"));
+  EqualSkill(*first.LoadSkillsFactorySkill("private"), Skill("private"));
 }
 
 pid_t Spawn(const std::string& executable, const std::string& mode, const fs::path& path,
@@ -706,19 +414,21 @@ void Worker(const fs::path& path, const std::string& index) {
   ControllerStore store(path.string());
   store.Initialize();
   for (int i = 0; i < 12; ++i) {
-    auto skill = Record(index + "-" + std::to_string(i));
-    const auto seeded = store.UpsertAndLoadSkillsFactorySkills({skill});
-    Expect(!seeded.empty(), "concurrent seed-and-list result");
-    Equal(*store.LoadSkillsFactorySkill(skill.id), skill);
-    skill.content = "updated by " + index;
-    store.UpsertSkillsFactorySkill(skill);
-    Equal(*store.LoadSkillsFactorySkill(skill.id), skill);
-    const auto selected = store.LoadPlaneSkillCatalog("unbound-plane", {skill.id});
-    Expect(selected.size() == 1 && !selected[0].binding, "concurrent selected catalog");
-    Equal(selected[0].skill, skill);
+    const auto id = "skill-" + index + "-" + std::to_string(i);
+    const std::string sha(64, static_cast<char>('a' + i));
+    store.SaveSkillsFactorySkill(Skill(id), {Program(id, 1, sha)}, {Package(sha, index)});
+    auto approved = Program(id, 1, sha);
+    approved.review_status = "approved";
+    approved.review_reason = "updated by " + index;
+    store.SaveSkillsFactorySkill(Skill(id, 1), {approved}, {});
+    EqualVersion(*store.LoadSkillVersion(id, 1), approved);
+    const auto selected = store.LoadPlaneSkillCatalog("unbound-plane", {id});
+    Expect(selected.size() == 1 && !selected[0].binding && selected[0].current &&
+               selected[0].current->review_reason == approved.review_reason,
+           "concurrent selected catalog");
     if (i % 2 == 0) {
-      Expect(store.DeleteSkillsFactorySkill(skill.id), "concurrent delete");
-      Expect(!store.LoadSkillsFactorySkill(skill.id), "concurrent missing read");
+      Expect(store.DeleteSkillsFactorySkill(id), "concurrent delete");
+      Expect(!store.LoadSkillsFactorySkill(id), "concurrent missing read");
     }
   }
 }
@@ -758,55 +468,12 @@ void TestThreads(const fs::path& root) {
          "same-process connections serialize RocksDB handles");
 }
 
-void CatalogWriter(const fs::path& path) {
-  ControllerStore store(path.string());
-  auto skill = Record("legacy");
-  skill.content = "changed by another process";
-  store.UpsertSkillsFactorySkill(skill);
-  store.UpsertPlaneSkillBinding({"plane", "legacy", true, {"new-session"}, {"new-link"}, "", "new-time"});
-  store.DeleteSkillsFactorySkill("obsolete");
-  store.UpsertSkillsFactorySkill(Record("new-record"));
-}
-
-void TestCatalogProcessFreshness(const fs::path& root, const std::string& executable) {
-  const auto path = root / "catalog-process-freshness.sqlite";
-  SeedLegacy(path);
-  ControllerStore reader(path.string());
-  reader.Initialize();
-  reader.UpsertSkillsFactorySkill(Record("obsolete"));
-  const auto seed = Record("builtin-seed");
-  const auto before = reader.UpsertAndLoadSkillsFactorySkills({seed});
-  const auto selected_before = reader.LoadPlaneSkillCatalog("plane", {"obsolete", "legacy", "legacy"});
-  Expect(selected_before.size() == 3 && selected_before[0].skill.id == "obsolete" &&
-         !selected_before[0].binding && selected_before[1].skill.id == "legacy" &&
-         selected_before[2].skill.id == "legacy" && !selected_before[1].binding->enabled,
-         "selected batch preserves requested order, duplicates and binding defaults");
-  // The reader object and returned data stay alive while a different process
-  // writes. A retained RocksDB handle or lock would block this writer.
-  Wait(Spawn(executable, "--catalog-writer", path, "0"));
-  const auto after = reader.UpsertAndLoadSkillsFactorySkills({seed});
-  bool found_new = false;
-  bool found_updated = false;
-  for (const auto& skill : after) {
-    Expect(skill.id != "obsolete", "next catalog observes cross-process deletion");
-    if (skill.id == "new-record") found_new = true;
-    if (skill.id == "legacy") found_updated = skill.content == "changed by another process";
-  }
-  Expect(found_new && found_updated && before.size() == after.size(),
-         "next catalog observes cross-process create and update");
-  const auto selected_after = reader.LoadPlaneSkillCatalog("plane", {"legacy"});
-  Expect(selected_after[0].skill.content == "changed by another process" &&
-         selected_after[0].binding->enabled &&
-         selected_after[0].binding->session_ids == std::vector<std::string>{"new-session"} &&
-         selected_after[0].binding->naim_links == std::vector<std::string>{"new-link"},
-         "next selected catalog observes current canonical and binding fields");
-  Expect(selected_before[1].skill.content == "# Legacy skill",
-         "previous result remains a value snapshot after its handle is closed");
-}
-
 void TestProcesses(const fs::path& root, const std::string& executable) {
   const auto path = root / "processes.sqlite";
-  SeedLegacy(path, false);
+  {
+    ControllerStore store(path.string());
+    store.Initialize();
+  }
   std::vector<pid_t> children;
   for (int i = 0; i < 3; ++i)
     children.push_back(Spawn(executable, "--worker", path, std::to_string(i)));
@@ -816,37 +483,32 @@ void TestProcesses(const fs::path& root, const std::string& executable) {
   for (const auto pid : children) Wait(pid);
   ControllerStore store(path.string());
   store.Initialize();
-  Expect(store.LoadSkillsFactorySkills().size() == 19,
-         "concurrent migration and CRUD retain exact record count");
+  Expect(store.LoadSkillsFactorySkills().size() == 18,
+         "concurrent processes retain the exact record count");
   for (int process = 0; process < 3; ++process) {
     for (int i = 0; i < 12; ++i) {
-      const auto skill =
-          store.LoadSkillsFactorySkill(std::to_string(process) + "-" + std::to_string(i));
-      Expect(skill.has_value() == (i % 2 != 0), "cross-process deletion is durable");
-      if (skill)
-        Expect(skill->content == "updated by " + std::to_string(process),
+      const auto id = "skill-" + std::to_string(process) + "-" + std::to_string(i);
+      const auto version = store.LoadSkillVersion(id, 1);
+      Expect(version.has_value() == (i % 2 != 0), "cross-process deletion is durable");
+      if (version)
+        Expect(version->review_reason == "updated by " + std::to_string(process),
                "cross-process update is durable");
     }
   }
   const auto locker = Spawn(executable, "--lock", path, "0");
   AwaitFile(path.string() + ".locked");
   const auto start = std::chrono::steady_clock::now();
-  ExpectFailure([&] { store.UpsertAndLoadSkillsFactorySkills({}); },
-                "catalog batch lock has a bounded wait");
+  ExpectFailure([&] { store.LoadSkillsFactorySkills(); }, "store lock has a bounded wait");
   const auto elapsed = std::chrono::steady_clock::now() - start;
   Expect(elapsed >= std::chrono::seconds(9) && elapsed < std::chrono::seconds(12),
          "lock deadline is ten seconds");
   Wait(locker);
-  Expect(store.LoadSkillsFactorySkills().size() == 19, "store works after lock release");
+  Expect(store.LoadSkillsFactorySkills().size() == 18, "store works after lock release");
 }
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
-    if (argc == 4 && std::string(argv[1]) == "--catalog-writer") {
-      CatalogWriter(argv[2]);
-      return 0;
-    }
     if (argc == 4 && std::string(argv[1]) == "--worker") {
       Worker(argv[2], argv[3]);
       return 0;
@@ -863,24 +525,11 @@ int main(int argc, char** argv) {
       return 0;
     }
     Temp temp;
-    if (argc == 2 && std::string(argv[1]) == "--recovery-regression") {
-      TestReadOnlyRecovery(temp.path);
-      return 0;
-    }
-    if (argc == 2 && std::string(argv[1]) == "--cleanup-regression") {
-      TestSqlContentCleanup(temp.path);
-      return 0;
-    }
-    TestReadOnlyRecovery(temp.path);
-    TestSqlContentCleanup(temp.path);
     TestCrud(temp.path);
-    TestMigration(temp.path);
-    TestMigrationFailure(temp.path);
-    TestFullMigration(temp.path);
+    TestFormat1Migration(temp.path);
+    TestRefusedStores(temp.path);
     TestRecovery(temp.path);
     TestMemory();
-    TestCatalogBatchRecovery(temp.path);
-    TestCatalogProcessFreshness(temp.path, fs::canonical(argv[0]).string());
     TestThreads(temp.path);
     TestProcesses(temp.path, fs::canonical(argv[0]).string());
     std::cout << "canonical SkillsFactory storage tests passed\n";

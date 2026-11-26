@@ -1,20 +1,23 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <memory>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 #include "plane/plane_mutation_service.h"
+#include "skills/built_in_skill_seed.h"
 #include "skills/code_agent_common_skills.h"
-#include "skills/knowledge_vault_common_skills.h"
-#include "skills/mcp_common_skill.h"
-#include "skills/plane_skill_catalog_service.h"
+#include "skills/skill_version_input.h"
 #include "skills/skills_factory_service.h"
 
 namespace fs = std::filesystem;
@@ -22,16 +25,26 @@ namespace fs = std::filesystem;
 namespace {
 
 using nlohmann::json;
+using naim::controller::SkillsFactoryService;
 
-void Expect(bool condition, const std::string &message) {
+void Expect(bool condition, const std::string& message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
 }
 
-naim::DesiredState
-BuildDesiredState(const std::string &plane_name,
-                  const std::vector<std::string> &factory_skill_ids = {}) {
+template <typename Exception, typename Function>
+void ExpectThrows(Function function, const std::string& message) {
+  try {
+    function();
+  } catch (const Exception&) {
+    return;
+  }
+  throw std::runtime_error("expected an exception: " + message);
+}
+
+naim::DesiredState BuildDesiredState(const std::string& plane_name,
+                                     const std::vector<std::string>& factory_skill_ids = {}) {
   json value{
       {"version", 2},
       {"plane_name", plane_name},
@@ -39,20 +52,12 @@ BuildDesiredState(const std::string &plane_name,
       {"model",
        {
            {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-           {"materialization",
-            {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+           {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
            {"served_model_name", plane_name + "-model"},
        }},
-      {"runtime",
-       {{"engine", "llama.cpp"},
-        {"distributed_backend", "llama_rpc"},
-        {"workers", 1}}},
+      {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
       {"infer", {{"replicas", 1}}},
-      {"skills",
-       {
-           {"enabled", true},
-           {"factory_skill_ids", factory_skill_ids},
-       }},
+      {"skills", {{"enabled", true}, {"factory_skill_ids", factory_skill_ids}}},
       {"app", {{"enabled", false}}},
   };
   naim::DesiredStateV2Validator::ValidateOrThrow(value);
@@ -61,567 +66,534 @@ BuildDesiredState(const std::string &plane_name,
 
 naim::controller::PlaneMutationService MakeMutationService() {
   naim::controller::PlaneMutationService::Deps deps;
-  deps.apply_desired_state = [](const std::string &db_path,
-                                const naim::DesiredState &desired_state,
-                                const std::string &, const std::string &) {
+  deps.apply_desired_state = [](const std::string& db_path,
+                                const naim::DesiredState& desired_state, const std::string&,
+                                const std::string&) {
     naim::ControllerStore store(db_path);
     store.Initialize();
     store.ReplaceDesiredState(desired_state);
     return 0;
   };
-  deps.make_plane_service =
-      [](const std::string &) -> naim::controller::PlaneService {
-    throw std::runtime_error(
-        "plane service should not be used in skills tests");
+  deps.make_plane_service = [](const std::string&) -> naim::controller::PlaneService {
+    throw std::runtime_error("plane service should not be used in skills tests");
   };
   deps.enable_runtime_sync_after_apply = false;
   return naim::controller::PlaneMutationService(std::move(deps));
 }
 
-void SeedDesiredState(naim::ControllerStore &store,
-                      const naim::DesiredState &desired_state,
-                      int generation = 1) {
-  store.ReplaceDesiredState(desired_state, generation);
-  const auto plane = store.LoadPlane(desired_state.plane_name);
-  Expect(plane.has_value(), "plane should exist after replacing desired state");
+// A skill runner for tests. It records each request and answers with the
+// configured results.
+struct FakeRunner {
+  bool check_passes = true;
+  bool tests_pass = true;
+  bool unavailable = false;
+  // The tests fail for chains that end with one of these skills.
+  std::set<std::string> failing_skills;
+  std::vector<std::pair<std::string, json>> requests;
+};
+
+SkillsFactoryService MakeService(const std::shared_ptr<FakeRunner>& runner) {
+  return SkillsFactoryService(
+      MakeMutationService(),
+      [](const std::string&, const std::string&, const std::string& fallback) {
+        return fallback;
+      },
+      [runner](const std::string& action, const json& request) {
+        if (runner->unavailable) {
+          throw naim::controller::SkillRunnerUnavailable("runner is down");
+        }
+        runner->requests.emplace_back(action, request);
+        if (action == "check") {
+          return runner->check_passes
+                     ? json{{"passed", true}, {"problems", json::array()}}
+                     : json{{"passed", false},
+                            {"problems",
+                             json::array({{{"check", "imports"},
+                                           {"path", "skill.py"},
+                                           {"line", 1},
+                                           {"message", "The module os is not allowed"}}})}};
+        }
+        const bool passed =
+            runner->tests_pass &&
+            !runner->failing_skills.contains(
+                request.at("chain").back().at("skillId").get<std::string>());
+        return json{{"passed", passed}, {"total", 2}, {"failed", passed ? 0 : 1},
+                    {"skipped", 0}, {"report", "test report"}};
+      });
 }
 
-json FindSkillById(const json &skills, const std::string &skill_id) {
-  for (const auto &skill : skills) {
-    if (skill.value("id", std::string{}) == skill_id) {
-      return skill;
+std::string Base64(const std::string& text) {
+  return naim::EncodeBytesBase64(std::vector<unsigned char>(text.begin(), text.end()));
+}
+
+const char* kUsage =
+    "## Когда применять\nДля отчёта по таблице.\n## Аргументы\ngrantId, path.\n"
+    "## Результат\nИтог.\n## Ограничения\nТолько CSV.\n";
+
+json ProgramVersion(const std::string& class_name, const std::vector<std::string>& effects,
+                    const std::optional<std::pair<std::string, int>>& extends = std::nullopt) {
+  json payload{
+      {"kind", "program"},
+      {"usage", kUsage},
+      {"entrypoint", "skill:" + class_name},
+      {"inputSchema", {{"type", "object"}}},
+      {"outputSchema", {{"type", "object"}}},
+      {"effects", effects},
+      {"package",
+       {{"files",
+         {{{"path", "skill.py"}, {"contentBase64", Base64("class " + class_name + ": pass\n")}},
+          {{"path", "tests/test_skill.py"}, {"contentBase64", Base64("import unittest\n")}}}}}},
+      {"author", {{"model", "inkling-2-mini"}, {"createdIn", "background"}}},
+  };
+  if (extends) payload["extends"] = {{"skillId", extends->first}, {"version", extends->second}};
+  return payload;
+}
+
+json Instructions(const std::string& usage) {
+  return json{{"kind", "instructions"}, {"usage", usage}, {"matchTerms", {"alpha", "alpha"}}};
+}
+
+struct Fixture {
+  explicit Fixture(const std::string& name) {
+    const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    root = fs::temp_directory_path() / (name + "-" + std::to_string(suffix));
+    fs::create_directories(root);
+    db_path = (root / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+  }
+  ~Fixture() {
+    std::error_code error;
+    fs::remove_all(root, error);
+  }
+  fs::path root;
+  std::string db_path;
+};
+
+void CreateSkill(const SkillsFactoryService& service, const std::string& db_path,
+                 const std::string& id) {
+  service.CreateSkill(db_path, json{{"id", id}, {"name", id + " name"}, {"group_path", "data"}});
+}
+
+void TestBuiltInSkills() {
+  Fixture fixture("skills-factory-builtins");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  const auto list = service.BuildListPayload(fixture.db_path);
+  int built_in = 0;
+  for (const auto& skill : list.at("skills")) {
+    if (skill.at("id") == "naim-mcp" ||
+        skill.at("id").get<std::string>().starts_with("code-agent-") ||
+        skill.at("id").get<std::string>().starts_with("knowledge-vault-replica-")) {
+      ++built_in;
+      Expect(skill.at("kind") == "instructions" && skill.at("current_version") == 1 &&
+                 skill.at("review_status") == "approved",
+             "built-in skills are approved instructions versions");
     }
   }
-  throw std::runtime_error("skill '" + skill_id + "' not found in payload");
+  Expect(built_in >= 19, "all built-in skills are seeded");
+
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  const auto id = std::string(naim::controller::CodeAgentCommonSkillDefinitions()[0].id);
+  // An operator version stays current while the built-in text is the same.
+  service.CreateVersion(fixture.db_path, id, Instructions("operator text"));
+  service.ApproveVersion(fixture.db_path, id, 2);
+  naim::controller::EnsureCodeAgentCommonSkillRecords(store);
+  Expect(store.LoadSkillsFactorySkill(id)->current_version == 2 &&
+             store.LoadSkillVersions(id).size() == 2,
+         "the seed keeps an operator version while the built-in text is unchanged");
+  // A changed built-in text adds a seed version.
+  naim::controller::EnsureBuiltInInstructionsSkills(store, {{id, "name", "", "new text", {}}});
+  const auto changed = store.LoadSkillsFactorySkill(id);
+  Expect(changed->current_version == 3 && store.LoadSkillVersion(id, 3)->usage == "new text",
+         "a changed built-in text adds an approved seed version");
+  std::cout << "ok: skills-factory-built-in-seed" << '\n';
 }
 
-} // namespace
+void TestInstructionsVersions() {
+  Fixture fixture("skills-factory-instructions");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  CreateSkill(service, fixture.db_path, "demoapp-markets");
+  ExpectThrows<SkillsFactoryService::Conflict>(
+      [&] { CreateSkill(service, fixture.db_path, "demoapp-markets"); }, "duplicate skill ID");
+  ExpectThrows<std::invalid_argument>(
+      [&] { service.CreateSkill(fixture.db_path, json{{"id", "Bad_ID"}, {"name", "x"}}); },
+      "invalid skill ID");
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        service.CreateSkill(fixture.db_path,
+                            json{{"id", "x"}, {"name", "x"}, {"content", "old field"}});
+      },
+      "old content fields are refused");
+
+  const auto draft =
+      service.CreateVersion(fixture.db_path, "demoapp-markets", Instructions("# Markets\nUse data."));
+  Expect(draft.at("version") == 1 && draft.at("review").at("status") == "draft" &&
+             draft.at("matchTerms") == json::array({"alpha"}) && !draft.contains("package"),
+         "an instructions draft keeps unique match terms and has no package");
+  auto skill = service.BuildSkillPayload(fixture.db_path, "demoapp-markets");
+  Expect(skill.at("current_version") == 0 && skill.at("versions").size() == 1,
+         "a draft is not current");
+  const auto approved = service.ApproveVersion(fixture.db_path, "demoapp-markets", 1);
+  Expect(approved.at("review").at("status") == "approved" && runner->requests.empty(),
+         "instructions versions need no skill runner");
+  skill = service.BuildSkillPayload(fixture.db_path, "demoapp-markets");
+  Expect(skill.at("current_version") == 1 && skill.at("usage_summary") == "Markets" &&
+             skill.at("kind") == "instructions",
+         "approval moves the current version");
+  ExpectThrows<SkillsFactoryService::Conflict>(
+      [&] { service.ApproveVersion(fixture.db_path, "demoapp-markets", 1); },
+      "an approved version cannot be approved again");
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        service.CreateVersion(fixture.db_path, "demoapp-markets",
+                              json{{"kind", "instructions"}, {"usage", "x"}, {"effects", {}}});
+      },
+      "instructions versions have no program fields");
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        service.CreateVersion(fixture.db_path, "demoapp-markets",
+                              ProgramVersion("MarketsSkill", {"read"}));
+      },
+      "the versions of a skill keep its kind");
+  service.UpdateSkill(fixture.db_path, "demoapp-markets", json{{"name", "Markets"}, {"internal", true}});
+  ExpectThrows<std::invalid_argument>(
+      [&] { service.UpdateSkill(fixture.db_path, "demoapp-markets", json{{"usage", "x"}}); },
+      "content changes need a version");
+  std::cout << "ok: skills-factory-instructions-versions" << '\n';
+}
+
+void TestProgramValidation() {
+  Fixture fixture("skills-factory-validation");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  CreateSkill(service, fixture.db_path, "csv-report");
+  const auto refused = [&](json payload, const std::string& message) {
+    ExpectThrows<std::invalid_argument>(
+        [&] { service.CreateVersion(fixture.db_path, "csv-report", payload); }, message);
+  };
+  auto payload = ProgramVersion("CsvReportSkill", {"read"});
+  auto no_sections = payload;
+  no_sections["usage"] = "## Когда применять\nx\n";
+  refused(no_sections, "usage needs four sections");
+  auto english = payload;
+  english["usage"] = "## When to use\nx\n## Arguments\nx\n## Result\nx\n## Limits\nx\n";
+  service.CreateVersion(fixture.db_path, "csv-report", english);
+  auto effects = payload;
+  effects["effects"] = {"read", "teleport"};
+  refused(effects, "unknown effect");
+  effects["effects"] = {"none", "read"};
+  refused(effects, "none with other effects");
+  auto limits = payload;
+  limits["limits"] = {{"timeout_ms", 60000}};
+  refused(limits, "a limit above the plane maximum");
+  auto path = payload;
+  path["package"]["files"][1]["path"] = "../escape.py";
+  refused(path, "a package path outside the package");
+  auto base64 = payload;
+  base64["package"]["files"][0]["contentBase64"] = "%%%";
+  refused(base64, "invalid base64 content");
+  auto entrypoint = payload;
+  entrypoint["entrypoint"] = "missing:CsvReportSkill";
+  refused(entrypoint, "the entrypoint module must be in the package");
+  auto schema = payload;
+  schema["inputSchema"] = {{"type", "array"}};
+  refused(schema, "the input schema is an object schema");
+  auto runtime = payload;
+  runtime["runtime"] = {{"python", "2.7"}};
+  refused(runtime, "the runtime is fixed by the platform");
+  auto author = payload;
+  author["author"]["createdIn"] = "cascade";
+  refused(author, "cascade versions come only from the controller");
+
+  const auto version = service.CreateVersion(fixture.db_path, "csv-report", payload);
+  Expect(version.at("runtime").at("libraries") == "naim-skill-libs-2026.11" &&
+             version.at("limits").at("ctx_calls") == 50 &&
+             version.at("package").at("files").size() == 2 &&
+             version.at("package").at("sha256").get<std::string>().size() == 64,
+         "a program version gets the platform runtime, default limits and package hashes");
+  const auto package = service.BuildPackagePayload(fixture.db_path, "csv-report", 2);
+  Expect(package.at("files")[0].at("path") == "skill.py" &&
+             package.at("sha256") == version.at("package").at("sha256"),
+         "the package payload has the files");
+
+  service.CreateSkill(fixture.db_path, json{{"id", "parent"}, {"name", "Parent"}});
+  service.CreateVersion(fixture.db_path, "parent", ProgramVersion("ParentSkill", {"read"}));
+  refused(ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("parent", 1)),
+          "the parent version must be approved");
+  service.ApproveVersion(fixture.db_path, "parent", 1);
+  refused(ProgramVersion("CsvReportSkill", {"none"}, std::make_pair("parent", 1)),
+          "a child declares the parent effects");
+  refused(ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("parent", 9)),
+          "the parent version must exist");
+  std::cout << "ok: skills-factory-program-validation" << '\n';
+}
+
+void TestProgramReview() {
+  Fixture fixture("skills-factory-review");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  CreateSkill(service, fixture.db_path, "table-read");
+  CreateSkill(service, fixture.db_path, "csv-report");
+  service.CreateVersion(fixture.db_path, "table-read", ProgramVersion("TableSkill", {"read"}));
+
+  runner->unavailable = true;
+  ExpectThrows<naim::controller::SkillRunnerUnavailable>(
+      [&] { service.ApproveVersion(fixture.db_path, "table-read", 1); },
+      "approval needs the skill runner");
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  Expect(store.LoadSkillVersion("table-read", 1)->review_status == "draft",
+         "a runner fault keeps the draft");
+  runner->unavailable = false;
+
+  const auto approved = service.ApproveVersion(fixture.db_path, "table-read", 1);
+  Expect(approved.at("review").at("status") == "approved" &&
+             approved.at("review").at("checks").back() == "tests" &&
+             approved.at("tests").contains("runAt"),
+         "checks and tests approve a program version");
+  Expect(runner->requests.size() == 2 && runner->requests[0].first == "check" &&
+             runner->requests[0].second.at("chain").size() == 1 &&
+             runner->requests[0].second.at("inputSchema") == json{{"type", "object"}} &&
+             runner->requests[1].first == "test",
+         "the runner gets the chain, the schemas and then the test request");
+
+  service.CreateVersion(fixture.db_path, "csv-report",
+                        ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("table-read", 1)));
+  runner->requests.clear();
+  service.ApproveVersion(fixture.db_path, "csv-report", 1);
+  const auto& chain = runner->requests[0].second.at("chain");
+  Expect(chain.size() == 2 && chain[0].at("skillId") == "table-read" &&
+             chain[1].at("skillId") == "csv-report" && chain[0].at("files").size() == 2,
+         "the chain goes from the root skill with the package files");
+
+  runner->check_passes = false;
+  service.CreateVersion(fixture.db_path, "csv-report",
+                        ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("table-read", 1)));
+  const auto rejected = service.ApproveVersion(fixture.db_path, "csv-report", 2);
+  Expect(rejected.at("review").at("status") == "rejected" &&
+             rejected.at("review").at("problems")[0].at("check") == "imports",
+         "failed checks reject the version and keep the problems");
+  runner->check_passes = true;
+  runner->tests_pass = false;
+  service.CreateVersion(fixture.db_path, "csv-report",
+                        ProgramVersion("CsvReportSkill", {"read"}, std::make_pair("table-read", 1)));
+  const auto failed = service.ApproveVersion(fixture.db_path, "csv-report", 3);
+  Expect(failed.at("review").at("status") == "rejected" &&
+             failed.at("review").at("reason") == "tests failed" &&
+             failed.at("tests").at("failed") == 1,
+         "failed tests reject the version");
+  Expect(store.LoadSkillsFactorySkill("csv-report")->current_version == 1,
+         "rejected versions do not become current");
+  std::cout << "ok: skills-factory-program-review" << '\n';
+}
+
+// The version of `skill_id` that the child skill runs on now.
+int ParentVersionOf(naim::ControllerStore& store, const std::string& child_id) {
+  const auto child = store.LoadSkillsFactorySkill(child_id);
+  return store.LoadSkillVersion(child_id, child->current_version)->extends->version;
+}
+
+void ApproveProgram(const SkillsFactoryService& service, const std::string& db_path,
+                    const std::string& skill_id, const std::string& class_name,
+                    const std::optional<std::pair<std::string, int>>& extends = std::nullopt) {
+  const auto version = service.CreateVersion(db_path, skill_id,
+                                             ProgramVersion(class_name, {"read"}, extends));
+  service.ApproveVersion(db_path, skill_id, version.at("version").get<int>());
+}
+
+void TestCascadeAndRevocation() {
+  Fixture fixture("skills-factory-cascade");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  CreateSkill(service, fixture.db_path, "table-read");
+  CreateSkill(service, fixture.db_path, "csv-report");
+  ApproveProgram(service, fixture.db_path, "table-read", "TableSkill");
+  ApproveProgram(service, fixture.db_path, "csv-report", "CsvReportSkill",
+                 std::make_pair("table-read", 1));
+
+  // A new parent version moves the child when its tests pass.
+  ApproveProgram(service, fixture.db_path, "table-read", "TableSkill");
+  auto child = store.LoadSkillsFactorySkill("csv-report");
+  Expect(ParentVersionOf(store, "csv-report") == 2 &&
+             json::parse(store.LoadSkillVersion("csv-report", child->current_version)->author_json)
+                     .at("createdIn") == "cascade",
+         "the child moves to the new parent version with a cascade version");
+
+  // A failed move keeps the child on its current version, which still runs.
+  runner->failing_skills = {"csv-report"};
+  ApproveProgram(service, fixture.db_path, "table-read", "TableSkill");
+  runner->failing_skills.clear();
+  child = store.LoadSkillsFactorySkill("csv-report");
+  Expect(ParentVersionOf(store, "csv-report") == 2 && child->blocked_reason.empty(),
+         "a failed move keeps the child on its version");
+
+  // Revoking the parent version that the child runs on moves the child to the
+  // version that now runs (version 3), although version 2 was not current.
+  service.RevokeVersion(fixture.db_path, "table-read", 2, json{{"reason", "wrong totals"}});
+  Expect(store.LoadSkillsFactorySkill("table-read")->current_version == 3 &&
+             ParentVersionOf(store, "csv-report") == 3,
+         "the child of a revoked version moves to the current parent version");
+
+  // Revoking the current version falls back to the newest valid version.
+  service.RevokeVersion(fixture.db_path, "table-read", 3, json{{"reason", "bad parse"}});
+  Expect(store.LoadSkillsFactorySkill("table-read")->current_version == 1 &&
+             ParentVersionOf(store, "csv-report") == 1,
+         "revocation falls back to the newest other approved version");
+
+  // A failed move after a revocation blocks the child.
+  runner->failing_skills = {"csv-report"};
+  service.RevokeVersion(fixture.db_path, "table-read", 1, json{{"reason", "all wrong"}});
+  runner->failing_skills.clear();
+  child = store.LoadSkillsFactorySkill("csv-report");
+  Expect(store.LoadSkillsFactorySkill("table-read")->current_version == 0 &&
+             !child->blocked_reason.empty(),
+         "a child without a valid parent version is blocked");
+
+  // A blocked child is moved again when its parent gets a new version.
+  ApproveProgram(service, fixture.db_path, "table-read", "TableSkill");
+  child = store.LoadSkillsFactorySkill("csv-report");
+  Expect(child->blocked_reason.empty() && ParentVersionOf(store, "csv-report") == 4,
+         "a blocked child moves to the next approved parent version");
+
+  ExpectThrows<SkillsFactoryService::Conflict>(
+      [&] { service.RevokeVersion(fixture.db_path, "table-read", 1, json{{"reason", "x"}}); },
+      "a revoked version cannot be revoked again");
+  ExpectThrows<std::invalid_argument>(
+      [&] { service.RevokeVersion(fixture.db_path, "csv-report", 1, json::object()); },
+      "revocation needs a reason");
+  ExpectThrows<SkillsFactoryService::Conflict>(
+      [&] { service.DeleteSkill(fixture.db_path, "table-read", fixture.root.string()); },
+      "a parent skill cannot be deleted while a child extends it");
+  service.DeleteSkill(fixture.db_path, "csv-report", fixture.root.string());
+  service.DeleteSkill(fixture.db_path, "table-read", fixture.root.string());
+  Expect(!store.LoadSkillsFactorySkill("table-read") && store.LoadSkillVersions("table-read").empty() &&
+             store.LoadSkillVersions("csv-report").empty(),
+         "deletion removes the skills and their versions");
+  std::cout << "ok: skills-factory-cascade-and-revocation" << '\n';
+}
+
+void TestGrandchildrenAndChainRules() {
+  Fixture fixture("skills-factory-chain");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  for (const char* id : {"root-skill", "middle-skill", "leaf-skill", "late-skill"}) {
+    CreateSkill(service, fixture.db_path, id);
+  }
+  ApproveProgram(service, fixture.db_path, "root-skill", "RootSkill");
+  ApproveProgram(service, fixture.db_path, "root-skill", "RootSkill");
+  ApproveProgram(service, fixture.db_path, "middle-skill", "MiddleSkill",
+                 std::make_pair("root-skill", 2));
+  ApproveProgram(service, fixture.db_path, "leaf-skill", "LeafSkill",
+                 std::make_pair("middle-skill", 1));
+
+  // The middle skill moves, the leaf skill cannot: the leaf must not stay on
+  // a middle version whose parent was revoked.
+  runner->failing_skills = {"leaf-skill"};
+  service.RevokeVersion(fixture.db_path, "root-skill", 2, json{{"reason", "leak"}});
+  runner->failing_skills.clear();
+  Expect(ParentVersionOf(store, "middle-skill") == 1 &&
+             store.LoadSkillsFactorySkill("middle-skill")->blocked_reason.empty() &&
+             !store.LoadSkillsFactorySkill("leaf-skill")->blocked_reason.empty(),
+         "a revocation blocks the grandchild that cannot move");
+
+  // No new child of a blocked skill, and no child of a chain with a revoked
+  // version.
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        const auto leaf = store.LoadSkillsFactorySkill("leaf-skill");
+        service.CreateVersion(fixture.db_path, "late-skill",
+                              ProgramVersion("LateSkill", {"read"},
+                                             std::make_pair("leaf-skill", leaf->current_version)));
+      },
+      "a child of a blocked skill is refused");
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        service.CreateVersion(fixture.db_path, "late-skill",
+                              ProgramVersion("LateSkill", {"read"},
+                                             std::make_pair("middle-skill", 1)));
+      },
+      "a child of a chain with a revoked version is refused");
+
+  // A runner fault in a cascade rejects the cascade draft and blocks the
+  // child after a revocation; the revocation itself succeeds.
+  ApproveProgram(service, fixture.db_path, "root-skill", "RootSkill");
+  Expect(ParentVersionOf(store, "middle-skill") == 3, "the middle skill follows root version 3");
+  runner->unavailable = true;
+  service.RevokeVersion(fixture.db_path, "root-skill", 3, json{{"reason", "all wrong"}});
+  runner->unavailable = false;
+  Expect(store.LoadSkillsFactorySkill("root-skill")->current_version == 1 &&
+             !store.LoadSkillsFactorySkill("middle-skill")->blocked_reason.empty(),
+         "a child is blocked when the runner cannot review its move");
+  for (const auto& version : store.LoadAllSkillVersions()) {
+    Expect(version.review_status != "draft", "no cascade draft waits for a review");
+  }
+  std::cout << "ok: skills-factory-grandchildren-and-chain-rules" << '\n';
+}
+
+void TestReviewOrderAndLimits() {
+  Fixture fixture("skills-factory-limits");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  CreateSkill(service, fixture.db_path, "notes");
+  service.CreateVersion(fixture.db_path, "notes", Instructions("old draft"));
+  service.CreateVersion(fixture.db_path, "notes", Instructions("new draft"));
+  service.ApproveVersion(fixture.db_path, "notes", 2);
+  ExpectThrows<SkillsFactoryService::Conflict>(
+      [&] { service.ApproveVersion(fixture.db_path, "notes", 1); },
+      "an older draft cannot replace a newer current version");
+  for (int index = 0; index < 9; ++index) {
+    service.CreateVersion(fixture.db_path, "notes", Instructions("draft"));
+  }
+  ExpectThrows<SkillsFactoryService::Conflict>(
+      [&] { service.CreateVersion(fixture.db_path, "notes", Instructions("draft")); },
+      "the number of drafts is limited");
+  ExpectThrows<SkillsFactoryService::NotFound>(
+      [&] { service.BuildVersionPayload(fixture.db_path, "notes", 99); },
+      "a missing version is not found");
+  std::cout << "ok: skills-factory-review-order-and-limits" << '\n';
+}
+
+void TestPlaneDetachAndGroups() {
+  Fixture fixture("skills-factory-planes");
+  auto runner = std::make_shared<FakeRunner>();
+  const auto service = MakeService(runner);
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  CreateSkill(service, fixture.db_path, "skill-alpha");
+  store.ReplaceDesiredState(BuildDesiredState("factory-plane", {"skill-alpha"}), 3);
+  auto payload = service.BuildSkillPayload(fixture.db_path, "skill-alpha");
+  Expect(payload.at("plane_names") == json::array({"factory-plane"}),
+         "the skill payload names the planes that use it");
+  service.RenameGroup(fixture.db_path, json{{"from_path", "data"}, {"to_path", "tables"}});
+  Expect(store.LoadSkillsFactorySkill("skill-alpha")->group_path == "tables",
+         "group rename moves the skills");
+  service.DeleteGroup(fixture.db_path, json{{"path", "tables"}});
+  Expect(store.LoadSkillsFactorySkill("skill-alpha")->group_path.empty(),
+         "group delete clears the skill group");
+  service.DeleteSkill(fixture.db_path, "skill-alpha", fixture.root.string());
+  const auto state = store.LoadDesiredState("factory-plane");
+  Expect(state && state->skills && state->skills->factory_skill_ids.empty(),
+         "deletion detaches the skill from planes");
+  std::cout << "ok: skills-factory-plane-detach-and-groups" << '\n';
+}
+
+}  // namespace
 
 int skills_factory_service_tests() {
-
-  const auto suffix =
-      std::chrono::steady_clock::now().time_since_epoch().count();
-  const fs::path temp_root =
-      fs::temp_directory_path() /
-      ("naim-skills-factory-service-tests-" + std::to_string(suffix));
-  std::error_code error;
-  fs::remove_all(temp_root, error);
-  fs::create_directories(temp_root);
-  const fs::path db_path = temp_root / "controller.sqlite";
-
-  {
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    SeedDesiredState(store, BuildDesiredState("factory-plane", {"skill-alpha"}),
-                     3);
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        "skill-alpha",
-        "Alpha skill",
-        "alpha/core",
-        "Canonical alpha description",
-        "canonical alpha content",
-        {"alpha", "core"},
-        true,
-        "",
-        "",
-    });
-    store.UpsertPlaneSkillBinding(naim::PlaneSkillBindingRecord{
-        "factory-plane",
-        "skill-alpha",
-        false,
-        {"session-a"},
-        {"naim://alpha"},
-        "",
-        "",
-    });
-
-    naim::controller::SkillsFactoryService factory_service(
-        MakeMutationService(),
-        [](const std::string &, const std::string &,
-           const std::string &fallback) { return fallback; });
-    const auto first =
-        factory_service.BuildSkillPayload(db_path.string(), "naim-mcp");
-    Expect(first.at("id") == "naim-mcp" && !first.at("internal").get<bool>(),
-           "direct lookup must seed the public MCP skill before list access");
-    const auto content = first.at("content").get<std::string>();
-    Expect(content == naim::controller::McpCommonSkillRecord().content &&
-               content.find("# Training graphs") != std::string::npos &&
-               content.find("references/training.md") == std::string::npos,
-           "catalog content must contain the complete resolved archive text");
-    naim::ControllerStore reopened(db_path.string());
-    reopened.Initialize();
-    Expect(reopened.LoadSkillsFactorySkill("naim-mcp")->content == content,
-           "MCP skill must survive reopening canonical storage");
-    const auto attached = BuildDesiredState("mcp-plane", {"naim-mcp"});
-    SeedDesiredState(store, attached);
-    naim::controller::PlaneSkillCatalogService plane_catalog(
-        MakeMutationService(),
-        [](const std::string &, const std::string &,
-           const std::string &fallback) { return fallback; });
-    const auto plane_skill = plane_catalog.BuildSkillPayload(
-        db_path.string(), "mcp-plane", "naim-mcp");
-    Expect(
-        plane_skill.at("content") == content &&
-            plane_skill.at("allowed_tools").empty(),
-        "attachment must expose the skill without granting tool permissions");
-    const auto payload = factory_service.BuildListPayload(db_path.string());
-    Expect(payload.at("storage_backend") == "rocksdb",
-           "factory catalog should identify canonical RocksDB storage");
-    const auto expected_seeded_skill_count =
-        2 + naim::controller::CodeAgentCommonSkillIds().size() +
-        naim::controller::KnowledgeVaultCommonSkillIds().size();
-    Expect(payload.at("skills").size() == expected_seeded_skill_count,
-           "factory list should contain seeded built-in skills");
-    Expect(payload.at("groups").size() == 0,
-           "factory list should start without explicit groups");
-    const auto &item = FindSkillById(payload.at("skills"), "skill-alpha");
-    Expect(item.at("id").get<std::string>() == "skill-alpha",
-           "factory skill id mismatch");
-    Expect(item.at("plane_count").get<int>() == 1,
-           "factory skill plane_count mismatch");
-    Expect(item.at("plane_names").get<std::vector<std::string>>() ==
-               std::vector<std::string>({"factory-plane"}),
-           "factory skill plane_names mismatch");
-    Expect(item.at("group_path").get<std::string>() == "alpha/core",
-           "factory skill group_path mismatch");
-    Expect(item.at("match_terms").get<std::vector<std::string>>() ==
-               std::vector<std::string>({"alpha", "core"}),
-           "factory skill match_terms mismatch");
-    Expect(item.at("internal").get<bool>(),
-           "factory skill internal flag mismatch");
-
-    const auto &common_item =
-        FindSkillById(payload.at("skills"), "knowledge-vault-replica-search");
-    Expect(common_item.at("group_path").get<std::string>().empty(),
-           "common Knowledge Vault skill should not belong to a group");
-    Expect(!common_item.at("internal").get<bool>(),
-           "common Knowledge Vault skill should be user-visible");
-    for (const auto &definition :
-         naim::controller::CodeAgentCommonSkillDefinitions()) {
-      const std::string content = definition.content;
-      Expect(content.find("buildhost") == std::string::npos &&
-                 content.find("gpu01") == std::string::npos,
-             "common code-agent skill content must not bind deployment to a "
-             "device name");
-      for (const auto &term : definition.match_terms) {
-        Expect(term != "buildhost" && term != "gpu01",
-               "common code-agent skill matching must not bind deployment to "
-               "a device name");
-      }
-    }
-    const auto &remote_ops_item =
-        FindSkillById(payload.at("skills"), "code-agent-remote-ops");
-    Expect(remote_ops_item.at("group_path").get<std::string>() ==
-               "code-agent/operations",
-           "stable remote ops skill should be grouped under code-agent "
-           "operations");
-    Expect(
-        store.LoadSkillsFactorySkill("code-agent-build-and-test").has_value(),
-        "stable build-and-test skill record should be seeded");
-    for (const auto &skill_id : naim::controller::CodeAgentCommonSkillIds()) {
-      Expect(!skill_id.starts_with("skill-"),
-             "seeded code-agent skills should use stable semantic ids");
-    }
-
-    const auto deleted = factory_service.DeleteSkill(
-        db_path.string(), "skill-alpha", temp_root.string());
-    Expect(deleted.at("status").get<std::string>() == "deleted",
-           "factory delete should return deleted status");
-    Expect(!store.LoadSkillsFactorySkill("skill-alpha").has_value(),
-           "factory delete should remove canonical record");
-    Expect(!store.LoadPlaneSkillBinding("factory-plane", "skill-alpha")
-                .has_value(),
-           "factory delete should remove plane binding");
-    const auto next_state = store.LoadDesiredState("factory-plane");
-    Expect(next_state.has_value(),
-           "factory delete should keep plane desired state");
-    Expect(next_state->skills.has_value() &&
-               next_state->skills->factory_skill_ids.empty(),
-           "factory delete should detach skill id from plane desired state");
-    std::cout << "ok: factory-delete-detaches-all-planes" << '\n';
-  }
-
-  {
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    auto desired_state =
-        BuildDesiredState("knowledge-plane", {"existing-skill"});
-    naim::KnowledgeSettings knowledge;
-    knowledge.enabled = true;
-    desired_state.knowledge = knowledge;
-
-    const bool changed = naim::controller::EnsureKnowledgeVaultCommonSkills(
-        store, &desired_state);
-    Expect(
-        changed,
-        "Knowledge Vault common skills should be attached to eligible planes");
-    Expect(desired_state.skills->factory_skill_ids ==
-               std::vector<std::string>({
-                   "existing-skill",
-                   "knowledge-vault-replica-search",
-                   "knowledge-vault-replica-answer-with-citations",
-                   "knowledge-vault-replica-gap-check",
-               }),
-           "Knowledge Vault common skills should append after existing ids");
-    Expect(store.LoadSkillsFactorySkill("knowledge-vault-replica-search")
-               .has_value(),
-           "Knowledge Vault common skill records should be seeded");
-
-    auto non_knowledge_state =
-        BuildDesiredState("no-knowledge-plane", {"existing-skill"});
-    const bool non_knowledge_changed =
-        naim::controller::AttachKnowledgeVaultCommonSkills(
-            &non_knowledge_state);
-    Expect(!non_knowledge_changed &&
-               non_knowledge_state.skills->factory_skill_ids ==
-                   std::vector<std::string>({"existing-skill"}),
-           "Knowledge Vault common skills should not attach without enabled "
-           "knowledge");
-    std::cout << "ok: knowledge-vault-common-skills-auto-attach" << '\n';
-  }
-
-  {
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        "skill-mirror-a",
-        "Mirror A",
-        "test/mirror",
-        "Mirror A description",
-        "Mirror A content",
-        {"mirror-a"},
-        false,
-        "",
-        "",
-    });
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        "skill-mirror-b",
-        "Mirror B",
-        "test/mirror",
-        "Mirror B description",
-        "Mirror B content",
-        {"mirror-b"},
-        false,
-        "",
-        "",
-    });
-
-    SeedDesiredState(store,
-                     BuildDesiredState("binding-mirror-plane",
-                                       {"skill-mirror-a", "skill-mirror-b"}),
-                     7);
-    const auto first_binding =
-        store.LoadPlaneSkillBinding("binding-mirror-plane", "skill-mirror-a");
-    Expect(first_binding.has_value(),
-           "desired-state save should create missing skill binding");
-    Expect(first_binding->enabled,
-           "auto-created skill binding should default to enabled");
-
-    store.UpsertPlaneSkillBinding(naim::PlaneSkillBindingRecord{
-        "binding-mirror-plane",
-        "skill-mirror-a",
-        false,
-        {"session-preserved"},
-        {"naim://preserved"},
-        "",
-        "",
-    });
-    SeedDesiredState(
-        store, BuildDesiredState("binding-mirror-plane", {"skill-mirror-a"}),
-        8);
-    const auto preserved =
-        store.LoadPlaneSkillBinding("binding-mirror-plane", "skill-mirror-a");
-    Expect(preserved.has_value(),
-           "desired-state save should preserve kept skill binding");
-    Expect(!preserved->enabled,
-           "desired-state save should not overwrite binding enabled flag");
-    Expect(preserved->session_ids ==
-               std::vector<std::string>({"session-preserved"}),
-           "desired-state save should preserve binding session ids");
-    Expect(
-        !store.LoadPlaneSkillBinding("binding-mirror-plane", "skill-mirror-b")
-             .has_value(),
-        "desired-state save should remove detached skill binding");
-    std::cout << "ok: desired-state-mirrors-plane-skill-bindings" << '\n';
-  }
-
-  {
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        "skill-grouped",
-        "Grouped skill",
-        "lt-cypher/market/forecast",
-        "Grouped skill description",
-        "Grouped skill content",
-        {"grouped"},
-        false,
-        "",
-        "",
-    });
-    naim::controller::SkillsFactoryService factory_service(
-        MakeMutationService(),
-        [](const std::string &, const std::string &,
-           const std::string &fallback) { return fallback; });
-
-    const auto created_group = factory_service.CreateGroup(
-        db_path.string(), json{{"path", "lt-cypher/demoexchange/auth"}});
-    Expect(created_group.at("path").get<std::string>() ==
-               "lt-cypher/demoexchange/auth",
-           "factory group create should normalize and return path");
-
-    const auto renamed_group = factory_service.RenameGroup(
-        db_path.string(),
-        json{{"from_path", "lt-cypher"}, {"to_path", "lt-demoapp"}});
-    Expect(renamed_group.at("to_path").get<std::string>() == "lt-demoapp",
-           "factory group rename should return new path");
-
-    const auto grouped_skill = store.LoadSkillsFactorySkill("skill-grouped");
-    Expect(grouped_skill.has_value(),
-           "renamed grouped skill should still exist");
-    Expect(grouped_skill->group_path == "lt-demoapp/market/forecast",
-           "group rename should rewrite skill group path");
-
-    const auto list_after_rename =
-        factory_service.BuildListPayload(db_path.string());
-    Expect(!list_after_rename.at("groups").empty(),
-           "group list should include explicit groups after rename");
-
-    const auto deleted_group = factory_service.DeleteGroup(
-        db_path.string(), json{{"path", "lt-demoapp/demoexchange"}});
-    Expect(deleted_group.at("status").get<std::string>() == "deleted",
-           "factory group delete should return deleted status");
-
-    const auto list_after_delete =
-        factory_service.BuildListPayload(db_path.string());
-    bool found_demoexchange_group = false;
-    for (const auto &entry : list_after_delete.at("groups")) {
-      if (entry.at("path").get<std::string>() == "lt-demoapp/demoexchange/auth") {
-        found_demoexchange_group = true;
-      }
-    }
-    Expect(!found_demoexchange_group,
-           "deleted subtree group should be removed from explicit groups");
-    std::cout << "ok: factory-group-create-rename-delete" << '\n';
-  }
-
-  {
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    SeedDesiredState(store, BuildDesiredState("catalog-plane"), 5);
-
-    naim::controller::PlaneSkillCatalogService catalog_service(
-        MakeMutationService(),
-        [](const std::string &, const std::string &,
-           const std::string &fallback) { return fallback; });
-
-    const auto nullable_catalog_skill = catalog_service.CreateSkill(
-        db_path.string(), "catalog-plane",
-        json{{"name", "Nullable catalog skill"},
-             {"description", "Current client optional fields"},
-             {"content", "Use the supplied source."},
-             {"output_contract", nullptr}, {"execution_mode", nullptr}},
-        temp_root.string());
-    Expect(nullable_catalog_skill.at("output_contract") == "" &&
-               nullable_catalog_skill.at("execution_mode") == "",
-           "catalog create should accept absent optional client contracts as null");
-    (void)catalog_service.DeleteSkill(
-        db_path.string(), "catalog-plane",
-        nullable_catalog_skill.at("id").get<std::string>(), temp_root.string());
-
-    json catalog_match_terms = json::array();
-    for (std::size_t index = 0; index < 128; ++index) {
-      catalog_match_terms.push_back("catalog-term-" + std::to_string(index));
-    }
-    const auto bounded_catalog_skill = catalog_service.CreateSkill(
-        db_path.string(), "catalog-plane",
-        json{{"name", "Bounded catalog skill"},
-             {"description", "Uses the supported match term limit"},
-             {"content", "Use the declared catalog contract."},
-             {"match_terms", catalog_match_terms}},
-        temp_root.string());
-    Expect(bounded_catalog_skill.at("match_terms").size() == 128,
-           "catalog create should accept 128 match terms");
-    (void)catalog_service.DeleteSkill(
-        db_path.string(), "catalog-plane",
-        bounded_catalog_skill.at("id").get<std::string>(), temp_root.string());
-
-    catalog_match_terms.push_back("catalog-term-128");
-    bool rejected_catalog_match_terms = false;
-    try {
-      (void)catalog_service.CreateSkill(
-          db_path.string(), "catalog-plane",
-          json{{"name", "Oversized catalog skill"},
-               {"description", "Exceeds the supported match term limit"},
-               {"content", "Use the declared catalog contract."},
-               {"match_terms", catalog_match_terms}},
-          temp_root.string());
-    } catch (const std::invalid_argument &) {
-      rejected_catalog_match_terms = true;
-    }
-    Expect(rejected_catalog_match_terms,
-           "catalog create should reject 129 match terms");
-
-    const auto created = catalog_service.CreateSkill(
-        db_path.string(), "catalog-plane",
-        json{
-            {"name", "Catalog skill"},
-            {"description", "Plane-owned binding using canonical content"},
-            {"content", "always answer CATALOG-SKILL"},
-            {"match_terms", json::array({"catalog", "canonical"})},
-            {"internal", true},
-            {"enabled", false},
-            {"session_ids", json::array({"session-1", "session-2"})},
-            {"naim_links", json::array({"naim://one"})},
-        },
-        temp_root.string());
-    const auto skill_id = created.at("id").get<std::string>();
-    Expect(!skill_id.empty(), "catalog create should return a skill id");
-    Expect(created.at("enabled").get<bool>() == false,
-           "catalog create should preserve enabled flag");
-    Expect(created.at("session_ids").get<std::vector<std::string>>() ==
-               std::vector<std::string>({"session-1", "session-2"}),
-           "catalog create should persist session_ids");
-
-    const auto canonical = store.LoadSkillsFactorySkill(skill_id);
-    Expect(canonical.has_value(),
-           "catalog create should upsert canonical record");
-    Expect(canonical->content == "always answer CATALOG-SKILL",
-           "catalog create should persist canonical content");
-    Expect(canonical->match_terms ==
-               std::vector<std::string>({"catalog", "canonical"}),
-           "catalog create should persist canonical match_terms");
-    Expect(canonical->internal,
-           "catalog create should persist canonical internal flag");
-    const auto binding = store.LoadPlaneSkillBinding("catalog-plane", skill_id);
-    Expect(binding.has_value(), "catalog create should persist plane binding");
-    Expect(!binding->enabled,
-           "catalog create should persist plane-local enabled=false");
-    const auto state_after_create = store.LoadDesiredState("catalog-plane");
-    Expect(state_after_create.has_value(),
-           "catalog create should keep plane desired state");
-    Expect(state_after_create->skills.has_value() &&
-               state_after_create->skills->factory_skill_ids ==
-                   std::vector<std::string>({skill_id}),
-           "catalog create should attach skill id to plane desired state");
-
-    const auto listed =
-        catalog_service.BuildListPayload(db_path.string(), "catalog-plane");
-    Expect(listed.at("skills").size() == 1,
-           "catalog list should contain one attached skill");
-    Expect(listed.at("skills").front().at("content").get<std::string>() ==
-               "always answer CATALOG-SKILL",
-           "catalog list should merge canonical content");
-
-    const auto deleted = catalog_service.DeleteSkill(
-        db_path.string(), "catalog-plane", skill_id, temp_root.string());
-    Expect(deleted.at("status").get<std::string>() == "deleted",
-           "catalog delete should return deleted status");
-    Expect(store.LoadSkillsFactorySkill(skill_id).has_value(),
-           "catalog delete should keep canonical record");
-    Expect(!store.LoadPlaneSkillBinding("catalog-plane", skill_id).has_value(),
-           "catalog delete should remove plane binding");
-    const auto state_after_delete = store.LoadDesiredState("catalog-plane");
-    Expect(state_after_delete.has_value(),
-           "catalog delete should keep plane desired state");
-    Expect(state_after_delete->skills.has_value() &&
-               state_after_delete->skills->factory_skill_ids.empty(),
-           "catalog delete should detach skill id from plane desired state");
-
-    naim::SkillsFactorySkillRecord reusable;
-    reusable.id = "canonical-reusable";
-    reusable.name = "Reusable canonical skill";
-    reusable.description = "Attached without copying its content";
-    reusable.content = "canonical content";
-    reusable.match_terms = {"reusable"};
-    store.UpsertSkillsFactorySkill(reusable);
-    const auto attached = catalog_service.AttachCanonicalSkill(
-        db_path.string(), "catalog-plane", reusable.id, temp_root.string());
-    Expect(attached.at("id").get<std::string>() == reusable.id &&
-               attached.at("enabled").get<bool>(),
-           "catalog attach should enable an existing canonical skill");
-    const auto state_after_attach = store.LoadDesiredState("catalog-plane");
-    Expect(state_after_attach.has_value() &&
-               state_after_attach->skills.has_value() &&
-               state_after_attach->skills->enabled &&
-               state_after_attach->skills->factory_skill_ids ==
-                   std::vector<std::string>({reusable.id}),
-           "catalog attach should add the canonical id to plane desired state");
-    catalog_service.AttachCanonicalSkill(db_path.string(), "catalog-plane",
-                                         reusable.id, temp_root.string());
-    const auto state_after_idempotent_attach =
-        store.LoadDesiredState("catalog-plane");
-    Expect(state_after_idempotent_attach->skills->factory_skill_ids ==
-               std::vector<std::string>({reusable.id}),
-           "catalog attach should be idempotent");
-    std::cout << "ok: plane-catalog-create-and-detach" << '\n';
-  }
-
-  {
-    naim::controller::SkillsFactoryService factory_service(
-        MakeMutationService(),
-        [](const std::string &, const std::string &,
-           const std::string &fallback) { return fallback; });
-
-    bool rejected_oversized_name = false;
-    try {
-      (void)factory_service.CreateSkill(
-          db_path.string(),
-          json{{"name", std::string(161, 'n')},
-               {"description", "Bounded canonical skill"},
-               {"content", "Use the declared contract."},
-               {"match_terms", json::array({"bounded"})}});
-    } catch (const std::invalid_argument &) {
-      rejected_oversized_name = true;
-    }
-    Expect(rejected_oversized_name,
-           "factory create should reject an oversized skill name");
-
-    json factory_match_terms = json::array();
-    for (std::size_t index = 0; index < 128; ++index) {
-      factory_match_terms.push_back("factory-term-" + std::to_string(index));
-    }
-    const auto bounded_factory_skill = factory_service.CreateSkill(
-        db_path.string(),
-        json{{"name", "Bounded canonical skill"},
-             {"description", "Uses the supported match term limit"},
-             {"content", "Use the declared factory contract."},
-             {"match_terms", factory_match_terms}});
-    Expect(bounded_factory_skill.at("match_terms").size() == 128,
-           "factory create should accept 128 match terms");
-
-    factory_match_terms.push_back("factory-term-128");
-    bool rejected_factory_match_terms = false;
-    try {
-      (void)factory_service.CreateSkill(
-          db_path.string(),
-          json{{"name", "Oversized canonical skill"},
-               {"description", "Exceeds the supported match term limit"},
-               {"content", "Use the declared factory contract."},
-               {"match_terms", factory_match_terms}});
-    } catch (const std::invalid_argument &) {
-      rejected_factory_match_terms = true;
-    }
-    Expect(rejected_factory_match_terms,
-           "factory create should reject 129 match terms");
-
-    naim::ControllerStore store(db_path.string());
-    store.Initialize();
-    naim::SkillsFactorySkillRecord malformed;
-    malformed.id = "malformed-routing-contract";
-    malformed.name = "Malformed routing contract";
-    malformed.description = "Fixture with invalid persisted JSON";
-    malformed.content = "Remain listable even when one stored extension is corrupt.";
-    malformed.match_terms = {"malformed routing"};
-    malformed.routing_contract_json = "{invalid";
-    store.UpsertSkillsFactorySkill(malformed);
-    const auto payload =
-        factory_service.BuildSkillPayload(db_path.string(), malformed.id);
-    Expect(payload.at("routing_contract").is_object() &&
-               payload.at("routing_contract").empty(),
-           "invalid stored routing JSON should degrade to an empty object");
-    std::cout << "ok: skill-contract-validation-and-defensive-read" << '\n';
-  }
-
+  TestBuiltInSkills();
+  TestInstructionsVersions();
+  TestProgramValidation();
+  TestProgramReview();
+  TestCascadeAndRevocation();
+  TestGrandchildrenAndChainRules();
+  TestReviewOrderAndLimits();
+  TestPlaneDetachAndGroups();
   return 0;
 }

@@ -57,6 +57,16 @@ class ServiceTests(PackageTestCase):
         self.assertIn("imports", {problem["check"]
                                   for problem in check["problems"]})
 
+    def test_schema_check(self):
+        chain = [request_package(package) for package in self.csv_chain()]
+        status, check = self.call("/v1/check", {
+            "chain": chain, "inputSchema": {"type": "object"},
+            "outputSchema": {"type": "object", "required": "total"}})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual([problem["check"] for problem in check["problems"]],
+                         ["schemas"])
+        self.assertEqual(check["problems"][0]["path"], "outputSchema")
+
     def test_unsafe_file_paths(self):
         for path in ("../skill.py", "/etc/passwd", "a//b.py", "tests/./x.py",
                      "a\\b.py", ""):

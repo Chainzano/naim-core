@@ -81,6 +81,17 @@ void TestSkillsPolicyAllowsSyncRoute() {
           "POST",
           "/v1/sync"),
       "skills proxy should allow explicit sync route");
+  const auto allowed = [](const char* method, const char* path) {
+    return naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+        naim::hostd::HostdRuntimeProxyPolicy::Skills, method, path);
+  };
+  Expect(allowed("GET", "/v1/skills") && allowed("GET", "/v1/skills/csv-report") &&
+             allowed("POST", "/v1/skills/resolve"),
+         "skills proxy should allow reads and resolve");
+  Expect(!allowed("POST", "/v1/skills") && !allowed("PUT", "/v1/skills/csv-report") &&
+             !allowed("PATCH", "/v1/skills/csv-report") &&
+             !allowed("DELETE", "/v1/skills/csv-report"),
+         "skills proxy should refuse writes; the replica changes only by sync");
 }
 
 void TestVoicePolicyAllowsTranscriptionRoutes() {

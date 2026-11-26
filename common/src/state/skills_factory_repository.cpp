@@ -11,14 +11,17 @@
 #include <boost/interprocess/sync/file_lock.hpp>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
+#include "naim/state/skill_record_codec.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
 
@@ -29,17 +32,16 @@ using Statement = SqliteStatement;
 using nlohmann::json;
 using sqlite_store_support::Exec;
 
-constexpr const char* kRecordPrefix = "skill:";
+constexpr const char* kSkillPrefix = "skill:";
+constexpr const char* kVersionPrefix = "version:";
+constexpr const char* kPackagePrefix = "package:";
 constexpr const char* kVersionKey = "meta:version";
 constexpr const char* kPendingKey = "meta:pending";
 constexpr const char* kSqlCleanupKey = "meta:sqlite_cleanup";
-constexpr const char* kLegacySelect =
-    "SELECT id, name, group_path, description, content, match_terms_json, "
-    "internal, "
-    "created_at, updated_at, match_patterns_json, tool_groups_json, "
-    "allowed_tools_json, "
-    "output_contract, skill_execution_mode, routing_contract_json FROM "
-    "skills_factory_skills";
+constexpr const char* kFormat = "2";
+// Separates the skill ID from the version number in version keys. Skill IDs
+// must not contain it, so the key order groups the versions of one skill.
+constexpr char kKeySeparator = '\x1f';
 
 // POSIX file locks are process-wide. Also serialize threads and separate
 // connections in this process; one mutex avoids an unbounded registry of paths.
@@ -136,48 +138,42 @@ std::optional<std::string> Get(rocksdb::DB& db, const std::string& key) {
   return value;
 }
 
-std::string Encode(const SkillsFactorySkillRecord& skill) {
-  return json{{"version", 1},
-              {"id", skill.id},
-              {"name", skill.name},
-              {"group_path", skill.group_path},
-              {"description", skill.description},
-              {"content", skill.content},
-              {"match_terms", skill.match_terms},
-              {"internal", skill.internal},
-              {"created_at", skill.created_at},
-              {"updated_at", skill.updated_at},
-              {"match_patterns", skill.match_patterns},
-              {"tool_groups", skill.tool_groups},
-              {"allowed_tools", skill.allowed_tools},
-              {"output_contract", skill.output_contract},
-              {"execution_mode", skill.execution_mode},
-              {"routing_contract_json", skill.routing_contract_json}}
-      .dump();
+void RequireKeyText(const std::string& value, const char* name) {
+  for (const char character : value) {
+    if (static_cast<unsigned char>(character) < 0x20) {
+      throw std::invalid_argument(std::string("canonical skills ") + name +
+                                  " must not contain control characters");
+    }
+  }
+  if (value.empty()) {
+    throw std::invalid_argument(std::string("canonical skills ") + name + " is empty");
+  }
 }
 
-SkillsFactorySkillRecord Decode(const std::string& value) {
-  const auto data = json::parse(value);
-  if (data.at("version").get<int>() != 1) {
-    throw std::runtime_error("unsupported canonical skills record version");
+std::string SkillKey(const std::string& skill_id) { return kSkillPrefix + skill_id; }
+
+std::string VersionPrefix(const std::string& skill_id) {
+  return kVersionPrefix + skill_id + kKeySeparator;
+}
+
+std::string VersionKey(const std::string& skill_id, int version) {
+  if (version <= 0 || version > 999999999) {
+    throw std::invalid_argument("canonical skill version must be 1 to 999999999");
   }
-  SkillsFactorySkillRecord skill;
-  data.at("id").get_to(skill.id);
-  data.at("name").get_to(skill.name);
-  data.at("group_path").get_to(skill.group_path);
-  data.at("description").get_to(skill.description);
-  data.at("content").get_to(skill.content);
-  data.at("match_terms").get_to(skill.match_terms);
-  data.at("internal").get_to(skill.internal);
-  data.at("created_at").get_to(skill.created_at);
-  data.at("updated_at").get_to(skill.updated_at);
-  data.at("match_patterns").get_to(skill.match_patterns);
-  data.at("tool_groups").get_to(skill.tool_groups);
-  data.at("allowed_tools").get_to(skill.allowed_tools);
-  data.at("output_contract").get_to(skill.output_contract);
-  data.at("execution_mode").get_to(skill.execution_mode);
-  data.at("routing_contract_json").get_to(skill.routing_contract_json);
-  return skill;
+  char number[16];
+  std::snprintf(number, sizeof(number), "%010d", version);
+  return VersionPrefix(skill_id) + number;
+}
+
+std::string PackageKey(const std::string& sha256) { return kPackagePrefix + sha256; }
+
+// The immutable part of a stored version: all fields except the review.
+json WithoutReview(json version) {
+  for (const char* field : {"review_status", "review_checks", "review_reason",
+                            "review_problems_json", "tests_json", "reviewed_at"}) {
+    version.erase(field);
+  }
+  return version;
 }
 
 void PrepareSqlRecovery(sqlite3* sql) {
@@ -199,12 +195,9 @@ void FinishSqlCleanup(sqlite3* sql, rocksdb::DB& rocks) {
   if (completed) {
     throw std::runtime_error("unsupported canonical skills SQL cleanup version");
   }
-  if (sqlite_store_support::TableHasColumn(sql, "skills_factory_skills", "content")) {
-    throw std::runtime_error("canonical skills SQL migration requires initialization");
-  }
-  // Also cleans databases already migrated by versions that only dropped the
-  // content table. VACUUM removes old bytes in free pages and page slack.
-  // The zero journal limit applies if this connection uses a rollback journal.
+  // Removes the bytes of skill content that SQLite stored before the RocksDB
+  // store. VACUUM removes old bytes in free pages and page slack. The zero
+  // journal limit applies if this connection uses a rollback journal.
   Exec(sql, "PRAGMA secure_delete=ON; PRAGMA journal_size_limit=0; VACUUM main;");
   int log_frames = -1;
   int checkpointed_frames = -1;
@@ -222,10 +215,11 @@ void FinishSqlCleanup(sqlite3* sql, rocksdb::DB& rocks) {
   Check(rocks.Put(DurableWrite(), kSqlCleanupKey, "1"));
 }
 
+// Applies the pending SQLite ID index change that a RocksDB batch recorded.
 void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
   PrepareSqlRecovery(sql);
-  if (Get(rocks, kVersionKey) != std::optional<std::string>("1")) {
-    throw std::runtime_error("canonical skills store has no supported migration marker");
+  if (Get(rocks, kVersionKey) != std::optional<std::string>(kFormat)) {
+    throw std::runtime_error("canonical skills store has no supported format marker");
   }
   FinishSqlCleanup(sql, rocks);
   const auto pending = Get(rocks, kPendingKey);
@@ -255,40 +249,84 @@ void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
   Check(rocks.Delete(DurableWrite(), kPendingKey));
 }
 
-void UpsertSkill(sqlite3* sql, rocksdb::DB& rocks, const SkillsFactorySkillRecord& skill) {
-  if (skill.id.find('\0') != std::string::npos) {
-    throw std::invalid_argument("canonical skill ID must not contain a null byte");
+std::vector<std::string> ReadArray(const json& data, const char* name) {
+  std::vector<std::string> values;
+  if (data.contains(name) && data.at(name).is_array()) {
+    for (const auto& item : data.at(name)) {
+      if (item.is_string()) values.push_back(item.get<std::string>());
+    }
   }
-  auto normalized = skill;
-  if (normalized.routing_contract_json.empty()) {
-    normalized.routing_contract_json = "{}";
-  }
-  const auto key = kRecordPrefix + skill.id;
-  const auto value = Encode(normalized);
-  // Catalog reads seed built-in records repeatedly. Avoid durable writes when
-  // the complete record is unchanged; pending ID work was already recovered.
-  if (Get(rocks, key) == std::optional<std::string>(value)) {
-    return;
-  }
+  return values;
+}
+
+// Format 1 kept one text record per skill. Each record becomes a skill with
+// one approved instructions version. Other format 1 fields have no place in
+// the new model and are dropped.
+void MigrateFormat1(rocksdb::DB& rocks) {
   rocksdb::WriteBatch batch;
-  batch.Put(key, value);
-  batch.Put(kPendingKey, json{{"id", skill.id}, {"deleted", false}}.dump());
+  std::unique_ptr<rocksdb::Iterator> iterator(rocks.NewIterator(rocksdb::ReadOptions{}));
+  for (iterator->Seek(kSkillPrefix);
+       iterator->Valid() && iterator->key().starts_with(kSkillPrefix); iterator->Next()) {
+    const auto old = json::parse(iterator->value().ToString());
+    if (old.at("version").get<int>() != 1) {
+      throw std::runtime_error("unsupported canonical skills format 1 record");
+    }
+    SkillsFactorySkillRecord skill;
+    skill.id = old.at("id").get<std::string>();
+    if (iterator->key().ToString() != SkillKey(skill.id)) {
+      throw std::runtime_error("canonical skills record ID mismatch");
+    }
+    RequireKeyText(skill.id, "skill ID");
+    skill.name = old.value("name", skill.id);
+    skill.group_path = old.value("group_path", "");
+    skill.internal = old.value("internal", false);
+    skill.current_version = 1;
+    skill.created_at = old.value("created_at", "");
+    skill.updated_at = old.value("updated_at", "");
+    const auto description = old.value("description", "");
+    const auto content = old.value("content", "");
+    SkillVersionRecord version;
+    version.skill_id = skill.id;
+    version.version = 1;
+    version.kind = "instructions";
+    version.usage = description.empty() ? content
+                    : content.empty()   ? description
+                                        : description + "\n\n" + content;
+    version.match_terms = ReadArray(old, "match_terms");
+    version.author_json = json{{"createdIn", "migration"}}.dump();
+    version.review_status = "approved";
+    version.review_checks = {"migrated"};
+    version.created_at = skill.created_at;
+    version.reviewed_at = skill.updated_at;
+    batch.Put(SkillKey(skill.id), EncodeSkillRecord(skill).dump());
+    batch.Put(VersionKey(skill.id, 1), EncodeSkillVersion(version).dump());
+  }
+  Check(iterator->status());
+  batch.Put(kVersionKey, kFormat);
   Check(rocks.Write(DurableWrite(), &batch));
-  RecoverIndex(sql, rocks);
+}
+
+template <typename Record, typename Decode>
+std::vector<Record> ReadRange(rocksdb::DB& rocks, const std::string& prefix, Decode decode) {
+  std::vector<Record> records;
+  std::unique_ptr<rocksdb::Iterator> iterator(rocks.NewIterator(rocksdb::ReadOptions{}));
+  for (iterator->Seek(prefix); iterator->Valid() && iterator->key().starts_with(prefix);
+       iterator->Next()) {
+    records.push_back(decode(iterator->key().ToString(), iterator->value().ToString()));
+  }
+  Check(iterator->status());
+  return records;
 }
 
 std::vector<SkillsFactorySkillRecord> ReadSkills(rocksdb::DB& rocks) {
-  std::vector<SkillsFactorySkillRecord> skills;
-  std::unique_ptr<rocksdb::Iterator> iterator(rocks.NewIterator(rocksdb::ReadOptions{}));
-  for (iterator->Seek(kRecordPrefix);
-       iterator->Valid() && iterator->key().starts_with(kRecordPrefix); iterator->Next()) {
-    auto skill = Decode(iterator->value().ToString());
-    if (iterator->key().ToString() != kRecordPrefix + skill.id) {
-      throw std::runtime_error("canonical skills record ID mismatch");
-    }
-    skills.push_back(std::move(skill));
-  }
-  Check(iterator->status());
+  auto skills = ReadRange<SkillsFactorySkillRecord>(
+      rocks, kSkillPrefix, [](const std::string& key, const std::string& value) {
+        auto skill = DecodeSkillRecord(json::parse(value));
+        if (key != SkillKey(skill.id)) {
+          throw std::runtime_error("canonical skills record ID mismatch");
+        }
+        return skill;
+      });
   std::sort(skills.begin(), skills.end(), [](const auto& left, const auto& right) {
     if (left.group_path != right.group_path) return left.group_path < right.group_path;
     if (left.updated_at != right.updated_at) return left.updated_at > right.updated_at;
@@ -296,6 +334,28 @@ std::vector<SkillsFactorySkillRecord> ReadSkills(rocksdb::DB& rocks) {
     return left.id < right.id;
   });
   return skills;
+}
+
+std::vector<SkillVersionRecord> ReadVersions(rocksdb::DB& rocks, const std::string& prefix) {
+  return ReadRange<SkillVersionRecord>(
+      rocks, prefix, [](const std::string& key, const std::string& value) {
+        auto version = DecodeSkillVersion(json::parse(value));
+        if (key != VersionKey(version.skill_id, version.version)) {
+          throw std::runtime_error("canonical skill version key mismatch");
+        }
+        return version;
+      });
+}
+
+std::optional<SkillVersionRecord> ReadVersion(rocksdb::DB& rocks, const std::string& skill_id,
+                                              int version) {
+  const auto value = Get(rocks, VersionKey(skill_id, version));
+  if (!value) return std::nullopt;
+  auto record = DecodeSkillVersion(json::parse(*value));
+  if (record.skill_id != skill_id || record.version != version) {
+    throw std::runtime_error("canonical skill version key mismatch");
+  }
+  return record;
 }
 
 class StoreSession final {
@@ -362,121 +422,110 @@ SkillsFactoryRepository::~SkillsFactoryRepository() {
 void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize_schema) {
   StoreLock lock(store_path_);
   initialize_schema();
-  const bool legacy = sqlite_store_support::TableHasColumn(db_, "skills_factory_skills", "content");
-  auto rocks = OpenStore(store_path_, legacy);
+  if (sqlite_store_support::TableHasColumn(db_, "skills_factory_skills", "content")) {
+    throw std::runtime_error(
+        "canonical skills are still in SQLite; move them to RocksDB with a release from "
+        "before 2026-11 first");
+  }
+  auto rocks = OpenStore(store_path_, true);
   const auto version = Get(*rocks, kVersionKey);
-  if (version && *version != "1") {
+  if (!version) {
+    // A new store. A store without the marker but with records is damaged.
+    std::unique_ptr<rocksdb::Iterator> iterator(rocks->NewIterator(rocksdb::ReadOptions{}));
+    iterator->SeekToFirst();
+    if (iterator->Valid()) {
+      throw std::runtime_error("canonical skills store has records but no format marker");
+    }
+    Check(iterator->status());
+    Check(rocks->Put(DurableWrite(), kVersionKey, kFormat));
+  } else if (*version == "1") {
+    MigrateFormat1(*rocks);
+  } else if (*version != kFormat) {
     throw std::runtime_error("unsupported canonical skills store version");
   }
-  if (!legacy) {
-    RecoverIndex(db_, *rocks);
-    return;
-  }
-
-  // Rebuild the parent table without firing binding cascades. All DDL and ID
-  // copies commit together; a failed copy or verification leaves legacy rows
-  // intact.
-  PrepareSqlRecovery(db_);
-  Exec(db_, "PRAGMA secure_delete=ON; PRAGMA foreign_keys=OFF;");
-  try {
-    Exec(db_, "BEGIN IMMEDIATE");
-    {
-      Statement rows(db_, kLegacySelect);
-      while (rows.StepRow()) {
-        const auto skill = ReadSkillsFactorySkill(rows.raw());
-        const auto key = kRecordPrefix + skill.id;
-        const auto value = Encode(skill);
-        const auto existing = Get(*rocks, key);
-        if (existing && *existing != value) {
-          throw std::runtime_error("canonical skills migration conflict for " + skill.id);
-        }
-        if (!existing) {
-          Check(rocks->Put(DurableWrite(), key, value));
-        }
-      }
-    }
-    // Verify from a new handle, after synchronous WAL writes, before SQL
-    // deletion.
-    rocks.reset();
-    rocks = OpenStore(store_path_, false);
-    {
-      Statement rows(db_, kLegacySelect);
-      while (rows.StepRow()) {
-        const auto skill = ReadSkillsFactorySkill(rows.raw());
-        if (Get(*rocks, kRecordPrefix + skill.id) != std::optional<std::string>(Encode(skill))) {
-          throw std::runtime_error("canonical skills migration verification failed for " +
-                                   skill.id);
-        }
-      }
-    }
-    // A partial copy may come from an interrupted migration. Do not resurrect
-    // rows deleted by an old writer before restart, or silently accept another
-    // DB.
-    {
-      std::unique_ptr<rocksdb::Iterator> iterator(rocks->NewIterator(rocksdb::ReadOptions{}));
-      for (iterator->Seek(kRecordPrefix);
-           iterator->Valid() && iterator->key().starts_with(kRecordPrefix); iterator->Next()) {
-        Statement row(db_, "SELECT 1 FROM skills_factory_skills WHERE id = ?1");
-        row.BindText(1, iterator->key().ToString().substr(std::string(kRecordPrefix).size()));
-        if (!row.StepRow()) {
-          throw std::runtime_error("canonical skills migration found a record absent from SQLite");
-        }
-      }
-      Check(iterator->status());
-    }
-    Check(rocks->Put(DurableWrite(), kVersionKey, "1"));
-    Exec(db_,
-         "CREATE TABLE skills_factory_ids_migration(id TEXT PRIMARY KEY);"
-         "INSERT INTO skills_factory_ids_migration SELECT id FROM "
-         "skills_factory_skills;"
-         "DROP TABLE skills_factory_skills;"
-         "ALTER TABLE skills_factory_ids_migration RENAME TO "
-         "skills_factory_skills;");
-    {
-      Statement check(db_, "PRAGMA foreign_key_check(plane_skill_bindings)");
-      if (check.StepRow()) {
-        throw std::runtime_error("canonical skills migration found invalid plane bindings");
-      }
-    }
-    Exec(db_, "COMMIT");
-  } catch (...) {
-    sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
-    sqlite3_exec(db_, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr);
-    throw;
-  }
-  Exec(db_, "PRAGMA foreign_keys=ON");
   RecoverIndex(db_, *rocks);
 }
 
-void SkillsFactoryRepository::UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill) {
+void SkillsFactoryRepository::SaveSkill(const SkillsFactorySkillRecord& skill,
+                                        const std::vector<SkillVersionRecord>& versions,
+                                        const std::vector<SkillPackageBlob>& packages) {
+  RequireKeyText(skill.id, "skill ID");
   StoreSession session(db_, store_path_);
-  UpsertSkill(db_, session.db(), skill);
+  auto& rocks = session.db();
+  rocksdb::WriteBatch batch;
+  batch.Put(SkillKey(skill.id), EncodeSkillRecord(skill).dump());
+  for (const auto& version : versions) {
+    if (version.skill_id != skill.id) {
+      throw std::invalid_argument("canonical skill version belongs to another skill");
+    }
+    const auto key = VersionKey(version.skill_id, version.version);
+    const auto encoded = EncodeSkillVersion(version);
+    // A version is immutable except its review fields. A write with the
+    // number of an existing version must not replace its content.
+    if (const auto existing = Get(rocks, key)) {
+      if (WithoutReview(json::parse(*existing)) != WithoutReview(encoded)) {
+        throw std::runtime_error("version " + std::to_string(version.version) + " of skill '" +
+                                 version.skill_id + "' already exists with other content");
+      }
+    }
+    batch.Put(key, encoded.dump());
+  }
+  for (const auto& package : packages) {
+    RequireKeyText(package.sha256, "package hash");
+    // Blobs are content addressed: an existing blob has the same bytes.
+    if (!Get(rocks, PackageKey(package.sha256))) {
+      batch.Put(PackageKey(package.sha256), package.content);
+    }
+  }
+  if (!Get(rocks, SkillKey(skill.id))) {
+    batch.Put(kPendingKey, json{{"id", skill.id}, {"deleted", false}}.dump());
+  }
+  Check(rocks.Write(DurableWrite(), &batch));
+  RecoverIndex(db_, rocks);
 }
 
-std::optional<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFactorySkill(
+std::optional<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkill(
     const std::string& skill_id) const {
   StoreSession session(db_, store_path_);
-  const auto value = Get(session.db(), kRecordPrefix + skill_id);
+  const auto value = Get(session.db(), SkillKey(skill_id));
   if (!value) {
     return std::nullopt;
   }
-  auto skill = Decode(*value);
+  auto skill = DecodeSkillRecord(json::parse(*value));
   if (skill.id != skill_id) {
     throw std::runtime_error("canonical skills record ID mismatch");
   }
   return skill;
 }
 
-std::vector<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFactorySkills() const {
+std::vector<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkills() const {
   StoreSession session(db_, store_path_);
   return ReadSkills(session.db());
 }
 
-std::vector<SkillsFactorySkillRecord> SkillsFactoryRepository::UpsertAndLoadSkillsFactorySkills(
-    const std::vector<SkillsFactorySkillRecord>& seed_skills) {
+std::optional<SkillVersionRecord> SkillsFactoryRepository::LoadVersion(
+    const std::string& skill_id, int version) const {
   StoreSession session(db_, store_path_);
-  for (const auto& skill : seed_skills) UpsertSkill(db_, session.db(), skill);
-  return ReadSkills(session.db());
+  return ReadVersion(session.db(), skill_id, version);
+}
+
+std::vector<SkillVersionRecord> SkillsFactoryRepository::LoadVersions(
+    const std::string& skill_id) const {
+  StoreSession session(db_, store_path_);
+  return ReadVersions(session.db(), VersionPrefix(skill_id));
+}
+
+std::vector<SkillVersionRecord> SkillsFactoryRepository::LoadAllVersions() const {
+  StoreSession session(db_, store_path_);
+  return ReadVersions(session.db(), kVersionPrefix);
+}
+
+std::optional<SkillPackageBlob> SkillsFactoryRepository::LoadPackage(
+    const std::string& sha256) const {
+  StoreSession session(db_, store_path_);
+  const auto value = Get(session.db(), PackageKey(sha256));
+  if (!value) return std::nullopt;
+  return SkillPackageBlob{sha256, *value};
 }
 
 std::vector<PlaneSkillCatalogRecord> SkillsFactoryRepository::LoadPlaneSkillCatalog(
@@ -485,10 +534,16 @@ std::vector<PlaneSkillCatalogRecord> SkillsFactoryRepository::LoadPlaneSkillCata
   std::vector<PlaneSkillCatalogRecord> records;
   records.reserve(skill_ids.size());
   for (const auto& id : skill_ids) {
-    const auto value = Get(session.db(), kRecordPrefix + id);
-    if (!value) throw std::runtime_error("skill '" + id + "' not found");
-    auto skill = Decode(*value);
+    const auto value = Get(session.db(), SkillKey(id));
+    // A desired state can still name a skill that a concurrent delete
+    // removed. One missing skill must not hide the rest of the catalog.
+    if (!value) continue;
+    auto skill = DecodeSkillRecord(json::parse(*value));
     if (skill.id != id) throw std::runtime_error("canonical skills record ID mismatch");
+    std::optional<SkillVersionRecord> current;
+    if (skill.current_version > 0) {
+      current = ReadVersion(session.db(), id, skill.current_version);
+    }
     Statement binding(db_,
         "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, "
         "updated_at FROM plane_skill_bindings WHERE plane_name = ?1 AND skill_id = ?2");
@@ -496,21 +551,31 @@ std::vector<PlaneSkillCatalogRecord> SkillsFactoryRepository::LoadPlaneSkillCata
     binding.BindText(2, id);
     std::optional<PlaneSkillBindingRecord> record;
     if (binding.StepRow()) record = ReadPlaneSkillBinding(binding.raw());
-    records.push_back({std::move(skill), std::move(record)});
+    records.push_back({std::move(skill), std::move(current), std::move(record)});
   }
   return records;
 }
 
-bool SkillsFactoryRepository::DeleteSkillsFactorySkill(const std::string& skill_id) {
+bool SkillsFactoryRepository::DeleteSkill(const std::string& skill_id) {
   StoreSession session(db_, store_path_);
-  if (!Get(session.db(), kRecordPrefix + skill_id)) {
+  auto& rocks = session.db();
+  if (!Get(rocks, SkillKey(skill_id))) {
     return false;
   }
   rocksdb::WriteBatch batch;
-  batch.Delete(kRecordPrefix + skill_id);
+  batch.Delete(SkillKey(skill_id));
+  std::set<std::string> released;
+  for (const auto& version : ReadVersions(rocks, VersionPrefix(skill_id))) {
+    batch.Delete(VersionKey(skill_id, version.version));
+    if (!version.package_sha256.empty()) released.insert(version.package_sha256);
+  }
+  for (const auto& version : ReadVersions(rocks, kVersionPrefix)) {
+    if (version.skill_id != skill_id) released.erase(version.package_sha256);
+  }
+  for (const auto& sha256 : released) batch.Delete(PackageKey(sha256));
   batch.Put(kPendingKey, json{{"id", skill_id}, {"deleted", true}}.dump());
-  Check(session.db().Write(DurableWrite(), &batch));
-  RecoverIndex(db_, session.db());
+  Check(rocks.Write(DurableWrite(), &batch));
+  RecoverIndex(db_, rocks);
   return true;
 }
 
@@ -644,29 +709,6 @@ int SkillsFactoryRepository::DeletePlaneSkillBindingsForSkill(const std::string&
   statement.BindText(1, skill_id);
   statement.StepDone();
   return sqlite3_changes(db_);
-}
-
-SkillsFactorySkillRecord SkillsFactoryRepository::ReadSkillsFactorySkill(sqlite3_stmt* statement) {
-  SkillsFactorySkillRecord skill;
-  skill.id = ToColumnText(statement, 0);
-  skill.name = ToColumnText(statement, 1);
-  skill.group_path = ToColumnText(statement, 2);
-  skill.description = ToColumnText(statement, 3);
-  skill.content = ToColumnText(statement, 4);
-  const auto read_array = [&](int column) {
-    return json::parse(ToColumnText(statement, column)).get<std::vector<std::string>>();
-  };
-  skill.match_terms = read_array(5);
-  skill.internal = sqlite3_column_int(statement, 6) != 0;
-  skill.created_at = ToColumnText(statement, 7);
-  skill.updated_at = ToColumnText(statement, 8);
-  skill.match_patterns = read_array(9);
-  skill.tool_groups = read_array(10);
-  skill.allowed_tools = read_array(11);
-  skill.output_contract = ToColumnText(statement, 12);
-  skill.execution_mode = ToColumnText(statement, 13);
-  skill.routing_contract_json = ToColumnText(statement, 14);
-  return skill;
 }
 
 SkillsFactoryGroupRecord SkillsFactoryRepository::ReadSkillsFactoryGroup(sqlite3_stmt* statement) {

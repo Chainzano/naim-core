@@ -23,6 +23,12 @@ class PlaneSkillsService final {
   static constexpr const char* kSkillResolutionModePayloadKey =
       "_naim_skill_resolution_mode";
 
+  // The prompt text of resolved skills: "Skill: <name>\nInstructions:\n<usage>"
+  // for each instructions skill. Program skills are not put into the prompt.
+  static std::string BuildSystemInstruction(const nlohmann::json& skills);
+  // A resolved skill of kind instructions with a usage text.
+  static bool IsInjectableSkill(const nlohmann::json& skill);
+
   bool IsEnabled(const DesiredState& desired_state) const;
 
   std::optional<ControllerEndpointTarget> ResolveTarget(
@@ -41,14 +47,6 @@ class PlaneSkillsService final {
       const std::string& db_path,
       const PlaneInteractionResolution& resolution,
       const nlohmann::json& payload) const;
-
-  std::optional<HttpResponse> ProxyPlaneSkillsRequest(
-      const PlaneInteractionResolution& resolution,
-      const std::string& method,
-      const std::string& path_suffix,
-      const std::string& body,
-      std::string* error_code,
-      std::string* error_message) const;
 
  private:
   struct ParsedInteractionSkillRequest {
@@ -82,7 +80,6 @@ class PlaneSkillsService final {
       const nlohmann::json& resolved_skills,
       const nlohmann::json& response_payload,
       InteractionRequestContext* context);
-  static std::string BuildSystemInstruction(const nlohmann::json& skills);
 };
 
 }  // namespace naim::controller

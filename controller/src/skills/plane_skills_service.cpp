@@ -148,7 +148,7 @@ void PlaneSkillsService::ApplyResolvedSkillMetadata(
 
   json applied_skills = json::array();
   for (const auto& skill : resolved_skills) {
-    if (!skill.is_object()) {
+    if (!IsInjectableSkill(skill)) {
       continue;
     }
     applied_skills.push_back(
@@ -156,7 +156,7 @@ void PlaneSkillsService::ApplyResolvedSkillMetadata(
              {"name", skill.value("name", std::string{})},
              {"source", skill.value("source", std::string{})}});
   }
-  if (!resolved_skills.empty()) {
+  if (!applied_skills.empty()) {
     context->payload[kSystemInstructionPayloadKey] =
         BuildSystemInstruction(resolved_skills);
   }
@@ -177,19 +177,18 @@ void PlaneSkillsService::ApplyResolvedSkillMetadata(
 std::string PlaneSkillsService::BuildSystemInstruction(const json& skills) {
   std::string instruction = "Skills currently applied for this request:";
   for (const auto& skill : skills) {
-    const std::string name = skill.value("name", std::string{});
-    const std::string description = skill.value("description", std::string{});
-    const std::string content = skill.value("content", std::string{});
-    if (content.empty()) {
+    if (!IsInjectableSkill(skill)) {
       continue;
     }
-    instruction += "\n\nSkill: " + name;
-    if (!description.empty()) {
-      instruction += "\nDescription: " + description;
-    }
-    instruction += "\n\nInstructions:\n" + content;
+    instruction += "\n\nSkill: " + skill.value("name", std::string{}) +
+                   "\nInstructions:\n" + skill.value("usage", std::string{});
   }
   return instruction;
+}
+
+bool PlaneSkillsService::IsInjectableSkill(const json& skill) {
+  return skill.is_object() && skill.value("kind", std::string{}) == "instructions" &&
+         !skill.value("usage", std::string{}).empty();
 }
 
 std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteractionSkills(
@@ -311,7 +310,7 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
     }
     if (public_response && std::none_of(resolved_skills.begin(), resolved_skills.end(),
         [&](const json& skill) { return skill.value("id", "") == interaction->response_skill_id &&
-                                      !skill.value("content", "").empty(); }))
+                                      IsInjectableSkill(skill); }))
       return InteractionValidationError{"response_skill_unresolved", "The plane response Skill was not resolved"};
     ApplyResolvedSkillMetadata(
         request, contextual_selection, resolved_skills, response_payload, context);
@@ -333,54 +332,6 @@ nlohmann::json PlaneSkillsService::BuildContextResolutionPayload(
     const nlohmann::json& payload) const {
   return PlaneSkillContextualResolverService().BuildDebugPayload(
       db_path, resolution, payload);
-}
-
-std::optional<HttpResponse> PlaneSkillsService::ProxyPlaneSkillsRequest(
-    const PlaneInteractionResolution& resolution,
-    const std::string& method,
-    const std::string& path_suffix,
-    const std::string& body,
-    std::string* error_code,
-    std::string* error_message) const {
-  if (!IsEnabled(resolution.desired_state)) {
-    if (error_code != nullptr) {
-      *error_code = "skills_disabled";
-    }
-    if (error_message != nullptr) {
-      *error_message = "skills are not enabled for this plane";
-    }
-    return std::nullopt;
-  }
-
-  const auto target = ResolveTarget(resolution.desired_state);
-  if (!target.has_value()) {
-    if (error_code != nullptr) {
-      *error_code = "skills_not_ready";
-    }
-    if (error_message != nullptr) {
-      *error_message = "skills service is not ready for this plane";
-    }
-    return std::nullopt;
-  }
-
-  try {
-    return PlaneSkillsTargetResolver::SendPlaneLocalRequest(
-        resolution.db_path,
-        resolution.desired_state.plane_name,
-        *target,
-        method,
-        PlaneSkillsTargetResolver::NormalizeSkillPathSuffix(path_suffix),
-        body,
-        PlaneSkillsTargetResolver::DefaultJsonHeaders());
-  } catch (const std::exception&) {
-    if (error_code != nullptr) {
-      *error_code = "skills_not_ready";
-    }
-    if (error_message != nullptr) {
-      *error_message = "skills service is not ready for this plane";
-    }
-    return std::nullopt;
-  }
 }
 
 }  // namespace naim::controller

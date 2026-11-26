@@ -102,7 +102,7 @@ export const FIELD_INFO = {
   turboquantCacheTypeV: "KV cache type used for V cache pages. Defaults to turbo4 when TurboQuant is enabled.",
   planeMode: "Choose llm for model serving planes or compute for custom GPU workloads without chat interaction.",
   skipKnowledgeMerge: "Do not merge the knowledge replica of this plane into the canonical Knowledge Vault. This setting does not control access: plane APIs always need a credential. Secured Connection sets it.",
-  factorySkillIds: "Select global Skills Factory records that should be copied into this plane when the rollout is applied.",
+  factorySkillIds: "Select Skills Factory skills to attach to this plane. The plane uses the current approved version of each skill.",
   runtimeEngine: "Runtime implementation used by infer and worker services.",
   distributedBackend: "Execution backend used by the runtime. llama.cpp uses llama_rpc; vLLM supports local, mp, and ray.",
   tensorParallelSize: "Number of GPU shards used by vLLM tensor parallelism.",

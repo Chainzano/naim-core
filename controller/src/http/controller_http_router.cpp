@@ -137,17 +137,30 @@ bool IsMaglevMeshRequest(const std::string &path) {
   return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/maglev/");
 }
 
-bool IsPlaneSkillsRootRequest(const std::string &path,
+// The plane skill catalog and the package blobs of its skills: the reads of
+// the skills runtime replica.
+bool IsPlaneSkillsSyncRequest(const std::string &path,
                               const std::string &plane_name) {
   const std::string root = "/api/v1/planes/" + plane_name + "/skills";
-  return path == root || path == root + "/";
+  if (path == root || path == root + "/") {
+    return true;
+  }
+  const std::string packages = root + "/packages/";
+  if (!path.starts_with(packages)) {
+    return false;
+  }
+  const std::string sha256 = path.substr(packages.size());
+  return sha256.size() == 64 &&
+         std::all_of(sha256.begin(), sha256.end(), [](char ch) {
+           return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+         });
 }
 
 bool IsTrustedPlaneRuntimeSkillsSyncRequest(
     const HttpRequest &request, const std::string &plane_name,
     const naim::DesiredState &desired_state) {
   if (request.method != "GET" ||
-      !IsPlaneSkillsRootRequest(request.path, plane_name) ||
+      !IsPlaneSkillsSyncRequest(request.path, plane_name) ||
       !desired_state.skills.has_value() || !desired_state.skills->enabled) {
     return false;
   }

@@ -228,15 +228,4 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
       "timed out waiting for hostd skills runtime proxy response");
 }
 
-std::string PlaneSkillsTargetResolver::NormalizeSkillPathSuffix(
-    const std::string& path_suffix) {
-  if (path_suffix.empty() || path_suffix == "/") {
-    return "/v1/skills";
-  }
-  if (path_suffix.front() == '/') {
-    return "/v1/skills" + path_suffix;
-  }
-  return "/v1/skills/" + path_suffix;
-}
-
 }  // namespace naim::controller

@@ -10,7 +10,7 @@ namespace {
 using Json = nlohmann::json;
 Json Schema(const std::string &path, bool body, bool revision) {
   Json properties = Json::object(), required = Json::array();
-  for (const auto *field : {"id", "action_id", "type"}) {
+  for (const auto *field : {"id", "action_id", "type", "version"}) {
     if (path.find("{" + std::string(field) + "}") == std::string::npos)
       continue;
     properties[field] = {{"type", "string"},
@@ -227,13 +227,44 @@ Json Op(const char *id, const char *module, const char *method,
             "Directory relative to the managed storage root.", false);
     }
     if (name == "skills.create" || name == "skills.update") {
-      field("name", "string", "Skill name.");
-      field("description", "string", "When the model should use this skill.");
-      field("content", "string", "Markdown instructions.");
-      field("match_terms", "array", "Terms used by normal skill discovery.",
+      field("name", "string", "Skill name.", name == "skills.create");
+      field("group_path", "string", "Group path, for example tables/reports.",
             false);
-      fields["match_terms"]["items"] = {{"type", "string"}};
+      field("internal", "boolean", "Hide the skill from users.", false);
+      if (name == "skills.create")
+        field("id", "string",
+              "Optional skill id: lowercase letters, digits and '-'. A "
+              "program skill needs this form.",
+              false);
     }
+    if (name == "skills.version.create") {
+      field("kind", "string",
+            "instructions: prompt text. program: Python package that the "
+            "skill runner checks and tests.");
+      fields["kind"]["enum"] = Json::array({"instructions", "program"});
+      field("usage", "string",
+            "Markdown. Program usage has the sections When to use, Arguments, "
+            "Result and Limits.");
+      field("matchTerms", "array", "Instructions only: discovery terms.",
+            false);
+      fields["matchTerms"]["items"] = {{"type", "string"}};
+      field("extends", "object",
+            "Program only: approved parent {skillId, version}.", false);
+      field("entrypoint", "string", "Program only: module:Class.", false);
+      field("inputSchema", "object", "Program only: JSON Schema.", false);
+      field("outputSchema", "object", "Program only: JSON Schema.", false);
+      field("effects", "array",
+            "Program only: none, read, write, network, device.", false);
+      fields["effects"]["items"] = {{"type", "string"}};
+      field("limits", "object",
+            "Program only: timeout_ms, memory_mb, output_kb, ctx_calls.",
+            false);
+      field("package", "object",
+            "Program only: {files:[{path, contentBase64}]}.", false);
+      field("author", "object", "{model, session, createdIn}.", false);
+    }
+    if (name == "skills.version.revoke")
+      field("reason", "string", "Why the version may not run.");
     if (name == "training.plan.create") {
       field("parameters", "object",
             "Values from the selected plan's parameters declaration. Read "
@@ -512,11 +543,30 @@ Json McpOperationCatalog() {
        Op("skills.read", "skills", "GET", "/api/v1/skills-factory/{id}",
           "Read one skill."),
        Op("skills.create", "skills", "POST", "/api/v1/skills-factory",
-          "Create a skill.", true, true),
-       Op("skills.update", "skills", "PUT", "/api/v1/skills-factory/{id}",
-          "Update a skill.", true, true),
+          "Create a skill without versions. Add content with "
+          "skills.version.create.",
+          true, true),
+       Op("skills.update", "skills", "PATCH", "/api/v1/skills-factory/{id}",
+          "Rename or move a skill. Content changes need a new version.", true,
+          true),
        Op("skills.delete", "skills", "DELETE", "/api/v1/skills-factory/{id}",
-          "Delete a skill.", true),
+          "Delete a skill and all of its versions.", true),
+       Op("skills.version.read", "skills", "GET",
+          "/api/v1/skills-factory/{id}/versions/{version}",
+          "Read one version without package file contents."),
+       Op("skills.version.create", "skills", "POST",
+          "/api/v1/skills-factory/{id}/versions",
+          "Create a draft version. It runs only after approval.", true, true),
+       Op("skills.version.approve", "skills", "POST",
+          "/api/v1/skills-factory/{id}/versions/{version}/approve",
+          "Check and test a draft version. Passed: it becomes the current "
+          "version. Failed: rejected with problems.",
+          true),
+       Op("skills.version.revoke", "skills", "POST",
+          "/api/v1/skills-factory/{id}/versions/{version}/revoke",
+          "Revoke an approved version. The skill goes back to its previous "
+          "approved version.",
+          true, true),
        Op("events.list", "events", "GET", "/api/v1/events",
           "System events after a cursor.")});
 }
@@ -546,7 +596,7 @@ HttpRequest McpOperationRequest(const Json &operation, const Json &arguments) {
   HttpRequest request;
   request.method = operation.at("method");
   request.path = operation.at("path");
-  for (const auto *field : {"id", "action_id", "type"}) {
+  for (const auto *field : {"id", "action_id", "type", "version"}) {
     const auto token = "{" + std::string(field) + "}";
     const auto position = request.path.find(token);
     if (position != std::string::npos)
@@ -584,7 +634,8 @@ Json McpCompactResult(const Json &value, const Json &options) {
                 if (!item.is_object())
                   return true;
                 for (const auto *field : {"id", "name", "label", "type",
-                                          "format", "kind", "description"})
+                                          "format", "kind", "description",
+                                          "usage_summary"})
                   if (item.contains(field) && item.at(field).is_string() &&
                       lower(item.at(field).get<std::string>()).find(needle) !=
                           std::string::npos)

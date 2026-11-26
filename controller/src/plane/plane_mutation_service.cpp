@@ -54,6 +54,13 @@ void SyncSkillsRuntimeAfterDesiredStateApply(
 
 PlaneMutationService::PlaneMutationService(Deps deps) : deps_(std::move(deps)) {}
 
+void PlaneMutationService::SyncSkillsRuntime(const std::string& db_path,
+                                             const naim::DesiredState& desired_state) const {
+  if (deps_.enable_runtime_sync_after_apply) {
+    SyncSkillsRuntimeAfterDesiredStateApply(db_path, desired_state);
+  }
+}
+
 ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
     const std::string& db_path,
     const std::string& desired_state_json,

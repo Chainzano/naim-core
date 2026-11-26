@@ -26,7 +26,6 @@ class PlaneSkillsTargetResolver final {
       const std::string& body,
       const std::vector<std::pair<std::string, std::string>>& headers,
       int timeout_ms = 95000);
-  static std::string NormalizeSkillPathSuffix(const std::string& path_suffix);
 };
 
 }  // namespace naim::controller

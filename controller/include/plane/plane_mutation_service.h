@@ -47,6 +47,11 @@ class PlaneMutationService {
       const std::string& db_path,
       const std::string& plane_name) const;
 
+  // Asks the skills runtime of a running plane to read the plane catalog
+  // again, for example after a new current version of an attached skill.
+  void SyncSkillsRuntime(const std::string& db_path,
+                         const naim::DesiredState& desired_state) const;
+
  private:
   Deps deps_;
 };

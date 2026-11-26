@@ -590,8 +590,11 @@ class SkillsRuntimeMockServer final {
                    {nlohmann::json{
                        {"id", "reminder-complex-action"},
                        {"name", "Reminder ComplexAction"},
-                       {"description", "Use for reminders and delayed scheduled actions."},
-                       {"content", "Convert reminder requests into ComplexAction plans."},
+                       {"kind", "instructions"},
+                       {"version", 1},
+                       {"usage",
+                        "Use for reminders and delayed scheduled actions.\n\n"
+                        "Convert reminder requests into ComplexAction plans."},
                        {"match_terms",
                         nlohmann::json::array({"напомни", "remind", "через"})},
                        {"enabled", true},
@@ -607,8 +610,11 @@ class SkillsRuntimeMockServer final {
                    {nlohmann::json{
                        {"id", "reminder-complex-action"},
                        {"name", "Reminder ComplexAction"},
-                       {"description", "Use for reminders and delayed scheduled actions."},
-                       {"content", "Convert reminder requests into ComplexAction plans."},
+                       {"kind", "instructions"},
+                       {"version", 1},
+                       {"usage",
+                        "Use for reminders and delayed scheduled actions.\n\n"
+                        "Convert reminder requests into ComplexAction plans."},
                        {"source", "contextual"},
                    }})},
               {"skills_session_id", nullptr}});
@@ -1384,6 +1390,14 @@ void TestRawRequestAutoSkillsUsesContextualResolver() {
       execution.request_context.payload.at("_naim_auto_applied_skills");
   Expect(auto_applied.is_array() && auto_applied.size() == 1,
          "contextual selection should be reported as auto-applied");
+  Expect(
+      execution.request_context.payload.value(
+          "_naim_skills_system_instruction", std::string{}) ==
+          "Skills currently applied for this request:\n\n"
+          "Skill: Reminder ComplexAction\nInstructions:\n"
+          "Use for reminders and delayed scheduled actions.\n\n"
+          "Convert reminder requests into ComplexAction plans.",
+      "contextual auto skills should inject the usage text");
 }
 
 void TestRawRequestFallsBackWithoutSnapshot() {

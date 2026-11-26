@@ -6,6 +6,7 @@
 
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
+#include "skills/built_in_skill_seed.h"
 
 namespace naim::controller {
 
@@ -138,19 +139,13 @@ inline bool IsKnowledgeVaultCommonSkillEligible(const naim::DesiredState& state)
 }
 
 inline void EnsureKnowledgeVaultCommonSkillRecords(naim::ControllerStore& store) {
+  std::vector<BuiltInInstructionsSkill> skills;
   for (const auto& definition : KnowledgeVaultCommonSkillDefinitions()) {
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        definition.id,
-        definition.name,
-        "",
-        definition.description,
-        definition.content,
-        definition.match_terms,
-        false,
-        "",
-        "",
-    });
+    skills.push_back({definition.id, definition.name, "",
+                      BuiltInUsage(definition.description, definition.content),
+                      definition.match_terms});
   }
+  EnsureBuiltInInstructionsSkills(store, skills);
 }
 
 inline bool AttachKnowledgeVaultCommonSkills(naim::DesiredState* state) {

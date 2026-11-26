@@ -31,6 +31,7 @@
 #include "naim/state/state_json.h"
 #include "naim/runtime/runtime_status.h"
 #include "skills/plane_skill_contextual_resolver_service.h"
+#include "skills/plane_skills_service.h"
 
 namespace naim::interaction_runtime {
 
@@ -123,27 +124,6 @@ int ParsePositiveIntOr(const std::string& value, int fallback) {
   } catch (const std::exception&) {
     return fallback;
   }
-}
-
-std::string BuildSkillsSystemInstruction(const nlohmann::json& skills) {
-  std::string instruction = "Skills currently applied for this request:";
-  for (const auto& skill : skills) {
-    if (!skill.is_object()) {
-      continue;
-    }
-    const std::string name = skill.value("name", std::string{});
-    const std::string description = skill.value("description", std::string{});
-    const std::string content = skill.value("content", std::string{});
-    if (content.empty()) {
-      continue;
-    }
-    instruction += "\n\nSkill: " + name;
-    if (!description.empty()) {
-      instruction += "\nDescription: " + description;
-    }
-    instruction += "\n\nInstructions:\n" + content;
-  }
-  return instruction;
 }
 
 std::string ReadJsonStringOrDefault(
@@ -1293,9 +1273,10 @@ int InteractionRuntimeServer::ResolveExplicitSkillsForDirectExecution(
     throw std::runtime_error("skills service returned malformed resolve payload");
   }
 
+  using naim::controller::PlaneSkillsService;
   nlohmann::json applied_skills = nlohmann::json::array();
   for (const auto& skill : resolved_skills) {
-    if (!skill.is_object()) {
+    if (!PlaneSkillsService::IsInjectableSkill(skill)) {
       continue;
     }
     applied_skills.push_back(
@@ -1303,9 +1284,9 @@ int InteractionRuntimeServer::ResolveExplicitSkillsForDirectExecution(
                        {"name", skill.value("name", std::string{})},
                        {"source", skill.value("source", std::string{})}});
   }
-  if (!resolved_skills.empty()) {
+  if (!applied_skills.empty()) {
     request_context->payload[kSkillsSystemInstructionPayloadKey] =
-        BuildSkillsSystemInstruction(resolved_skills);
+        PlaneSkillsService::BuildSystemInstruction(resolved_skills);
   }
   request_context->payload[kAppliedSkillsPayloadKey] = applied_skills;
   request_context->payload[kAutoAppliedSkillsPayloadKey] =

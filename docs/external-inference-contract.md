@@ -10,11 +10,9 @@ Authoritative endpoints:
 - `POST /api/v1/planes/<plane>/interaction/chat/completions`
 - `POST /api/v1/planes/<plane>/interaction/chat/completions/stream`
 - `GET /api/v1/planes/<plane>/skills`
-- `POST /api/v1/planes/<plane>/skills`
-- `GET /api/v1/planes/<plane>/skills/<skill_id>`
-- `PUT /api/v1/planes/<plane>/skills/<skill_id>`
-- `PATCH /api/v1/planes/<plane>/skills/<skill_id>`
-- `DELETE /api/v1/planes/<plane>/skills/<skill_id>`
+- `POST /api/v1/planes/<plane>/skills/<skill_id>/attach`
+- `PATCH /api/v1/planes/<plane>/skills/<skill_id>` (binding fields only)
+- `DELETE /api/v1/planes/<plane>/skills/<skill_id>` (detach)
 
 The raw plane gateway `/v1/*` is a runtime implementation detail. It is not the supported
 external contract.
@@ -240,20 +238,19 @@ Canonical Skills content is stored in controller-owned `SkillsFactory`.
 The dedicated `skills-<plane>` runtime remains a plane-local materialized copy used during
 request-time resolution.
 
-Skill shape:
+Skill shape in the plane catalog (see `docs/skills-factory.md`):
 
-- `id`
-- `name`
-- `description`
-- `content`
-- `enabled`
-- `session_ids[]`
-- `naim_links[]`
-- `created_at`
-- `updated_at`
+- `id`, `name`, `group_path`, `internal`
+- `current_version`, `blocked_reason`, `kind` (`instructions` or `program`)
+- `enabled`, `session_ids[]`, `naim_links[]`, `created_at`, `updated_at`
+- `current`: the current version (`usage`, `matchTerms` for instructions; program fields and the
+  package file list for programs)
+- `chain`: the ancestor versions of a program skill
 
 Resolution behavior for interaction requests:
 
+- only `instructions` skills with a current version and no `blocked_reason` are applied; program
+  skills in `skill_ids[]` are skipped without an error
 - `skill_ids[]` are resolved first, in request order
 - if `skill_ids[]` is absent or empty, `auto_skills` defaults to `true`
 - when contextual resolution is enabled, only enabled plane-local skills already materialized in

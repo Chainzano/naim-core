@@ -1,4 +1,4 @@
-import { formatSkillGroupPath } from "../../skillsFactory.js";
+import { formatSkillGroupPath, skillAvailability, skillPlaneNames } from "../../skillsFactory.js";
 import { AdvancedSection } from "../controls.jsx";
 import { usePlaneForm } from "../PlaneFormContext.jsx";
 
@@ -21,7 +21,7 @@ export function SkillsSourcesSection() {
       {form.planeMode === "llm" && form.skillsEnabled ? (
         <AdvancedSection
           title="Skills sources"
-          description="Attach canonical Skills Factory records only when this plane actually needs them."
+          description="Attach Skills Factory skills that this plane needs. The plane uses the current approved version of each skill."
         >
           <label className="field-label">
             <span className="field-label-title">Filter factory skills</span>
@@ -29,7 +29,7 @@ export function SkillsSourcesSection() {
               className="text-input"
               value={factorySkillFilter}
               onChange={(event) => setFactorySkillFilter(event.target.value)}
-              placeholder="Search by id, name, description, content, or plane usage"
+              placeholder="Search by id, name, kind, status, usage, or plane"
             />
           </label>
           <div className="skills-factory-selector-layout">
@@ -73,15 +73,16 @@ export function SkillsSourcesSection() {
                     <th>Group</th>
                     <th>Name</th>
                     <th>Id</th>
+                    <th>Kind</th>
+                    <th>Version</th>
                     <th>Planes</th>
-                    <th>Description</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredFactorySkills.length === 0 ? (
                     <tr>
-                      <td colSpan="6" className="factory-skill-table-empty">
-                        No Skills Factory records match the current filter.
+                      <td colSpan="7" className="factory-skill-table-empty">
+                        No Skills Factory skills match the current filter.
                       </td>
                     </tr>
                   ) : (
@@ -89,6 +90,7 @@ export function SkillsSourcesSection() {
                       const selected = Array.isArray(form.factorySkillIds)
                         ? form.factorySkillIds.includes(item.id)
                         : false;
+                      const availability = skillAvailability(item);
                       return (
                         <tr key={item.id}>
                           <td>
@@ -102,12 +104,13 @@ export function SkillsSourcesSection() {
                           <td>{formatSkillGroupPath(item.group_path)}</td>
                           <td>{item.name || "unnamed-skill"}</td>
                           <td className="factory-skill-table-id">{item.id}</td>
+                          <td>{item.kind || "none"}</td>
                           <td>
-                            {Array.isArray(item.plane_names)
-                              ? item.plane_names.length
-                              : item.plane_count || 0}
+                            <span className={`tag ${availability.className}`} title={item.blocked_reason || undefined}>
+                              {availability.label}
+                            </span>
                           </td>
-                          <td>{item.description || "No description"}</td>
+                          <td>{skillPlaneNames(item).length}</td>
                         </tr>
                       );
                     })

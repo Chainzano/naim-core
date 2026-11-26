@@ -1009,6 +1009,11 @@ a:any-link:focus-visible {
   align-items: start;
 }
 
+/* Group actions of the plane editor tree go below the group button, not below the toggle. */
+.skills-factory-group-row > .plane-form-section-actions {
+  grid-column: 2;
+}
+
 .skills-factory-group-toggle {
   width: 36px;
   min-width: 36px;
@@ -1119,6 +1124,123 @@ a:any-link:focus-visible {
 .skills-factory-editor-panel .field-label {
   display: grid;
   gap: 8px;
+}
+
+.skill-detail-stack {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  margin-bottom: 14px;
+}
+
+.skill-detail-stack > *,
+.skill-detail-forms > *,
+.skills-factory-side-stack > *,
+.skills-factory-selector-layout > * {
+  min-width: 0;
+}
+
+.skill-detail-forms {
+  align-items: start;
+}
+
+.editor-textarea.skill-usage-textarea {
+  min-height: 220px;
+}
+
+.editor-textarea.skill-binding-textarea {
+  min-height: 140px;
+}
+
+.skill-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.skill-blocked-reason {
+  padding: 10px 12px;
+}
+
+.skill-version-panel {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.skill-version-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.skill-version-section h4 {
+  margin: 0;
+}
+
+.skill-text-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.skill-text-block {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid rgba(120, 190, 255, 0.16);
+  border-radius: var(--radius-md);
+  background: rgba(4, 15, 31, 0.58);
+  color: var(--text);
+  font: 0.82rem/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-detail-columns {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.skill-test-report summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+  color: var(--text-dim);
+}
+
+.skill-version-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.factory-skill-table tbody tr.is-selected {
+  background: rgba(255, 190, 60, 0.1);
+}
+
+.factory-skill-table.skill-version-table td:first-child,
+.factory-skill-table.skill-package-table td:first-child,
+.factory-skill-table.skill-problem-table td:first-child {
+  width: auto;
+}
+
+.factory-skill-table.skill-problem-table {
+  min-width: 560px;
+}
+
+.skill-hash {
+  max-width: 220px;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 860px) {
+  .skill-detail-columns {
+    grid-template-columns: 1fr;
+  }
 }
 
 .match-terms-textarea {

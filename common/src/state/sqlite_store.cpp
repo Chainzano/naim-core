@@ -391,22 +391,10 @@ CREATE TABLE IF NOT EXISTS model_training_jobs (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- The skill records are in the canonical skills RocksDB store. This table is
+-- only the ID index for the foreign keys of plane_skill_bindings.
 CREATE TABLE IF NOT EXISTS skills_factory_skills (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    group_path TEXT NOT NULL DEFAULT '',
-    description TEXT NOT NULL,
-    content TEXT NOT NULL,
-    match_terms_json TEXT NOT NULL DEFAULT '[]',
-    internal INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    match_patterns_json TEXT NOT NULL DEFAULT '[]',
-    tool_groups_json TEXT NOT NULL DEFAULT '[]',
-    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
-    output_contract TEXT NOT NULL DEFAULT '',
-    skill_execution_mode TEXT NOT NULL DEFAULT '',
-    routing_contract_json TEXT NOT NULL DEFAULT '{}'
+    id TEXT PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS skills_factory_groups (
@@ -1631,24 +1619,40 @@ std::vector<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJobs(
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJobs(status);
 }
 
-void ControllerStore::UpsertSkillsFactorySkill(
-    const SkillsFactorySkillRecord &skill) {
-  skills_factory_repository_->UpsertSkillsFactorySkill(skill);
+void ControllerStore::SaveSkillsFactorySkill(
+    const SkillsFactorySkillRecord &skill,
+    const std::vector<SkillVersionRecord> &versions,
+    const std::vector<SkillPackageBlob> &packages) {
+  skills_factory_repository_->SaveSkill(skill, versions, packages);
 }
 
 std::optional<SkillsFactorySkillRecord>
 ControllerStore::LoadSkillsFactorySkill(const std::string &skill_id) const {
-  return skills_factory_repository_->LoadSkillsFactorySkill(skill_id);
+  return skills_factory_repository_->LoadSkill(skill_id);
 }
 
 std::vector<SkillsFactorySkillRecord>
 ControllerStore::LoadSkillsFactorySkills() const {
-  return skills_factory_repository_->LoadSkillsFactorySkills();
+  return skills_factory_repository_->LoadSkills();
 }
 
-std::vector<SkillsFactorySkillRecord> ControllerStore::UpsertAndLoadSkillsFactorySkills(
-    const std::vector<SkillsFactorySkillRecord>& seed_skills) {
-  return skills_factory_repository_->UpsertAndLoadSkillsFactorySkills(seed_skills);
+std::optional<SkillVersionRecord>
+ControllerStore::LoadSkillVersion(const std::string &skill_id, int version) const {
+  return skills_factory_repository_->LoadVersion(skill_id, version);
+}
+
+std::vector<SkillVersionRecord>
+ControllerStore::LoadSkillVersions(const std::string &skill_id) const {
+  return skills_factory_repository_->LoadVersions(skill_id);
+}
+
+std::vector<SkillVersionRecord> ControllerStore::LoadAllSkillVersions() const {
+  return skills_factory_repository_->LoadAllVersions();
+}
+
+std::optional<SkillPackageBlob>
+ControllerStore::LoadSkillPackage(const std::string &sha256) const {
+  return skills_factory_repository_->LoadPackage(sha256);
 }
 
 std::vector<PlaneSkillCatalogRecord> ControllerStore::LoadPlaneSkillCatalog(
@@ -1657,7 +1661,7 @@ std::vector<PlaneSkillCatalogRecord> ControllerStore::LoadPlaneSkillCatalog(
 }
 
 bool ControllerStore::DeleteSkillsFactorySkill(const std::string &skill_id) {
-  return skills_factory_repository_->DeleteSkillsFactorySkill(skill_id);
+  return skills_factory_repository_->DeleteSkill(skill_id);
 }
 
 void ControllerStore::UpsertSkillsFactoryGroup(
@@ -2134,21 +2138,6 @@ void ControllerStore::UpdateHostAssignmentStatus(
       .UpdateHostAssignmentStatus(assignment_id, status, status_message);
 }
 
-std::vector<SkillsFactorySkillRecord> ControllerStore::LoadPlaneSkills(
-  const std::string &plane_name) const {
-  // Fetch all skill bindings associated with the given plane
-  const auto bindings = LoadPlaneSkillBindings(plane_name, std::nullopt);
-  std::vector<SkillsFactorySkillRecord> skills;
-  skills.reserve(bindings.size());
-
-  for (const auto &binding : bindings) {
-    auto skill = LoadSkillsFactorySkill(binding.skill_id);
-    if (skill.has_value()) {
-      skills.push_back(std::move(*skill));
-    }
-  }
-  return skills;
-}
 
 std::optional<UserRecord> ControllerStore::LoadPlaneOwnerUser(
   const std::string &plane_name) const {

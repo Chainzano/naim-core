@@ -4,7 +4,7 @@ SkillsFactory sends a skill chain with its package files and gets the result
 of the static checks or of the package tests. The service keeps no state: it
 writes the packages to a private temporary folder for one request.
 
-    POST /v1/check   {"chain": [package, ...]}
+    POST /v1/check   {"chain": [package, ...], "inputSchema"?, "outputSchema"?}
     POST /v1/test    {"chain": [package, ...], "limits": {...}}
     GET  /v1/health
 
@@ -30,6 +30,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 from .checks import PACKAGE_LIMIT, check_package
 from .runner import Limits, SkillPackage, SkillRunner
@@ -101,13 +104,22 @@ def write_chain(chain: object, root: Path) -> list[SkillPackage]:
     return packages
 
 
-def check_chain(chain: list[SkillPackage]) -> dict[str, Any]:
+def check_chain(chain: list[SkillPackage],
+                schemas: dict[str, Any]) -> dict[str, Any]:
     leaf = chain[-1]
     ancestors = tuple(package.skill_id for package in reversed(chain[:-1]))
-    problems = check_package(leaf.directory, leaf.skill_id, leaf.entrypoint,
-                             ancestors)
-    return {"passed": not problems,
-            "problems": [problem.to_json() for problem in problems]}
+    problems = [problem.to_json() for problem in
+                check_package(leaf.directory, leaf.skill_id, leaf.entrypoint,
+                              ancestors)]
+    for name in ("inputSchema", "outputSchema"):
+        if name not in schemas:
+            continue
+        try:
+            Draft202012Validator.check_schema(schemas[name])
+        except SchemaError as error:
+            problems.append({"check": "schemas", "path": name, "line": 0,
+                             "message": error.message[:500]})
+    return {"passed": not problems, "problems": problems}
 
 
 class SkillRunnerService:
@@ -148,7 +160,7 @@ class SkillRunnerService:
             with tempfile.TemporaryDirectory(prefix="naim-skill-job-") as root:
                 chain = write_chain(request.get("chain"), Path(root))
                 if path == "/v1/check":
-                    return HTTPStatus.OK, check_chain(chain)
+                    return HTTPStatus.OK, check_chain(chain, request)
                 limits = Limits.from_json(request.get("limits") or {})
                 report = self._runner_factory().run_tests(chain, limits)
                 return HTTPStatus.OK, report.to_json()

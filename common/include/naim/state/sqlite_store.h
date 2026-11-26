@@ -440,22 +440,63 @@ struct ModelTrainingJobRecord {
   std::string updated_at;
 };
 
+// The permanent record of a skill. The content of a skill is in its versions.
 struct SkillsFactorySkillRecord {
   std::string id;
   std::string name;
   std::string group_path;
-  std::string description;
-  std::string content;
-  std::vector<std::string> match_terms;
   bool internal = false;
+  // The approved version that runs. 0: the skill has no approved version.
+  int current_version = 0;
+  // Not empty: the current version may not run, for example after the
+  // revocation of a parent version.
+  std::string blocked_reason;
   std::string created_at;
   std::string updated_at;
-  std::vector<std::string> match_patterns;
-  std::vector<std::string> tool_groups;
-  std::vector<std::string> allowed_tools;
-  std::string output_contract;
-  std::string execution_mode;
-  std::string routing_contract_json = "{}";
+};
+
+struct SkillVersionRef {
+  std::string skill_id;
+  int version = 0;
+};
+
+struct SkillPackageFileRecord {
+  std::string path;
+  std::string sha256;
+  std::int64_t size = 0;
+};
+
+// One version of a skill. Only the review fields change after creation.
+struct SkillVersionRecord {
+  std::string skill_id;
+  int version = 0;
+  std::string kind;  // "program" or "instructions"
+  std::string usage;
+  // Instructions only. Lexical selection uses it until the skill index.
+  std::vector<std::string> match_terms;
+  std::optional<SkillVersionRef> extends;
+  std::string entrypoint;
+  std::string runtime_json = "{}";
+  std::string input_schema_json = "{}";
+  std::string output_schema_json = "{}";
+  std::vector<std::string> effects;
+  std::string limits_json = "{}";
+  std::vector<SkillPackageFileRecord> package_files;
+  std::string package_sha256;
+  std::string tests_json = "{}";
+  std::string author_json = "{}";
+  std::string review_status;  // draft, approved, rejected or revoked
+  std::vector<std::string> review_checks;
+  std::string review_reason;
+  std::string review_problems_json = "[]";
+  std::string created_at;
+  std::string reviewed_at;
+};
+
+// A package blob: canonical JSON {"files":[{"path","contentBase64"}]}.
+struct SkillPackageBlob {
+  std::string sha256;
+  std::string content;
 };
 
 struct SkillsFactoryGroupRecord {
@@ -476,6 +517,7 @@ struct PlaneSkillBindingRecord {
 
 struct PlaneSkillCatalogRecord {
   SkillsFactorySkillRecord skill;
+  std::optional<SkillVersionRecord> current;
   std::optional<PlaneSkillBindingRecord> binding;
 };
 
@@ -551,6 +593,8 @@ struct PlaneKnowledgeRef {
 struct PlaneMigrationBundle {
   PlaneRecord plane;
   std::vector<SkillsFactorySkillRecord> skills;
+  // The current versions of `skills`. Package blobs are not exported.
+  std::vector<SkillVersionRecord> skill_versions;
   std::optional<UserRecord> owner_user;
   // --- Delegation-only additive fields (send-side export, do not change v1/v2 codecs). ---
   // Sanitized full v2 desired state payload (string produced by SerializeDesiredStateV2Json).
@@ -749,12 +793,20 @@ public:
   LoadModelTrainingJob(const std::string &job_id) const;
   std::vector<ModelTrainingJobRecord> LoadModelTrainingJobs(
       const std::optional<std::string> &status = std::nullopt) const;
-  void UpsertSkillsFactorySkill(const SkillsFactorySkillRecord &skill);
+  // Writes a skill record, changed versions and new package blobs together.
+  void SaveSkillsFactorySkill(const SkillsFactorySkillRecord &skill,
+                              const std::vector<SkillVersionRecord> &versions = {},
+                              const std::vector<SkillPackageBlob> &packages = {});
   std::optional<SkillsFactorySkillRecord>
   LoadSkillsFactorySkill(const std::string &skill_id) const;
   std::vector<SkillsFactorySkillRecord> LoadSkillsFactorySkills() const;
-  std::vector<SkillsFactorySkillRecord> UpsertAndLoadSkillsFactorySkills(
-      const std::vector<SkillsFactorySkillRecord>& seed_skills);
+  std::optional<SkillVersionRecord>
+  LoadSkillVersion(const std::string &skill_id, int version) const;
+  std::vector<SkillVersionRecord>
+  LoadSkillVersions(const std::string &skill_id) const;
+  std::vector<SkillVersionRecord> LoadAllSkillVersions() const;
+  std::optional<SkillPackageBlob>
+  LoadSkillPackage(const std::string &sha256) const;
   std::vector<PlaneSkillCatalogRecord> LoadPlaneSkillCatalog(
       const std::string& plane_name, const std::vector<std::string>& skill_ids) const;
   bool DeleteSkillsFactorySkill(const std::string &skill_id);
@@ -918,8 +970,6 @@ public:
                                   HostAssignmentStatus status,
                                   const std::string &status_message = "");
 
-  std::vector<SkillsFactorySkillRecord> LoadPlaneSkills(
-    const std::string &plane_name) const;
   std::optional<UserRecord> LoadPlaneOwnerUser(
     const std::string &plane_name) const;
   std::vector<ServiceAccountRecord> LoadServiceAccountsForPlane(

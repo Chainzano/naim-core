@@ -233,9 +233,15 @@ PreparePublicResponse(const PlaneInteractionResolution &r,
       throw std::invalid_argument("response Skill not attached");
     naim::ControllerStore store(r.db_path);
     const auto skill = store.LoadSkillsFactorySkill(id);
+    const auto current =
+        skill && skill->current_version > 0 && skill->blocked_reason.empty()
+            ? store.LoadSkillVersion(id, skill->current_version)
+            : std::nullopt;
     const auto binding =
         store.LoadPlaneSkillBinding(r.desired_state.plane_name, id);
-    if (!skill || skill->content.empty() || (binding && !binding->enabled))
+    // The response Skill is prompt text: an available instructions version.
+    if (!current || current->kind != "instructions" || current->usage.empty() ||
+        (binding && !binding->enabled))
       throw std::invalid_argument("response Skill unavailable");
     c->payload["skills_required"] = true;
     for (const auto &tool : c->payload.value("tools", Json::array())) {
