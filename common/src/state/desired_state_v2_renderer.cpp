@@ -310,18 +310,9 @@ void DesiredStateV2Renderer::RenderIdentity() {
   state_.plane_mode = ParsePlaneMode(value_.value("plane_mode", std::string("llm")));
   state_.protected_plane = value_.value("protected", false);
   if (skills_json_.value("enabled", false)) {
-    SkillsSettings skills_settings;
+    // The validator has checked the fields; the state JSON codec reads them.
+    SkillsSettings skills_settings = StateJsonSettingsCodecs::SkillsSettingsFromJson(skills_json_);
     skills_settings.enabled = true;
-    if (skills_json_.contains("factory_skill_ids") &&
-        skills_json_.at("factory_skill_ids").is_array()) {
-      for (const auto& item : skills_json_.at("factory_skill_ids")) {
-        if (item.is_string()) {
-          skills_settings.factory_skill_ids.push_back(item.get<std::string>());
-        }
-      }
-    }
-    skills_settings.programs_enabled =
-        skills_json_.value("programs", nlohmann::json::object()).value("enabled", false);
     state_.skills = std::move(skills_settings);
   }
   if (browsing_json_.value("enabled", false)) {

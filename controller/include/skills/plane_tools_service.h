@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -19,15 +21,26 @@
 namespace naim::controller {
 
 // Plane tools: the hidden tools skill_read and skill_run that the controller
-// adds to a model request when the plane has available program skills. The
-// controller runs them itself between model calls. Context operations that
-// only the client can do go to the client as the tool call naim_ctx.
+// adds to a model request when the plane has available program skills, and
+// the tools of skill creation when the plane lets the model create skills.
+// The controller runs them itself between model calls. Context operations
+// that only the client can do go to the client as the tool call naim_ctx.
 
 inline constexpr int kMaxPlaneToolRounds = 8;
+// A background skill creation job has more plane rounds than a response.
+inline constexpr int kMaxBackgroundPlaneToolRounds = 24;
+// Drafts of one skill in one creation (one request or one background job).
+inline constexpr int kMaxAuthoringAttempts = 5;
+// All drafts of one response, so that one response cannot load the skill
+// runner without a bound.
+inline constexpr int kMaxAuthoringDraftsPerResponse = 10;
 inline constexpr const char* kPlaneToolsSystemInstructionPayloadKey =
     "_naim_plane_tools_system_instruction";
 inline constexpr const char* kSkillReadTool = "skill_read";
 inline constexpr const char* kSkillRunTool = "skill_run";
+inline constexpr const char* kSkillDraftTool = "skill_draft";
+inline constexpr const char* kSkillRevokeTool = "skill_revoke";
+inline constexpr const char* kSkillCreateBackgroundTool = "skill_create_background";
 inline constexpr const char* kNaimCtxTool = "naim_ctx";
 
 // The plane owns these tool names. A client tool with one of them is rejected.
@@ -38,6 +51,11 @@ bool IsNaimCtxCapability(std::string_view capability);
 
 // Cuts text to at most max_bytes without splitting a UTF-8 character.
 std::string TruncateUtf8(std::string text, std::size_t max_bytes);
+
+// The result of a plane tool call that failed: {"error": code, "message"}.
+nlohmann::json PlaneToolErrorContent(const std::string& code, const std::string& message);
+// Parses JSON text; returns `fallback` for invalid text.
+nlohmann::json ParsePlaneToolJson(const std::string& text, nlohmann::json fallback);
 
 // The request owner and the Knowledge Vault scope of a skill call. A new call
 // takes it from its request; a resumed call keeps the stored one.
@@ -88,6 +106,12 @@ struct PlaneToolsRunnerReply {
   nlohmann::json body;
 };
 
+// The answer of a SkillsFactory request.
+struct PlaneToolsFactoryReply {
+  int status_code = 0;
+  nlohmann::json body;
+};
+
 struct PlaneToolsBackends {
   // Runs the program once in the plane skill runner (POST /v1/run). Throws
   // when the runner is not available.
@@ -103,12 +127,29 @@ struct PlaneToolsBackends {
                               const nlohmann::json& args,
                               int timeout_ms)>
       ctx;
-  // Revokes a version that broke its contract. Null: no revocation.
+  // Revokes a version that broke its contract, or a version that the model
+  // revokes (skill_revoke). Throws when the revocation fails. Null: no
+  // revocation.
   std::function<void(const std::string& db_path,
                      const std::string& skill_id,
                      int version,
                      const std::string& reason)>
       revoke;
+  // Sends one request to SkillsFactory, through its upstream when the
+  // controller has one: the method, the path under /api/v1/skills-factory
+  // and the JSON body (null: no body). Null: the model cannot create skills.
+  std::function<PlaneToolsFactoryReply(const std::string& db_path,
+                                       const std::string& method,
+                                       const std::string& path,
+                                       const nlohmann::json& body)>
+      factory;
+  // Attaches a skill that the model created to the plane at its first
+  // approval; a new binding gets `effects` (PlaneSkillCatalogService).
+  std::function<void(const std::string& db_path,
+                     const std::string& plane_name,
+                     const std::string& skill_id,
+                     const std::vector<std::string>& effects)>
+      attach;
 };
 
 // One request to the plane Knowledge Vault service: the method, the service
@@ -133,8 +174,10 @@ PlaneToolsBackends DefaultPlaneToolsBackends(
 void PurgePlaneSkillData(const std::string& db_path, const std::string& plane_name,
                          PlaneKnowledgeTransport knowledge = nullptr);
 
+class SkillAuthoring;
+
 // The plane tools of one request. Prepare builds it before the request runs;
-// it does not change after that.
+// it does not change after that. Only the skill creation state changes.
 class PlaneTools final {
  public:
   struct Skill {
@@ -156,14 +199,27 @@ class PlaneTools final {
   // available program skill and the history has no naim_ctx call. Sets
   // `error` and returns nullptr for an invalid naim_ctx answer. A running call
   // older than its time limit and 30 seconds is marked failed.
+  // When the plane lets the model create skills, the tools get `authoring`
+  // (a background job gives its own), else a new creation of this request.
   static std::shared_ptr<const PlaneTools> Prepare(
       const PlaneInteractionResolution& resolution,
       const InteractionRequestContext& context, PlaneToolsBackends backends,
-      std::optional<InteractionValidationError>* error);
+      std::optional<InteractionValidationError>* error,
+      std::shared_ptr<SkillAuthoring> authoring = nullptr);
 
   const PlaneToolsScope& scope() const { return scope_; }
   const PlaneToolsBackends& backends() const { return backends_; }
   const std::vector<Skill>& skills() const { return skills_; }
+  // The skill creation of this request or job; null when the plane does not
+  // let the model create skills.
+  SkillAuthoring* authoring() const { return authoring_.get(); }
+  // The tools are the tools of a background skill creation job.
+  bool background() const;
+  int max_rounds() const;
+  // The served model name and the session key of background jobs: the
+  // stored conversation session, empty without one.
+  const std::string& model() const { return model_; }
+  const std::string& job_session_id() const { return job_session_id_; }
   const std::vector<std::string>& capabilities() const { return capabilities_; }
   const std::vector<Resume>& resumes() const { return resumes_; }
   const std::set<std::string>& referenced_calls() const {
@@ -179,23 +235,73 @@ class PlaneTools final {
   // The scope of a stored call for its context backends.
   PlaneToolsScope CallScope(const naim::SkillCallRecord& call) const;
 
-  // The skill index for the system prompt. Empty when no skill is available.
+  // The skill index and the rules of skill creation for the system prompt.
+  // Empty when no skill is available and the model cannot create skills.
   std::string SystemInstruction() const;
-  // The tool definitions of skill_read and skill_run.
+  // The tool definitions for the next model call: skill_read and skill_run
+  // for the available skills, and the tools of skill creation.
   nlohmann::json Definitions() const;
 
  private:
   PlaneToolsScope scope_;
   PlaneToolsBackends backends_;
   std::vector<Skill> skills_;
+  std::shared_ptr<SkillAuthoring> authoring_;
+  std::string model_;
+  std::string job_session_id_;
   std::vector<std::string> capabilities_;
   std::vector<Resume> resumes_;
   std::set<std::string> referenced_calls_;
   bool has_naim_ctx_ = false;
 };
 
+// The skill creation of one request (plane tool rounds of a response) or of
+// one background job. The calls of one creation run in one thread, one after
+// another, so it needs no lock.
+class SkillAuthoring final {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  // "reply" or "background".
+  std::string created_in = "reply";
+  // The job and its session; empty in a response.
+  std::string job_id;
+  std::string session_id;
+  // A job ends at this time, when `stopping` is set (the controller stops)
+  // or when `still_running` returns false (the job was cancelled). The job
+  // checks `still_running` at most once per second.
+  std::optional<Clock::time_point> deadline;
+  const std::atomic<bool>* stopping = nullptr;
+  std::function<bool()> still_running;
+
+  // The drafts of each skill in this creation.
+  std::map<std::string, int> attempts;
+  // The skill of each new skill name in this creation, so that a draft
+  // without skillId that repeats a name changes the same skill.
+  std::map<std::string, std::string> skill_by_name;
+  // The skills that this creation approved. skill_run can call them in the
+  // same response.
+  std::vector<PlaneTools::Skill> created;
+  // The result of the last skill_draft call, or null.
+  nlohmann::json last_result;
+  // The last fault that was not a failed draft, for example a skill runner
+  // that did not answer.
+  std::string last_error;
+  int drafts = 0;
+  bool approved = false;
+
+  // The creation must stop. A response never stops.
+  bool Stopped();
+  bool TimedOut() const { return deadline && Clock::now() >= *deadline; }
+
+ private:
+  bool cancelled_ = false;
+  Clock::time_point checked_{};
+};
+
 // A plane tools progress event: {"phase":"skill_run","skillId","version",
-// "stage","percent"}.
+// "stage","percent"}, or {"phase":"skill_authoring","skillId","version",
+// "stage","attempt"}.
 using PlaneToolsProgressFn = std::function<void(const nlohmann::json& event)>;
 
 // The plane tool rounds of one request execution.
@@ -253,6 +359,10 @@ class PlaneToolsLoop final {
   };
 
   nlohmann::json ReadSkill(const nlohmann::json& arguments) const;
+  // The tools of skill creation; they are in skill_authoring_service.cpp.
+  nlohmann::json DraftSkill(const nlohmann::json& arguments);
+  nlohmann::json RevokeSkill(const nlohmann::json& arguments) const;
+  nlohmann::json CreateInBackground(const nlohmann::json& arguments) const;
   Drive RunSkill(const std::string& tool_call_id,
                  const nlohmann::json& arguments);
   // Runs a call until it completes, fails or needs the client. `admitted`

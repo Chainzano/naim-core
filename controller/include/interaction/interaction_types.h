@@ -165,6 +165,9 @@ struct InteractionSessionResult {
   // hidden rounds of the request and the assistant message of those calls.
   // The client adds them to its history, then its tool results.
   nlohmann::json continuation_messages = nlohmann::json::array();
+  // The notices of the background skill creation jobs of the session that
+  // finished before this request (naim.skill_authoring).
+  nlohmann::json skill_authoring = nlohmann::json::array();
 };
 
 struct InteractionRequestContext {
@@ -191,6 +194,9 @@ struct InteractionRequestContext {
   std::vector<std::string> naim_ctx_capabilities;
   // The plane tools of this request, or null.
   std::shared_ptr<const PlaneTools> plane_tools;
+  // The notices of finished background skill creation jobs of the owner and
+  // the session; the request reports them once.
+  nlohmann::json skill_authoring_notices = nlohmann::json::array();
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

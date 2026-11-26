@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -30,10 +32,12 @@ public:
   nlohmann::json BuildSkillPayload(const std::string &db_path,
                                    const std::string &plane_name,
                                    const std::string &skill_id) const;
-  nlohmann::json AttachSkill(const std::string &db_path,
-                             const std::string &plane_name,
-                             const std::string &skill_id,
-                             const std::string &fallback_artifacts_root) const;
+  // A new binding allows `allowed_effects`, by default only read. An attached
+  // skill keeps its binding.
+  nlohmann::json AttachSkill(
+      const std::string &db_path, const std::string &plane_name,
+      const std::string &skill_id, const std::string &fallback_artifacts_root,
+      const std::optional<std::vector<std::string>> &allowed_effects = std::nullopt) const;
   // Changes the binding: {"enabled"?, "session_ids"?, "naim_links"?,
   // "allowed_effects"?}. allowed_effects is a subset of read, write, network
   // and device: the effects that programs of this skill may use in the plane.

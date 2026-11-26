@@ -633,6 +633,8 @@ PlaneToolsBackends DefaultPlaneToolsBackends(PlaneKnowledgeTransport knowledge) 
                                          const json& args, int timeout_ms) {
         return RunControllerOperation(knowledge, scope, op, args, timeout_ms);
       },
+      nullptr,
+      nullptr,
       nullptr};
 }
 

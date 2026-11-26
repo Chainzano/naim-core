@@ -382,9 +382,14 @@ void ClosePlaneSession(const PlaneSession& plane, InteractionSessionResult* resu
   result->continuation_messages.push_back(result->assistant_message);
 }
 
+// The plane fields of naim: the hidden rounds of an unfinished response and
+// the notices of finished background skill creation jobs.
 void AddContinuationMessages(nlohmann::json* naim, const InteractionSessionResult& result) {
   if (!result.continuation_messages.empty()) {
     (*naim)["continuation_messages"] = result.continuation_messages;
+  }
+  if (!result.skill_authoring.empty()) {
+    (*naim)["skill_authoring"] = result.skill_authoring;
   }
 }
 
@@ -980,12 +985,13 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
                  ? nlohmann::json(*skills_session_id)
                  : nlohmann::json(nullptr)},
             {"naim",
-             request_contract_support.BuildInteractionContractMetadata(
-                 resolution,
-                 request_context.request_id,
-                 result.session_id,
-                 static_cast<int>(result.segments.size()),
-                 result.continuation_count)},
+             [&] {
+               auto naim = request_contract_support.BuildInteractionContractMetadata(
+                   resolution, request_context.request_id, result.session_id,
+                   static_cast<int>(result.segments.size()), result.continuation_count);
+               AddContinuationMessages(&naim, result);
+               return naim;
+             }()},
             {"structured_output",
              nlohmann::json{
                  {"mode", StructuredOutputBackend(resolution, request_context)},
@@ -1301,6 +1307,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const naim::runtime::ModelIdentity model_identity =
       model_identity_builder.BuildRuntimePreferred(resolution);
   InteractionSessionResult result;
+  result.skill_authoring = request_context.skill_authoring_notices;
   result.effective_completion_policy =
       completion_policy_support.DescribePolicy(resolved_policy);
   result.session_id = request_context.conversation_session_id.empty()
@@ -1838,6 +1845,7 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
   const InteractionCompletionPolicySupport completion_policy_support;
   InteractionSessionResult session;
+  session.skill_authoring = request_context.skill_authoring_notices;
   session.effective_completion_policy =
       completion_policy_support.DescribePolicy(resolved_policy);
   session.session_id = session_id;

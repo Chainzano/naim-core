@@ -80,8 +80,9 @@ Explicitly unsupported and rejected:
 nullable `message.content`, and `finish_reason=tool_calls`. The controller does not start a text
 continuation after a tool call.
 
-The plane owns the tool names `skill_read`, `skill_run` and `naim_ctx`. A client tool with one of
-these names is rejected with `400 reserved_plane_tool` (`default` and `public-v1`).
+The plane owns the tool names `skill_read`, `skill_run`, `skill_draft`, `skill_revoke`,
+`skill_create_background` and `naim_ctx`. A client tool with one of these names is rejected with
+`400 reserved_plane_tool` (`default` and `public-v1`).
 
 `naim_ctx` declares the context operations of program skills that the client does itself:
 `{"capabilities": ["files", "devices", "ui"]}` (any unique subset; absent means none). Other keys
@@ -192,12 +193,13 @@ terminal events also include `applied_skills[]`, `auto_applied_skills[]`,
 
 A text `delta` event carries visible text in `delta`. A tool-call `delta` event carries the
 OpenAI-compatible tool-call fragments in `tool_calls` and an empty text `delta`. Fragments of the
-plane tools `skill_read` and `skill_run` are not sent, and the sent calls have the indexes 0, 1, 2…
+plane tools (see "Plane Tools") are not sent, and the sent calls have the indexes 0, 1, 2…
 without gaps. The text that the model streams in a plane round stays in the answer. The terminal
 `complete` event carries the assembled assistant `message`.
 
 `progress` events carry a runtime `phase`. Clients skip unknown phases. Phases: `context_ready`,
-`model`, and `skill_run` while a program skill runs:
+`model`, `skill_authoring` while the model creates a skill (see "Skill creation"), and `skill_run`
+while a program skill runs:
 
 ```json
 {"request_id": "...", "session_id": "...", "source": "runtime", "phase": "skill_run",
@@ -289,6 +291,8 @@ Response metadata when Skills are applied:
 - top-level `auto_applied_skills[]`
 - top-level `skill_resolution_mode`
 - top-level `skills_session_id`
+- `naim.skill_authoring[]` when background skill creation jobs of the session finished (see "Skill
+  creation")
 - mirrored `applied_skills[]`, `auto_applied_skills[]`, `skill_resolution_mode`, and
   `skills_session_id` inside `session`
 
@@ -307,7 +311,7 @@ Plane selection and global catalog behavior for `SkillsFactory` are documented i
 When the plane has `skills.programs.enabled=true` and at least one attached, enabled program skill
 with an approved current version and no `blocked_reason`, the controller adds two hidden tools to
 each model call and a skill index to the system prompt (one line per skill: id, name, first text
-line of its usage):
+line of its usage). The tools of skill creation are in "Skill creation":
 
 - `skill_read {"skillId"}` returns `{"skillId","version","name","usage","inputSchema","effects"}`.
 - `skill_run {"skillId","version"?,"arguments":{}}` runs the program skill (default: the current
@@ -345,6 +349,111 @@ Execution:
   upstream SkillsFactory when the controller has one) with the reason `executor: <violation>`; the
   tool result is `{"error":"skill_revoked"}`. A chain version that the program names as the source
   is only a hint from untrusted code: it is added to the reason and is not revoked.
+
+### Skill creation
+
+The plane setting `skills.programs.model_authoring.enabled` (default `true`, see `skills-factory.md`)
+lets the model create program skills. With `skills.programs.enabled=true` and this switch on, the
+model gets these plane tools in each response, also without available program skills, and the
+rules of skill creation in the system prompt:
+
+- `skill_read {"skillId","includePackage"?}`: with `includePackage: true` the card also has
+  `entrypoint`, `outputSchema`, `limits`, `extends` and `files: [{"path","content"}]` (text; a file
+  that is not UTF-8 has `contentBase64`) of the current version, so that the model can write a child.
+- `skill_draft {"skillId"?,"name","groupPath"?,"usage","extends"?:{"skillId","version"?},
+  "entrypoint","inputSchema","outputSchema","effects","limits"?,"files":[{"path","content"}]}`
+  makes a draft version and reviews it (see below).
+- `skill_revoke {"skillId","version","reason"}` revokes a version of a skill that a model created in
+  this plane, through the revoke path of SkillsFactory (the upstream when the controller has one).
+  The reason is `model: <reason>`. Result: `{"status":"revoked","skillId","version"}`.
+- `skill_create_background {"task","skillId"?,"extends"?}` starts a background job and returns at
+  once `{"jobId","status":"queued"}`. The model answers the user without waiting.
+
+With the switch off, the model gets none of these tools and uses only the approved skills of the
+plane. The controller reads the stored desired state again at each call of `skill_draft`,
+`skill_revoke` and `skill_create_background`; when the switch is off now, the call result is
+`{"error":"authoring_disabled"}`.
+
+`skill_draft`:
+
+- No `skillId`: the controller makes a program skill id from `name` (a draft with the same name in
+  the same creation changes the same skill). A `skillId` that does not exist makes a new skill with
+  this id. The tests import the skill as `skills.<skillId with _ for ->.<module>`, so the rules tell
+  the model to choose `skillId`.
+- A new skill has the group `model/<plane>`. The version author is `{"createdIn":"reply" or
+  "background","plane","model","session","owner","jobId"?}`; `groupPath` is ignored.
+- An existing `skillId` must name a skill that a model created in this plane (the author of its
+  first version), that no other plane has attached, and that no skill extends unless a model
+  created that skill in this plane too; else `{"error":"not_allowed"}`. A new current version
+  would otherwise reach other planes and the child skills of the operator. The model cannot change
+  operator skills, built-in skills or the skills of another plane. `skill_revoke` has the same
+  rule.
+- `extends` names a program skill of the plane (an available skill or a skill that this creation
+  approved); the default parent version is its current version.
+- The controller checks the input with the version input rules, then creates the version in
+  SkillsFactory and approves it (static checks and tests in the skill runner). Passed: the version
+  is approved and current. At the first approval of the skill, the skill is attached to the plane
+  and a new binding gets `allowed_effects` = the skill effects that
+  `skills.programs.model_authoring.allowed_effects` contains; later versions keep the attachment
+  and the binding that the operator set. A skill with other effects cannot run until the operator
+  allows them in the binding. Failed: the version is `rejected` with its problems. Without passing
+  checks and tests a version is never approved.
+- A creation is one request or one background job. It has at most 5 drafts of one skill; the sixth
+  call returns `{"error":"authoring_attempts_exhausted","attemptsLeft":0}`. A response has at most
+  10 drafts in all, a background job 5. A runner fault (`503`)
+  returns `{"error":"runner_unavailable"}` and does not count.
+- Result: `{"status":"approved"|"rejected","skillId","name","version","attempt","attemptsLeft",
+  "problems":[{"check","path","line","message"}],"tests":{"total","failed","report"},"runnable",
+  "missingEffects":[...]}` (`attachError` when the attach failed). An approved skill is in the
+  `skill_run` enum of the next model call of the same response.
+- Progress: `{"phase":"skill_authoring","skillId","version","stage","attempt"}` with the stages
+  `checks`, `tests`, `approved` or `rejected` (`default` stream `progress` events; `public-v1`
+  `response.progress`).
+- Other errors: `invalid_arguments`, `authoring_unavailable` (no SkillsFactory route),
+  `authoring_stopped` (a cancelled or timed-out job).
+
+Background jobs (controller table `skill_authoring_jobs`, deleted with the plane):
+
+- A job belongs to the plane, the owner of the request and its stored conversation session (empty
+  for `store=false`). An anonymous request gets `owner_required`. Limits: 2 open (`queued` or
+  `running`) jobs per owner and plane, 20 per plane; else `job_limit`.
+- A worker in the controller process (`NAIM_SKILL_AUTHORING_WORKERS`, 0 to 8, default 1) runs
+  queued jobs. A job runs a model loop through the default protocol executor of the plane (the
+  plane interaction runtime and the dispatch permit of a non-stream request), with the rules of
+  skill creation, the `naim_skill` API, the library list and the skill index as the system prompt,
+  the task as the user message, only `skill_read` and `skill_draft`, and at most 24 plane rounds and
+  10 minutes. It stops at the first approved draft or after 5 drafts. Each model call waits for
+  dispatch at most the dispatch timeout of the plane and never past the job time limit. The time
+  limit, a cancel and a controller stop end the job at once, also in a dispatch wait or a model
+  call (the job checks its status at most once per second and then updates its row).
+- Status: `queued`, `running`, then `approved` (an approved draft), `rejected` (5 failed drafts, or
+  the model stopped after failed drafts), `failed` (`time_limit`, `job_failed` for a fault of the
+  model loop or the skill runner, `no_draft`) or `cancelled`. A failed job with drafts keeps the
+  last draft result in `lastDraft`. A controller stop before a decision leaves the job `running`;
+  at start and at each worker poll, a `running` job whose row did not change for the time limit
+  and 60 seconds becomes `failed` with `{"error":"interrupted"}`. So two controller processes can
+  use one database.
+- Notice: the next response of the same owner and session (`default`: `naim.skill_authoring` in the
+  non-stream body and in the stream `complete` and `session_complete` events; `public-v1`:
+  `skill_authoring` in the response object) has `[{"jobId","status","skillId","version","name",
+  "runnable","problems"?}]` for each finished job that no response reported (at most 20). The job
+  is marked notified only after such a response was built (non-stream) or its terminal event was
+  sent (stream); a request that fails before keeps the notices for the next response. The model
+  gets one system line for each such job: `Background skill creation finished: "<name>" (<skillId>
+  v<n>) approved`; the name has no control characters and at most 80 bytes.
+- A draft that was approved before a cancel took effect stays approved; the cancelled job keeps
+  its result (`skillId`, `version`).
+
+Job API (plane credential, like the chat request):
+
+- `GET /api/v1/planes/<plane>/skill-authoring/jobs?limit=` (1 to 100, default 20): the jobs of the
+  caller; an administrator (web session) gets all jobs of the plane.
+- `GET /api/v1/planes/<plane>/skill-authoring/jobs/<id>`: `{"jobId","plane","status","task",
+  "skillId","extends","attempts","result","notified","createdAt","updatedAt"}`.
+- `POST /api/v1/planes/<plane>/skill-authoring/jobs/<id>/cancel`: cancels a queued or running job
+  (`409 job_finished` for a finished job).
+- The owner sees only its jobs (`404 job_not_found` for others). An anonymous caller gets
+  `403 owner_required`.
 
 ### Skill data
 

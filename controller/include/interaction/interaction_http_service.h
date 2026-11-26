@@ -15,6 +15,8 @@
 #include "interaction/interaction_response_features.h"
 #include "interaction/interaction_types.h"
 #include "naim/core/platform_compat.h"
+#include "naim/state/sqlite_store.h"
+#include "skills/plane_tools_service.h"
 
 #include "naim/knowledge/knowledge_types.h"
 
@@ -98,6 +100,33 @@ class InteractionHttpService {
     plane_skill_revoker_ = std::move(revoker);
   }
 
+  using SkillsFactoryRequester =
+      std::function<HttpResponse(const std::string& db_path, const HttpRequest& request)>;
+  using PlaneSkillAttacher = std::function<void(const std::string& db_path,
+                                                const std::string& plane_name,
+                                                const std::string& skill_id,
+                                                const std::vector<std::string>& effects)>;
+  // The SkillsFactory route (through its upstream when configured) and the
+  // plane catalog that skill creation by the model uses.
+  void SetSkillAuthoring(SkillsFactoryRequester factory, PlaneSkillAttacher attach) {
+    skills_factory_requester_ = std::move(factory);
+    plane_skill_attacher_ = std::move(attach);
+  }
+
+  // Runs the model loop of a background skill creation job through the
+  // default protocol executor of the plane: the authoring rules as the
+  // system prompt, the task as the user message, and only skill_read and
+  // skill_draft. Throws when the job cannot run.
+  void RunSkillAuthoringJob(
+      const std::string& db_path, const naim::SkillAuthoringJobRecord& job,
+      const std::shared_ptr<naim::controller::SkillAuthoring>& authoring) const;
+  // The model loop of a job on a resolved plane. Dispatch waits and model
+  // reads end when the job stops.
+  void RunSkillAuthoringJobOn(
+      const naim::controller::PlaneInteractionResolution& resolution,
+      const naim::SkillAuthoringJobRecord& job,
+      const std::shared_ptr<naim::controller::SkillAuthoring>& authoring) const;
+
   HttpResponse BuildSessionResponse(
       const naim::controller::PlaneInteractionResolution& resolution,
       const naim::controller::InteractionRequestContext& request_context,
@@ -124,6 +153,10 @@ class InteractionHttpService {
       naim::controller::InteractionStreamSetup setup) const;
 
  private:
+  naim::controller::PlaneToolsBackends MakePlaneToolsBackends() const;
+
   InteractionHttpSupport support_;
   PlaneSkillRevoker plane_skill_revoker_;
+  SkillsFactoryRequester skills_factory_requester_;
+  PlaneSkillAttacher plane_skill_attacher_;
 };

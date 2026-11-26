@@ -12,7 +12,7 @@ namespace {
 
 using nlohmann::json;
 
-constexpr std::string_view kRoot = "/api/v1/skills-factory";
+constexpr std::string_view kRoot = kSkillsFactoryApiRoot;
 
 HttpResponse BuildJsonResponse(int status_code, const json& payload) {
   HttpResponse response;

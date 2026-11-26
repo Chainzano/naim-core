@@ -11,6 +11,8 @@
 
 namespace naim::controller {
 
+inline constexpr const char* kSkillsFactoryApiRoot = "/api/v1/skills-factory";
+
 class SkillsFactoryHttpService final {
  public:
   SkillsFactoryHttpService(

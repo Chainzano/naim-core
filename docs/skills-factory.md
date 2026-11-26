@@ -94,7 +94,9 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
 - `extends` names an approved program version; the chain has at most 4 levels and no cycle; the
   child declares all effects of its parent.
 - `author.createdIn` is `session`, `reply`, `background` or `operator`. The controller writes
-  `cascade`, `seed` and `migration` versions itself.
+  `cascade`, `seed` and `migration` versions itself. `author` can also have `plane`, `owner` and
+  `jobId` (at most 256 bytes each): the controller writes them for a version that a model created
+  (see "Skill creation by the model").
 
 ## Review and revocation
 
@@ -120,6 +122,39 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
 - After an approval or a revocation, the controller asks the skills runtime of each running plane
   with skills to sync.
 
+## Skill creation by the model
+
+Design: naim-docs `NAIM/Architecture/Program Skills.md`, section "Создание скилла". Plane tools,
+results, progress, notices and the job API: "Skill creation" in `external-inference-contract.md`.
+Code: `controller/src/skills/skill_authoring_service.cpp`.
+
+- Switch: `skills.programs.model_authoring.enabled` (default on). Off: the model gets no creation
+  tools and uses only the approved skills of the plane. The controller checks the stored desired
+  state also at each creation call.
+- The model creates skills in a response (plane tool rounds) and in background jobs of the
+  controller. A draft goes through the same SkillsFactory path as an operator draft:
+  `POST /api/v1/skills-factory` for a new skill (group `model/<plane>`), `POST .../versions`, then
+  `POST .../approve` (checks and tests). The requests go to the SkillsFactory upstream when the
+  controller has one.
+- Approval: the model approves its own draft only through this review; a draft that fails the
+  checks or the tests is `rejected`. At most 5 drafts of one skill in one creation (one request or
+  one job) and 10 drafts in all in one response; after 5 failed drafts a job stops `rejected` with
+  the problems.
+- Binding: at its first approval a model skill is attached to the plane, and a new binding gets
+  `allowed_effects` = the skill effects that `model_authoring.allowed_effects` contains. Later
+  versions keep the attachment and the binding that the operator set (a detached skill stays
+  detached). A skill with other effects cannot run until the operator allows them in the binding
+  (`PATCH /api/v1/planes/<plane>/skills/<skill_id>`).
+- Ownership: the model can create new skills, also children of any program skill of the plane. It
+  can create versions and revoke versions only of skills that a model created in this plane: the
+  author of the first version has `createdIn` `reply` or `background` and `plane` = this plane.
+  Also no other plane may have the skill attached, and every skill that extends it must be a skill
+  that a model created in this plane; else the new current version would reach other planes and
+  the child skills of the operator (`not_allowed`). The model cannot change operator skills or
+  built-in skills. The operator API can still change model skills.
+- Author: `{"createdIn","plane","model","session","owner","jobId"?}`; `owner` is the owner kind of
+  the request, with `:<user id>` for a user.
+
 ## Built-in skills
 
 The controller seeds `code-agent-*`, `knowledge-vault-replica-*` and `naim-mcp` as instructions
@@ -129,14 +164,21 @@ when the built-in text changes, so an operator version stays current until then.
 ## Desired State Contract
 
 ```json
-{"enabled": true, "factory_skill_ids": ["skill-alpha", "skill-beta"], "programs": {"enabled": true}}
+{"enabled": true, "factory_skill_ids": ["skill-alpha", "skill-beta"],
+ "programs": {"enabled": true,
+              "model_authoring": {"enabled": true, "allowed_effects": ["read", "device"]}}}
 ```
 
 - `factory_skill_ids[]` is valid only when `skills.enabled=true`
 - items must be unique non-empty strings
-- `programs` is an object with one optional boolean field `enabled`; `programs.enabled=true`
-  requires `skills.enabled=true` and adds the plane service `skill-runner-<plane>` (see "Plane
-  skill runner")
+- `programs` is an object with the optional fields `enabled` (boolean) and `model_authoring`;
+  `programs.enabled=true` requires `skills.enabled=true` and adds the plane service
+  `skill-runner-<plane>` (see "Plane skill runner")
+- `programs.model_authoring` is an object with the optional fields `enabled` (boolean, default
+  `true`) and `allowed_effects` (unique values of `read`, `write`, `network` and `device`, default
+  `["read", "device"]`). It has an effect only with `programs.enabled=true`, but it is kept while
+  programs are off. The controller projection, the state JSON and the plane editor omit it when it
+  has the default values.
 - `Skills` remains `llm`-only
 
 ## Behavior
@@ -281,7 +323,9 @@ plane.
   package files, tests, review checks and problems; approve and revoke actions; creation of skills
   and instructions versions. Program versions are read only.
 - Plane editor: `Skills Factory` selector under `Features`; selected records persist into
-  `desired-state.v2.skills.factory_skill_ids[]`.
+  `desired-state.v2.skills.factory_skill_ids[]`. The `Program skills` section under `Features` sets
+  `skills.programs.enabled`, the switch `Model creates skills` and the `Effects of model skills`
+  (`skills.programs.model_authoring`).
 - Plane skills panel: attach, edit the binding (with the allowed program effects of a program
   skill), enable, disable and detach.
 - Plane dashboard: `enabled`, `enabled_count` and `total_count` of the plane-local attached skills.

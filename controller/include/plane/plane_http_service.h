@@ -22,6 +22,10 @@ class PlaneHttpService {
       const std::string& default_artifacts_root,
       const HttpRequest& request) const;
 
+  const naim::controller::PlaneSkillCatalogService& skill_catalog() const {
+    return plane_skill_catalog_service_;
+  }
+
  private:
   HttpResponse HandlePlanesCollection(
       const std::string& db_path,

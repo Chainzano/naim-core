@@ -291,6 +291,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   result.session_id = context.conversation_session_id.empty()
                           ? context.request_id
                           : context.conversation_session_id;
+  result.skill_authoring = context.skill_authoring_notices;
+  // The finished background skill creation jobs of the session.
+  const auto add_skill_authoring = [&] {
+    if (!result.skill_authoring.empty())
+      result.public_response["skill_authoring"] = result.skill_authoring;
+  };
   Json continuation = Json::array();
   auto payload = context.payload;
   payload.erase("thinking_token_budget");
@@ -441,6 +447,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                               {"continuation_messages", continuation}};
     result.public_response["response_features"] = features;
     result.public_response["public_updates"] = public_updates;
+    add_skill_authoring();
     emit("response.tool_required", result.public_response);
     return result;
   };
@@ -811,6 +818,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                     {"message", result.assistant_message}};
           result.public_response["response_features"] = features;
           result.public_response["public_updates"] = public_updates;
+          add_skill_authoring();
           emit("response.completed", result.public_response);
           return result;
         }
@@ -946,6 +954,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       result.public_response["error"]["details"] = upstream->details();
     result.public_response["response_features"] = features;
     result.public_response["public_updates"] = public_updates;
+    add_skill_authoring();
     emit("response.failed", result.public_response);
     return result;
   }

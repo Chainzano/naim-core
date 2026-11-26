@@ -367,6 +367,11 @@ struct SkillsSettings {
   // skills.programs.enabled: the plane runs program skills in its
   // skill-runner service.
   bool programs_enabled = false;
+  // skills.programs.model_authoring: the model may create program skills in
+  // this plane. A model-created skill gets the plane binding effects that it
+  // declares and that allowed_effects contains.
+  bool model_authoring_enabled = true;
+  std::vector<std::string> model_authoring_allowed_effects{"device", "read"};
 };
 
 struct BrowsingPolicySettings {

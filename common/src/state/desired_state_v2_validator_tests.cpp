@@ -2045,6 +2045,55 @@ int desired_state_v2_validator_tests() {
       ExpectInvalid(invalid, "skills-programs-enabled-not-bool");
       invalid["skills"]["programs"] = {{"enabled", true}, {"jobs", 4}};
       ExpectInvalid(invalid, "skills-programs-unknown-field");
+
+      // Model authoring: on with read and device by default.
+      Expect(state.skills->model_authoring_enabled &&
+                 state.skills->model_authoring_allowed_effects ==
+                     std::vector<std::string>{"device", "read"},
+             "skills-programs: model authoring is on with read and device by default");
+      Expect(!projected.at("skills").at("programs").contains("model_authoring"),
+             "skills-programs: the projector omits the default model authoring");
+      auto authoring = with_programs;
+      authoring["skills"]["programs"]["model_authoring"] = {
+          {"enabled", false}, {"allowed_effects", {"write", "read"}}};
+      const auto authoring_state = RenderValid(authoring, "skills-programs-authoring");
+      Expect(!authoring_state.skills->model_authoring_enabled &&
+                 authoring_state.skills->model_authoring_allowed_effects ==
+                     std::vector<std::string>{"read", "write"},
+             "skills-programs: the renderer reads model_authoring");
+      const auto authoring_restored =
+          naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(authoring_state));
+      Expect(!authoring_restored.skills->model_authoring_enabled &&
+                 authoring_restored.skills->model_authoring_allowed_effects ==
+                     std::vector<std::string>{"read", "write"},
+             "skills-programs: state JSON keeps model_authoring");
+      Expect(naim::DesiredStateV2Projector::Project(authoring_state)
+                     .at("skills")
+                     .at("programs")
+                     .at("model_authoring") ==
+                 json({{"enabled", false}, {"allowed_effects", {"read", "write"}}}),
+             "skills-programs: the projector keeps a changed model_authoring");
+      // Program skills off keep a changed model authoring.
+      auto authoring_off = with_programs;
+      authoring_off["skills"]["programs"] = {{"enabled", false},
+                                             {"model_authoring", {{"enabled", false}}}};
+      const auto off_state = RenderValid(authoring_off, "skills-programs-off-authoring");
+      Expect(!off_state.skills->programs_enabled && !off_state.skills->model_authoring_enabled &&
+                 naim::DesiredStateV2Projector::Project(off_state).at("skills").at("programs") ==
+                     json({{"enabled", false},
+                           {"model_authoring",
+                            {{"enabled", false}, {"allowed_effects", {"device", "read"}}}}}) &&
+                 !naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(off_state))
+                      .skills->model_authoring_enabled,
+             "skills-programs: a changed model authoring stays while programs are off");
+      for (const auto& bad : {json(true), json{{"enabled", "no"}},
+                              json{{"allowed_effects", {"disk"}}},
+                              json{{"allowed_effects", {"read", "read"}}},
+                              json{{"allowed_effects", "read"}}, json{{"limit", 5}}}) {
+        auto rejected = with_programs;
+        rejected["skills"]["programs"]["model_authoring"] = bad;
+        ExpectInvalid(rejected, "skills-programs-authoring-invalid");
+      }
       std::cout << "ok: skills-programs" << '\n';
     }
 

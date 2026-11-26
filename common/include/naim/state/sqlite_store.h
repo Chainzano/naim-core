@@ -561,6 +561,30 @@ struct SkillDataKeyRecord {
   std::string updated_at;
 };
 
+// A background job in which the model creates a program skill for a plane.
+// It is bound to the plane, the owner and the session of the request that
+// started it.
+struct SkillAuthoringJobRecord {
+  std::string id;
+  std::string plane_name;
+  std::string owner_kind;
+  std::optional<int> owner_user_id;
+  std::string session_id;
+  std::string task;
+  // The skill to change (a new version), or empty for a new skill.
+  std::string skill_id;
+  // {"skillId","version"?} of the parent skill, or null.
+  std::string extends_json = "null";
+  // queued, running, approved, rejected, failed or cancelled.
+  std::string status = "queued";
+  int attempts = 0;
+  std::string result_json = "{}";
+  // The next response of the session has reported the finished job.
+  bool notified = false;
+  std::string created_at;
+  std::string updated_at;
+};
+
 struct PlaneSkillCatalogRecord {
   SkillsFactorySkillRecord skill;
   std::optional<SkillVersionRecord> current;
@@ -896,6 +920,42 @@ public:
                           const std::string &owner_key,
                           const std::string &root_skill_id,
                           const std::string &key_sha256);
+  // Inserts a queued job in one transaction while the owner has fewer than
+  // `max_open_per_owner` and the plane fewer than `max_open_per_plane` open
+  // (queued or running) jobs. Returns "owner_limit" or "plane_limit" when a
+  // limit stops the insert, else an empty text.
+  std::string InsertSkillAuthoringJob(const SkillAuthoringJobRecord &job,
+                                      int max_open_per_owner,
+                                      int max_open_per_plane);
+  std::optional<SkillAuthoringJobRecord>
+  LoadSkillAuthoringJob(const std::string &id) const;
+  // The newest jobs of a plane; with `owner_kind`, only the jobs of that
+  // owner.
+  std::vector<SkillAuthoringJobRecord> LoadSkillAuthoringJobs(
+      const std::string &plane_name,
+      const std::optional<std::string> &owner_kind,
+      const std::optional<int> &owner_user_id, int limit) const;
+  // Moves the oldest queued job to running and returns it.
+  std::optional<SkillAuthoringJobRecord> ClaimQueuedSkillAuthoringJob();
+  // Writes status, attempts and result when the stored status is
+  // `expected_status`. Returns false when it is not.
+  bool UpdateSkillAuthoringJob(const SkillAuthoringJobRecord &job,
+                               const std::string &expected_status);
+  // Sets updated_at of a running job. Returns false when the job is no
+  // longer running (cancelled, finished or deleted).
+  bool TouchSkillAuthoringJob(const std::string &id);
+  // Cancels a queued or running job with `result_json`. Returns false when
+  // the job is finished or absent.
+  bool CancelSkillAuthoringJob(const std::string &id, const std::string &result_json);
+  // Marks failed with `result_json` every running job whose updated_at is
+  // older than `max_age_seconds`. Returns the count.
+  int FailStaleSkillAuthoringJobs(int max_age_seconds, const std::string &result_json);
+  // The finished jobs of the owner and session that no response has
+  // reported yet, oldest first.
+  std::vector<SkillAuthoringJobRecord> LoadSkillAuthoringNotices(
+      const std::string &plane_name, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id, const std::string &session_id) const;
+  void MarkSkillAuthoringJobsNotified(const std::vector<std::string> &ids);
   void UpsertInteractionSession(const InteractionSessionRecord &session);
   bool
   UpdateInteractionSessionVersioned(const InteractionSessionRecord &session,

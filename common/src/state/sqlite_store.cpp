@@ -459,6 +459,31 @@ CREATE TABLE IF NOT EXISTS skill_data_keys (
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
 );
 
+-- Background jobs in which the model creates a program skill.
+CREATE TABLE IF NOT EXISTS skill_authoring_jobs (
+    id TEXT PRIMARY KEY,
+    plane_name TEXT NOT NULL,
+    owner_kind TEXT NOT NULL DEFAULT '',
+    owner_user_id INTEGER,
+    session_id TEXT NOT NULL DEFAULT '',
+    task TEXT NOT NULL,
+    skill_id TEXT NOT NULL DEFAULT '',
+    extends_json TEXT NOT NULL DEFAULT 'null',
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    notified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_authoring_jobs_status
+    ON skill_authoring_jobs(status, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_skill_authoring_jobs_session
+    ON skill_authoring_jobs(plane_name, session_id);
+
 CREATE TABLE IF NOT EXISTS interaction_sessions (
     session_id TEXT PRIMARY KEY,
     plane_name TEXT NOT NULL,

@@ -1070,3 +1070,70 @@ for (const viewport of [
     expect(generated.runtime.reasoning_end_text).toBe("I must answer now.");
   });
 }
+
+async function captureProgramSkills(page, name, wholeView = false) {
+  if (!process.env.NAIM_PROGRAM_SKILLS_SHOTS) return;
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(process.env.NAIM_PROGRAM_SKILLS_SHOTS, { recursive: true });
+  const section = page.locator("details.plane-advanced-section").filter({
+    has: page.getByText("Program skills", { exact: true }),
+  }).first();
+  await section.scrollIntoViewIfNeeded();
+  const path = `${process.env.NAIM_PROGRAM_SKILLS_SHOTS}/program-skills-${page.viewportSize().width}-${name}.png`;
+  if (wholeView) {
+    await page.screenshot({ path });
+    return;
+  }
+  // The sticky editor actions would cover the lower part of the section.
+  const actions = page.locator(".plane-editor-actions");
+  await actions.evaluate((element) => { element.style.visibility = "hidden"; });
+  await section.screenshot({ path });
+  await actions.evaluate((element) => { element.style.visibility = ""; });
+}
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`program skills switch and effect policy at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneEditor(page, viewport);
+    await openEditorStep(page, "Features");
+    const programs = page.getByRole("checkbox", { name: "Program skills", exact: true });
+    await expect(programs).toHaveCount(0);
+    await page.getByRole("button", { name: /^Skills Enable a dedicated plane-scoped Skills service/ }).click();
+    const authoring = page.getByRole("checkbox", { name: "Model creates skills", exact: true });
+    await expect(programs).not.toBeChecked();
+    await expect(authoring).toBeDisabled();
+    await programs.check();
+    await expect(authoring).toBeChecked();
+    await expect(authoring).toHaveAccessibleDescription(/changes only skills that a model created/);
+    const effects = page.getByRole("group", { name: "Effects of model skills" });
+    const effect = (label) => effects.getByRole("checkbox", { name: new RegExp(`^${label}`) });
+    await expect(effect("Read")).toBeChecked();
+    await expect(effect("Device")).toBeChecked();
+    await expect(effect("Write")).not.toBeChecked();
+    await expect(effect("Network")).not.toBeChecked();
+    await expectNoHorizontalOverflow(page);
+    await captureProgramSkills(page, "default");
+    await captureProgramSkills(page, "editor", true);
+
+    await authoring.uncheck();
+    await expect(authoring).toHaveAccessibleDescription(/Off: the model uses only approved skills/);
+    await expect(effect("Read")).toBeDisabled();
+    await captureProgramSkills(page, "off");
+
+    await authoring.check();
+    await effect("Write").check();
+    await effect("Device").uncheck();
+    await expectNoHorizontalOverflow(page);
+    await captureProgramSkills(page, "changed");
+
+    await openEditorStep(page, "Advanced");
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
+    expect(state.skills.programs).toEqual({
+      enabled: true,
+      model_authoring: { enabled: true, allowed_effects: ["read", "write"] },
+    });
+  });
+}

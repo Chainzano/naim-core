@@ -22,6 +22,7 @@
 #include "knowledge/knowledge_vault_service.h"
 #include "skills/plane_skills_service.h"
 #include "skills/plane_tools_service.h"
+#include "skills/skill_authoring_service.h"
 
 using nlohmann::json;
 using naim::controller::InteractionConversationService;
@@ -278,26 +279,117 @@ InteractionHttpService::ResolveRequestContext(
   return ResolveRequestPlaneTools(resolution, request_context);
 }
 
+naim::controller::PlaneToolsBackends InteractionHttpService::MakePlaneToolsBackends() const {
+  auto backends = naim::controller::DefaultPlaneToolsBackends();
+  backends.revoke = plane_skill_revoker_;
+  if (skills_factory_requester_) {
+    backends.factory = [requester = skills_factory_requester_](
+                           const std::string& db_path, const std::string& method,
+                           const std::string& path, const json& body) {
+      HttpRequest request;
+      request.method = method;
+      request.path = path;
+      request.headers["content-type"] = "application/json";
+      if (!body.is_null()) request.body = body.dump();
+      try {
+        const auto response = requester(db_path, request);
+        auto parsed = json::parse(response.body, nullptr, false);
+        return naim::controller::PlaneToolsFactoryReply{
+            response.status_code, parsed.is_discarded() ? json::object() : std::move(parsed)};
+      } catch (const std::exception& error) {
+        // A transport fault is an answer of the draft, not a fault of the request.
+        return naim::controller::PlaneToolsFactoryReply{502, json{{"message", error.what()}}};
+      }
+    };
+  }
+  backends.attach = plane_skill_attacher_;
+  return backends;
+}
+
 std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestPlaneTools(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
   std::optional<naim::controller::InteractionValidationError> error;
-  auto backends = naim::controller::DefaultPlaneToolsBackends();
-  backends.revoke = plane_skill_revoker_;
   request_context->plane_tools = naim::controller::PlaneTools::Prepare(
-      resolution, *request_context, std::move(backends), &error);
+      resolution, *request_context, MakePlaneToolsBackends(), &error);
   if (error) {
     return error;
   }
-  if (request_context->plane_tools) {
-    const auto instruction = request_context->plane_tools->SystemInstruction();
-    if (!instruction.empty()) {
-      request_context->payload[naim::controller::kPlaneToolsSystemInstructionPayloadKey] =
-          instruction;
-    }
+  // The background skill creation jobs of the owner and the session that
+  // finished and that no response reported. The response marks them notified
+  // when it carries them (MarkSkillAuthoringNoticesDelivered).
+  std::string notice_lines;
+  if (!resolution.db_path.empty()) {
+    naim::ControllerStore store(resolution.db_path);
+    store.Initialize();
+    request_context->skill_authoring_notices = naim::controller::LoadSkillAuthoringNotices(
+        store, resolution.desired_state.plane_name, request_context->owner_kind,
+        request_context->owner_user_id,
+        request_context->persist_conversation ? request_context->conversation_session_id : "",
+        &notice_lines);
+  }
+  std::string instruction =
+      request_context->plane_tools ? request_context->plane_tools->SystemInstruction() : "";
+  if (!notice_lines.empty()) {
+    instruction += (instruction.empty() ? "" : "\n\n") + notice_lines;
+  }
+  if (!instruction.empty()) {
+    request_context->payload[naim::controller::kPlaneToolsSystemInstructionPayloadKey] =
+        instruction;
   }
   return std::nullopt;
+}
+
+void InteractionHttpService::RunSkillAuthoringJob(
+    const std::string& db_path, const naim::SkillAuthoringJobRecord& job,
+    const std::shared_ptr<naim::controller::SkillAuthoring>& authoring) const {
+  const auto resolution = ResolvePlane(db_path, job.plane_name);
+  if (!resolution.status_payload.value("ready", false) || !resolution.target.has_value()) {
+    throw std::runtime_error("the plane interaction target is not ready");
+  }
+  RunSkillAuthoringJobOn(resolution, job, authoring);
+}
+
+void InteractionHttpService::RunSkillAuthoringJobOn(
+    const naim::controller::PlaneInteractionResolution& resolution,
+    const naim::SkillAuthoringJobRecord& job,
+    const std::shared_ptr<naim::controller::SkillAuthoring>& authoring) const {
+  // Dispatch waits and model reads end when the job stops: cancel, time
+  // limit or controller stop.
+  const std::function<bool()> stop = [&authoring] { return authoring->Stopped(); };
+  const ScopedInteractionClientCancellation stop_check(stop);
+  if (authoring->Stopped()) throw std::runtime_error("the skill creation job stopped");
+  InteractionRequestContext context;
+  context.request_id = "skill-job-" + job.id;
+  context.owner_kind = job.owner_kind;
+  context.owner_user_id = job.owner_user_id;
+  context.persist_conversation = false;
+  const json payload{
+      {"messages",
+       json::array({{{"role", "user"}, {"content", naim::controller::SkillAuthoringJobTask(job)}}})}};
+  if (const auto invalid = naim::controller::InteractionRequestValidator{}
+                               .ValidateAndNormalizeRequest(resolution, payload, &context)) {
+    throw std::runtime_error(invalid->code + ": " + invalid->message);
+  }
+  std::optional<naim::controller::InteractionValidationError> error;
+  context.plane_tools = naim::controller::PlaneTools::Prepare(resolution, context,
+                                                               MakePlaneToolsBackends(), &error,
+                                                               authoring);
+  if (error) throw std::runtime_error(error->code + ": " + error->message);
+  if (!context.plane_tools || context.plane_tools->authoring() == nullptr) {
+    throw std::runtime_error("authoring_disabled: the plane does not let the model create skills");
+  }
+  context.payload[naim::controller::kPlaneToolsSystemInstructionPayloadKey] =
+      context.plane_tools->SystemInstruction();
+  // Each model call waits for dispatch with its own deadline, never past the
+  // job time limit.
+  const auto job_deadline =
+      authoring->deadline.value_or(std::chrono::steady_clock::now() + std::chrono::minutes(10));
+  (void)naim::controller::InteractionHttpExecutorFactory(support_, context.dispatch_timeout_ms,
+                                                         job_deadline)
+      .MakeSessionExecutor()
+      .Execute(resolution, context);
 }
 
 HttpResponse InteractionHttpService::BuildSessionResponse(
@@ -315,9 +407,12 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
     for (const auto &[name, value] :
          BuildKnowledgeHeaders(request_context.payload))
       headers[name] = value;
-    return support_.BuildJsonResponse(
+    auto response = support_.BuildJsonResponse(
         result.completion_status == "failed" ? 502 : 200,
         result.public_response, headers);
+    naim::controller::MarkSkillAuthoringNoticesDelivered(resolution.db_path,
+                                                        result.skill_authoring);
+    return response;
   }
   const naim::controller::InteractionSessionPresenter presenter;
   auto response_spec =
@@ -339,10 +434,14 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
   if (naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(
           request_context.payload))
     headers["x-naim-context-mode"] = "provided_only";
-  return support_.BuildJsonResponse(
+  auto response = support_.BuildJsonResponse(
       response_spec.status_code,
       response_spec.payload,
       headers);
+  if (response_spec.status_code >= 200 && response_spec.status_code < 300)
+    naim::controller::MarkSkillAuthoringNoticesDelivered(resolution.db_path,
+                                                        result.skill_authoring);
+  return response;
 }
 
 HttpResponse InteractionHttpService::ProxyJson(
@@ -468,10 +567,17 @@ void InteractionHttpService::StreamPreparedInteractionSse(
     const naim::controller::InteractionSseFrameBuilder frames;
     try {
       const auto executor = executor_factory.MakeStreamSegmentExecutor();
+      bool notices_sent = false;
       const auto result = naim::controller::ExecutePublicResponse(resolution, request_context, resolved_policy, executor,
           [&](const std::string& name, const json& value) {
-            return support_.SendAll(client_fd, frames.BuildEventFrame(name, value));
+            const bool sent = support_.SendAll(client_fd, frames.BuildEventFrame(name, value));
+            // A terminal response event carries the skill creation notices.
+            if (sent && value.is_object() && value.contains("skill_authoring"))
+              notices_sent = true;
+            return sent;
           });
+      if (notices_sent)
+        naim::controller::MarkSkillAuthoringNoticesDelivered(db_path, result.skill_authoring);
       (void)InteractionConversationService().PersistResponse(db_path, resolution, &request_context, result);
       support_.SendAll(client_fd, frames.BuildDoneFrame());
     } catch (const std::exception&) {
@@ -494,8 +600,16 @@ void InteractionHttpService::StreamPreparedInteractionSse(
   const auto stream_segment_executor =
       executor_factory.MakeStreamSegmentExecutor();
   const naim::controller::InteractionSseFrameBuilder sse_frame_builder;
+  bool notices_sent = false;
   const auto send_event = MakeDefaultStreamEventSender(
       resolution, [&](const std::string &event, const json &payload) {
+        // The terminal events carry the skill creation notices in naim.
+        if ((event == "complete" || event == "session_complete") && payload.is_object() &&
+            payload.value("naim", json::object()).contains("skill_authoring")) {
+          if (!send_frame(sse_frame_builder.BuildEventFrame(event, payload))) return false;
+          notices_sent = true;
+          return true;
+        }
         // The session presenter has already removed unsafe upstream fields.
         // Keep its first failure even when the runtime cannot acknowledge the
         // context mode. An error never supplies that acknowledgement.
@@ -548,6 +662,8 @@ void InteractionHttpService::StreamPreparedInteractionSse(
   }
   (void)InteractionConversationService().PersistResponse(
       db_path, resolution, &request_context, result);
+  if (notices_sent)
+    naim::controller::MarkSkillAuthoringNoticesDelivered(db_path, result.skill_authoring);
 
   support_.ShutdownAndCloseSocket(client_fd);
 }

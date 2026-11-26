@@ -211,8 +211,8 @@ PlaneSkillCatalogService::BuildSkillPayload(const std::string &db_path,
 
 nlohmann::json PlaneSkillCatalogService::AttachSkill(
     const std::string &db_path, const std::string &plane_name,
-    const std::string &skill_id,
-    const std::string &fallback_artifacts_root) const {
+    const std::string &skill_id, const std::string &fallback_artifacts_root,
+    const std::optional<std::vector<std::string>> &allowed_effects) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto desired_state = LoadDesiredStateOrThrow(store, plane_name);
@@ -234,6 +234,9 @@ nlohmann::json PlaneSkillCatalogService::AttachSkill(
   binding.plane_name = plane_name;
   binding.skill_id = skill_id;
   binding.enabled = true;
+  if (allowed_effects.has_value()) {
+    binding.allowed_effects = *allowed_effects;
+  }
   store.UpsertPlaneSkillBinding(binding);
 
   auto next_state = desired_state;

@@ -8,6 +8,7 @@
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
 
+#include <algorithm>
 #include <utility>
 
 using nlohmann::json;
@@ -18,7 +19,22 @@ InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
     const ::InteractionHttpSupport &support, bool interactive, int timeout_ms)
     : support_(support), interactive_(interactive),
       deadline_(std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))) {}
+                std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))),
+      timeout_ms_(std::clamp(timeout_ms, 1, 180000)) {}
+
+InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
+    const ::InteractionHttpSupport &support, int timeout_ms,
+    std::chrono::steady_clock::time_point job_deadline)
+    : InteractionHttpExecutorFactory(support, false, timeout_ms) {
+  job_deadline_ = job_deadline;
+}
+
+std::chrono::steady_clock::time_point
+InteractionHttpExecutorFactory::DispatchDeadline() const {
+  if (!job_deadline_) return deadline_;
+  return std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms_),
+                  *job_deadline_);
+}
 
 namespace {
 std::shared_ptr<InteractionDispatchQueue::Permit>
@@ -48,7 +64,7 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
   try {
     const auto permit =
         method == "POST" && path == "/v1/chat/completions"
-            ? AcquireDispatch(resolution, interactive_, deadline_)
+            ? AcquireDispatch(resolution, interactive_, DispatchDeadline())
             : nullptr;
     auto response = support_.SendRuntimeHttpRequest(
         resolution, target, method, path, body, request_id, headers);
@@ -68,7 +84,7 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     const std::string &body) const {
   std::shared_ptr<InteractionDispatchQueue::Permit> permit;
   try {
-    permit = AcquireDispatch(resolution, interactive_, deadline_);
+    permit = AcquireDispatch(resolution, interactive_, DispatchDeadline());
   } catch (const InteractionDispatchError &error) {
     throw InteractionUpstreamHttpError(error.status,
                                        DispatchErrorPayload(error).dump());

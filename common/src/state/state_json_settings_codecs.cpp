@@ -1,5 +1,7 @@
 #include "naim/state/state_json_settings_codecs.h"
 
+#include <set>
+
 namespace naim {
 
 namespace {
@@ -184,8 +186,17 @@ json StateJsonSettingsCodecs::ToJson(const SkillsSettings& skills) {
   if (!skills.factory_skill_ids.empty()) {
     result["factory_skill_ids"] = skills.factory_skill_ids;
   }
-  if (skills.programs_enabled) {
-    result["programs"] = json{{"enabled", true}};
+  const SkillsSettings defaults;
+  const bool authoring_default =
+      skills.model_authoring_enabled == defaults.model_authoring_enabled &&
+      skills.model_authoring_allowed_effects == defaults.model_authoring_allowed_effects;
+  if (skills.programs_enabled || !authoring_default) {
+    result["programs"] = json{{"enabled", skills.programs_enabled}};
+    if (!authoring_default) {
+      result["programs"]["model_authoring"] =
+          json{{"enabled", skills.model_authoring_enabled},
+               {"allowed_effects", skills.model_authoring_allowed_effects}};
+    }
   }
   return result;
 }
@@ -446,7 +457,20 @@ SkillsSettings StateJsonSettingsCodecs::SkillsSettingsFromJson(
     }
   }
   if (value.contains("programs") && value.at("programs").is_object()) {
-    skills.programs_enabled = value.at("programs").value("enabled", false);
+    const auto& programs = value.at("programs");
+    skills.programs_enabled = programs.value("enabled", false);
+    if (programs.contains("model_authoring") && programs.at("model_authoring").is_object()) {
+      const auto& authoring = programs.at("model_authoring");
+      skills.model_authoring_enabled =
+          authoring.value("enabled", skills.model_authoring_enabled);
+      if (authoring.contains("allowed_effects") && authoring.at("allowed_effects").is_array()) {
+        std::set<std::string> effects;
+        for (const auto& item : authoring.at("allowed_effects")) {
+          if (item.is_string()) effects.insert(item.get<std::string>());
+        }
+        skills.model_authoring_allowed_effects.assign(effects.begin(), effects.end());
+      }
+    }
   }
   return skills;
 }

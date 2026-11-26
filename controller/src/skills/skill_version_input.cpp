@@ -234,7 +234,10 @@ std::string AuthorText(const json& payload) {
   if (payload.contains("author") && !payload.at("author").is_null()) {
     if (!payload.at("author").is_object()) Invalid("author must be an object");
     for (const auto& [name, value] : payload.at("author").items()) {
-      if (name != "model" && name != "session" && name != "createdIn") {
+      // plane, owner and jobId name the plane, the request owner and the
+      // background job of a version that a model created.
+      if (name != "model" && name != "session" && name != "createdIn" && name != "plane" &&
+          name != "owner" && name != "jobId") {
         Invalid("unknown author field " + name);
       }
       if (!value.is_string() || value.get_ref<const std::string&>().size() > kAuthorFieldLimit) {
