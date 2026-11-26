@@ -29,6 +29,7 @@
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/plane_runtime_token.h"
 
 using nlohmann::json;
 
@@ -156,12 +157,25 @@ bool IsPlaneSkillsSyncRequest(const std::string &path,
          });
 }
 
+// The skills replica of the plane proves itself with the plane runtime token.
+// The X-Naim-Plane-Runtime-* headers only name the replica.
 bool IsTrustedPlaneRuntimeSkillsSyncRequest(
     const HttpRequest &request, const std::string &plane_name,
-    const naim::DesiredState &desired_state) {
+    const naim::DesiredState &desired_state,
+    const std::optional<std::string> &plane_runtime_token) {
   if (request.method != "GET" ||
       !IsPlaneSkillsSyncRequest(request.path, plane_name) ||
-      !desired_state.skills.has_value() || !desired_state.skills->enabled) {
+      !desired_state.skills.has_value() || !desired_state.skills->enabled ||
+      !plane_runtime_token.has_value()) {
+    return false;
+  }
+  const auto authorization = ControllerHttpServerSupport::FindHeaderString(
+      request, "authorization");
+  const std::string_view bearer = "Bearer ";
+  if (!authorization.has_value() || !authorization->starts_with(bearer) ||
+      !naim::PlaneRuntimeTokenMatches(
+          std::string_view(*authorization).substr(bearer.size()),
+          *plane_runtime_token)) {
     return false;
   }
 
@@ -1446,8 +1460,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           const auto desired_state = store.LoadDesiredState(*plane_name);
           const bool trusted_runtime_sync =
               desired_state.has_value() &&
-              IsTrustedPlaneRuntimeSkillsSyncRequest(request, *plane_name,
-                                                     *desired_state);
+              IsTrustedPlaneRuntimeSkillsSyncRequest(
+                  request, *plane_name, *desired_state,
+                  store.LoadPlaneRuntimeToken(*plane_name));
           if (!trusted_runtime_sync &&
               !auth_support_.AuthenticatePlaneRequest(store, request,
                                                       *plane_name)

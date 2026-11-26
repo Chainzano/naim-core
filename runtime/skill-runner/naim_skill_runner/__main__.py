@@ -5,7 +5,9 @@
     python3 -m naim_skill_runner run REQUEST.json
     python3 -m naim_skill_runner serve [--host HOST] [--port PORT]
 
-`serve` starts the HTTP service for SkillsFactory, see `server.py`.
+`serve` starts the HTTP service for SkillsFactory and the plane skill runner,
+see `server.py`. In a plane the container entrypoint (`entrypoint.sh`) starts
+it in its own namespaces for the call cgroups.
 REQUEST.json holds `chain` (versions from the root skill to the called skill:
 `skillId`, `version`, `entrypoint`, `effects`, `directory`) and for `run` also
 `arguments`, `inputSchema`, `outputSchema`, `limits` and `journal`. Use `-`

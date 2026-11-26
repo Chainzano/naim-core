@@ -7,7 +7,7 @@
 #include "naim/state/desired_state_sqlite_codec.h"
 #include "naim/state/disk_runtime_repository.h"
 #include "naim/state/event_repository.h"
-#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/interaction_repository.h"
 #include "naim/state/model_library_repository.h"
 #include "naim/state/model_training_repository.h"
@@ -409,11 +409,38 @@ CREATE TABLE IF NOT EXISTS plane_skill_bindings (
     enabled INTEGER NOT NULL DEFAULT 1,
     session_ids_json TEXT NOT NULL DEFAULT '[]',
     naim_links_json TEXT NOT NULL DEFAULT '[]',
+    allowed_effects_json TEXT NOT NULL DEFAULT '["read"]',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (plane_name, skill_id),
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE,
     FOREIGN KEY (skill_id) REFERENCES skills_factory_skills(id) ON DELETE CASCADE
+);
+
+-- Calls of program skills through the plane tool skill_run. An open call
+-- expires 24 hours after its last change, a finished call 30 days after it
+-- finished.
+CREATE TABLE IF NOT EXISTS skill_calls (
+    id TEXT PRIMARY KEY,
+    plane_name TEXT NOT NULL,
+    owner_kind TEXT NOT NULL DEFAULT '',
+    owner_user_id INTEGER,
+    session_id TEXT NOT NULL DEFAULT '',
+    knowledge_json TEXT NOT NULL DEFAULT '{}',
+    tool_call_id TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    package_sha256 TEXT NOT NULL DEFAULT '',
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    journal_json TEXT NOT NULL DEFAULT '[]',
+    pending_json TEXT NOT NULL DEFAULT 'null',
+    status TEXT NOT NULL,
+    result_json TEXT NOT NULL DEFAULT 'null',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS interaction_sessions (
@@ -774,21 +801,37 @@ CREATE TABLE IF NOT EXISTS scheduler_node_runtime (
 );
 )SQL";
 
-std::string InteractionDirectProxyTokenSettingKey(
-    const std::string &plane_name) {
-  return "interaction_direct_proxy_token:" + plane_name;
+std::string PlaneRuntimeTokenSettingKey(const std::string &plane_name) {
+  return "plane_runtime_token:" + plane_name;
 }
 
-std::string NewInteractionDirectProxyToken() {
+// The plane runtime token replaced the interaction direct proxy token. Its old
+// setting moves to the new key when the new key is empty, so running planes
+// keep their token.
+void MigrateLegacyPlaneRuntimeTokens(sqlite3 *db) {
+  Exec(db, R"SQL(
+INSERT INTO controller_settings(setting_key, setting_value, updated_at)
+SELECT 'plane_runtime_token:' || substr(setting_key, 32), setting_value, updated_at
+FROM controller_settings
+WHERE substr(setting_key, 1, 31) = 'interaction_direct_proxy_token:' AND setting_value <> ''
+ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value,
+                                       updated_at = excluded.updated_at
+WHERE controller_settings.setting_value = '';
+DELETE FROM controller_settings
+WHERE substr(setting_key, 1, 31) = 'interaction_direct_proxy_token:';
+)SQL");
+}
+
+std::string NewPlaneRuntimeToken() {
   return ComputeSha256Hex(RandomTokenBase64(48));
 }
 
-DesiredState WithoutInteractionDirectProxyToken(DesiredState state) {
-  RemoveInteractionDirectProxyToken(&state);
+DesiredState WithoutPlaneRuntimeToken(DesiredState state) {
+  RemovePlaneRuntimeToken(&state);
   return state;
 }
 
-std::vector<HostAssignment> WithInteractionDirectProxyTokens(
+std::vector<HostAssignment> WithPlaneRuntimeTokens(
     ControllerStore *store,
     const std::vector<HostAssignment> &assignments) {
   std::vector<HostAssignment> result = assignments;
@@ -805,20 +848,18 @@ std::vector<HostAssignment> WithInteractionDirectProxyTokens(
     }
     DesiredState state =
         DeserializeDesiredStateJson(assignment.desired_state_json);
-    const bool has_interaction = std::any_of(
+    const bool uses_token = std::any_of(
         state.instances.begin(),
         state.instances.end(),
         [](const InstanceSpec &instance) {
-          return instance.role == InstanceRole::Interaction;
+          return UsesPlaneRuntimeToken(instance.role);
         });
-    if (!has_interaction) {
+    if (!uses_token) {
       continue;
     }
-    const std::string token =
-        store->LoadOrCreateInteractionDirectProxyToken(
-            state.plane_name.empty() ? assignment.plane_name
-                                     : state.plane_name);
-    if (SetInteractionDirectProxyToken(&state, token)) {
+    const std::string token = store->LoadOrCreatePlaneRuntimeToken(
+        state.plane_name.empty() ? assignment.plane_name : state.plane_name);
+    if (SetPlaneRuntimeToken(&state, token)) {
       assignment.desired_state_json = SerializeDesiredStateJson(state);
     }
   }
@@ -882,6 +923,7 @@ void ControllerStore::Initialize() {
         AsSqlite(db_), kBootstrapSql, [&](const std::string &plane_name) {
           return LoadDesiredState(plane_name);
         });
+    MigrateLegacyPlaneRuntimeTokens(AsSqlite(db_));
   });
 }
 
@@ -893,7 +935,7 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state,
 void ControllerStore::ReplaceDesiredState(const DesiredState &state,
                                           int generation,
                                           int rebalance_iteration) {
-  const DesiredState stored_state = WithoutInteractionDirectProxyToken(state);
+  const DesiredState stored_state = WithoutPlaneRuntimeToken(state);
   DesiredStateRepository(AsSqlite(db_))
       .ReplaceDesiredState(stored_state, generation, rebalance_iteration);
 }
@@ -905,7 +947,7 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state) {
 std::optional<DesiredState> ControllerStore::LoadDesiredState() const {
   auto state = DesiredStateRepository(AsSqlite(db_)).LoadDesiredState();
   if (state.has_value()) {
-    RemoveInteractionDirectProxyToken(&*state);
+    RemovePlaneRuntimeToken(&*state);
   }
   return state;
 }
@@ -915,7 +957,7 @@ ControllerStore::LoadDesiredState(const std::string &plane_name) const {
   auto state =
       DesiredStateRepository(AsSqlite(db_)).LoadDesiredState(plane_name);
   if (state.has_value()) {
-    RemoveInteractionDirectProxyToken(&*state);
+    RemovePlaneRuntimeToken(&*state);
   }
   return state;
 }
@@ -923,7 +965,7 @@ ControllerStore::LoadDesiredState(const std::string &plane_name) const {
 std::vector<DesiredState> ControllerStore::LoadDesiredStates() const {
   auto states = DesiredStateRepository(AsSqlite(db_)).LoadDesiredStates();
   for (auto &state : states) {
-    RemoveInteractionDirectProxyToken(&state);
+    RemovePlaneRuntimeToken(&state);
   }
   return states;
 }
@@ -1842,19 +1884,28 @@ bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {
   return ControllerSettingsRepository(AsSqlite(db_)).DeleteSetting(setting_key);
 }
 
-std::string ControllerStore::LoadOrCreateInteractionDirectProxyToken(
+std::optional<std::string>
+ControllerStore::LoadPlaneRuntimeToken(const std::string &plane_name) const {
+  auto token = ControllerSettingsRepository(AsSqlite(db_))
+                   .LoadSetting(PlaneRuntimeTokenSettingKey(plane_name));
+  if (!token.has_value() || token->empty()) {
+    return std::nullopt;
+  }
+  return token;
+}
+
+std::string ControllerStore::LoadOrCreatePlaneRuntimeToken(
     const std::string &plane_name) {
   if (plane_name.empty()) {
-    throw std::invalid_argument("interaction proxy token requires a plane name");
+    throw std::invalid_argument("plane runtime token requires a plane name");
   }
-  const std::string setting_key =
-      InteractionDirectProxyTokenSettingKey(plane_name);
+  const std::string setting_key = PlaneRuntimeTokenSettingKey(plane_name);
   Exec(AsSqlite(db_), "BEGIN IMMEDIATE TRANSACTION;");
   try {
     auto token = ControllerSettingsRepository(AsSqlite(db_))
                      .LoadSetting(setting_key);
     if (!token.has_value() || token->empty()) {
-      token = NewInteractionDirectProxyToken();
+      token = NewPlaneRuntimeToken();
       ControllerSettingsRepository(AsSqlite(db_))
           .UpsertSetting(setting_key, *token);
     }
@@ -1866,14 +1917,13 @@ std::string ControllerStore::LoadOrCreateInteractionDirectProxyToken(
   }
 }
 
-std::string ControllerStore::RotateInteractionDirectProxyToken(
+std::string ControllerStore::RotatePlaneRuntimeToken(
     const std::string &plane_name) {
   if (plane_name.empty()) {
-    throw std::invalid_argument("interaction proxy token requires a plane name");
+    throw std::invalid_argument("plane runtime token requires a plane name");
   }
-  const std::string token = NewInteractionDirectProxyToken();
-  UpsertControllerSetting(
-      InteractionDirectProxyTokenSettingKey(plane_name), token);
+  const std::string token = NewPlaneRuntimeToken();
+  UpsertControllerSetting(PlaneRuntimeTokenSettingKey(plane_name), token);
   return token;
 }
 
@@ -1905,7 +1955,7 @@ bool ControllerStore::UpdatePlaneArtifactsRoot(
 
 void ControllerStore::DeletePlane(const std::string &plane_name) {
   PlaneRepository(AsSqlite(db_)).DeletePlane(plane_name);
-  DeleteControllerSetting(InteractionDirectProxyTokenSettingKey(plane_name));
+  DeleteControllerSetting(PlaneRuntimeTokenSettingKey(plane_name));
 }
 
 int ControllerStore::SupersedeHostAssignmentsForPlane(
@@ -2062,7 +2112,7 @@ std::vector<SchedulerNodeRuntime> ControllerStore::LoadSchedulerNodeRuntimes(
 void ControllerStore::ReplaceHostAssignments(
     const std::vector<HostAssignment> &assignments) {
   AssignmentRepository(AsSqlite(db_)).ReplaceHostAssignments(
-      WithInteractionDirectProxyTokens(this, assignments));
+      WithPlaneRuntimeTokens(this, assignments));
 }
 
 int ControllerStore::EnsureHostAssignment(const HostAssignment& assignment) {
@@ -2074,7 +2124,7 @@ void ControllerStore::EnqueueHostAssignments(
     const std::string &supersede_reason) {
   AssignmentRepository(AsSqlite(db_))
       .EnqueueHostAssignments(
-          WithInteractionDirectProxyTokens(this, assignments),
+          WithPlaneRuntimeTokens(this, assignments),
           supersede_reason);
 }
 

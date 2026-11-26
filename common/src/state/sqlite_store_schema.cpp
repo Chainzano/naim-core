@@ -243,6 +243,8 @@ void InitializeSchema(
     const LoadDesiredStateFn& load_desired_state) {
   Exec(db, std::string(bootstrap_sql));
   sqlite_store_support::EnsureAccessKeySchema(db);
+  EnsureColumn(db, "plane_skill_bindings", "allowed_effects_json",
+               "allowed_effects_json TEXT NOT NULL DEFAULT '[\"read\"]'");
   EnsureColumn(
       db,
       "model_library_download_jobs",

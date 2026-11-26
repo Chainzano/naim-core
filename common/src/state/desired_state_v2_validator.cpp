@@ -1793,6 +1793,19 @@ void DesiredStateV2Validator::ValidateSkills() const {
     throw std::runtime_error(
         "desired-state v2 skills.factory_skill_ids require skills.enabled=true");
   }
+  if (skills.contains("programs")) {
+    const auto& programs = skills.at("programs");
+    if (!programs.is_object() || programs.size() > 1 ||
+        (programs.size() == 1 &&
+         (!programs.contains("enabled") || !programs.at("enabled").is_boolean()))) {
+      throw std::runtime_error(
+          "desired-state v2 skills.programs must be an object {\"enabled\": bool}");
+    }
+    if (programs.value("enabled", false) && !skills_enabled) {
+      throw std::runtime_error(
+          "desired-state v2 skills.programs.enabled requires skills.enabled=true");
+    }
+  }
   if (!skills_enabled) {
     return;
   }

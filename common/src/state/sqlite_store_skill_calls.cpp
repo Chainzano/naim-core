@@ -1,0 +1,121 @@
+#include "naim/state/sqlite_store.h"
+
+#include <sqlite3.h>
+
+#include "naim/state/sqlite_statement.h"
+#include "naim/state/sqlite_store_support.h"
+
+namespace naim {
+
+namespace {
+
+using sqlite_store_support::AsSqlite;
+using sqlite_store_support::ToColumnText;
+using sqlite_store_support::ToOptionalColumnInt;
+
+constexpr const char* kSkillCallColumns =
+    "id, plane_name, owner_kind, owner_user_id, session_id, knowledge_json, tool_call_id, "
+    "skill_id, version, package_sha256, arguments_json, journal_json, pending_json, status, "
+    "result_json, duration_ms, created_at, updated_at, expires_at";
+
+// The time format of the other expiring rows of this store.
+constexpr const char* kNow = "strftime('%Y-%m-%d %H:%M:%S', 'now')";
+constexpr const char* kOpenExpiry = "strftime('%Y-%m-%d %H:%M:%S', 'now', '+24 hours')";
+constexpr const char* kFinishedExpiry = "strftime('%Y-%m-%d %H:%M:%S', 'now', '+30 days')";
+
+bool Finished(const std::string& status) { return status == "completed" || status == "failed"; }
+
+SkillCallRecord ReadSkillCall(sqlite3_stmt* statement) {
+  SkillCallRecord call;
+  call.id = ToColumnText(statement, 0);
+  call.plane_name = ToColumnText(statement, 1);
+  call.owner_kind = ToColumnText(statement, 2);
+  call.owner_user_id = ToOptionalColumnInt(statement, 3);
+  call.session_id = ToColumnText(statement, 4);
+  call.knowledge_json = ToColumnText(statement, 5);
+  call.tool_call_id = ToColumnText(statement, 6);
+  call.skill_id = ToColumnText(statement, 7);
+  call.version = sqlite3_column_int(statement, 8);
+  call.package_sha256 = ToColumnText(statement, 9);
+  call.arguments_json = ToColumnText(statement, 10);
+  call.journal_json = ToColumnText(statement, 11);
+  call.pending_json = ToColumnText(statement, 12);
+  call.status = ToColumnText(statement, 13);
+  call.result_json = ToColumnText(statement, 14);
+  call.duration_ms = sqlite3_column_int(statement, 15);
+  call.created_at = ToColumnText(statement, 16);
+  call.updated_at = ToColumnText(statement, 17);
+  call.expires_at = ToColumnText(statement, 18);
+  return call;
+}
+
+}  // namespace
+
+void ControllerStore::InsertSkillCall(const SkillCallRecord& call) {
+  // Each insert removes a bounded number of expired calls, so the table
+  // does not grow without limit.
+  SqliteStatement expired(
+      AsSqlite(db_),
+      std::string("DELETE FROM skill_calls WHERE rowid IN (SELECT rowid FROM skill_calls "
+                  "WHERE expires_at < ") +
+          kNow + " LIMIT 1000);");
+  expired.StepDone();
+  SqliteStatement statement(
+      AsSqlite(db_),
+      std::string("INSERT INTO skill_calls(") + kSkillCallColumns +
+          ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, " +
+          kNow + ", " + kNow + ", COALESCE(NULLIF(?17, ''), " + kOpenExpiry + "));");
+  statement.BindText(1, call.id);
+  statement.BindText(2, call.plane_name);
+  statement.BindText(3, call.owner_kind);
+  statement.BindOptionalInt(4, call.owner_user_id);
+  statement.BindText(5, call.session_id);
+  statement.BindText(6, call.knowledge_json);
+  statement.BindText(7, call.tool_call_id);
+  statement.BindText(8, call.skill_id);
+  statement.BindInt(9, call.version);
+  statement.BindText(10, call.package_sha256);
+  statement.BindText(11, call.arguments_json);
+  statement.BindText(12, call.journal_json);
+  statement.BindText(13, call.pending_json);
+  statement.BindText(14, call.status);
+  statement.BindText(15, call.result_json);
+  statement.BindInt(16, call.duration_ms);
+  statement.BindText(17, call.expires_at);
+  statement.StepDone();
+}
+
+std::optional<SkillCallRecord> ControllerStore::LoadSkillCall(const std::string& id) const {
+  SqliteStatement statement(AsSqlite(db_),
+                            std::string("SELECT ") + kSkillCallColumns +
+                                " FROM skill_calls WHERE id = ?1 AND expires_at >= " + kNow +
+                                ";");
+  statement.BindText(1, id);
+  if (!statement.StepRow()) {
+    return std::nullopt;
+  }
+  return ReadSkillCall(statement.raw());
+}
+
+bool ControllerStore::UpdateSkillCall(const SkillCallRecord& call,
+                                      const std::string& expected_status) {
+  const bool finished = Finished(call.status);
+  SqliteStatement statement(
+      AsSqlite(db_),
+      std::string("UPDATE skill_calls SET journal_json = ?2, pending_json = ?3, status = ?4, "
+                  "result_json = ?5, duration_ms = ?6, updated_at = ") +
+          kNow + ", expires_at = " + (finished ? kFinishedExpiry : kOpenExpiry) +
+          " WHERE id = ?1 AND status = ?7;");
+  statement.BindText(1, call.id);
+  // The journal is needed only to run the call again.
+  statement.BindText(2, finished ? std::string("[]") : call.journal_json);
+  statement.BindText(3, call.pending_json);
+  statement.BindText(4, call.status);
+  statement.BindText(5, call.result_json);
+  statement.BindInt(6, call.duration_ms);
+  statement.BindText(7, expected_status);
+  statement.StepDone();
+  return sqlite3_changes(AsSqlite(db_)) == 1;
+}
+
+}  // namespace naim

@@ -34,7 +34,9 @@ public:
                              const std::string &plane_name,
                              const std::string &skill_id,
                              const std::string &fallback_artifacts_root) const;
-  // Changes the binding: {"enabled"?, "session_ids"?, "naim_links"?}.
+  // Changes the binding: {"enabled"?, "session_ids"?, "naim_links"?,
+  // "allowed_effects"?}. allowed_effects is a subset of read, write, network
+  // and device: the effects that programs of this skill may use in the plane.
   nlohmann::json UpdateBinding(const std::string &db_path,
                                const std::string &plane_name,
                                const std::string &skill_id,

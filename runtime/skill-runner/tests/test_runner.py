@@ -98,27 +98,28 @@ class RunnerTests(PackageTestCase):
     def test_replay_does_not_repeat_effects(self):
         puts = []
 
-        def knowledge(op, args, timeout):
-            puts.append(args["key"])
-            return BackendReply({"id": args["key"]}, receipt={"put": args["key"]})
+        def http(op, args, timeout):
+            puts.append(args["url"])
+            return BackendReply({"status": 200}, receipt={"get": args["url"]})
 
         package = self.package("probe", {"skill.py": single_skill("probe", """
-            ctx.knowledge.put("note", {"text": "start"})
+            ctx.http.get("https://example.test/note")
             data = ctx.files.read_text("g", "a.txt")
             return {"text": data}
-        """, ("read", "write"))}, effects=("read", "write"))
-        runner = self.runner(knowledge=knowledge)
+        """, ("read", "network"))}, effects=("read", "network"))
+        runner = self.runner(http=http)
         first = runner.run([package], {}, input_schema=ANY_INPUT,
                            output_schema=ANY_OUTPUT)
         self.assertEqual(first.status, "suspended", first.to_json())
-        self.assertEqual(puts, ["note"])
+        self.assertEqual(puts, ["https://example.test/note"])
         answer = first.pending.complete(base64.b64encode(b"hi").decode())
         second = runner.run([package], {}, input_schema=ANY_INPUT,
                             output_schema=ANY_OUTPUT,
                             journal=[*first.journal, answer])
         self.assertEqual(second.result["data"], {"text": "hi"})
-        self.assertEqual(puts, ["note"])
-        self.assertEqual(second.result["evidence"], [{"put": "note"}])
+        self.assertEqual(puts, ["https://example.test/note"])
+        self.assertEqual(second.result["evidence"],
+                         [{"get": "https://example.test/note"}])
 
     def test_journal_mismatch_is_a_violation(self):
         journal = [JournalEntry(0, "files.read_bytes",

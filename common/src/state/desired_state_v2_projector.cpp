@@ -743,6 +743,9 @@ void DesiredStateV2Projector::ProjectSkills() {
   if (state_.skills.has_value() && !state_.skills->factory_skill_ids.empty()) {
     skills["factory_skill_ids"] = state_.skills->factory_skill_ids;
   }
+  if (state_.skills.has_value() && state_.skills->programs_enabled) {
+    skills["programs"] = {{"enabled", true}};
+  }
   if (skills_instance_->image != kDefaultSkillsImage) {
     skills["image"] = skills_instance_->image;
   }

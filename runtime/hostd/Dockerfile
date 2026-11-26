@@ -38,6 +38,9 @@ COPY runtime/common/hugging_face_auth.py /runtime/common/hugging_face_auth.py
 # Hostd runs this helper only when root owns it and group and others cannot
 # write it. Set the mode here: the CI checkout can be group-writable.
 COPY --chmod=0644 scripts/naim-runtime-network.py /usr/lib/naim/security/runtime-network.py
+COPY --chmod=0644 scripts/naim-skill-runner-cgroup.py /usr/lib/naim/security/skill-runner-cgroup.py
+# Docker Compose reads the seccomp profile of the skill runner in hostd.
+COPY --chmod=0644 scripts/security/naim-skill-runner.seccomp.json /etc/naim/security/naim-skill-runner.seccomp.json
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-hostd /runtime/bin/naim-hostd

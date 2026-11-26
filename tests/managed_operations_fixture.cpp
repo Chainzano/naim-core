@@ -3,7 +3,7 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -78,8 +78,8 @@ int main(int argc, char** argv) {
       }
     }
     const auto token =
-        store.LoadOrCreateInteractionDirectProxyToken(state.plane_name);
-    naim::SetInteractionDirectProxyToken(&state, token);
+        store.LoadOrCreatePlaneRuntimeToken(state.plane_name);
+    naim::SetPlaneRuntimeToken(&state, token);
     std::ofstream(root / "desired-state.v2.json")
         << naim::SerializeDesiredStateJson(state);
     std::ofstream(root / "interaction.token") << token;

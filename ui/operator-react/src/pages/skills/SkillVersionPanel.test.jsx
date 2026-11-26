@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { PlaneSkillsPanel } from "../../components/PlaneSkillsPanel.jsx";
+import { normalizeAllowedEffects } from "../../app/planeView.js";
 import { normalizeSkillVersion } from "../../skillsFactory.js";
 import { SkillVersionPanel } from "./SkillVersionPanel.jsx";
 
@@ -138,5 +139,69 @@ describe("PlaneSkillsPanel", () => {
     expect(html).toContain("Answer style (No group, no approved version)");
     expect(html).not.toContain("CSV report (No group");
     expect(html).not.toContain("Create skill");
+  });
+});
+
+function renderBinding({ kind, allowedEffects, itemEffects }) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <PlaneSkillsPanel
+        dialog={{
+          open: true,
+          planeName: "demoapp",
+          items: [
+            {
+              id: "kv-count",
+              name: "KV count",
+              kind,
+              current_version: 1,
+              current: { version: 1, kind, effects: ["none", "read", "network"] },
+              enabled: true,
+              session_ids: [],
+              naim_links: [],
+              allowed_effects: itemEffects,
+            },
+          ],
+          mode: "edit",
+          form: { id: "kv-count", enabled: true, sessionIdsText: "", naimLinksText: "", allowedEffects },
+          busy: false,
+          error: "",
+        }}
+        factoryItems={[]}
+        onRefresh={() => {}}
+        onAttach={() => {}}
+        onEdit={() => {}}
+        onCancelEdit={() => {}}
+        onFormChange={() => {}}
+        onSave={() => {}}
+        onToggle={() => {}}
+        onDetach={() => {}}
+      />
+    </MemoryRouter>,
+  );
+}
+
+describe("PlaneSkillsPanel program effects", () => {
+  it("edits the allowed effects of a program binding", () => {
+    const html = renderBinding({ kind: "program", allowedEffects: ["network", "read"], itemEffects: ["read"] });
+    expect(html).toContain("Allowed program effects");
+    expect(html).toContain("Effects: read");
+    expect(html).toContain("Current version needs: read, network");
+    const checked = [...html.matchAll(/<input type="checkbox"([^>]*)\/>/g)]
+      .filter((match) => match[1].includes("checked"));
+    // Enabled, Read and Network.
+    expect(checked).toHaveLength(3);
+  });
+
+  it("hides the effects of an instructions binding", () => {
+    const html = renderBinding({ kind: "instructions", allowedEffects: ["read"], itemEffects: ["read"] });
+    expect(html).not.toContain("Allowed program effects");
+    expect(html).not.toContain("Effects:");
+  });
+
+  it("keeps the allowed effects in a fixed order", () => {
+    expect(normalizeAllowedEffects(["device", "read", "unknown", "read"])).toEqual(["read", "device"]);
+    expect(normalizeAllowedEffects(undefined)).toEqual(["read"]);
+    expect(normalizeAllowedEffects([])).toEqual([]);
   });
 });

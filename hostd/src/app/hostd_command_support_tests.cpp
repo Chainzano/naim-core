@@ -214,6 +214,9 @@ int hostd_command_support_tests() {
          "ordinary plane compose should preserve unchanged healthy services");
   Expect(compose_up.find("--force-recreate") == std::string::npos,
          "ordinary plane compose must not force-recreate every service");
+  Expect(naim::hostd::HostdComposeRuntimeSupport::ComposeContainerName(
+             "alpha", "buildhost", "skill-runner-alpha") == "naim-alpha-buildhost-skill-runner-alpha-1",
+         "the cgroup helper must get the compose container of the skill runner");
   std::cout << "ok: hostd-command-support-trim\n";
   std::cout << "ok: hostd-command-support-shell-quote\n";
   std::cout << "ok: hostd-knowledge-vault-run-command-limits\n";

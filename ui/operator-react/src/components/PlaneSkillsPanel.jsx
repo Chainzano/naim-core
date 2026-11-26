@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { formatTimestamp } from "../app/format.js";
-import { buildEmptySkillBindingForm } from "../app/planeView.js";
+import { buildEmptySkillBindingForm, normalizeAllowedEffects, PROGRAM_BINDING_EFFECTS } from "../app/planeView.js";
 import { pagePath } from "../app/routes.js";
 import { formatSkillGroupPath, normalizeSkillVersion, skillAvailability } from "../skillsFactory.js";
 import { EmptyState, statusDot } from "./common.jsx";
@@ -36,6 +36,18 @@ export function PlaneSkillsPanel({
   const form = dialog.form || buildEmptySkillBindingForm();
   const editing = dialog.mode === "edit" && form.id;
   const editedSkill = editing ? items.find((item) => item.id === form.id) : null;
+  const editedProgram = (editedSkill?.kind || editedSkill?.current?.kind) === "program";
+  const allowedEffects = normalizeAllowedEffects(form.allowedEffects);
+
+  function toggleEffect(effect, checked) {
+    const next = new Set(allowedEffects);
+    if (checked) {
+      next.add(effect);
+    } else {
+      next.delete(effect);
+    }
+    onFormChange("allowedEffects", normalizeAllowedEffects([...next]));
+  }
 
   async function attach() {
     await onAttach(attachSkillId);
@@ -88,6 +100,11 @@ export function PlaneSkillsPanel({
                       {current?.kind ? <span className="tag">{current.kind}</span> : null}
                       <span className={`tag ${availability.className}`}>{availability.label}</span>
                       {item.internal ? <span className="tag is-warning">internal</span> : null}
+                      {(item.kind || item.current?.kind) === "program" ? (
+                        <span className="tag" title="Program effects that this plane allows">
+                          {`Effects: ${normalizeAllowedEffects(item.allowed_effects).join(", ") || "none"}`}
+                        </span>
+                      ) : null}
                     </div>
                     {item.blocked_reason ? (
                       <div className="warning-banner skill-blocked-reason">Blocked: {item.blocked_reason}</div>
@@ -159,6 +176,37 @@ export function PlaneSkillsPanel({
                 />
                 <span className="field-label-inline">Enabled</span>
               </label>
+              {editedProgram ? (
+                <fieldset className="skill-effects-fieldset">
+                  <legend className="field-label-title">Allowed program effects</legend>
+                  <p className="skill-effects-hint">
+                    A program runs only when the plane allows all of its effects. The client approves its own file, device and app actions.
+                  </p>
+                  <div className="skill-effects-grid">
+                    {PROGRAM_BINDING_EFFECTS.map((effect) => (
+                      <label className="node-service-checkbox" key={effect.value}>
+                        <input
+                          type="checkbox"
+                          checked={allowedEffects.includes(effect.value)}
+                          onChange={(event) => toggleEffect(effect.value, event.target.checked)}
+                          disabled={dialog.busy}
+                        />
+                        <span>
+                          <strong>{effect.label}</strong>
+                          <small>{effect.detail}</small>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  {editedSkill?.current?.effects ? (
+                    <p className="skill-effects-hint">
+                      {`Current version needs: ${
+                        editedSkill.current.effects.filter((effect) => effect !== "none").join(", ") || "no effects"
+                      }`}
+                    </p>
+                  ) : null}
+                </fieldset>
+              ) : null}
               <div className="plane-form-grid">
                 <label className="field-label">
                   <span className="field-label-title">Session ids</span>

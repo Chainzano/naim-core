@@ -20,6 +20,7 @@
 #include "interaction/interaction_sse_frame_builder.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "skills/plane_skills_service.h"
+#include "skills/plane_tools_service.h"
 
 using nlohmann::json;
 using naim::controller::InteractionConversationService;
@@ -245,7 +246,33 @@ InteractionHttpService::ResolveRequestContext(
   if (skills_error) {
     return skills_error;
   }
-  return ResolveRequestKnowledge(resolution, request_context);
+  if (const auto knowledge_error =
+          ResolveRequestKnowledge(resolution, request_context)) {
+    return knowledge_error;
+  }
+  return ResolveRequestPlaneTools(resolution, request_context);
+}
+
+std::optional<naim::controller::InteractionValidationError>
+InteractionHttpService::ResolveRequestPlaneTools(
+    const naim::controller::PlaneInteractionResolution& resolution,
+    naim::controller::InteractionRequestContext* request_context) const {
+  std::optional<naim::controller::InteractionValidationError> error;
+  auto backends = naim::controller::DefaultPlaneToolsBackends();
+  backends.revoke = plane_skill_revoker_;
+  request_context->plane_tools = naim::controller::PlaneTools::Prepare(
+      resolution, *request_context, std::move(backends), &error);
+  if (error) {
+    return error;
+  }
+  if (request_context->plane_tools) {
+    const auto instruction = request_context->plane_tools->SystemInstruction();
+    if (!instruction.empty()) {
+      request_context->payload[naim::controller::kPlaneToolsSystemInstructionPayloadKey] =
+          instruction;
+    }
+  }
+  return std::nullopt;
 }
 
 HttpResponse InteractionHttpService::BuildSessionResponse(

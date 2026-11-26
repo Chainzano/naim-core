@@ -26,6 +26,7 @@ class PlaneBrowsingService final {
       const DesiredState& desired_state,
       const std::optional<std::string>& plane_state) const;
 
+  // timeout_ms > 0 bounds the request below the WebGateway response limit.
   std::optional<HttpResponse> ProxyPlaneBrowsingRequest(
       const std::string& db_path,
       const DesiredState& desired_state,
@@ -33,7 +34,8 @@ class PlaneBrowsingService final {
       const std::string& path_suffix,
       const std::string& body,
       std::string* error_code,
-      std::string* error_message) const;
+      std::string* error_message,
+      int timeout_ms = 0) const;
 
   std::optional<HttpResponse> ProxyPlaneBrowsingRequest(
       const DesiredState& desired_state,

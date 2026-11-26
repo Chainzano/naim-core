@@ -295,8 +295,11 @@ InteractionConversationService::PersistResponse(
   const InteractionConversationArchiveService archive_service;
   const InteractionConversationPayloadBuilder payload_builder;
   const InteractionConversationRecordBuilder record_builder;
+  // A response without a model call can still return calls to the client:
+  // the plane resumed a skill call that needs the client again.
   if (context == nullptr || !context->persist_conversation ||
-      context->conversation_session_id.empty() || result.segments.empty()) {
+      context->conversation_session_id.empty() ||
+      (result.segments.empty() && result.continuation_messages.empty())) {
     return std::nullopt;
   }
 
@@ -320,16 +323,26 @@ InteractionConversationService::PersistResponse(
       {"completion_tokens", result.total_completion_tokens},
       {"total_tokens", result.total_tokens},
   };
+  const json final_message =
+      result.assistant_message.is_object() && !result.assistant_message.empty()
+          ? result.assistant_message
+          : json{{"role", "assistant"}, {"content", result.content}};
+  if (result.continuation_messages.empty()) {
+    message_records = record_builder.AppendNewMessageRecords(
+        std::move(message_records), context->delta_messages, final_message, usage, now);
+  } else {
+    // An unfinished response stores what the client sends back: the hidden
+    // rounds and the assistant message of the calls that the client answers.
+    json messages = context->delta_messages.is_array() ? context->delta_messages
+                                                        : json::array();
+    for (const auto &message : result.continuation_messages) {
+      messages.push_back(message);
+    }
+    message_records = record_builder.AppendMessageRecords(
+        std::move(message_records), messages, usage, now);
+  }
   message_records = record_builder.AssignSessionId(
-      record_builder.AppendNewMessageRecords(std::move(message_records),
-                                             context->delta_messages,
-                                             result.assistant_message.is_object() &&
-                                                     !result.assistant_message.empty()
-                                                 ? result.assistant_message
-                                                 : json{{"role", "assistant"},
-                                                        {"content", result.content}},
-                                             usage, now),
-      context->conversation_session_id);
+      std::move(message_records), context->conversation_session_id);
 
   std::vector<json> all_messages =
       payload_builder.MessageRecordsToJson(message_records);

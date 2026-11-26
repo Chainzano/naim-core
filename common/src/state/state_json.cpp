@@ -1154,6 +1154,7 @@ json ToJsonSkillBinding(const PlaneSkillBindingRecord &binding) {
       {"enabled", binding.enabled},
       {"session_ids", binding.session_ids},
       {"naim_links", binding.naim_links},
+      {"allowed_effects", binding.allowed_effects},
   };
 }
 
@@ -1172,6 +1173,11 @@ PlaneSkillBindingRecord SkillBindingFromJson(const json &value) {
   if (value.contains("naim_links") && value.at("naim_links").is_array()) {
     binding.naim_links =
         value.at("naim_links").get<std::vector<std::string>>();
+  }
+  if (value.contains("allowed_effects") &&
+      value.at("allowed_effects").is_array()) {
+    binding.allowed_effects =
+        value.at("allowed_effects").get<std::vector<std::string>>();
   }
   return binding;
 }

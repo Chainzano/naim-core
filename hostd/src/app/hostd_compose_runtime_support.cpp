@@ -1,5 +1,7 @@
 #include "app/hostd_compose_runtime_support.h"
 
+#include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -78,6 +80,46 @@ std::vector<std::string> HostdComposeRuntimeSupport::ModelBoundaryCommands(
     result.push_back(command);
   }
   return result;
+}
+
+std::string HostdComposeRuntimeSupport::ComposeContainerName(
+    const std::string& plane_name, const std::string& node_name,
+    const std::string& service_name) {
+  // The project name is the `name:` of the compose file (RenderComposeYaml).
+  return "naim-" + plane_name + "-" + node_name + "-" + service_name + "-1";
+}
+
+std::optional<std::string> HostdComposeRuntimeSupport::DelegateSkillRunnerCgroup(
+    const std::string& container) const {
+  try {
+    const auto interpreter = std::filesystem::canonical("/usr/bin/python3");
+    RequireTrustedRuntimeProgram(interpreter);
+    RequireTrustedRuntimeProgram(kSkillRunnerCgroupProgram);
+    const auto command = command_support_.ShellQuote(interpreter.string()) + " -I " +
+                         command_support_.ShellQuote(kSkillRunnerCgroupProgram) + " " +
+                         command_support_.ShellQuote(container) + " 2>&1";
+    int status = 0;
+    const auto output = command_support_.RunCommandCapture(command, &status);
+    if (status == 0) return std::nullopt;
+    return "helper exit " + std::to_string(status) + ": " +
+           command_support_.Trim(output).substr(0, 500);
+  } catch (const std::exception& error) {
+    return std::string(error.what());
+  }
+}
+
+void HostdComposeRuntimeSupport::DelegateSkillRunnerCgroups(
+    const NodeComposePlan& compose_plan, ComposeMode compose_mode) const {
+  if (compose_mode != ComposeMode::Exec) return;
+  for (const auto& service : compose_plan.services) {
+    if (!service.program_sandbox) continue;
+    const auto container =
+        ComposeContainerName(compose_plan.plane_name, compose_plan.node_name, service.name);
+    if (const auto error = DelegateSkillRunnerCgroup(container); error.has_value()) {
+      std::cerr << "[hostd] skill-runner cgroup delegation failed for " << container << ": "
+                << *error << "\n";
+    }
+  }
 }
 
 HostdComposeRuntimeSupport::HostdComposeRuntimeSupport(
@@ -361,6 +403,10 @@ void HostdComposeRuntimeSupport::BuildNaimRuntimeImage(
     }
     EnsureLocalRuntimeBinary(repo_root, image, true);
     build_runtime("runtime/interaction/Dockerfile", image);
+    return;
+  }
+  if (image == "naim/skill-runner:dev") {
+    build_runtime("runtime/skill-runner/Dockerfile", image);
     return;
   }
   if (image == "naim/maglev-service:dev") {

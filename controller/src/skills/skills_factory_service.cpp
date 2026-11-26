@@ -163,9 +163,12 @@ std::vector<naim::SkillVersionRecord> ParentChain(naim::ControllerStore& store,
   return chain;
 }
 
+}  // namespace
+
 // Every version of the parent chain must be approved, and no skill of the
 // chain may be blocked. Returns the first problem, or an empty text.
-std::string ChainProblem(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {
+std::string SkillChainProblem(naim::ControllerStore& store,
+                              const naim::SkillVersionRecord& version) {
   for (const auto& ancestor : ParentChain(store, version)) {
     if (ancestor.review_status != "approved") {
       return "version " + std::to_string(ancestor.version) + " of skill '" + ancestor.skill_id +
@@ -181,10 +184,28 @@ std::string ChainProblem(naim::ControllerStore& store, const naim::SkillVersionR
   return "";
 }
 
+json BuildSkillRunnerChain(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {
+  auto chain = ParentChain(store, version);
+  chain.push_back(version);
+  json packages = json::array();
+  for (const auto& item : chain) {
+    const auto blob = store.LoadSkillPackage(item.package_sha256);
+    if (!blob) throw std::runtime_error("the package " + item.package_sha256 + " is missing");
+    packages.push_back({{"skillId", item.skill_id},
+                        {"version", item.version},
+                        {"entrypoint", item.entrypoint},
+                        {"effects", item.effects},
+                        {"files", json::parse(blob->content).at("files")}});
+  }
+  return packages;
+}
+
+namespace {
+
 void RequireChainRules(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {
   const auto chain = ParentChain(store, version);
   if (chain.empty()) return;
-  if (const auto problem = ChainProblem(store, version); !problem.empty()) {
+  if (const auto problem = SkillChainProblem(store, version); !problem.empty()) {
     throw std::invalid_argument(problem);
   }
   const auto& parent = chain.back();
@@ -504,23 +525,6 @@ json SkillsFactoryService::BuildPackagePayload(const std::string& db_path,
   return payload;
 }
 
-json SkillsFactoryService::BuildRunnerChain(naim::ControllerStore& store,
-                                            const naim::SkillVersionRecord& version) const {
-  auto chain = ParentChain(store, version);
-  chain.push_back(version);
-  json packages = json::array();
-  for (const auto& item : chain) {
-    const auto blob = store.LoadSkillPackage(item.package_sha256);
-    if (!blob) throw std::runtime_error("the package " + item.package_sha256 + " is missing");
-    packages.push_back({{"skillId", item.skill_id},
-                        {"version", item.version},
-                        {"entrypoint", item.entrypoint},
-                        {"effects", item.effects},
-                        {"files", json::parse(blob->content).at("files")}});
-  }
-  return packages;
-}
-
 // The caller holds SkillsFactoryWriteMutex, so no other write of this
 // process changes the records while the skill runner works.
 naim::SkillVersionRecord SkillsFactoryService::Review(naim::ControllerStore& store,
@@ -533,7 +537,7 @@ naim::SkillVersionRecord SkillsFactoryService::Review(naim::ControllerStore& sto
     version.review_checks = {"schema"};
   } else {
     RequireChainRules(store, version);
-    const auto chain = BuildRunnerChain(store, version);
+    const auto chain = BuildSkillRunnerChain(store, version);
     const auto check = skill_runner_(
         "check", json{{"chain", chain},
                       {"inputSchema", ParseJsonText(version.input_schema_json, json::object())},
@@ -684,7 +688,7 @@ json SkillsFactoryService::RevokeVersion(const std::string& db_path, const std::
     int fallback = 0;
     for (const auto& other : store.LoadSkillVersions(skill_id)) {
       if (other.version != version && other.review_status == "approved" &&
-          ChainProblem(store, other).empty()) {
+          SkillChainProblem(store, other).empty()) {
         fallback = other.version;
       }
     }

@@ -2175,6 +2175,7 @@ void HostdAppAssignmentSupport::InspectKnowledgeVaultService(
 void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
     const nlohmann::json& payload,
     const std::string& node_name,
+    const std::string& state_root,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
   if (backend == nullptr || !assignment_id.has_value()) {
@@ -2207,9 +2208,21 @@ void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
     policy = HostdRuntimeProxyPolicy::VoiceMaker;
   } else if (policy_name == "app") {
     policy = HostdRuntimeProxyPolicy::App;
+  } else if (policy_name == "skill-runner") {
+    policy = HostdRuntimeProxyPolicy::SkillRunner;
   }
-  const auto headers = runtime_http_proxy_.ParseProxyHeaders(
+  auto headers = runtime_http_proxy_.ParseProxyHeaders(
       payload.value("headers", nlohmann::json::array()));
+  if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
+    // The controller names the plane; an empty name must not select another
+    // plane of this node.
+    const auto plane_name = payload.value("plane_name", std::string{});
+    headers = HostdRuntimeHttpProxy::WithSkillRunnerToken(
+        std::move(headers),
+        plane_name.empty() ? std::nullopt
+                           : local_state_repository_.LoadLocalAppliedState(
+                                 state_root, node_name, plane_name));
+  }
 
   backend->UpdateHostAssignmentProgress(
       *assignment_id,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -34,9 +35,24 @@ class HostdComposeRuntimeSupport final {
   void EnsureComposeImagesAvailable(
       const naim::NodeComposePlan& compose_plan,
       ComposeMode compose_mode) const;
+  // Delegates the cgroup of each running skill-runner container to its
+  // service user, so the runner can create the call cgroups. Run it after
+  // `compose up`. A failure is logged and does not fail the apply; the
+  // periodic observation tries again (HostdSkillRunnerCgroupSupervisor).
+  void DelegateSkillRunnerCgroups(
+      const naim::NodeComposePlan& compose_plan,
+      ComposeMode compose_mode) const;
+  // Runs the root-owned cgroup helper for one container. Returns the error,
+  // or nothing on success.
+  std::optional<std::string> DelegateSkillRunnerCgroup(const std::string& container) const;
+  static std::string ComposeContainerName(
+      const std::string& plane_name, const std::string& node_name,
+      const std::string& service_name);
 
  private:
   static constexpr const char* kRuntimeNetworkProgram = "/usr/lib/naim/security/runtime-network.py";
+  static constexpr const char* kSkillRunnerCgroupProgram =
+      "/usr/lib/naim/security/skill-runner-cgroup.py";
   void RequireTrustedRuntimeProgram(const std::filesystem::path& path) const;
   std::string RuntimeNetworkCommand() const;
   std::vector<std::string> ModelBoundaryCommands(

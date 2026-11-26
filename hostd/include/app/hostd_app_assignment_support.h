@@ -145,6 +145,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
   void ExecuteRuntimeHttpProxy(
       const nlohmann::json& payload,
       const std::string& node_name,
+      const std::string& state_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
   void ExecuteHostSelfUpdate(

@@ -1,5 +1,15 @@
 #include "app/hostd_app_observation_support.h"
 
+#include <chrono>
+#include <filesystem>
+
+#include "app/hostd_command_support.h"
+#include "app/hostd_compose_runtime_support.h"
+#include "app/hostd_local_state_path_support.h"
+#include "app/hostd_local_state_repository.h"
+#include "app/hostd_runtime_http_proxy.h"
+#include "app/hostd_skill_runner_cgroup_supervisor.h"
+
 namespace naim::hostd {
 
 HostdAppObservationSupport::HostdAppObservationSupport()
@@ -75,6 +85,53 @@ void HostdAppObservationSupport::AppendHostdEvent(
       assignment_id,
       rollout_action_id,
       severity);
+}
+
+std::vector<std::string> HostdAppObservationSupport::SuperviseSkillRunnerCgroups(
+    const std::string& node_name, const std::string& state_root) const {
+  const HostdLocalStatePathSupport local_paths;
+  const HostdLocalStateRepository local_states(local_paths);
+  const auto targets = HostdSkillRunnerCgroupSupervisor::Targets(
+      local_states.LoadAllLocalAppliedStates(state_root, node_name), node_name);
+  if (targets.empty()) return {};
+  const HostdCommandSupport commands;
+  const HostdComposeRuntimeSupport compose(commands);
+  SkillRunnerCgroupProbe probe;
+  probe.started_at = [&](const std::string& container) -> std::optional<std::string> {
+    int status = 0;
+    const auto output = commands.Trim(commands.RunCommandCapture(
+        commands.ResolvedDockerCommand() + " container inspect --format " +
+            commands.ShellQuote("{{.State.Running}} {{.State.StartedAt}}") + " " +
+            commands.ShellQuote(container) + " 2>/dev/null",
+        &status));
+    if (status != 0 || !output.starts_with("true ")) return std::nullopt;
+    return output.substr(5);
+  };
+  probe.cgroup_ready = [](int host_port) -> std::optional<bool> {
+    try {
+      const auto response = HostdRuntimeHttpProxy().Send(
+          "127.0.0.1", host_port, "GET", "/v1/health", "", {},
+          HostdRuntimeProxyPolicy::SkillRunner);
+      const auto health = nlohmann::json::parse(response.body, nullptr, false);
+      if (response.status_code != 200 || !health.is_object() || !health.contains("cgroup") ||
+          !health.at("cgroup").is_boolean()) {
+        return std::nullopt;
+      }
+      return health.at("cgroup").get<bool>();
+    } catch (const std::exception&) {
+      return std::nullopt;
+    }
+  };
+  probe.delegate = [&](const std::string& container) {
+    return compose.DelegateSkillRunnerCgroup(container);
+  };
+  probe.now_seconds = [] {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+  };
+  return HostdSkillRunnerCgroupSupervisor::Supervise(
+      targets, std::filesystem::path(state_root) / "skill-runner-cgroups.json", probe);
 }
 
 }  // namespace naim::hostd

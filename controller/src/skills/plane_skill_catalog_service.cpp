@@ -55,6 +55,13 @@ bool IsSha256Hex(const std::string &value) {
          });
 }
 
+// The program effects that a plane binding can allow. The effect none needs
+// no permission.
+bool IsBindingEffect(const std::string &effect) {
+  return effect == "read" || effect == "write" || effect == "network" ||
+         effect == "device";
+}
+
 bool ContainsSkillId(const std::vector<std::string> &items,
                      const std::string &skill_id) {
   return std::find(items.begin(), items.end(), skill_id) != items.end();
@@ -130,6 +137,9 @@ json PlaneSkillItem(naim::ControllerStore &store,
        binding.has_value() ? json(binding->session_ids) : json::array()},
       {"naim_links",
        binding.has_value() ? json(binding->naim_links) : json::array()},
+      {"allowed_effects",
+       binding.has_value() ? json(binding->allowed_effects)
+                           : json(naim::PlaneSkillBindingRecord{}.allowed_effects)},
       {"created_at", skill.created_at},
       {"updated_at", updated_at},
       {"current", record.current.has_value() ? SkillVersionJson(*record.current)
@@ -251,7 +261,8 @@ nlohmann::json PlaneSkillCatalogService::UpdateBinding(
   }
   for (const auto &[key, value] : payload.items()) {
     (void)value;
-    if (key != "enabled" && key != "session_ids" && key != "naim_links") {
+    if (key != "enabled" && key != "session_ids" && key != "naim_links" &&
+        key != "allowed_effects") {
       throw std::invalid_argument(
           "field '" + key +
           "' is not a plane binding field; change skills in the Skills Factory");
@@ -264,6 +275,19 @@ nlohmann::json PlaneSkillCatalogService::UpdateBinding(
       UniqueNonEmptyStringArray(payload, "session_ids", 64, 256);
   const auto naim_links =
       UniqueNonEmptyStringArray(payload, "naim_links", 64, 1024);
+  if (payload.contains("allowed_effects") &&
+      !payload.at("allowed_effects").is_array()) {
+    throw std::invalid_argument("allowed_effects must be an array");
+  }
+  auto allowed_effects =
+      UniqueNonEmptyStringArray(payload, "allowed_effects", 4, 16);
+  for (const auto &effect : allowed_effects) {
+    if (!IsBindingEffect(effect)) {
+      throw std::invalid_argument(
+          "allowed_effects items must be read, write, network or device");
+    }
+  }
+  std::sort(allowed_effects.begin(), allowed_effects.end());
 
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -285,6 +309,9 @@ nlohmann::json PlaneSkillCatalogService::UpdateBinding(
   }
   if (payload.contains("naim_links")) {
     binding.naim_links = naim_links;
+  }
+  if (payload.contains("allowed_effects")) {
+    binding.allowed_effects = allowed_effects;
   }
   store.UpsertPlaneSkillBinding(binding);
 

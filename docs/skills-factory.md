@@ -15,7 +15,8 @@
   foreign keys of `plane_skill_bindings`.
 - Plane selection uses `desired-state.v2.skills.factory_skill_ids[]`. A plane uses the current
   version of each attached skill.
-- Plane-local binding metadata stays plane-scoped: `enabled`, `session_ids[]`, `naim_links[]`.
+- Plane-local binding metadata stays plane-scoped: `enabled`, `session_ids[]`, `naim_links[]`,
+  `allowed_effects[]`.
 
 Design: naim-docs `NAIM/Architecture/Program Skills.md`.
 
@@ -42,7 +43,11 @@ Plane-scoped catalog:
 - `GET /api/v1/planes/<plane>/skills`: attached skills with the binding fields, `current` (the
   current version JSON) and `chain` (the ancestor versions of program skills)
 - `POST /api/v1/planes/<plane>/skills/<skill_id>/attach`
-- `PATCH /api/v1/planes/<plane>/skills/<skill_id>`: `{enabled?, session_ids?, naim_links?}`
+- `PATCH /api/v1/planes/<plane>/skills/<skill_id>`: `{enabled?, session_ids?, naim_links?,
+  allowed_effects?}`. `allowed_effects` is a subset of `read`, `write`, `network` and `device`
+  (default `["read"]`): the program effects that the plane allows for this skill. A program runs
+  through `skill_run` only when every effect of its version except `none` is allowed. The client
+  still approves its own file, device and app operations (`naim_ctx`).
 - `DELETE /api/v1/planes/<plane>/skills/<skill_id>`: detach only
 - `GET /api/v1/planes/<plane>/skills/packages/<sha256>`: a package blob of an attached skill or its
   chain, for the plane skills runtime
@@ -97,6 +102,12 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
   draft (503).
 - The skill runner address and token come from `NAIM_SKILL_RUNNER_URL` and
   `NAIM_SKILL_RUNNER_TOKEN` of the controller process.
+- Executor revocation: a program run that breaks its contract (`journal_mismatch`,
+  `undeclared_effect`, `output_schema`, `result_shape`, protocol, or a class of the hierarchy)
+  revokes only the called version, with the reason `executor: <violation>`. The chain version that
+  the program names as the source is a hint from untrusted code: it is written into the reason
+  (`(named source: <skill> version <n>)`) and is not revoked. The controller revokes through the
+  SkillsFactory upstream when it has one, else locally, like the operator revoke API.
 - Revoke: the version becomes `revoked`; the skill goes back to its last other approved version,
   or has no current version.
 - Child skills (cascade): when the current version of a parent changes, each child whose current
@@ -115,11 +126,14 @@ when the built-in text changes, so an operator version stays current until then.
 ## Desired State Contract
 
 ```json
-{"enabled": true, "factory_skill_ids": ["skill-alpha", "skill-beta"]}
+{"enabled": true, "factory_skill_ids": ["skill-alpha", "skill-beta"], "programs": {"enabled": true}}
 ```
 
 - `factory_skill_ids[]` is valid only when `skills.enabled=true`
 - items must be unique non-empty strings
+- `programs` is an object with one optional boolean field `enabled`; `programs.enabled=true`
+  requires `skills.enabled=true` and adds the plane service `skill-runner-<plane>` (see "Plane
+  skill runner")
 - `Skills` remains `llm`-only
 
 ## Behavior
@@ -137,12 +151,108 @@ pulls the plane catalog at startup, every hour, and on `POST /v1/sync`. It fetch
 blobs and checks their sha256. The replica changes only through sync; the runtime has no write
 API. Interaction-time resolution reads only this replica.
 
+The catalog and package reads send `Authorization: Bearer <plane runtime token>` and the
+`X-Naim-Plane-Runtime-*` headers that name the replica. The controller accepts them without a
+plane credential only when the token matches (constant-time compare) and the headers name the
+`skills` instance of the plane; the headers alone are not a credential.
+
+### Plane runtime token
+
+One secret per plane: the controller setting `plane_runtime_token:<plane>` (created on first use,
+rotated by `RotatePlaneRuntimeToken`, deleted with the plane). When the store opens, an old
+`interaction_direct_proxy_token:<plane>` value moves to an empty `plane_runtime_token:<plane>` key
+and the old key is deleted. The controller puts it only into
+the host assignments: `NAIM_PLANE_RUNTIME_TOKEN` of the `skills` and `interaction` instances and
+`NAIM_SKILL_RUNNER_TOKEN` of the `skill-runner` instance. The stored desired state and the hostd
+observations never hold it, and model containers lose it (`RemoveServingAuthority`). The
+interaction direct proxy uses the same token.
+
+### Plane skill runner
+
+With `skills.programs.enabled=true` the renderer adds `skill-runner-<plane>` on the node of
+`skills-<plane>`:
+
+- image `naim/skill-runner:dev` (hostd builds `runtime/skill-runner/Dockerfile`), command
+  `python3 -m naim_skill_runner serve --host 0.0.0.0 --port 18140`, published port
+  `127.0.0.1:<23000 + hash % 1000>`, `mem_limit` 2048 MiB, no disks. The port base 23000 is below
+  the ranges of the other plane services (skills 24000-33999, webgateway from 34000), so a runner
+  port cannot take the port of another plane service on the same node;
+- environment `NAIM_SKILL_RUNNER_REQUIRE_CGROUP=1`, `NAIM_SKILL_RUNNER_JOBS=2` and the token;
+- compose hardening: `user: 18170:18170`, `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]`,
+  `security_opt`: `no-new-privileges:true`,
+  `seccomp=/etc/naim/security/naim-skill-runner.seccomp.json`, `apparmor=naim-skill-runner` and
+  `systempaths=unconfined`. Only this service may use `systempaths=unconfined`: bubblewrap mounts
+  a new `/proc` for each program, and the kernel allows that in a user namespace only when no
+  part of the current `/proc` is covered by another mount. The compose renderer refuses any other
+  `unconfined` option.
+
+The seccomp profile (`scripts/security/naim-skill-runner.seccomp.json`) is the Docker 26.1.5
+default profile plus `clone` with namespace flags, `unshare`, `setns`, `mount`, `umount2` and
+`pivot_root` for bubblewrap and the service namespaces. The AppArmor profile
+(`scripts/security/naim-skill-runner.apparmor`, AppArmor 4 ABI) is `naim-container-runtime` with an
+explicit `userns` rule, `unix` sockets, the mounts of bubblewrap, the cgroup2 mount at
+`/run/naim-cgroup`, raw netlink sockets (the loopback setup of bubblewrap) and writes to
+`/proc/sys/user` (the user namespace limit of bubblewrap). Because `systempaths=unconfined` removes
+the Docker masks, it denies `/proc/keys`, `/proc/timer_list`, `/proc/interrupts`,
+`/proc/latency_stats`, `/proc/sched_debug`, `/proc/acpi`, `/proc/scsi` and `/proc/asound`.
+`scripts/security/install-gpu-apparmor-profile.sh` and `scripts/deploy/deploy-buildhost-hostd.sh`
+install both; the hostd image contains the seccomp profile, because Docker Compose reads it in
+hostd.
+
+Call cgroups. The entrypoint runs the service in `unshare --user --map-root-user --mount
+--cgroup`; the service mounts a new cgroup2 file system at `/run/naim-cgroup`. Its root is the
+container cgroup. After `compose up`, hostd runs the root-owned helper
+`/usr/lib/naim/security/skill-runner-cgroup.py <container>` (installed by
+`scripts/install-runtime-security.py`, also in the hostd image). It checks that the container is a
+confined `skill-runner` service and changes the owner of the container cgroup directory and of its
+`cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control` to uid 18170 (kernel cgroup v2
+delegation). The service then moves all its processes to `supervisor/`, enables
+`+memory +pids +cpu` and starts each program in `calls/<id>/` with `memory.max` = `memory_mb` +
+64 MiB, `memory.swap.max` 0, `memory.oom.group` 1, `pids.max` 8 and `cpu.max` one CPU. A start
+barrier holds the program process until its PID is in the call cgroup. A memory kill gives the
+task error `memory_limit`. The call cgroup is removed (`cgroup.kill`) after the run. `docker exec`
+(the health check) joins `supervisor/`. A hostd in a container needs the host cgroup namespace
+(`cgroup: host`). Docker makes a new root-owned cgroup for each container start, so the periodic
+hostd observation runs the helper again when the container start time changed or `/v1/health`
+reports `cgroup:false`, at most once per 30 s for each container (record file
+`<state-root>/skill-runner-cgroups.json`). A helper failure is logged and added to the status
+message of the host observation; it does not fail the plane apply.
+
+The seccomp filter of the program process is built by libseccomp at service start and given to
+bubblewrap (`--seccomp`): EPERM for the namespace, mount (also the new mount API: `fsopen`,
+`fsconfig`, `fsmount`, `move_mount`, `open_tree`, `fspick`, `mount_setattr`), tracing,
+`pidfd_getfd`, keyring, BPF, module, io_uring and similar calls, `clone` with namespace flags, and
+ENOSYS for `clone3`.
+
+Runner HTTP API (`runtime/skill-runner/naim_skill_runner/server.py`):
+
+- `GET /v1/health` (no token): `{"status","runtime","python","cgroup","seccomp"}`.
+- `POST /v1/check`, `POST /v1/test`: SkillsFactory review.
+- `POST /v1/run` (Bearer token): `{"chain","arguments","inputSchema","outputSchema","limits",
+  "journal"}` → `Outcome` JSON (`status`, `result`, `pending`, `journal`, `error`, `violation`,
+  `violationSource`, `log`, `stderr`, `durationMs`) and `progress: [{"stage","percent"}]` of this
+  run. The runner has no backends: every operation outside `clock` and `random` suspends the run
+  with `pending`. 400 for an invalid request, 503 `busy` when all job slots are used, 503
+  `cgroup_unavailable` (also for `/v1/test`) while the call cgroups do not work.
+- The service writes `/tmp/naim-ready` while it listens.
+
+The controller calls the runner with `RunPlaneSkill(db_path, plane, request, timeout_ms)`
+(`controller/include/skills/plane_skill_runner_client.h`): direct on the controller node, else
+through the hostd runtime proxy policy `skill-runner` (`GET /v1/health`, `POST /v1/run`, body at
+most 8 MiB, response timeout 60 s). On the proxy route the controller does not send the token:
+hostd drops any `Authorization` header of the request and adds the token of the `skill-runner`
+instance from its locally applied plane state, so the token is not written into the assignment. It
+throws `PlaneSkillRunnerUnavailable` when the plane has no runner, the runner does not answer, the
+token is refused, or the cgroups are not ready.
+
 ### Interaction-time activation
 
 - Only the current version of an `instructions` skill without `blocked_reason` is added to the
   system prompt: `Skill: <name>`, `Instructions:` and the usage text.
-- Program skills are never added to the prompt (the plane tool `skill_run` comes in a later
-  stage). An explicit `skill_ids[]` item that names a program skill is skipped without an error.
+- Program skills are never added to the prompt as instructions. With
+  `skills.programs.enabled=true` the model gets the skill index and the plane tools `skill_read`
+  and `skill_run` (see "Plane Tools" in `external-inference-contract.md`). An explicit
+  `skill_ids[]` item that names a program skill is skipped without an error.
 - If `skill_ids[]` is present and non-empty, explicit selection takes precedence.
 - Otherwise `auto_skills` defaults to `true`, and the plane selects a bounded set of instructions
   skills lexically by name, usage and `match_terms`. This selection stays until the skill index
@@ -169,6 +279,7 @@ plane.
   and instructions versions. Program versions are read only.
 - Plane editor: `Skills Factory` selector under `Features`; selected records persist into
   `desired-state.v2.skills.factory_skill_ids[]`.
-- Plane skills panel: attach, edit the binding, enable, disable and detach.
+- Plane skills panel: attach, edit the binding (with the allowed program effects of a program
+  skill), enable, disable and detach.
 - Plane dashboard: `enabled`, `enabled_count` and `total_count` of the plane-local attached skills.
 - Models page: one `Skills Factory Worker` designation (no runtime behavior yet).

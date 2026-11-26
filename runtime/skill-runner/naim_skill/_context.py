@@ -80,12 +80,6 @@ class Knowledge:
         return self._channel.call("knowledge.read", {
             "blockId": _text("block_id", block_id)})
 
-    def put(self, key: str, value: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(value, dict):
-            raise TypeError("value must be a dictionary")
-        return self._channel.call("knowledge.put", {
-            "key": _text("key", key), "value": value})
-
 
 class Http:
     """Web pages through the Secure Browsing policy of the plane."""

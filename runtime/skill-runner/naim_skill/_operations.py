@@ -30,7 +30,6 @@ OPERATIONS: dict[str, Operation] = {
         Operation("files.write_bytes", "write", "files"),
         Operation("knowledge.search", "read", "knowledge"),
         Operation("knowledge.read", "read", "knowledge"),
-        Operation("knowledge.put", "write", "knowledge"),
         Operation("http.get", "network", "http"),
         Operation("devices.command", "device", "devices"),
         Operation("ui.action", "device", "ui"),

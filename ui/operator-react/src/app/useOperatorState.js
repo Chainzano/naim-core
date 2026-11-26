@@ -19,7 +19,7 @@ import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MOD
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
 import { buildPeerLinksFromHostRegistry, hostRegistryNodeName, peerLinkState, splitPeerLinksByRegisteredHosts, summarizePeerLinks, uniquePeerLinks } from "./nodesView.js";
-import { buildChatEnrichmentMeta, buildEmptySkillBindingForm, buildOperationProgressModel, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
+import { buildChatEnrichmentMeta, buildEmptySkillBindingForm, buildOperationProgressModel, normalizeAllowedEffects, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
 import { MODELS_TABS, nodeNameFromPath, pageKeyFromPath, pagePath, planeEditorPath, planeNameFromPath, planePagePath, settingsSectionFromPath } from "./routes.js";
 import { useFeedback } from "./feedback.jsx";
 import { appendMetricHistory, buildPlaneMetricSamples, buildServerMetricSamples, summarizeGlobalObservations } from "./telemetry.js";
@@ -2652,6 +2652,7 @@ export function useOperatorState() {
         enabled: skill.enabled !== false,
         sessionIdsText: renderLineSeparatedValues(skill.session_ids),
         naimLinksText: renderLineSeparatedValues(skill.naim_links),
+        allowedEffects: normalizeAllowedEffects(skill.allowed_effects),
       },
       error: "",
     }));
@@ -2720,6 +2721,7 @@ export function useOperatorState() {
           enabled: Boolean(skillsDialog.form?.enabled),
           session_ids: parseLineSeparatedValues(skillsDialog.form?.sessionIdsText),
           naim_links: parseLineSeparatedValues(skillsDialog.form?.naimLinksText),
+          allowed_effects: normalizeAllowedEffects(skillsDialog.form?.allowedEffects),
         }),
       { resetForm: true },
     );

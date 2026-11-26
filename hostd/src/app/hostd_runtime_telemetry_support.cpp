@@ -299,7 +299,8 @@ std::optional<naim::RuntimeProcessStatus>
 HostdRuntimeTelemetrySupport::BuildContainerRuntimeStatusForInstance(
     const naim::InstanceSpec& instance) const {
   if (instance.role != naim::InstanceRole::VoiceModule &&
-      instance.role != naim::InstanceRole::VoiceMaker) {
+      instance.role != naim::InstanceRole::VoiceMaker &&
+      instance.role != naim::InstanceRole::SkillRunner) {
     return std::nullopt;
   }
   const auto host_pid = ResolveServiceHostPidCached(

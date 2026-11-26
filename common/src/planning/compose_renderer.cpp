@@ -289,6 +289,15 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     if (voice_boundary && service.inference_component != InferenceComponent::None)
       throw std::invalid_argument("a service cannot have two model boundary roles");
     const bool isolated_runtime = voice_boundary || inference_model;
+    for (const auto& option : service.security_opts) {
+      // Only the program sandbox may open the masked /proc paths, and no
+      // service may turn its seccomp or AppArmor profile off.
+      if (option.find("unconfined") != std::string::npos &&
+          !(service.program_sandbox && option == "systempaths=unconfined"))
+        throw std::invalid_argument("a service cannot disable its security profile");
+    }
+    if (service.program_sandbox && (isolated_runtime || service.privileged))
+      throw std::invalid_argument("the program sandbox cannot be a model boundary");
     if (inference_model) {
       for (const auto& port : service.published_ports) {
         if (port.host_ip != "127.0.0.1" && port.host_ip != "::1")
@@ -301,10 +310,6 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
         // Alias and actual filesystem admission is performed on the host before startup.
         if (IsForbiddenVoiceMount(volume.source))
           throw std::invalid_argument("isolated voice has an unsafe host mount");
-      }
-      for (const auto& option : service.security_opts) {
-        if (option.find("unconfined") != std::string::npos)
-          throw std::invalid_argument("isolated voice cannot disable its security profile");
       }
       out << "    user: \"" << (inference_model ? "10004:10004" :
           service.voice_maker_component == VoiceMakerComponent::Model ? "10003:10003" : "10002:10002") << "\"\n";
@@ -349,6 +354,26 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
       out << "    security_opt:\n";
       for (const auto& security_opt : service.security_opts) {
         out << "      - " << security_opt << "\n";
+      }
+    }
+    if (!isolated_runtime) {
+      if (service.user.has_value()) {
+        out << "    user: \"" << EscapeYamlDoubleQuoted(*service.user) << "\"\n";
+      }
+      if (service.read_only_root) {
+        out << "    read_only: true\n";
+      }
+      if (!service.tmpfs.empty()) {
+        out << "    tmpfs:\n";
+        for (const auto& mount : service.tmpfs) {
+          out << "      - \"" << EscapeYamlDoubleQuoted(mount) << "\"\n";
+        }
+      }
+      if (!service.cap_drop.empty()) {
+        out << "    cap_drop:\n";
+        for (const auto& capability : service.cap_drop) {
+          out << "      - " << capability << "\n";
+        }
       }
     }
 

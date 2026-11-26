@@ -545,7 +545,8 @@ std::vector<PlaneSkillCatalogRecord> SkillsFactoryRepository::LoadPlaneSkillCata
       current = ReadVersion(session.db(), id, skill.current_version);
     }
     Statement binding(db_,
-        "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, "
+        "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, "
+        "allowed_effects_json, created_at, "
         "updated_at FROM plane_skill_bindings WHERE plane_name = ?1 AND skill_id = ?2");
     binding.BindText(1, plane_name);
     binding.BindText(2, id);
@@ -618,12 +619,14 @@ void SkillsFactoryRepository::UpsertPlaneSkillBinding(const PlaneSkillBindingRec
   Statement statement(
       db_,
       "INSERT INTO plane_skill_bindings("
-      "plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, updated_at"
-      ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+      "plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, updated_at, "
+      "allowed_effects_json"
+      ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
       "ON CONFLICT(plane_name, skill_id) DO UPDATE SET "
       "enabled = excluded.enabled, "
       "session_ids_json = excluded.session_ids_json, "
       "naim_links_json = excluded.naim_links_json, "
+      "allowed_effects_json = excluded.allowed_effects_json, "
       "created_at = excluded.created_at, "
       "updated_at = excluded.updated_at;");
   statement.BindText(1, binding.plane_name);
@@ -633,6 +636,7 @@ void SkillsFactoryRepository::UpsertPlaneSkillBinding(const PlaneSkillBindingRec
   statement.BindText(5, SerializeStringArray(binding.naim_links));
   statement.BindText(6, binding.created_at);
   statement.BindText(7, binding.updated_at);
+  statement.BindText(8, SerializeStringArray(binding.allowed_effects));
   statement.StepDone();
 }
 
@@ -642,7 +646,8 @@ std::optional<PlaneSkillBindingRecord> SkillsFactoryRepository::LoadPlaneSkillBi
   StoreSession session(db_, store_path_);
   Statement statement(
       db_,
-      "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, "
+      "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, "
+        "allowed_effects_json, created_at, "
       "updated_at "
       "FROM plane_skill_bindings WHERE plane_name = ?1 AND skill_id = ?2;");
   statement.BindText(1, plane_name);
@@ -658,7 +663,8 @@ std::vector<PlaneSkillBindingRecord> SkillsFactoryRepository::LoadPlaneSkillBind
     const std::optional<std::string>& skill_id) const {
   StoreSession session(db_, store_path_);
   std::string sql =
-      "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, "
+      "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, "
+        "allowed_effects_json, created_at, "
       "updated_at FROM plane_skill_bindings";
   int bind_index = 1;
   bool has_where = false;
@@ -726,8 +732,9 @@ PlaneSkillBindingRecord SkillsFactoryRepository::ReadPlaneSkillBinding(sqlite3_s
   binding.enabled = sqlite3_column_int(statement, 2) != 0;
   binding.session_ids = DeserializeStringArray(ToColumnText(statement, 3));
   binding.naim_links = DeserializeStringArray(ToColumnText(statement, 4));
-  binding.created_at = ToColumnText(statement, 5);
-  binding.updated_at = ToColumnText(statement, 6);
+  binding.allowed_effects = DeserializeStringArray(ToColumnText(statement, 5));
+  binding.created_at = ToColumnText(statement, 6);
+  binding.updated_at = ToColumnText(statement, 7);
   return binding;
 }
 

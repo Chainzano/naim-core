@@ -13,6 +13,17 @@
 
 namespace naim::controller {
 
+// The first problem of the parent chain of a program version: a version that
+// is not approved, or a deleted or blocked skill. Empty when the chain can run.
+// Throws std::invalid_argument for a broken chain (cycle, missing version).
+std::string SkillChainProblem(naim::ControllerStore& store,
+                              const naim::SkillVersionRecord& version);
+
+// The runner chain of a program version: the versions from the root skill to
+// `version`, each with its package files.
+nlohmann::json BuildSkillRunnerChain(naim::ControllerStore& store,
+                                     const naim::SkillVersionRecord& version);
+
 // The canonical skill catalog: skills, immutable versions, packages, review,
 // revocation and the move of child skills to other parent versions.
 class SkillsFactoryService final {
@@ -93,9 +104,6 @@ class SkillsFactoryService final {
   nlohmann::json BuildSkillSummary(naim::ControllerStore& store,
                                    const naim::SkillsFactorySkillRecord& skill,
                                    const std::vector<naim::DesiredState>& desired_states) const;
-  // The approved chain from the root skill to `version`, with package blobs.
-  nlohmann::json BuildRunnerChain(naim::ControllerStore& store,
-                                  const naim::SkillVersionRecord& version) const;
   // Reviews a draft version and saves the result. Returns the saved version.
   // `revoked` is set inside the cascade of a revocation: then the children
   // of this skill are blocked when they cannot move.

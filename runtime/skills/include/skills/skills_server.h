@@ -24,6 +24,9 @@ struct SkillsRuntimeConfig {
   std::string node_name = "unknown";
   std::string control_root;
   std::string controller_url = "http://controller.internal:18080";
+  // The plane runtime token (NAIM_PLANE_RUNTIME_TOKEN). The controller trusts
+  // the catalog and package sync of this replica only with it.
+  std::string plane_runtime_token;
   std::filesystem::path db_path = "/naim/private/skills.sqlite";
   std::filesystem::path status_path = "/naim/private/skills-runtime-status.json";
   std::filesystem::path ready_path = "/tmp/naim-ready";

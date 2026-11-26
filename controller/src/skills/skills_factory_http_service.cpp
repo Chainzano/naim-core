@@ -117,6 +117,23 @@ std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequest(
   return HandleRequestLocal(db_path, default_artifacts_root, request);
 }
 
+void SkillsFactoryHttpService::RevokeVersion(const std::string& db_path,
+                                             const std::string& skill_id, int version,
+                                             const std::string& reason) const {
+  HttpRequest request;
+  request.method = "POST";
+  request.path = std::string(kRoot) + "/" + skill_id + "/versions/" + std::to_string(version) +
+                 "/revoke";
+  request.headers["content-type"] = "application/json";
+  request.body = json{{"reason", reason}}.dump();
+  const auto response = HandleRequest(db_path, "", request);
+  if (!response || response->status_code < 200 || response->status_code >= 300) {
+    throw std::runtime_error("the revocation of " + skill_id + " version " +
+                             std::to_string(version) + " failed: " +
+                             (response ? response->body.substr(0, 300) : std::string("no route")));
+  }
+}
+
 std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequestLocal(
     const std::string& db_path, const std::string& default_artifacts_root,
     const HttpRequest& request) const {

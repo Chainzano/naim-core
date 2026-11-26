@@ -195,7 +195,7 @@ void TestRemoteLoopbackInteractionUsesHostdProxy() {
       "hostd proxy should forward the controller runtime proxy token");
   Expect(
       resolution.target->direct_proxy_token ==
-          store.LoadOrCreateInteractionDirectProxyToken("remote-plane"),
+          store.LoadOrCreatePlaneRuntimeToken("remote-plane"),
       "hostd proxy must use the plane-scoped stored token");
 
   std::cout << "ok: interaction-plane-resolver-remote-loopback-hostd-proxy"
@@ -232,7 +232,7 @@ void TestConfiguredControllerNodeUsesDirectLoopbackRoute() {
       "controller direct interaction route should carry the runtime proxy token");
   Expect(
       resolution.target->direct_proxy_token ==
-          store.LoadOrCreateInteractionDirectProxyToken(
+          store.LoadOrCreatePlaneRuntimeToken(
               "local-controller-plane"),
       "direct interaction route must use the plane-scoped stored token");
 

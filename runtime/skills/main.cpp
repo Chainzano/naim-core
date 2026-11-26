@@ -30,6 +30,7 @@ int main() {
     config.node_name = GetEnvOr("NAIM_NODE_NAME", "unknown");
     config.control_root = GetEnvOr("NAIM_CONTROL_ROOT", "");
     config.controller_url = GetEnvOr("NAIM_CONTROLLER_URL", "http://controller.internal:18080");
+    config.plane_runtime_token = GetEnvOr("NAIM_PLANE_RUNTIME_TOKEN", "");
     config.db_path = GetEnvOr("NAIM_SKILLS_DB_PATH", "/naim/private/skills.sqlite");
     config.status_path =
         GetEnvOr("NAIM_SKILLS_RUNTIME_STATUS_PATH", "/naim/private/skills-runtime-status.json");

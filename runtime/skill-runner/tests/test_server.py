@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import tempfile
 import threading
+import time
 import unittest
+from pathlib import Path
 import urllib.error
 import urllib.request
 from http import HTTPStatus
@@ -13,9 +16,10 @@ from http.server import ThreadingHTTPServer
 
 from naim_skill_runner import SkillPackage, SkillRunner
 from naim_skill_runner.checks import PACKAGE_LIMIT
-from naim_skill_runner.server import SkillRunnerService, _handler
+from naim_skill_runner.cgroups import CgroupManager
+from naim_skill_runner.server import SkillRunnerService, _handler, run_server
 
-from .fixtures import PackageTestCase, launcher
+from .fixtures import PackageTestCase, launcher, single_skill
 
 TOKEN = "synthetic-skill-runner-token-0123456789"
 
@@ -91,7 +95,7 @@ class ServiceTests(PackageTestCase):
                          HTTPStatus.BAD_REQUEST)
         self.assertEqual(self.call("/v1/check", {"chain": []})[0],
                          HTTPStatus.BAD_REQUEST)
-        self.assertEqual(self.call("/v1/run", {})[0], HTTPStatus.NOT_FOUND)
+        self.assertEqual(self.call("/v1/start", {})[0], HTTPStatus.NOT_FOUND)
 
     def test_busy(self):
         service = SkillRunnerService(TOKEN, lambda: SkillRunner(launcher()),
@@ -101,6 +105,81 @@ class ServiceTests(PackageTestCase):
             "POST", "/v1/check", json.dumps({"chain": []}).encode())
         self.assertEqual((status, reply), (HTTPStatus.SERVICE_UNAVAILABLE,
                                            {"error": "busy"}))
+
+    def run_request(self, body: str, **fields) -> dict:
+        package = request_package(self.package("probe", {
+            "skill.py": single_skill("probe", body, effects=("read",))},
+            effects=("read",)))
+        return {"chain": [package], "arguments": {},
+                "inputSchema": {"type": "object"},
+                "outputSchema": {"type": "object"}, **fields}
+
+    def test_run_completes_with_progress(self):
+        status, reply = self.call("/v1/run", self.run_request(
+            'ctx.progress("count", 40)\n'
+            'return {"now": ctx.now().isoformat()}'))
+        self.assertEqual(status, HTTPStatus.OK, reply)
+        self.assertEqual(reply["status"], "completed", reply)
+        self.assertEqual(reply["result"]["status"], "ok")
+        self.assertEqual(reply["progress"], [{"stage": "count", "percent": 40}])
+        self.assertEqual([entry["op"] for entry in reply["journal"]],
+                         ["clock.now"])
+
+    def test_run_suspends_without_backends_and_resumes(self):
+        body = ('ctx.progress("search", 10)\n'
+                'hits = ctx.knowledge.search("vpn", 3)\n'
+                'ctx.progress("done", 100)\n'
+                'return {"hits": hits}')
+        status, reply = self.call("/v1/run", self.run_request(body))
+        self.assertEqual((status, reply["status"]),
+                         (HTTPStatus.OK, "suspended"), reply)
+        self.assertEqual(reply["pending"], {
+            "seq": 0, "op": "knowledge.search",
+            "args": {"query": "vpn", "limit": 3}, "effect": "read",
+            "group": "knowledge"})
+        self.assertEqual(reply["progress"], [{"stage": "search", "percent": 10}])
+        entry = {"seq": 0, "op": "knowledge.search",
+                 "args": {"query": "vpn", "limit": 3}, "ok": True,
+                 "value": [{"id": "b1"}], "error": "",
+                 "receipt": {"op": "knowledge.search", "status": "ok"}}
+        status, reply = self.call("/v1/run",
+                                  self.run_request(body, journal=[entry]))
+        self.assertEqual(reply["status"], "completed", reply)
+        self.assertEqual(reply["result"]["data"], {"hits": [{"id": "b1"}]})
+        self.assertEqual(reply["result"]["evidence"],
+                         [{"op": "knowledge.search", "status": "ok"}])
+        # The replayed stage is not sent again.
+        self.assertEqual(reply["progress"], [{"stage": "done", "percent": 100}])
+
+    def test_run_invalid_requests(self):
+        request = self.run_request('return {}')
+        for name, value in (("inputSchema", None), ("outputSchema", []),
+                            ("arguments", []), ("journal", [{"seq": 0}]),
+                            ("journal", {}), ("limits", {"memory_mb": 0})):
+            with self.subTest(name=name, value=value):
+                status, reply = self.call("/v1/run", {**request, name: value})
+                self.assertEqual(status, HTTPStatus.BAD_REQUEST, reply)
+        status, reply = self.call("/v1/run", {**request, "arguments": {"a": 1},
+                                              "inputSchema": {"type": "object",
+                                                              "maxProperties": 0}})
+        self.assertEqual((status, reply["status"]), (HTTPStatus.OK, "failed"))
+        self.assertTrue(reply["error"].startswith("invalid_arguments"))
+
+    def test_cgroup_is_required_in_a_plane(self):
+        root = Path(tempfile.mkdtemp(prefix="naim-cgroup-missing-"))
+        self.addCleanup(root.rmdir)
+        service = SkillRunnerService(TOKEN, lambda: SkillRunner(launcher()),
+                                     cgroups=CgroupManager(root / "missing"),
+                                     require_cgroup=True, seccomp=True)
+        request = json.dumps(self.run_request('return {}')).encode()
+        for path in ("/v1/run", "/v1/test"):
+            self.assertEqual(service.handle("POST", path, request),
+                             (HTTPStatus.SERVICE_UNAVAILABLE,
+                              {"error": "cgroup_unavailable"}))
+        self.assertEqual(service.handle("POST", "/v1/check", request)[0],
+                         HTTPStatus.OK)
+        health = service.handle("GET", "/v1/health", b"")[1]
+        self.assertEqual((health["cgroup"], health["seccomp"]), (False, True))
 
     def test_short_token_is_refused(self):
         with self.assertRaises(ValueError):
@@ -132,18 +211,42 @@ class TransportTests(PackageTestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read())
 
-    def test_token_is_required(self):
-        self.assertEqual(self.fetch("/v1/health", None)[0], 401)
-        self.assertEqual(self.fetch("/v1/health", TOKEN + "x")[0], 401)
-        status, health = self.fetch("/v1/health", TOKEN)
+    def test_health_needs_no_token(self):
+        status, health = self.fetch("/v1/health", None)
         self.assertEqual(status, 200)
         self.assertEqual(health["runtime"]["libraries"],
                          "naim-skill-libs-2026.11")
+        self.assertEqual((health["cgroup"], health["seccomp"]), (False, False))
+
+    def test_token_is_required(self):
+        chain = [request_package(package) for package in self.csv_chain()]
+        for path in ("/v1/check", "/v1/test", "/v1/run"):
+            self.assertEqual(self.fetch(path, None, {"chain": chain})[0], 401)
+            self.assertEqual(
+                self.fetch(path, TOKEN + "x", {"chain": chain})[0], 401)
 
     def test_check_over_http(self):
         chain = [request_package(package) for package in self.csv_chain()]
         status, check = self.fetch("/v1/check", TOKEN, {"chain": chain})
         self.assertEqual((status, check["passed"]), (200, True))
+
+
+class ReadyFileTests(unittest.TestCase):
+    def test_ready_file_exists_while_the_service_listens(self):
+        folder = tempfile.TemporaryDirectory(prefix="naim-ready-test-")
+        self.addCleanup(folder.cleanup)
+        ready = Path(folder.name) / "naim-ready"
+        service = SkillRunnerService(TOKEN, lambda: SkillRunner(launcher()))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(service))
+        thread = threading.Thread(target=run_server, args=(server, ready))
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready.exists())
+        server.shutdown()
+        thread.join(timeout=10)
+        self.assertFalse(ready.exists())
 
 
 if __name__ == "__main__":

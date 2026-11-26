@@ -84,7 +84,7 @@ def main():
         "NAIM_INTERACTION_LISTEN_HOST": "127.0.0.1",
         "NAIM_INTERACTION_PORT": str(args.port),
         "NAIM_INTERACTION_UPSTREAM_BASE": args.upstream,
-        "NAIM_INTERACTION_DIRECT_PROXY_TOKEN": token,
+        "NAIM_PLANE_RUNTIME_TOKEN": token,
         "NAIM_CONTROLLER_URL": "",
     }
     for key, value in environment.items():

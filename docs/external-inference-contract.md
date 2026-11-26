@@ -51,6 +51,7 @@ Supported fields for chat requests:
 - `response_format`
 - `tools`
 - `tool_choice`
+- `naim_ctx`
 
 Controller-owned normalization:
 
@@ -78,6 +79,13 @@ Explicitly unsupported and rejected:
 `required`, or a named function choice. A tool-call response preserves `message.tool_calls`, a
 nullable `message.content`, and `finish_reason=tool_calls`. The controller does not start a text
 continuation after a tool call.
+
+The plane owns the tool names `skill_read`, `skill_run` and `naim_ctx`. A client tool with one of
+these names is rejected with `400 reserved_plane_tool` (`default` and `public-v1`).
+
+`naim_ctx` declares the context operations of program skills that the client does itself:
+`{"capabilities": ["files", "devices", "ui"]}` (any unique subset; absent means none). Other keys
+or values give `400 malformed_request`. See "Plane Tools".
 
 ## Status Contract
 
@@ -183,8 +191,22 @@ terminal events also include `applied_skills[]`, `auto_applied_skills[]`,
 `skill_resolution_mode`, and `skills_session_id`.
 
 A text `delta` event carries visible text in `delta`. A tool-call `delta` event carries the
-OpenAI-compatible tool-call fragments in `tool_calls` and an empty text `delta`. The terminal
+OpenAI-compatible tool-call fragments in `tool_calls` and an empty text `delta`. Fragments of the
+plane tools `skill_read` and `skill_run` are not sent, and the sent calls have the indexes 0, 1, 2…
+without gaps. The text that the model streams in a plane round stays in the answer. The terminal
 `complete` event carries the assembled assistant `message`.
+
+`progress` events carry a runtime `phase`. Clients skip unknown phases. Phases: `context_ready`,
+`model`, and `skill_run` while a program skill runs:
+
+```json
+{"request_id": "...", "session_id": "...", "source": "runtime", "phase": "skill_run",
+ "skillId": "csv-report", "version": 3, "stage": "started", "percent": null}
+```
+
+The controller sends one `skill_run` event with `stage: "started"` when each program run starts and
+one event per stage that the program reports (`ctx.progress(stage, percent)`). In `public-v1` the
+same data comes as `response.progress` with `phase: "skill_run"`.
 
 Terminal semantics:
 
@@ -279,3 +301,104 @@ Contextual resolution debugging:
 
 Plane selection and global catalog behavior for `SkillsFactory` are documented in
 [skills-factory.md](./skills-factory.md).
+
+## Plane Tools
+
+When the plane has `skills.programs.enabled=true` and at least one attached, enabled program skill
+with an approved current version and no `blocked_reason`, the controller adds two hidden tools to
+each model call and a skill index to the system prompt (one line per skill: id, name, first text
+line of its usage):
+
+- `skill_read {"skillId"}` returns `{"skillId","version","name","usage","inputSchema","effects"}`.
+- `skill_run {"skillId","version"?,"arguments":{}}` runs the program skill (default: the current
+  version) and returns `{"status","data","message","evidence","receipt"}` or
+  `{"error":"<code>","message","receipt"?}`. The receipt is `{"skillCallId","skillId","version",
+  "packageSha256","durationMs","ctxReceipts":[...]}`.
+
+`skill_run` checks: the skill is available on the plane; the version is approved; its chain is
+valid; the arguments match the input schema; the plane binding allows every effect of the version
+except `none` (`allowed_effects`, see `skills-factory.md`); a version with the effect `device` needs
+at least one `naim_ctx` capability. A failed check is a tool result, not an HTTP error. Error codes
+include `skill_unavailable`, `version_not_approved`, `chain_invalid`, `invalid_arguments`,
+`effect_not_allowed`, `client_capability_missing`, `runner_unavailable`, `runner_busy`, `timeout`,
+`skill_revoked`, `skill_call_expired`, `skill_call_interrupted` and `plane_round_limit`.
+
+Execution:
+
+- The controller runs plane tool calls between model calls in the same request (`default` stream
+  and non-stream, `public-v1`). The model never sees `naim_ctx`; the client never gets
+  `skill_read` or `skill_run` to answer.
+- A request has at most 8 plane rounds. After them the model gets no plane tools, and a further
+  plane call returns `{"error":"plane_round_limit"}`. A model that still calls plane tools ends the
+  request with `stop_reason: plane_round_limit`. Token and time budgets are shared with the request.
+- `ctx.knowledge.search` and `ctx.knowledge.read` use the plane Knowledge Vault with the knowledge
+  scope that the call started with: the owner, `knowledge_scope_id` and the selected knowledge of
+  the plane, with the rules of the interaction knowledge context. `knowledge.read` returns only
+  blocks of the selected knowledge (of the plane when it selects none). A resumed call keeps this
+  scope. `ctx.http.get` uses the plane WebGateway fetch when browsing is enabled, bounded by the
+  rest of the call time. Program skills cannot write to the Knowledge Vault in this stage.
+- The controller sends a busy runner (`503 busy`) the run again with a short backoff while the call
+  has time left; `runner_busy` comes only at the time limit. `limits.timeout_ms` bounds the whole
+  call, also across client answers.
+- A run that breaks the program contract revokes the called version through SkillsFactory (the
+  upstream SkillsFactory when the controller has one) with the reason `executor: <violation>`; the
+  tool result is `{"error":"skill_revoked"}`. A chain version that the program names as the source
+  is only a hint from untrusted code: it is added to the reason and is not revoked.
+
+### Continuation messages
+
+Only an unfinished response has hidden rounds: the client must answer tool calls (`default`:
+`finish_reason: tool_calls`, also for `naim_ctx`; `public-v1`: `response.tool_required`). Then the
+rounds come in `naim.continuation_messages` (`default`, non-stream response and the stream
+`complete` and `session_complete` events) or `continuation_messages` (`public-v1`). They are the
+plane rounds, `append_response` and `report_progress` rounds and the `naim_ctx` view, and they end
+with the assistant message of the calls that the client answers (in `default`, followed by the
+results of its plane calls).
+
+Client rule: if the response has `continuation_messages` (`naim.continuation_messages` in
+`default`), add them to the history instead of `message`, then add your tool results. A finished
+response has no such field: add `message` as before.
+
+With a stored session (`store=true`) the controller stores the same messages for an unfinished
+response, and only the final assistant message for a finished one. In `public-v1` an action
+explanation counts only after the last user message.
+
+When a model message has plane calls and client calls, the controller runs the plane calls first.
+`message.tool_calls` then has only the calls that the client answers.
+
+### Client operations (`naim_ctx`)
+
+A program that runs in the plane can ask for an operation of the groups `files`, `devices` or `ui`.
+If the client declared that capability, the controller stores the call and returns a tool call
+that replaces the `skill_run` call with the same id:
+
+```json
+{"id": "<skill_run call id>", "type": "function",
+ "function": {"name": "naim_ctx",
+              "arguments": "{\"skillCallId\":\"<32 hex>\",\"seq\":0,\"op\":\"files.read_bytes\",\"args\":{...},\"effect\":\"read\"}"}}
+```
+
+`default` ends with `finish_reason: tool_calls`; `public-v1` with `response.tool_required`. The
+client does the operation (it approves it itself) and answers in the next request with
+`{"role":"tool","tool_call_id":"<same id>","content":"{\"ok\":true,\"value\":...,\"error\":\"\",\"receipt\":{...}}"}`.
+
+- The controller takes the operation and its arguments from the stored call, never from the client.
+- A call is bound to the plane, the owner of the request that started it (`owner_kind`, user) and,
+  when that request continued a session (`session_id`), to that session. Only a request with the
+  same owner (and session) resumes it. An anonymous client without a session is bound only to the
+  plane and the call id.
+- The `seq` of the answered `naim_ctx` call must be the pending operation of the call:
+  `400 naim_ctx_seq_mismatch`. A `naim_ctx` call without a tool result: `400 naim_ctx_result_missing`.
+  A call that another request runs: `409 skill_call_running` (retryable). A running call older than
+  its time limit and 30 seconds has stopped: it fails with `skill_call_interrupted`.
+- The program runs again with the longer journal. If it needs the client again, the response is a
+  new `naim_ctx` call (next `seq`) and the model is not called.
+- Before each model call the controller rewrites the history: the first `naim_ctx` call of a skill
+  call becomes its `skill_run` call with the final result; later `naim_ctx` pairs of the same call
+  are removed. A pair of an unknown, expired or foreign call stays as a `skill_run` call
+  (`{"skillCallId"}` as arguments) with the result `{"error":"skill_call_expired"}`; a missing
+  result is added.
+- An open call (waiting for the client) is stored 24 hours after its last change. A completed or
+  failed call keeps its arguments and result (not its journal) 30 days.
+- Without the capability the call fails with `client_capability_missing`; the version is not
+  revoked.

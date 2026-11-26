@@ -272,7 +272,7 @@ void SkillsServer::StartControllerSyncLoop() {
 }
 
 std::vector<std::pair<std::string, std::string>> SkillsServer::ControllerSyncHeaders() const {
-  return {
+  std::vector<std::pair<std::string, std::string>> headers = {
       {"Accept", "application/json"},
       {"Cache-Control", "no-store"},
       {"X-Naim-Plane-Runtime-Role", "skills"},
@@ -280,6 +280,10 @@ std::vector<std::pair<std::string, std::string>> SkillsServer::ControllerSyncHea
       {"X-Naim-Plane-Runtime-Instance", config_.instance_name},
       {"X-Naim-Plane-Runtime-Node", config_.node_name},
   };
+  if (!config_.plane_runtime_token.empty()) {
+    headers.emplace_back("Authorization", "Bearer " + config_.plane_runtime_token);
+  }
+  return headers;
 }
 
 std::optional<std::string> SkillsServer::FetchPackage(

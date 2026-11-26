@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import base64
 import os
+import platform
 import shutil
 import unittest
 
 from naim_skill_runner import (BackendReply, BubblewrapLauncher, Limits,
                                SkillRunner)
+from naim_skill_runner.seccomp_filter import build_filter
 
 from .fixtures import (ANY_INPUT, ANY_OUTPUT, PDF_INPUT, PDF_OUTPUT,
                        PackageTestCase, minimal_pdf, sandbox_mode,
@@ -21,6 +23,16 @@ from .fixtures import (ANY_INPUT, ANY_OUTPUT, PDF_INPUT, PDF_OUTPUT,
 
 REQUIRED = sandbox_mode() == "bwrap"
 AVAILABLE = shutil.which("bwrap") is not None
+
+
+def seccomp_filter() -> bytes | None:
+    try:
+        return build_filter()
+    except Exception:  # No system Python with libseccomp bindings.
+        return None
+
+
+FILTER = seccomp_filter()
 
 
 @unittest.skipUnless(REQUIRED or AVAILABLE, "bubblewrap is not available")
@@ -130,6 +142,86 @@ class SandboxTests(PackageTestCase):
             input_schema=PDF_INPUT, output_schema=PDF_OUTPUT)
         self.assertEqual(outcome.status, "completed", outcome.to_json())
         self.assertEqual(outcome.result["data"]["count"], 3)
+
+
+@unittest.skipUnless(FILTER is not None, "libseccomp bindings are not available")
+class SeccompFilterTests(PackageTestCase):
+    def test_filter_is_a_bpf_program(self):
+        # A classic BPF instruction has 8 bytes.
+        self.assertEqual(len(FILTER) % 8, 0)
+        self.assertGreater(len(FILTER), 8 * 40)
+
+    @unittest.skipUnless(REQUIRED or AVAILABLE, "bubblewrap is not available")
+    @unittest.skipUnless(platform.machine() == "x86_64",
+                         "the test uses x86_64 system call numbers")
+    def test_program_calls_are_denied(self):
+        source = "import ctypes\nimport errno\n" + single_skill("probe", """
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+            found = {}
+            for name, number in (("mount", 165), ("unshare", 272),
+                                 ("ptrace", 101), ("io_uring_setup", 425),
+                                 ("keyctl", 250), ("clone3", 435),
+                                 ("open_tree", 428), ("fsopen", 430),
+                                 ("pidfd_getfd", 438), ("mount_setattr", 442)):
+                ctypes.set_errno(0)
+                result = libc.syscall(number, 0, 0, 0, 0, 0)
+                found[name] = errno.errorcode.get(ctypes.get_errno(), "")
+                if result >= 0:
+                    found[name] = "allowed"
+            return found
+        """)
+        package = self.package("probe", {"skill.py": source})
+        outcome = SkillRunner(BubblewrapLauncher(seccomp_filter=FILTER)).run(
+            [package], {}, input_schema=ANY_INPUT, output_schema=ANY_OUTPUT)
+        self.assertEqual(outcome.status, "completed", outcome.to_json())
+        self.assertEqual(outcome.result["data"], {
+            "mount": "EPERM", "unshare": "EPERM", "ptrace": "EPERM",
+            "io_uring_setup": "EPERM", "keyctl": "EPERM", "clone3": "ENOSYS",
+            "open_tree": "EPERM", "fsopen": "EPERM", "pidfd_getfd": "EPERM",
+            "mount_setattr": "EPERM"})
+
+
+
+def apparmor_profile() -> str:
+    try:
+        with open("/proc/self/attr/current", encoding="utf-8") as stream:
+            return stream.read().split(" ")[0].strip()
+    except OSError:
+        return ""
+
+
+@unittest.skipUnless(apparmor_profile() == "naim-skill-runner",
+                     "runs only under the naim-skill-runner AppArmor profile")
+class AppArmorProfileTests(PackageTestCase):
+    def test_unmasked_kernel_files_are_denied(self):
+        source = single_skill("probe", """
+            found = {}
+            for path in ("/proc/keys", "/proc/timer_list", "/proc/interrupts",
+                         "/proc/sched_debug", "/proc/acpi", "/proc/cpuinfo"):
+                try:
+                    if path == "/proc/acpi":
+                        found[path] = len(os.listdir(path)) >= 0
+                    else:
+                        with builtins.open(path, "rb") as stream:
+                            stream.read(1)
+                        found[path] = True
+                except FileNotFoundError:
+                    found[path] = None
+                except OSError:
+                    found[path] = False
+            return found
+        """)
+        package = self.package("probe", {
+            "skill.py": "import builtins\nimport os\n" + source})
+        outcome = SkillRunner(BubblewrapLauncher()).run(
+            [package], {}, input_schema=ANY_INPUT, output_schema=ANY_OUTPUT)
+        self.assertEqual(outcome.status, "completed", outcome.to_json())
+        found = outcome.result["data"]
+        self.assertTrue(found.pop("/proc/cpuinfo"))
+        # A file that the kernel does not have is also not readable.
+        self.assertTrue(all(value in (False, None) for value in found.values()),
+                        found)
 
 
 if __name__ == "__main__":

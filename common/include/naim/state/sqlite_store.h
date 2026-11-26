@@ -513,6 +513,37 @@ struct PlaneSkillBindingRecord {
   std::vector<std::string> naim_links;
   std::string created_at;
   std::string updated_at;
+  // The program effects that the plane allows: read, write, network, device.
+  std::vector<std::string> allowed_effects{"read"};
+};
+
+// One call of a program skill through the plane tool skill_run. The journal
+// holds the context operations of the call; the client cannot change it.
+struct SkillCallRecord {
+  std::string id;
+  std::string plane_name;
+  // The owner of the request that started the call. A resume must match it.
+  std::string owner_kind;
+  std::optional<int> owner_user_id;
+  // The continued conversation session of that request; empty without one.
+  std::string session_id;
+  // The Knowledge Vault scope of the call: {"scopeId","selectedKnowledgeIds"}.
+  std::string knowledge_json = "{}";
+  std::string tool_call_id;
+  std::string skill_id;
+  int version = 0;
+  std::string package_sha256;
+  std::string arguments_json = "{}";
+  std::string journal_json = "[]";
+  std::string pending_json = "null";
+  std::string status = "running";  // running, suspended, completed or failed
+  std::string result_json = "null";
+  int duration_ms = 0;
+  std::string created_at;
+  std::string updated_at;
+  // Empty on insert: 24 hours after the insert. A completed or failed call
+  // expires 30 days after it finished.
+  std::string expires_at;
 };
 
 struct PlaneSkillCatalogRecord {
@@ -823,6 +854,15 @@ public:
   bool DeletePlaneSkillBinding(const std::string &plane_name,
                                const std::string &skill_id);
   int DeletePlaneSkillBindingsForSkill(const std::string &skill_id);
+  // Inserts a skill call. Expired calls are deleted first.
+  void InsertSkillCall(const SkillCallRecord &call);
+  // A call that has not expired.
+  std::optional<SkillCallRecord> LoadSkillCall(const std::string &id) const;
+  // Writes the call when its stored status is `expected_status`. Returns
+  // false when another request changed the call first. A completed or failed
+  // call drops its journal and is kept for 30 days.
+  bool UpdateSkillCall(const SkillCallRecord &call,
+                       const std::string &expected_status);
   void UpsertInteractionSession(const InteractionSessionRecord &session);
   bool
   UpdateInteractionSessionVersioned(const InteractionSessionRecord &session,
@@ -879,10 +919,11 @@ public:
   void UpsertControllerSetting(const std::string &setting_key,
                                const std::string &setting_value);
   bool DeleteControllerSetting(const std::string &setting_key);
-  std::string LoadOrCreateInteractionDirectProxyToken(
-      const std::string &plane_name);
-  std::string RotateInteractionDirectProxyToken(
-      const std::string &plane_name);
+  // The plane runtime token (see plane_runtime_token.h).
+  std::optional<std::string>
+  LoadPlaneRuntimeToken(const std::string &plane_name) const;
+  std::string LoadOrCreatePlaneRuntimeToken(const std::string &plane_name);
+  std::string RotatePlaneRuntimeToken(const std::string &plane_name);
   bool DeleteModelLibraryDownloadJob(const std::string &job_id);
   bool DeleteModelTrainingJob(const std::string &job_id);
   bool UpdatePlaneState(const std::string &plane_name,

@@ -128,8 +128,8 @@ function buildState() {
   };
   const planeSkills = {
     maglev: [
-      { id: "csv-report", enabled: true, session_ids: ["sess-7f2a"], naim_links: [] },
-      { id: "answer-style", enabled: false, session_ids: [], naim_links: ["naim://maglev/style"] },
+      { id: "csv-report", enabled: true, session_ids: ["sess-7f2a"], naim_links: [], allowed_effects: ["read"] },
+      { id: "answer-style", enabled: false, session_ids: [], naim_links: ["naim://maglev/style"], allowed_effects: ["read"] },
     ],
   };
   return { skills, versions, planeSkills, requests: [] };
@@ -168,7 +168,7 @@ async function mockSkillsApi(page, state) {
     if (planeMatch) {
       const [, plane, skillId, action] = planeMatch;
       const bindings = state.planeSkills[plane] || (state.planeSkills[plane] = []);
-      if (action === "attach") bindings.push({ id: skillId, enabled: true, session_ids: [], naim_links: [] });
+      if (action === "attach") bindings.push({ id: skillId, enabled: true, session_ids: [], naim_links: [], allowed_effects: ["read"] });
       if (skillId && method === "PATCH") Object.assign(bindings.find((item) => item.id === skillId), body);
       if (skillId && method === "DELETE") bindings.splice(bindings.findIndex((item) => item.id === skillId), 1);
       return json({
@@ -375,12 +375,45 @@ test.describe("Skills Factory v2", () => {
     expect(state.requests).toContainEqual({
       method: "PATCH",
       path: "/api/v1/planes/maglev/skills/answer-style",
-      body: { enabled: false, session_ids: ["sess-1", "sess-2"], naim_links: ["naim://maglev/style"] },
+      body: { enabled: false, session_ids: ["sess-1", "sess-2"], naim_links: ["naim://maglev/style"], allowed_effects: ["read"] },
     });
     await attached.filter({ hasText: "Table read" }).getByRole("button", { name: "Detach" }).click();
     await page.getByRole("dialog", { name: "Detach skill" }).getByRole("button", { name: "Detach" }).click();
     await expect(attached).toHaveCount(2);
     expect(state.requests).toContainEqual({ method: "POST", path: "/api/v1/planes/maglev/skills/table-read/attach", body: null });
+  });
+
+  test("plane skills: allowed program effects of a binding", async ({ page }, testInfo) => {
+    const state = buildState();
+    await mockSkillsApi(page, state);
+    await page.goto("/skills?view=plane&plane=maglev");
+    const attached = page.locator(".plane-skills-panel .list-card");
+    const csv = attached.filter({ hasText: "CSV report" });
+    await expect(csv.getByText("Effects: read", { exact: true })).toBeVisible();
+    await expect(attached.filter({ hasText: "Answer style" }).getByText(/^Effects:/)).toHaveCount(0);
+    const width = page.viewportSize().width;
+    await capture(page, `${testInfo.project.name}-${width}-plane-effects-list`);
+
+    await attached.filter({ hasText: "Answer style" }).getByRole("button", { name: "Edit binding" }).click();
+    await expect(page.getByRole("group", { name: "Allowed program effects" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await csv.getByRole("button", { name: "Edit binding" }).click();
+    const effects = page.getByRole("group", { name: "Allowed program effects" });
+    await expect(effects).toBeVisible();
+    await expect(effects.getByRole("checkbox", { name: /^Read/ })).toBeChecked();
+    await expect(effects.getByRole("checkbox", { name: /^Network/ })).not.toBeChecked();
+    await effects.getByRole("checkbox", { name: /^Network/ }).check();
+    await effects.scrollIntoViewIfNeeded();
+    await capture(page, `${testInfo.project.name}-${width}-plane-effects-edit`);
+    await page.getByRole("button", { name: "Save binding" }).click();
+    expect(state.requests).toContainEqual({
+      method: "PATCH",
+      path: "/api/v1/planes/maglev/skills/csv-report",
+      body: { enabled: true, session_ids: ["sess-7f2a"], naim_links: [], allowed_effects: ["read", "network"] },
+    });
+    await expect(csv.getByText("Effects: read, network", { exact: true })).toBeVisible();
+    await capture(page, `${testInfo.project.name}-${width}-plane-effects-saved`);
   });
 
   test("plane editor attaches skills from the catalog", async ({ page }, testInfo) => {

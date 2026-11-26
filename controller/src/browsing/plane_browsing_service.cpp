@@ -110,9 +110,10 @@ HttpResponse SendPlaneWebGatewayRequest(
     const std::string& method,
     const std::string& path,
     const std::string& body = "",
-    const std::vector<std::pair<std::string, std::string>>& headers = {}) {
+    const std::vector<std::pair<std::string, std::string>>& headers = {},
+    int timeout_ms = 0) {
   if (!target.route_via_hostd_proxy) {
-    return SendControllerHttpRequest(target, method, path, body, headers);
+    return SendControllerHttpRequest(target, method, path, body, headers, timeout_ms);
   }
   if (db_path.empty() || target.node_name.empty()) {
     return BuildProxyErrorResponse(
@@ -171,8 +172,12 @@ HttpResponse SendPlaneWebGatewayRequest(
   }
   const int assignment_id = assignments.back().id;
   const auto started_at = std::chrono::steady_clock::now();
-  const auto timeout = naim::core::WebGatewayResponseTimeout(method) +
-                       naim::core::kRuntimeProxyQueueAllowance;
+  auto timeout = std::chrono::duration_cast<std::chrono::milliseconds>(
+      naim::core::WebGatewayResponseTimeout(method) +
+      naim::core::kRuntimeProxyQueueAllowance);
+  if (timeout_ms > 0) {
+    timeout = std::min(timeout, std::chrono::milliseconds(timeout_ms));
+  }
   while (std::chrono::steady_clock::now() - started_at < timeout) {
     const auto current = store.LoadHostAssignment(assignment_id);
     if (!current.has_value()) {
@@ -343,7 +348,8 @@ std::optional<HttpResponse> PlaneBrowsingService::ProxyPlaneBrowsingRequest(
     const std::string& path_suffix,
     const std::string& body,
     std::string* error_code,
-    std::string* error_message) const {
+    std::string* error_message,
+    int timeout_ms) const {
   if (!IsEnabled(desired_state)) {
     if (error_code != nullptr) {
       *error_code = "webgateway_disabled";
@@ -372,7 +378,8 @@ std::optional<HttpResponse> PlaneBrowsingService::ProxyPlaneBrowsingRequest(
         method,
         NormalizeWebGatewayPathSuffix(path_suffix),
         body,
-        DefaultJsonHeaders());
+        DefaultJsonHeaders(),
+        timeout_ms);
   } catch (const std::exception& error) {
     if (error_code != nullptr) {
       *error_code = "webgateway_upstream_failed";

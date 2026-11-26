@@ -106,10 +106,6 @@ class FakeChannel:
             raise ContextError(f"Knowledge block not found: {blockId}")
         return self.knowledge[blockId]
 
-    def _knowledge_put(self, key: str, value: dict[str, Any]) -> dict[str, Any]:
-        self.knowledge[key] = {"id": key, **value}
-        return {"id": key}
-
     def _http_get(self, url: str) -> dict[str, Any]:
         if url not in self.http:
             raise ContextError(f"No test page for {url}")

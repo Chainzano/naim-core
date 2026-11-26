@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timezone
 
 from naim_skill import Context, ContextError, Result, Skill
+from naim_skill._operations import OPERATIONS
 from naim_skill.testing import FakeContext, UndeclaredEffectError, context_for
 
 
@@ -92,8 +93,9 @@ class FakeContextTests(unittest.TestCase):
         ctx = FakeContext(knowledge=[{"id": "k1", "text": "Склад в Риге"}])
         self.assertEqual(ctx.knowledge.search("риге")[0]["id"], "k1")
         self.assertEqual(ctx.knowledge.read("k1")["text"], "Склад в Риге")
-        ctx.knowledge.put("k2", {"text": "Новый"})
-        self.assertEqual(ctx.knowledge.read("k2")["text"], "Новый")
+        # Writing to the plane Knowledge Vault is not a program operation yet.
+        self.assertFalse(hasattr(ctx.knowledge, "put"))
+        self.assertNotIn("knowledge.put", OPERATIONS)
 
     def test_time_and_random_come_from_the_context(self):
         moment = datetime(2026, 11, 26, 10, 0, tzinfo=timezone.utc)

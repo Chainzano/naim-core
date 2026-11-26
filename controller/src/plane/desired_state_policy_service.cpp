@@ -179,6 +179,7 @@ bool DesiredStatePolicyService::NodeAllowsInstanceRole(
       return role == naim::InstanceRole::Infer ||
              role == naim::InstanceRole::App ||
              role == naim::InstanceRole::Skills ||
+             role == naim::InstanceRole::SkillRunner ||
              role == naim::InstanceRole::Interaction;
     case naim::HostExecutionMode::WorkerOnly:
       return role == naim::InstanceRole::Worker;

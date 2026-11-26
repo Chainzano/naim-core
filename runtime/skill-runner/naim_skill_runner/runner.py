@@ -251,6 +251,7 @@ class _Session:
         self.result_limit = result_limit
         self.buffer = bytearray()
         self.stderr = bytearray()
+        self.limit_error = ""
         self._stderr_thread = threading.Thread(target=self._drain_stderr,
                                                daemon=True)
         self._stderr_thread.start()
@@ -326,6 +327,7 @@ class _Session:
             except ProcessLookupError:
                 pass
         self.process.wait()
+        self.limit_error = self.launched.limit_error()
         self._stderr_thread.join(timeout=5)
         for stream in (self.process.stdin, self.process.stdout,
                        self.process.stderr):
@@ -440,6 +442,8 @@ class SkillRunner:
         finally:
             stderr = session.stop()
         duration = int((time.monotonic() - started) * 1000)
+        if error.startswith("program_exit") and session.limit_error:
+            error = session.limit_error
         if outcome is None:
             outcome = Outcome("failed", error=error, violation=violation,
                               violation_source=source)
@@ -611,6 +615,8 @@ class SkillRunner:
                 error=f"executor_error: {type(failure).__name__}: {failure}")
         finally:
             stderr = session.stop()
+        if report.error.startswith("program_exit") and session.limit_error:
+            report = TestReport(error=session.limit_error)
         if report.error.startswith("program_exit"):
             report = TestReport(error=f"{report.error}\n{stderr[-2000:]}")
         return report

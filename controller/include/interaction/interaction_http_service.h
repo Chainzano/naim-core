@@ -57,11 +57,26 @@ class InteractionHttpService {
       const naim::controller::PlaneInteractionResolution& resolution,
       naim::controller::InteractionRequestContext* request_context) const;
 
+  // Prepares the plane tools of the available program skills and checks the
+  // naim_ctx results of the history. The session executors run the rounds.
+  std::optional<naim::controller::InteractionValidationError> ResolveRequestPlaneTools(
+      const naim::controller::PlaneInteractionResolution& resolution,
+      naim::controller::InteractionRequestContext* request_context) const;
+
   std::optional<naim::controller::InteractionValidationError> ResolveRequestContext(
       const naim::controller::PlaneInteractionResolution& resolution,
       naim::controller::InteractionRequestContext* request_context) const;
 
   const InteractionHttpSupport& support_for_proxy() const { return support_; }
+
+  using PlaneSkillRevoker = std::function<void(const std::string& db_path,
+                                               const std::string& skill_id,
+                                               int version,
+                                               const std::string& reason)>;
+  // Revokes a program version that broke its contract in a plane tool call.
+  void SetPlaneSkillRevoker(PlaneSkillRevoker revoker) {
+    plane_skill_revoker_ = std::move(revoker);
+  }
 
   HttpResponse BuildSessionResponse(
       const naim::controller::PlaneInteractionResolution& resolution,
@@ -90,4 +105,5 @@ class InteractionHttpService {
 
  private:
   InteractionHttpSupport support_;
+  PlaneSkillRevoker plane_skill_revoker_;
 };

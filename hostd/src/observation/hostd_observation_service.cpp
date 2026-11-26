@@ -88,6 +88,17 @@ void HostdObservationService::ReportLocalObservedState(
       onboarding_key_file,
       node_name,
       storage_root);
+  std::string status_message = "manual heartbeat";
+  std::vector<std::string> problems;
+  try {
+    problems = support_.SuperviseSkillRunnerCgroups(node_name, state_root);
+  } catch (const std::exception& error) {
+    problems.push_back(std::string("skill-runner cgroup supervision failed: ") + error.what());
+  }
+  for (const auto& problem : problems) {
+    std::cerr << "[hostd] " << problem << "\n";
+    status_message += "; " + problem;
+  }
   ReportObservedState(
       *backend,
       support_.BuildObservedStateSnapshot(
@@ -95,7 +106,7 @@ void HostdObservationService::ReportLocalObservedState(
           storage_root,
           state_root,
           naim::HostObservationStatus::Idle,
-          "manual heartbeat"),
+          status_message),
       "hostd report-observed-state");
 }
 

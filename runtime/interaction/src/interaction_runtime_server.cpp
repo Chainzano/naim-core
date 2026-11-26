@@ -30,6 +30,7 @@
 #include "interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/state/plane_runtime_token.h"
 #include "skills/plane_skill_contextual_resolver_service.h"
 #include "skills/plane_skills_service.h"
 
@@ -89,7 +90,8 @@ bool DirectProxyTokenMatches(
     return true;
   }
   const auto it = request.headers.find("x-naim-interaction-direct-proxy-token");
-  return it != request.headers.end() && it->second == expected_token;
+  return it != request.headers.end() &&
+         naim::PlaneRuntimeTokenMatches(it->second, expected_token);
 }
 
 std::optional<std::string> FindRequestHeader(

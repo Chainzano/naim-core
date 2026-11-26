@@ -184,6 +184,9 @@ json StateJsonSettingsCodecs::ToJson(const SkillsSettings& skills) {
   if (!skills.factory_skill_ids.empty()) {
     result["factory_skill_ids"] = skills.factory_skill_ids;
   }
+  if (skills.programs_enabled) {
+    result["programs"] = json{{"enabled", true}};
+  }
   return result;
 }
 
@@ -441,6 +444,9 @@ SkillsSettings StateJsonSettingsCodecs::SkillsSettingsFromJson(
         skills.factory_skill_ids.push_back(item.get<std::string>());
       }
     }
+  }
+  if (value.contains("programs") && value.at("programs").is_object()) {
+    skills.programs_enabled = value.at("programs").value("enabled", false);
   }
   return skills;
 }

@@ -17,6 +17,7 @@
 #include "interaction/interaction_utf8_payload_sanitizer.h"
 #include "naim/runtime/model_adapter.h"
 #include "skills/plane_skills_service.h"
+#include "skills/plane_tools_service.h"
 
 namespace naim::controller {
 
@@ -65,6 +66,14 @@ std::string BuildInteractionUpstreamBodyPayload(
               .get<std::string>();
       if (!skills_instruction.empty()) {
         system_instruction_parts.push_back(skills_instruction);
+      }
+    }
+    if (payload.contains(kPlaneToolsSystemInstructionPayloadKey) &&
+        payload.at(kPlaneToolsSystemInstructionPayloadKey).is_string()) {
+      const std::string plane_tools_instruction =
+          payload.at(kPlaneToolsSystemInstructionPayloadKey).get<std::string>();
+      if (!plane_tools_instruction.empty()) {
+        system_instruction_parts.push_back(plane_tools_instruction);
       }
     }
     if (payload.contains(
@@ -204,6 +213,7 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");
   payload.erase(PlaneSkillsService::kSystemInstructionPayloadKey);
+  payload.erase(kPlaneToolsSystemInstructionPayloadKey);
   payload.erase(PlaneSkillsService::kAppliedSkillsPayloadKey);
   payload.erase(PlaneSkillsService::kSkillsSessionIdPayloadKey);
   payload.erase(InteractionBrowsingService::kSystemInstructionPayloadKey);

@@ -8,7 +8,22 @@ export function buildEmptySkillBindingForm() {
     enabled: true,
     sessionIdsText: "",
     naimLinksText: "",
+    allowedEffects: ["read"],
   };
+}
+
+// Program effects that a plane binding can allow. Context operations on the
+// device (files, devices, UI) are approved by the client itself.
+export const PROGRAM_BINDING_EFFECTS = [
+  { value: "read", label: "Read", detail: "Knowledge Vault and client files" },
+  { value: "write", label: "Write", detail: "Changes data" },
+  { value: "network", label: "Network", detail: "Web pages through WebGateway" },
+  { value: "device", label: "Device", detail: "Device commands and app actions" },
+];
+
+export function normalizeAllowedEffects(value) {
+  const allowed = new Set(Array.isArray(value) ? value : ["read"]);
+  return PROGRAM_BINDING_EFFECTS.map((effect) => effect.value).filter((effect) => allowed.has(effect));
 }
 
 export function normalizeChatLanguage(value) {

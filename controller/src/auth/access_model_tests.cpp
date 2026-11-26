@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -380,6 +381,30 @@ void TestPlaneApiAlwaysNeedsCredential() {
   runtime_sync.headers["x-naim-plane-runtime-node"] = "missing-node";
   Expect(fixture.router.HandleRequest(runtime_sync).status_code == 401,
          "runtime headers of an unknown instance are not a credential");
+  const auto desired = store.LoadDesiredState(plane);
+  const auto skills = std::find_if(
+      desired->instances.begin(), desired->instances.end(),
+      [](const naim::InstanceSpec &instance) {
+        return instance.role == naim::InstanceRole::Skills;
+      });
+  Expect(skills != desired->instances.end(), "the test plane has a skills instance");
+  runtime_sync.headers["x-naim-plane-runtime-instance"] = skills->name;
+  runtime_sync.headers["x-naim-plane-runtime-node"] = skills->node_name;
+  Expect(fixture.router.HandleRequest(runtime_sync).status_code == 401,
+         "runtime headers of a known instance are not a credential without the token");
+  const auto token = store.LoadOrCreatePlaneRuntimeToken(plane);
+  runtime_sync.headers["authorization"] = "Bearer " + token.substr(0, token.size() - 1) + "x";
+  Expect(fixture.router.HandleRequest(runtime_sync).status_code == 401,
+         "a wrong plane runtime token is not a credential");
+  runtime_sync.headers["authorization"] = "Bearer " + store.LoadOrCreatePlaneRuntimeToken("other");
+  Expect(fixture.router.HandleRequest(runtime_sync).status_code == 401,
+         "the runtime token of another plane is not a credential");
+  runtime_sync.headers["authorization"] = "Bearer " + token;
+  Expect(fixture.router.HandleRequest(runtime_sync).status_code != 401,
+         "the skills replica syncs with the plane runtime token");
+  runtime_sync.method = "POST";
+  Expect(fixture.router.HandleRequest(runtime_sync).status_code == 401,
+         "the plane runtime token allows only the catalog reads");
   std::cout << "ok: plane-api-always-needs-credential" << '\n';
 }
 

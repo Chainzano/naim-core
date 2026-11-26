@@ -62,6 +62,12 @@ int ControllerCompositionRoot::Serve(
   auto plane_http_service = factory_->CreatePlaneHttpService();
   auto skills_factory_http_service =
       factory_->CreateSkillsFactoryHttpService(skills_factory_upstream);
+  // A program that breaks its contract is revoked like an operator revoke.
+  interaction_http_service.SetPlaneSkillRevoker(
+      [&skills_factory_http_service](const std::string& db_path, const std::string& skill_id,
+                                     int version, const std::string& reason) {
+        skills_factory_http_service.RevokeVersion(db_path, skill_id, version, reason);
+      });
   auto read_model_service = factory_->CreateReadModelService();
   auto read_model_http_service =
       factory_->CreateReadModelHttpService(read_model_service);

@@ -22,8 +22,16 @@ namespace naim::hostd {
 
 namespace {
 
+// A skill run gets at most the call deadline of the program (limits.timeout_ms)
+// plus its start. The request carries the package files and the journal.
+constexpr int kSkillRunnerResponseTimeoutSeconds = 60;
+constexpr std::size_t kSkillRunnerBodyLimit = 8 * 1024 * 1024;
+
 int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy,
                                const std::string& method) {
+  if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
+    return kSkillRunnerResponseTimeoutSeconds;
+  }
   if (policy == HostdRuntimeProxyPolicy::WebGateway) {
     return static_cast<int>(naim::core::WebGatewayResponseTimeout(method).count());
   }
@@ -91,6 +99,25 @@ std::map<std::string, std::string> HostdRuntimeHttpProxy::ParseProxyHeaders(
   return headers;
 }
 
+std::map<std::string, std::string> HostdRuntimeHttpProxy::WithSkillRunnerToken(
+    std::map<std::string, std::string> headers,
+    const std::optional<naim::DesiredState>& local_state) {
+  std::erase_if(headers, [](const auto& header) {
+    return LowercaseAscii(header.first) == "authorization";
+  });
+  if (local_state.has_value()) {
+    for (const auto& instance : local_state->instances) {
+      if (instance.role != naim::InstanceRole::SkillRunner) continue;
+      const auto token = instance.environment.find("NAIM_SKILL_RUNNER_TOKEN");
+      if (token != instance.environment.end() && !token->second.empty()) {
+        headers["Authorization"] = "Bearer " + token->second;
+        return headers;
+      }
+    }
+  }
+  throw std::runtime_error("skill-runner-http has no applied skill runner token on this node");
+}
+
 HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     const std::string& host, int port, const std::string& method,
     const std::string& path, const std::string& body,
@@ -108,6 +135,10 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   if (!IsAllowedProxyPath(policy, method, path)) {
     throw std::runtime_error(proxy_label + " rejected unsupported path: " +
                              path.substr(0, path.find('?')));
+  }
+  if (policy == HostdRuntimeProxyPolicy::SkillRunner &&
+      body.size() > kSkillRunnerBodyLimit) {
+    throw std::runtime_error(proxy_label + " request body exceeds its byte limit");
   }
 
   const std::string private_service_token = policy == HostdRuntimeProxyPolicy::KnowledgeVault
@@ -331,6 +362,11 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
     }
     return false;
   }
+  if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
+    // hostd adds the Authorization header itself (WithSkillRunnerToken).
+    return (method == "GET" && route == "/v1/health") ||
+           (method == "POST" && route == "/v1/run");
+  }
   if (policy == HostdRuntimeProxyPolicy::App) {
     if (method == "GET" && route == "/health") {
       return true;
@@ -368,6 +404,9 @@ std::string HostdRuntimeHttpProxy::PolicyLabel(HostdRuntimeProxyPolicy policy) {
   }
   if (policy == HostdRuntimeProxyPolicy::App) {
     return "app-runtime-http";
+  }
+  if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
+    return "skill-runner-http";
   }
   return "runtime-direct-http";
 }

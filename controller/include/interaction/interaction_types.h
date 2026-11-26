@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -15,6 +16,8 @@
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
+
+class PlaneTools;
 
 class InteractionUpstreamHttpError : public std::runtime_error {
  public:
@@ -158,6 +161,10 @@ struct InteractionSessionResult {
   nlohmann::json effective_completion_policy = nullptr;
   // Kept only for a requested trace; assistant_message never carries it.
   InteractionReasoningTrace reasoning;
+  // Only for an unfinished response (the client must answer tool calls): the
+  // hidden rounds of the request and the assistant message of those calls.
+  // The client adds them to its history, then its tool results.
+  nlohmann::json continuation_messages = nlohmann::json::array();
 };
 
 struct InteractionRequestContext {
@@ -180,6 +187,10 @@ struct InteractionRequestContext {
   bool persist_conversation = true;
   bool interactive_dispatch = false;
   int dispatch_timeout_ms = 90000;
+  // naim_ctx.capabilities: the context operations that the client does.
+  std::vector<std::string> naim_ctx_capabilities;
+  // The plane tools of this request, or null.
+  std::shared_ptr<const PlaneTools> plane_tools;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

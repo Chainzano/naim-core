@@ -52,6 +52,31 @@ InteractionConversationRecordBuilder::AppendNewMessageRecords(
 }
 
 std::vector<naim::InteractionMessageRecord>
+InteractionConversationRecordBuilder::AppendMessageRecords(
+    std::vector<naim::InteractionMessageRecord> existing,
+    const json& messages,
+    const json& usage,
+    const std::string& created_at) const {
+  const InteractionConversationPayloadBuilder payload_builder;
+  int next_seq = existing.empty() ? 0 : existing.back().seq + 1;
+  const std::size_t count = messages.is_array() ? messages.size() : 0;
+  for (std::size_t index = 0; index < count; ++index) {
+    const auto& message = messages.at(index);
+    naim::InteractionMessageRecord record;
+    record.session_id = existing.empty() ? "" : existing.front().session_id;
+    record.seq = next_seq++;
+    record.role = message.value("role", std::string{});
+    record.kind = record.role;
+    record.content_json = payload_builder.JsonString(message);
+    record.usage_json =
+        index + 1 == count ? payload_builder.JsonString(usage) : std::string("{}");
+    record.created_at = created_at;
+    existing.push_back(std::move(record));
+  }
+  return existing;
+}
+
+std::vector<naim::InteractionMessageRecord>
 InteractionConversationRecordBuilder::AssignSessionId(
     std::vector<naim::InteractionMessageRecord> records,
     const std::string& session_id) const {
