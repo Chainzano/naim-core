@@ -11,8 +11,9 @@ namespace naim::controller {
 
 // Diagnostic copy of the model reasoning text for one interaction request.
 // The controller keeps it only when the plane sets interaction.reasoning_trace
-// and the request sets include_reasoning. The text goes to the client as
-// choices[0].message.reasoning_content and is not stored or sent to a model.
+// and the request sets include_reasoning. A stream sends it live as reasoning
+// events, and the text goes to the client as
+// choices[0].message.reasoning_content. It is not stored or sent to a model.
 class InteractionReasoningTrace {
  public:
   static constexpr std::size_t kMaxBytes = 64 * 1024;

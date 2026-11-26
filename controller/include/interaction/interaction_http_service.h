@@ -30,7 +30,7 @@ class InteractionHttpService {
                                .at("response_streaming").at("effective").get<bool>();
     return [streaming, send = std::move(send)](
                const std::string& event, const nlohmann::json& payload) {
-      if (!streaming && event == "delta") {
+      if (!streaming && (event == "delta" || event == "reasoning")) {
         return true;
       }
       return send(event, payload);
