@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
@@ -44,6 +45,21 @@ constexpr const char* kLegacySelect =
 // POSIX file locks are process-wide. Also serialize threads and separate
 // connections in this process; one mutex avoids an unbounded registry of paths.
 std::timed_mutex repository_mutex;
+
+// Every controller store of a path runs Initialize, and each HTTP request
+// and worker tick opens a store. Opening RocksDB there each time recovered
+// its log and wrote a new manifest about 44 times a second on main. The
+// canonical store is opened once per path in a process; each store
+// operation still opens it and recovers the SQL index.
+std::mutex initialized_mutex;
+std::set<std::string>& InitializedStores() {
+  static std::set<std::string> paths;
+  return paths;
+}
+void RememberInitialized(const std::filesystem::path& path) {
+  std::lock_guard guard(initialized_mutex);
+  InitializedStores().insert(path.string());
+}
 
 class StoreLock final {
  public:
@@ -363,6 +379,12 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
   StoreLock lock(store_path_);
   initialize_schema();
   const bool legacy = sqlite_store_support::TableHasColumn(db_, "skills_factory_skills", "content");
+  // A removed store still fails closed: without CURRENT the full open runs.
+  if (!legacy && std::filesystem::exists(store_path_ / "CURRENT")) {
+    std::lock_guard guard(initialized_mutex);
+    if (InitializedStores().contains(store_path_.string()))
+      return;
+  }
   auto rocks = OpenStore(store_path_, legacy);
   const auto version = Get(*rocks, kVersionKey);
   if (version && *version != "1") {
@@ -370,6 +392,7 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
   }
   if (!legacy) {
     RecoverIndex(db_, *rocks);
+    RememberInitialized(store_path_);
     return;
   }
 
@@ -446,6 +469,7 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
   }
   Exec(db_, "PRAGMA foreign_keys=ON");
   RecoverIndex(db_, *rocks);
+  RememberInitialized(store_path_);
 }
 
 void SkillsFactoryRepository::UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill) {
