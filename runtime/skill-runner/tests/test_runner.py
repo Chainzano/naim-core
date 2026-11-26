@@ -194,6 +194,34 @@ class RunnerTests(PackageTestCase):
                                     output_schema=CSV_OUTPUT)
         self.assertIn("Cannot load", outcome.violation)
 
+    def test_violation_names_the_chain_version(self):
+        chain = self.csv_chain()
+        (chain[0].directory / "skill.py").write_text(
+            (chain[0].directory / "skill.py").read_text(encoding="utf-8")
+            .replace('skill_id = "table-read"', 'skill_id = "other"'),
+            encoding="utf-8")
+        outcome = self.runner().run(chain, {"grantId": "g", "path": "x"},
+                                    input_schema=CSV_INPUT,
+                                    output_schema=CSV_OUTPUT)
+        self.assertIn("skill_id must be table-read", outcome.violation)
+        self.assertEqual(outcome.violation_source,
+                         {"skillId": "table-read", "version": 2})
+        report = self.runner().run_tests(chain)
+        self.assertEqual(report.violation_source,
+                         {"skillId": "table-read", "version": 2})
+
+    def test_violation_of_the_called_version(self):
+        package = self.package("probe", {"skill.py": single_skill(
+            "probe", "return {}").replace("skill_id = 'probe'",
+                                          "skill_id = 'wrong'")})
+        forged = package.__class__("probe", 7, package.entrypoint,
+                                   package.effects, package.directory)
+        outcome = self.runner().run([forged], {}, input_schema=ANY_INPUT,
+                                    output_schema=ANY_OUTPUT)
+        self.assertEqual(outcome.violation_source,
+                         {"skillId": "probe", "version": 7})
+        self.assertIsNone(self.simple("return {}").violation_source)
+
     def test_run_must_not_be_overridden(self):
         package = self.package("probe", {"skill.py": """
             from naim_skill import Result, Skill

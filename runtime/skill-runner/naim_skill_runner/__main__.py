@@ -3,7 +3,9 @@
     python3 -m naim_skill_runner check REQUEST.json
     python3 -m naim_skill_runner test REQUEST.json
     python3 -m naim_skill_runner run REQUEST.json
+    python3 -m naim_skill_runner serve [--host HOST] [--port PORT]
 
+`serve` starts the HTTP service for SkillsFactory, see `server.py`.
 REQUEST.json holds `chain` (versions from the root skill to the called skill:
 `skillId`, `version`, `entrypoint`, `effects`, `directory`) and for `run` also
 `arguments`, `inputSchema`, `outputSchema`, `limits` and `journal`. Use `-`
@@ -23,6 +25,7 @@ from typing import Any
 from .checks import check_package
 from .runner import JournalEntry, Limits, SkillPackage, SkillRunner
 from .sandbox import BubblewrapLauncher
+from .server import serve
 
 
 def _chain(request: dict[str, Any]) -> list[SkillPackage]:
@@ -34,10 +37,18 @@ def _chain(request: dict[str, Any]) -> list[SkillPackage]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["serve"]:
+        serve_parser = argparse.ArgumentParser(prog="naim_skill_runner serve")
+        serve_parser.add_argument("--host", default="127.0.0.1")
+        serve_parser.add_argument("--port", type=int, default=18130)
+        serve_options = serve_parser.parse_args(arguments[1:])
+        serve(serve_options.host, serve_options.port)
+        return 0
     parser = argparse.ArgumentParser(prog="naim_skill_runner")
     parser.add_argument("command", choices=("check", "test", "run"))
     parser.add_argument("request")
-    options = parser.parse_args(argv)
+    options = parser.parse_args(arguments)
     source = sys.stdin if options.request == "-" else \
         open(options.request, encoding="utf-8")
     with source:

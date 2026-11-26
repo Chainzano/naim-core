@@ -25,7 +25,16 @@ REPORT_LIMIT = 8000
 
 
 class ContractViolation(Exception):
-    """The skill package does not follow the program skill contract."""
+    """The skill package does not follow the program skill contract.
+
+    `package` names the chain version that broke the contract, when the
+    violation belongs to one class of the chain.
+    """
+
+    def __init__(self, reason: str,
+                 package: dict[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.package = package
 
 
 class PipeChannel:
@@ -74,35 +83,37 @@ def load_chain(chain: list[dict[str, Any]]) -> type[Skill]:
     """
     parent: type[Skill] = Skill
     for package in chain:
-        module_name, _, class_name = package["entrypoint"].partition(":")
-        try:
-            module = importlib.import_module(
-                f"skills.{package['name']}.{module_name}")
-        except Exception as error:
-            raise ContractViolation(
-                f"Cannot load {package['entrypoint']}: "
-                f"{type(error).__name__}: {error}") from error
-        skill = vars(module).get(class_name)
-        if not isinstance(skill, type) or not issubclass(skill, Skill):
-            raise ContractViolation(
-                f"{package['entrypoint']} is not a skill class")
-        if skill.__bases__ != (parent,):
-            raise ContractViolation(
-                f"{class_name} must inherit only {parent.__name__}")
-        if skill.run is not Skill.run:
-            raise ContractViolation(f"{class_name} must not override run")
-        if vars(skill).get("skill_id") != package["skillId"]:
-            raise ContractViolation(
-                f"{class_name}.skill_id must be {package['skillId']}")
-        try:
-            effects = declared_effects(skill)
-        except ValueError as error:
-            raise ContractViolation(str(error)) from error
-        if effects != frozenset(package["effects"]):
-            raise ContractViolation(
-                f"{class_name}.effects differ from the version record")
-        parent = skill
+        parent = _load_class(package, parent)
     return parent
+
+
+def _load_class(package: dict[str, Any], parent: type[Skill]) -> type[Skill]:
+    def violation(reason: str) -> ContractViolation:
+        return ContractViolation(reason, package)
+
+    module_name, _, class_name = package["entrypoint"].partition(":")
+    try:
+        module = importlib.import_module(
+            f"skills.{package['name']}.{module_name}")
+    except Exception as error:
+        raise violation(f"Cannot load {package['entrypoint']}: "
+                        f"{type(error).__name__}: {error}") from error
+    skill = vars(module).get(class_name)
+    if not isinstance(skill, type) or not issubclass(skill, Skill):
+        raise violation(f"{package['entrypoint']} is not a skill class")
+    if skill.__bases__ != (parent,):
+        raise violation(f"{class_name} must inherit only {parent.__name__}")
+    if skill.run is not Skill.run:
+        raise violation(f"{class_name} must not override run")
+    if vars(skill).get("skill_id") != package["skillId"]:
+        raise violation(f"{class_name}.skill_id must be {package['skillId']}")
+    try:
+        effects = declared_effects(skill)
+    except ValueError as error:
+        raise violation(str(error)) from error
+    if effects != frozenset(package["effects"]):
+        raise violation(f"{class_name}.effects differ from the version record")
+    return skill
 
 
 def _run(start: dict[str, Any], channel: PipeChannel) -> None:
@@ -181,4 +192,8 @@ def main() -> None:
         else:
             raise ContractViolation(f"Unknown mode {start['mode']}")
     except ContractViolation as error:
-        channel.send({"type": "violation", "reason": str(error)})
+        message: dict[str, Any] = {"type": "violation", "reason": str(error)}
+        if error.package is not None:
+            message["skillId"] = error.package["skillId"]
+            message["version"] = error.package["version"]
+        channel.send(message)

@@ -155,12 +155,16 @@ class Outcome:
     log: tuple[str, ...] = ()
     stderr: str = ""
     duration_ms: int = 0
+    # The chain version that the program process named for the violation.
+    # None means the called version. See `_violation`.
+    violation_source: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {"status": self.status, "result": self.result,
                 "pending": self.pending.to_json() if self.pending else None,
                 "journal": [entry.to_json() for entry in self.journal],
                 "error": self.error, "violation": self.violation,
+                "violationSource": self.violation_source,
                 "log": list(self.log), "stderr": self.stderr,
                 "durationMs": self.duration_ms}
 
@@ -173,6 +177,7 @@ class TestReport:
     report: str = ""
     error: str = ""
     violation: str = ""
+    violation_source: dict[str, Any] | None = None
 
     @property
     def passed(self) -> bool:
@@ -184,7 +189,8 @@ class TestReport:
         return {"passed": self.passed, "total": self.total,
                 "failed": self.failed, "skipped": self.skipped,
                 "report": self.report, "error": self.error,
-                "violation": self.violation}
+                "violation": self.violation,
+                "violationSource": self.violation_source}
 
 
 @dataclass(frozen=True)
@@ -208,10 +214,30 @@ Backend = Callable[[str, dict[str, Any], float], BackendReply]
 
 
 class _Stop(Exception):
-    def __init__(self, error: str = "", violation: str = "") -> None:
+    def __init__(self, error: str = "", violation: str = "",
+                 source: dict[str, Any] | None = None) -> None:
         super().__init__(error or violation)
         self.error = error
         self.violation = violation
+        self.source = source
+
+
+def _violation(message: dict[str, Any],
+               chain: Sequence[SkillPackage]) -> _Stop:
+    """Read a violation message of the program process.
+
+    The process names the chain version of the failed class. The name is a
+    hint from untrusted code: the owner of the versions must check it, for
+    example with the tests of that version, before it revokes an ancestor.
+    """
+    source = None
+    named = {"skillId": message.get("skillId"),
+             "version": message.get("version")}
+    if any(named == {"skillId": package.skill_id, "version": package.version}
+           for package in chain):
+        source = named
+    return _Stop(violation=str(message.get("reason", ""))[:2000],
+                 source=source)
 
 
 class _Session:
@@ -403,23 +429,27 @@ class SkillRunner:
         session = self._launch(chain, limits, started)
         outcome: Outcome | None = None
         error = violation = ""
+        source: dict[str, Any] | None = None
         try:
             self._start(session, "run", chain, arguments)
-            outcome = self._loop(session, state, output_schema)
+            outcome = self._loop(session, state, chain, output_schema)
         except _Stop as stop:
-            error, violation = stop.error, stop.violation
+            error, violation, source = stop.error, stop.violation, stop.source
         except Exception as failure:  # A backend or host fault, not the skill.
             error = f"executor_error: {type(failure).__name__}: {failure}"
         finally:
             stderr = session.stop()
         duration = int((time.monotonic() - started) * 1000)
         if outcome is None:
-            outcome = Outcome("failed", error=error, violation=violation)
+            outcome = Outcome("failed", error=error, violation=violation,
+                              violation_source=source)
         return Outcome(outcome.status, outcome.result, outcome.pending,
                        tuple(state.journal), outcome.error, outcome.violation,
-                       tuple(state.log), stderr, duration)
+                       tuple(state.log), stderr, duration,
+                       outcome.violation_source)
 
     def _loop(self, session: _Session, state: _CallState,
+              chain: Sequence[SkillPackage],
               output_schema: Mapping[str, Any]) -> Outcome:
         while True:
             message = session.receive()
@@ -439,7 +469,7 @@ class SkillRunner:
             elif kind == "result":
                 return self._finish(session, state, message, output_schema)
             elif kind == "violation":
-                raise _Stop(violation=str(message.get("reason", ""))[:2000])
+                raise _violation(message, chain)
             else:
                 raise _Stop(violation=f"protocol: unknown message {kind}")
 
@@ -568,8 +598,9 @@ class SkillRunner:
                 report = TestReport(*counts,
                                     report=str(message.get("report", "")))
             elif message.get("type") == "violation":
-                report = TestReport(
-                    violation=str(message.get("reason", ""))[:2000])
+                stop = _violation(message, chain)
+                report = TestReport(violation=stop.violation,
+                                    violation_source=stop.source)
             else:
                 report = TestReport(violation="protocol: skill tests must use "
                                               "naim_skill.testing")
