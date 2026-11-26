@@ -77,7 +77,7 @@ naim::DesiredState LoadDesiredStateOrThrow(naim::ControllerStore &store,
                                            const std::string &plane_name) {
   auto desired_state = store.LoadDesiredState(plane_name);
   if (!desired_state.has_value()) {
-    throw std::runtime_error("plane '" + plane_name + "' not found");
+    throw PlaneSkillCatalogService::NotFound("plane '" + plane_name + "' not found");
   }
   return std::move(*desired_state);
 }
@@ -86,8 +86,9 @@ void RequireAttached(const naim::DesiredState &desired_state,
                      const std::string &plane_name,
                      const std::string &skill_id) {
   if (!IsAttached(desired_state, skill_id)) {
-    throw std::runtime_error("skill '" + skill_id +
-                             "' is not attached to plane '" + plane_name + "'");
+    throw PlaneSkillCatalogService::NotFound("skill '" + skill_id +
+                                             "' is not attached to plane '" + plane_name +
+                                             "'");
   }
 }
 
@@ -155,7 +156,7 @@ json BuildAttachedSkillPayload(naim::ControllerStore &store,
   RequireAttached(desired_state, plane_name, skill_id);
   const auto records = store.LoadPlaneSkillCatalog(plane_name, {skill_id});
   if (records.empty()) {
-    throw std::runtime_error("skill '" + skill_id + "' not found");
+    throw PlaneSkillCatalogService::NotFound("skill '" + skill_id + "' not found");
   }
   return PlaneSkillItem(store, records.front());
 }
@@ -215,15 +216,13 @@ nlohmann::json PlaneSkillCatalogService::AttachSkill(
     const std::optional<std::vector<std::string>> &allowed_effects) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
+  // LoadDesiredStateOrThrow also refuses a plane without its plane record.
   const auto desired_state = LoadDesiredStateOrThrow(store, plane_name);
-  if (!store.LoadPlane(plane_name).has_value()) {
-    throw std::runtime_error("plane '" + plane_name + "' not found");
-  }
   if (desired_state.plane_mode != naim::PlaneMode::Llm) {
     throw std::runtime_error("skills are available only for llm planes");
   }
   if (!store.LoadSkillsFactorySkill(skill_id).has_value()) {
-    throw std::runtime_error("skill '" + skill_id + "' not found");
+    throw PlaneSkillCatalogService::NotFound("skill '" + skill_id + "' not found");
   }
   if (IsAttached(desired_state, skill_id)) {
     return BuildAttachedSkillPayload(store, desired_state, plane_name,
@@ -381,8 +380,8 @@ std::string PlaneSkillCatalogService::LoadPackageBlob(
   const auto blob =
       in_scope ? store.LoadSkillPackage(sha256) : std::optional<naim::SkillPackageBlob>{};
   if (!blob.has_value()) {
-    throw std::runtime_error("package '" + sha256 + "' not found for plane '" +
-                             plane_name + "'");
+    throw PlaneSkillCatalogService::NotFound("package '" + sha256 +
+                                             "' not found for plane '" + plane_name + "'");
   }
   return blob->content;
 }

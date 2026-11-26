@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <algorithm>
 #include <atomic>
@@ -4083,10 +4084,40 @@ int plane_skills_service_tests() {
     bool foreign_refused = false;
     try {
       (void)catalog.LoadPackageBlob(db_path, "package-plane", other.sha256);
-    } catch (const std::runtime_error& error) {
-      foreign_refused = std::string(error.what()).find("not found") != std::string::npos;
+    } catch (const naim::controller::PlaneSkillCatalogService::NotFound&) {
+      foreign_refused = true;
     }
     Expect(foreign_refused, "plane package endpoint should refuse packages of other skills");
+    // A skill that is not attached, or that does not exist, is not found
+    // (404 on the plane routes), not a conflict.
+    for (const auto* skill_id : {"other-skill", "no-such-skill"}) {
+      const auto not_found = [&](const std::function<void()>& action) {
+        try {
+          action();
+        } catch (const naim::controller::PlaneSkillCatalogService::NotFound&) {
+          return true;
+        }
+        return false;
+      };
+      Expect(not_found([&] {
+               (void)catalog.BuildSkillPayload(db_path, "package-plane", skill_id);
+             }) &&
+                 not_found([&] {
+                   (void)catalog.UpdateBinding(db_path, "package-plane", skill_id,
+                                               json{{"enabled", false}}, "");
+                 }) &&
+                 not_found([&] {
+                   (void)catalog.DetachSkill(db_path, "package-plane", skill_id, "");
+                 }),
+             std::string("a skill that is not attached is not found: ") + skill_id);
+    }
+    bool missing_plane = false;
+    try {
+      (void)catalog.BuildListPayload(db_path, "no-such-plane");
+    } catch (const naim::controller::PlaneSkillCatalogService::NotFound&) {
+      missing_plane = true;
+    }
+    Expect(missing_plane, "a missing plane is not found");
     bool malformed_refused = false;
     try {
       (void)catalog.LoadPackageBlob(db_path, "package-plane", "../secret");

@@ -557,16 +557,19 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                                                  {"message", error.what()},
                                                  {"path", request.path}},
                                             {});
+      } catch (const naim::controller::PlaneSkillCatalogService::NotFound &error) {
+        // No such plane, skill or package, or a skill that is not attached.
+        return support_.build_json_response(404,
+                                            json{{"status", "not_found"},
+                                                 {"message", error.what()},
+                                                 {"path", request.path}},
+                                            {});
       } catch (const std::runtime_error &error) {
-        const std::string message = error.what();
-        const int status =
-            message.find("not found") != std::string::npos ? 404 : 409;
-        return support_.build_json_response(
-            status,
-            json{{"status", status == 404 ? "not_found" : "conflict"},
-                 {"message", message},
-                 {"path", request.path}},
-            {});
+        return support_.build_json_response(409,
+                                            json{{"status", "conflict"},
+                                                 {"message", error.what()},
+                                                 {"path", request.path}},
+                                            {});
       } catch (const std::exception &error) {
         return support_.build_json_response(500,
                                             json{{"status", "internal_error"},

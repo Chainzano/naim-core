@@ -56,6 +56,11 @@ Plane-scoped catalog:
   chain, for the plane skills runtime
 - `POST /api/v1/planes/<plane>/skills/resolve-context`: lexical selection debug
 
+Errors of the plane-scoped catalog: 400 invalid input; 404 `not_found` for a plane, skill or
+package that does not exist and for a skill that is not attached to the plane (GET, PATCH and
+DELETE of `/skills/<skill_id>`, packages); 409 `conflict` for a real conflict, for example a plane
+without enabled skills, a plane that is not `llm`, or a failed apply of the desired state.
+
 Skill content cannot be created or changed through the plane API.
 
 Model Library:

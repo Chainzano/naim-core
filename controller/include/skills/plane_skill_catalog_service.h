@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,13 @@ namespace naim::controller {
 // content of the skills is changed only in the Skills Factory.
 class PlaneSkillCatalogService final {
 public:
+  // The plane, the skill or the package does not exist, or the skill is not
+  // attached to the plane. The plane routes answer 404.
+  class NotFound final : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+  };
+
   using ResolveArtifactsRootFn = std::function<std::string(
       const std::string &db_path, const std::string &plane_name,
       const std::string &fallback_artifacts_root)>;
