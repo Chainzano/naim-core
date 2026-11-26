@@ -852,10 +852,13 @@ void TestReasoningTraceNeedsPlaneAndRequest() {
           });
       naim::controller::ResolvedInteractionPolicy policy;
       std::string events;
+      std::string live_reasoning;
       nlohmann::json terminal;
       const auto send = [&](const std::string& event, const nlohmann::json& payload) {
         if (event == "complete")
           terminal = payload;
+        else if (event == "reasoning")
+          live_reasoning += payload.at("delta").get<std::string>();
         else
           events += payload.dump();
         return true;
@@ -875,9 +878,12 @@ void TestReasoningTraceNeedsPlaneAndRequest() {
                             "SECRET-STEPS"
                       : terminal.dump().find("SECRET") == std::string::npos,
              "stream reasoning must follow the plane and request flags");
+      Expect(live_reasoning == (returned ? "SECRET-STEPS" : ""),
+             "reasoning events must stream the trace only when it is allowed");
       Expect(events.find("SECRET") == std::string::npos &&
                  terminal.at("session").dump().find("SECRET") == std::string::npos,
-             "only the terminal message may carry the reasoning text");
+             "only reasoning events and the terminal message may carry the "
+             "reasoning text");
     }
   }
   std::cout << "ok: interaction-reasoning-trace-needs-plane-and-request" << '\n';

@@ -2332,6 +2332,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       bool upstream_stream_finished = false;
       std::string openai_stream_raw_text;
       std::string openai_stream_emitted_text;
+      std::size_t reasoning_streamed_bytes = 0;
       std::string reasoning_tail;
       std::string transport_buffer = std::move(stream.initial_body);
       std::string sse_buffer;
@@ -2416,7 +2417,23 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
             if (choice.contains("delta") && choice.at("delta").is_object()) {
               const nlohmann::json& delta = choice.at("delta");
               if (reasoning_trace) {
-                result.reasoning.Append(InteractionReasoningTrace::Text(delta));
+                const std::string reasoning_text =
+                    InteractionReasoningTrace::Text(delta);
+                result.reasoning.Append(reasoning_text);
+                // The client shows the reasoning while it runs, in the
+                // same bound as the terminal trace.
+                if (!reasoning_text.empty() &&
+                    reasoning_streamed_bytes < InteractionReasoningTrace::kMaxBytes) {
+                  reasoning_streamed_bytes += reasoning_text.size();
+                  if (!send_event("reasoning",
+                                  nlohmann::json{
+                                      {"request_id", request_id},
+                                      {"session_id", session_id},
+                                      {"segment_index", segment_index},
+                                      {"delta", reasoning_text}}))
+                    throw std::runtime_error(
+                        "failed to write downstream reasoning delta");
+                }
               }
               if (raise_on_reasoning_end) {
                 reasoning_tail += InteractionReasoningTrace::Text(delta);
