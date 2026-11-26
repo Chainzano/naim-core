@@ -178,10 +178,12 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("interaction_profile_revision");
   const auto reasoning_mode =
       payload.value("reasoning_mode", std::string("standard"));
+  // The stream executor resolves auto to standard or high. Any other
+  // path runs auto with the standard budget.
   if (reasoning_mode != "instant" && reasoning_mode != "standard" &&
-      reasoning_mode != "high")
+      reasoning_mode != "high" && reasoning_mode != "auto")
     throw std::invalid_argument(
-        "reasoning_mode must be instant, standard or high");
+        "reasoning_mode must be instant, standard, high or auto");
   payload.erase("reasoning_mode");
   payload.erase("__naim_max_prompt_tokens");
   if (resolution.desired_state.interaction &&

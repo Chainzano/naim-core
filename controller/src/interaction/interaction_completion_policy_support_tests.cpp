@@ -360,6 +360,10 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
       Expect(!high.contains("thinking_token_budget") &&
                  !high.contains("reasoning_mode"),
              "the high mode must not bound reasoning or reach inference");
+      const auto automatic = budget_for({{"reasoning_mode", "auto"}});
+      Expect(automatic.value("thinking_token_budget", 0) == 192 &&
+                 !automatic.contains("reasoning_mode"),
+             "a non-stream auto request should run with the standard budget");
       bool rejected = false;
       try {
         budget_for({{"reasoning_mode", "fast"}});
