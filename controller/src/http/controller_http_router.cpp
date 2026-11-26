@@ -478,8 +478,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                              {"scope_ids", json::array({principal->owner_kind})},
                              {"start_after", "blocks:" + (cursor.empty() ? id_prefix : cursor)},
                              {"limit", limit}}.dump();
-        auto response = KnowledgeVaultService{}.ProxyServiceRequest(
-            db_path_, upstream, "/v1/search", 10000);
+        auto response = KnowledgeVaultService{}.ProxyOwnerRequest(
+            db_path_, upstream, "/v1/search", 10000, {principal->owner_kind});
         if (response.status_code != 200) return response;
         const auto result = json::parse(response.body, nullptr, false);
         if (!result.is_object() || !result.value("results", json::array()).is_array()) {
@@ -576,8 +576,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         upstream_path = "/v1/blocks/" + block_id;
         if (deleting) upstream.body = json{{"reason", "subject_memory_deleted"}}.dump();
       }
-      auto response = KnowledgeVaultService{}.ProxyServiceRequest(
-          db_path_, upstream, upstream_path, 10000);
+      auto response = KnowledgeVaultService{}.ProxyOwnerRequest(
+          db_path_, upstream, upstream_path, 10000, {principal->owner_kind});
       if (searching && response.status_code == 200) {
         auto result = json::parse(response.body, nullptr, false);
         if (!result.is_object() || !result.contains("results") ||
@@ -1177,6 +1177,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       !ControllerHttpServerSupport::StartsWithPath(request.path,
                                                    "/api/v1/hostd/")) {
     if (IsKnowledgeVaultRequest(request.path)) {
+      bool operator_caller = false;
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -1236,6 +1237,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                    {"message", "knowledge vault authentication required"}},
               {});
         }
+        // An administrator (not a service account of one).
+        operator_caller = authenticated->second.session_kind != "service" &&
+                          authenticated->first.role == "admin";
         if (archive_request) {
           if (!KnowledgeVaultHttpService::IsReadOnlyRequest(request)) {
             return deps_.build_json_response(
@@ -1359,9 +1363,17 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                  {"message", "knowledge vault authentication failed"}},
             {});
       }
+      // Private owner data is open only through the owner routes; an
+      // administrator keeps the raw routes.
+      HttpRequest guarded = request;
+      if (!operator_caller) {
+        if (auto refused = KnowledgeVaultHttpService::GuardProtectedKnowledge(&guarded)) {
+          return *refused;
+        }
+      }
       for (const auto &handler : post_auth_handlers_) {
         if (const auto response =
-                handler->TryHandle(db_path_, default_artifacts_root_, request);
+                handler->TryHandle(db_path_, default_artifacts_root_, guarded);
             response.has_value()) {
           return *response;
         }

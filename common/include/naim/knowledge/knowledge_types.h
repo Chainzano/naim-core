@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -10,6 +11,35 @@
 namespace naim::knowledge {
 
 using KnowledgeSequence = std::int64_t;
+
+// A protected scope holds the private data of one owner: `external_subject:`
+// (an external subject) or `owner:` (a request owner, for example the data
+// of program skills). A record with a protected scope is visible only to a
+// request that names that scope.
+bool IsProtectedKnowledgeScope(std::string_view scope_id);
+
+// The scope rule of the Knowledge Vault. Each protected scope of the record
+// must be a requested scope or the owner scope; a record whose scopes are all
+// protected is then visible. Else an unscoped record or request matches, and
+// a scoped request needs one of the record scopes. `owner_scope` counts only
+// when it is an `owner:` scope.
+bool KnowledgeScopeAllowed(const nlohmann::json& record_scope_ids,
+                           const std::vector<std::string>& requested_scope_ids,
+                           std::string_view owner_scope = {});
+
+// The controller names the protected scopes that it admitted for a request
+// in this header (a JSON array). The runtime takes protected scopes only from
+// it; a protected scope in the request body counts only when the header
+// names it. Public request headers never reach the runtime.
+inline constexpr std::string_view kProtectedScopesHeader = "x-naim-knowledge-protected-scopes";
+
+// The protected scopes that a request body names in `scope_ids`, `scope_id`
+// and `owner_scope`.
+std::vector<std::string> RequestProtectedScopes(const nlohmann::json& request);
+
+// Every protected scope of the record is one of `admitted`.
+bool ProtectedScopesAdmitted(const nlohmann::json& record_scope_ids,
+                             const std::vector<std::string>& admitted);
 
 // This context is created after controller admission, never from public trace headers.
 struct KnowledgeRetrievalTrace {

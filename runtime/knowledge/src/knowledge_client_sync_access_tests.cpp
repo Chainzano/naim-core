@@ -557,6 +557,42 @@ void RelationCommitPersistenceTest() {
 }
 }  // namespace
 
+void SkillDataStaysInPlaneTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  auto data = Block("skill-data-alice", "SKILL_DATA_CANARY");
+  data["type"] = "skill_data";
+  data["owner_plane_id"] = "plane-one";
+  data["scope_ids"] = json::array({alice.owner_scope});
+  store.WriteBlock(data);
+  Push(store, alice, json::array({Write("kv_block", "alice-note", Block("alice-note"))}));
+  const auto exported = store.ClientSyncExport(json::object(), alice);
+  Expect(Ids(exported, "blocks", "block_id") == std::set<std::string>{"alice-note"} &&
+             exported.dump().find("SKILL_DATA_CANARY") == std::string::npos,
+         "subject client sync must not export skill data of the subject");
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] {
+        Push(store, alice,
+             json::array({Write("kv_block", "skill-data-alice", Block("skill-data-alice", "x"))}));
+      },
+      "subject client sync must not change skill data");
+  auto typed = Block("new-skill-data", "x");
+  typed["type"] = "skill_data";
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] { Push(store, alice, json::array({Write("kv_block", "new-skill-data", typed)})); },
+      "subject client sync must not create skill data");
+  ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+      [&] {
+        Push(store, alice,
+             json::array({Write("kv_block", "skill-data-alice", json::object(), "delete")}));
+      },
+      "subject client sync must not delete skill data");
+  Expect(Read(store, "skill-data-alice").at("body") == "SKILL_DATA_CANARY",
+         "skill data stays unchanged");
+}
+
 int knowledge_client_sync_access_tests() {
   const naim::knowledge::ClientSyncAccessCodec codec;
   const Access wire_context{"plane-a", "external_subject:account:alice", {"kb-2", "kb-1"},
@@ -614,6 +650,7 @@ int knowledge_client_sync_access_tests() {
   CursorAndConflictTest();
   DeletionPropagationTest();
   RelationCommitPersistenceTest();
+  SkillDataStaysInPlaneTest();
   return 0;
 }
 

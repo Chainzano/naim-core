@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from naim_skill import Context, ContextError, Result, Skill
 from naim_skill._operations import OPERATIONS
@@ -93,9 +93,78 @@ class FakeContextTests(unittest.TestCase):
         ctx = FakeContext(knowledge=[{"id": "k1", "text": "Склад в Риге"}])
         self.assertEqual(ctx.knowledge.search("риге")[0]["id"], "k1")
         self.assertEqual(ctx.knowledge.read("k1")["text"], "Склад в Риге")
-        # Writing to the plane Knowledge Vault is not a program operation yet.
-        self.assertFalse(hasattr(ctx.knowledge, "put"))
-        self.assertNotIn("knowledge.put", OPERATIONS)
+
+    def test_skill_data_operations(self):
+        self.assertEqual(
+            {name: (OPERATIONS[name].effect, OPERATIONS[name].group)
+             for name in ("knowledge.get", "knowledge.put",
+                          "knowledge.delete")},
+            {"knowledge.get": ("read", "knowledge"),
+             "knowledge.put": ("write", "knowledge"),
+             "knowledge.delete": ("write", "knowledge")})
+
+    def test_skill_data(self):
+        ctx = FakeContext()
+        first = ctx.knowledge.put("город", {"name": "Рига"}, title="Город")
+        self.assertTrue(first["created"])
+        stored = ctx.knowledge.get("город")
+        self.assertEqual((stored["value"], stored["title"],
+                          stored["versionId"]),
+                         ({"name": "Рига"}, "Город", first["versionId"]))
+        second = ctx.knowledge.put("город", "Вильнюс",
+                                   expected_version_id=first["versionId"])
+        self.assertFalse(second["created"])
+        with self.assertRaisesRegex(ContextError, "version_conflict"):
+            ctx.knowledge.put("город", 1,
+                              expected_version_id=first["versionId"])
+        with self.assertRaisesRegex(ContextError, "version_conflict"):
+            ctx.knowledge.put("город", 1, expected_version_id="")
+        self.assertEqual(ctx.knowledge.delete("город"), {"deleted": True})
+        self.assertIsNone(ctx.knowledge.get("город"))
+        self.assertEqual(ctx.knowledge.delete("город"), {"deleted": False})
+        self.assertTrue(ctx.knowledge.put("город", 1,
+                                          expected_version_id="")["created"])
+        self.assertEqual([op for op, _ in ctx.channel.calls],
+                         ["knowledge.put", "knowledge.get", "knowledge.put",
+                          "knowledge.put", "knowledge.put",
+                          "knowledge.delete", "knowledge.get",
+                          "knowledge.delete", "knowledge.put"])
+
+    def test_skill_data_limits(self):
+        ctx = FakeContext()
+        for key in ("", "k" * 129, "a\nb"):
+            with self.assertRaisesRegex(ContextError, "invalid_key"):
+                ctx.knowledge.put(key, 1)
+        ctx.knowledge.put("k" * 128, 1)
+        with self.assertRaisesRegex(ContextError, "value_too_large"):
+            ctx.knowledge.put("big", "x" * (64 * 1024))
+        with self.assertRaisesRegex(ContextError, "invalid_arguments"):
+            ctx.knowledge.put("t", 1, title="я" * 201)
+        with self.assertRaisesRegex(ContextError, "invalid_arguments"):
+            ctx.knowledge.put("t", 1, expires_in_seconds=59)
+        with self.assertRaises(TypeError):
+            ctx.knowledge.put("t", 1, expires_in_seconds=True)
+        ctx.knowledge.put("soon", 1, expires_in_seconds=60)
+        ctx.channel.now += timedelta(seconds=60)
+        self.assertIsNone(ctx.knowledge.get("soon"))
+        for index in range(999):
+            ctx.knowledge.put(f"key-{index}", index)
+        with self.assertRaisesRegex(ContextError, "quota_exceeded"):
+            ctx.knowledge.put("one-more", 1)
+        self.assertFalse(ctx.knowledge.put("key-0", "new")["created"])
+
+    def test_skill_data_needs_the_write_effect(self):
+        class Reader(Skill):
+            skill_id = "reader"
+            effects = frozenset({"read"})
+
+            def execute(self, args, ctx):
+                ctx.knowledge.put("k", 1)
+                return {}
+
+        self.assertIsNone(context_for(Reader).knowledge.get("k"))
+        with self.assertRaises(UndeclaredEffectError):
+            Reader().run({}, context_for(Reader))
 
     def test_time_and_random_come_from_the_context(self):
         moment = datetime(2026, 11, 26, 10, 0, tzinfo=timezone.utc)

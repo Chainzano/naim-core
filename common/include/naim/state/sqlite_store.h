@@ -546,6 +546,21 @@ struct SkillCallRecord {
   std::string expires_at;
 };
 
+// One key of the data that program skills keep in the plane Knowledge Vault.
+// A namespace is (plane, owner, root skill). The row counts the key for the
+// quota and lets the controller delete expired blocks.
+struct SkillDataKeyRecord {
+  std::string plane_name;
+  std::string owner_key;
+  std::string root_skill_id;
+  std::string key_sha256;
+  std::string block_id;
+  std::int64_t bytes = 0;
+  // Epoch milliseconds; 0: the key does not expire.
+  std::int64_t expires_at = 0;
+  std::string updated_at;
+};
+
 struct PlaneSkillCatalogRecord {
   SkillsFactorySkillRecord skill;
   std::optional<SkillVersionRecord> current;
@@ -863,6 +878,24 @@ public:
   // call drops its journal and is kept for 30 days.
   bool UpdateSkillCall(const SkillCallRecord &call,
                        const std::string &expected_status);
+  // The row of one skill data key, also an expired one.
+  std::optional<SkillDataKeyRecord> LoadSkillDataKey(
+      const std::string &plane_name, const std::string &owner_key,
+      const std::string &root_skill_id, const std::string &key_sha256) const;
+  // Writes the row of a key in one transaction. A key without a live row
+  // (a new or an expired key) is written only while its namespace has fewer
+  // than `max_live_keys` live rows; returns false then. A row is live when
+  // it does not expire or expires after `now_ms`.
+  bool UpsertSkillDataKey(const SkillDataKeyRecord &row, std::int64_t now_ms,
+                          int max_live_keys);
+  // At most `limit` rows of a namespace that expired at or before `now_ms`.
+  std::vector<SkillDataKeyRecord> LoadExpiredSkillDataKeys(
+      const std::string &plane_name, const std::string &owner_key,
+      const std::string &root_skill_id, std::int64_t now_ms, int limit) const;
+  bool DeleteSkillDataKey(const std::string &plane_name,
+                          const std::string &owner_key,
+                          const std::string &root_skill_id,
+                          const std::string &key_sha256);
   void UpsertInteractionSession(const InteractionSessionRecord &session);
   bool
   UpdateInteractionSessionVersioned(const InteractionSessionRecord &session,
@@ -924,6 +957,11 @@ public:
   LoadPlaneRuntimeToken(const std::string &plane_name) const;
   std::string LoadOrCreatePlaneRuntimeToken(const std::string &plane_name);
   std::string RotatePlaneRuntimeToken(const std::string &plane_name);
+  // The controller secret of the private Knowledge Vault data of request
+  // owners (owner scopes and skill data block ids). It stays in the
+  // controller: never in desired state, assignments or responses.
+  std::optional<std::string> LoadKnowledgeOwnerSecret() const;
+  std::string LoadOrCreateKnowledgeOwnerSecret();
   bool DeleteModelLibraryDownloadJob(const std::string &job_id);
   bool DeleteModelTrainingJob(const std::string &job_id);
   bool UpdatePlaneState(const std::string &plane_name,

@@ -2,6 +2,7 @@
 
 #include "naim/knowledge/client_sync_access_codec.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -231,19 +232,22 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.Status(config_.service_id, checkpoint));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks") {
-    const auto result = config_.read_only ? store_.ReadBlock(parts[2])
-                                          : store_.ReadBlockForUsing(parts[2]);
+    auto result = store_.ReadBlock(parts[2], AdmittedScopes(request));
+    if (!result.contains("error") && !config_.read_only) {
+      result = store_.ReadBlockForUsing(parts[2]);
+    }
     if (result.contains("error")) {
       throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
     }
     return BuildJsonResponse(200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "heads") {
-    return BuildJsonResponse(200, store_.ResolveHead(parts[2]));
+    return BuildJsonResponse(200, store_.ResolveHead(parts[2], AdmittedScopes(request)));
   }
   if (parts.size() == 4 && parts[0] == "v1" && parts[1] == "blocks" &&
       parts[3] == "neighbors") {
-    return BuildJsonResponse(200, store_.Neighbors(parts[2]));
+    return BuildJsonResponse(
+        200, store_.Neighbors(parts[2], KnowledgeStore::AdmittedAccess(AdmittedScopes(request))));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "capsules") {
     const auto result = store_.ReadCapsule(parts[2]);
@@ -298,13 +302,13 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     return BuildJsonResponse(201, store_.WriteRelation(ParseJsonBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "search") {
-    return BuildJsonResponse(200, store_.Search(ParseJsonBody(request)));
+    return BuildJsonResponse(200, store_.Search(ParseReadBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "context") {
-    return BuildJsonResponse(200, store_.Context(ParseJsonBody(request)));
+    return BuildJsonResponse(200, store_.Context(ParseReadBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "query-route") {
-    return BuildJsonResponse(200, store_.QueryRoute(ParseJsonBody(request)));
+    return BuildJsonResponse(200, store_.QueryRoute(ParseReadBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "source-ingest") {
     return BuildJsonResponse(200, store_.IngestSource(ParseJsonBody(request)));
@@ -347,13 +351,13 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.CompactStorage(payload.value("force", false)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "markdown-export") {
-    return BuildJsonResponse(200, store_.MarkdownExport(ParseJsonBody(request)));
+    return BuildJsonResponse(200, store_.MarkdownExport(ParseReadBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "markdown-import") {
     return BuildJsonResponse(200, store_.MarkdownImport(ParseJsonBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-activity") {
-    return BuildJsonResponse(200, store_.GraphActivity(ParseJsonBody(request)));
+    return BuildJsonResponse(200, store_.GraphActivity(ParseReadBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "retrieval-context-included") {
     const auto payload = ParseJsonBody(request);
@@ -361,11 +365,11 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.RecordContextIncluded(payload));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-overview") {
-    const auto result = store_.GraphOverview(ParseJsonBody(request));
+    const auto result = store_.GraphOverview(ParseReadBody(request));
     return BuildJsonResponse(result.value("status", "") == "snapshot_changed" ? 409 : 200, result);
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-neighborhood") {
-    const auto result = store_.GraphNeighborhood(ParseJsonBody(request));
+    const auto result = store_.GraphNeighborhood(ParseReadBody(request));
     return BuildJsonResponse(result.value("status", "") == "snapshot_changed" ? 409 : 200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "client-sync" &&
@@ -377,7 +381,7 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
       throw ApiError(403, "client_sync_authority_required", "Explicit client sync authority is required");
     }
     if (mode->second == "operator" && context == request.headers.end()) {
-      const auto payload = ParseJsonBody(request);
+      const auto payload = exporting ? ParseReadBody(request) : ParseJsonBody(request);
       return BuildJsonResponse(200, exporting ? store_.ClientSyncExport(payload)
                                               : store_.ClientSyncPush(payload));
     }
@@ -477,10 +481,35 @@ std::vector<std::string> KnowledgeServer::SplitPath(const std::string& path) con
   return parts;
 }
 
+std::vector<std::string> KnowledgeServer::AdmittedScopes(const HttpRequest& request) {
+  const auto header = request.headers.find(std::string(naim::knowledge::kProtectedScopesHeader));
+  if (header == request.headers.end()) return {};
+  const auto parsed = nlohmann::json::parse(header->second, nullptr, false);
+  if (!parsed.is_array() || parsed.size() > 16 ||
+      std::any_of(parsed.begin(), parsed.end(), [](const nlohmann::json& scope) {
+        return !scope.is_string() ||
+               !naim::knowledge::IsProtectedKnowledgeScope(scope.get_ref<const std::string&>());
+      })) {
+    throw ApiError(400, "invalid_protected_scopes", "Invalid admitted protected scopes");
+  }
+  return parsed.get<std::vector<std::string>>();
+}
+
+nlohmann::json KnowledgeServer::ParseReadBody(const HttpRequest& request) {
+  auto payload = ParseJsonBody(request);
+  KnowledgeStore::RestrictProtectedScopes(payload);
+  return payload;
+}
+
 nlohmann::json KnowledgeServer::ParseJsonBody(const HttpRequest& request) {
   auto payload = request.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(request.body, nullptr, false);
   if (!payload.is_object()) throw ApiError(400, "invalid_json", "request body must be a JSON object");
   payload.erase("_retrieval_trace");
+  // Only the controller header admits protected scopes.
+  payload.erase(KnowledgeStore::kAdmittedScopesField);
+  if (const auto admitted = AdmittedScopes(request); !admitted.empty()) {
+    payload[KnowledgeStore::kAdmittedScopesField] = admitted;
+  }
   const auto trace = request.headers.find("x-naim-knowledge-retrieval-trace");
   if (trace != request.headers.end()) {
     const auto parsed = nlohmann::json::parse(trace->second, nullptr, false);

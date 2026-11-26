@@ -3,14 +3,22 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
 #include "app/controller_time_support.h"
 #include "browsing/plane_browsing_service.h"
 #include "interaction/interaction_request_payload_support.h"
+#include "knowledge/knowledge_owner_identity.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "naim/core/runtime_http_policy.h"
+#include "naim/knowledge/knowledge_types.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 #include "skills/plane_skill_runner_client.h"
 
 namespace naim::controller {
@@ -21,6 +29,14 @@ using nlohmann::json;
 
 constexpr int kMaxSearchResults = 20;
 constexpr std::size_t kMaxFetchTextBytes = 256 * 1024;
+constexpr std::size_t kMaxSkillDataKeyBytes = 128;
+constexpr std::size_t kMaxSkillDataValueBytes = 64 * 1024;
+constexpr std::size_t kMaxSkillDataTitleChars = 200;
+constexpr std::size_t kMaxVersionIdBytes = 128;
+constexpr long long kMinSkillDataExpirySeconds = 60;
+constexpr long long kMaxSkillDataExpirySeconds = 365LL * 24 * 3600;
+// The expired keys that one put deletes at most.
+constexpr int kExpiredKeysPerPut = 20;
 
 json Receipt(const std::string& op, const std::string& target, const std::string& status,
              std::size_t bytes) {
@@ -51,7 +67,8 @@ json ApplyScope(const PlaneToolsScope& scope, json body) {
   if (!scope.knowledge_scope_id.empty()) payload["knowledge_scope_id"] = scope.knowledge_scope_id;
   try {
     return InteractionRequestPayloadSupport{}.ApplyKnowledgeScope(payload, std::move(body),
-                                                                  scope.owner_kind);
+                                                                  scope.owner_kind,
+                                                                  scope.owner_scope);
   } catch (const std::invalid_argument&) {
     throw PlaneCtxError("invalid_knowledge_scope", json(nullptr));
   }
@@ -69,37 +86,38 @@ std::vector<std::string> RequestedScopes(const json& body) {
   return scopes;
 }
 
-// The scope rule of the Knowledge Vault search: a subject block only for its
-// subject, and a scoped block only for a request of one of its scopes.
-bool ScopeAllowed(const json& block_scopes, const std::vector<std::string>& requested) {
-  const auto has = [&](const std::string& scope) {
-    return std::find(requested.begin(), requested.end(), scope) != requested.end();
-  };
-  if (!block_scopes.is_array() || block_scopes.empty()) return true;
-  for (const auto& scope : block_scopes) {
-    if (scope.is_string() && scope.get<std::string>().starts_with("external_subject:") &&
-        !has(scope.get<std::string>())) {
-      return false;
-    }
-  }
-  if (requested.empty()) return true;
-  return std::any_of(block_scopes.begin(), block_scopes.end(), [&](const json& scope) {
-    return scope.is_string() && has(scope.get<std::string>());
-  });
+std::int64_t NowEpochMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
 }
 
-HttpResponse SendKnowledge(const PlaneToolsScope& scope, const std::string& method,
-                           const std::string& path, const json& body, int timeout_ms) {
+// A block whose payload expiry has passed is absent.
+bool Expired(const json& block) {
+  const auto payload = block.value("payload", json::object());
+  const auto expiry = payload.is_object() ? payload.value("expires_at_epoch_ms", json(0)) : json(0);
+  return expiry.is_number_integer() && expiry.get<std::int64_t>() > 0 &&
+         expiry.get<std::int64_t>() <= NowEpochMs();
+}
+
+HttpResponse SendThroughVaultService(const PlaneToolsScope& scope, const std::string& method,
+                                     const std::string& path, const json& body,
+                                     int timeout_ms) {
   HttpRequest request;
   request.method = method;
   request.headers["Content-Type"] = "application/json";
   request.query_params["service_id"] = KnowledgeServiceId(scope.desired_state);
   if (!body.is_null()) request.body = body.dump();
-  return KnowledgeVaultService().ProxyServiceRequest(scope.db_path, request, path, timeout_ms);
+  // The controller checked the call owner: the runtime may show its private
+  // data.
+  std::vector<std::string> admitted;
+  if (!scope.owner_scope.empty()) admitted.push_back(scope.owner_scope);
+  return KnowledgeVaultService().ProxyOwnerRequest(scope.db_path, request, path, timeout_ms,
+                                                   admitted);
 }
 
-PlaneCtxReply KnowledgeSearch(const PlaneToolsScope& scope, const std::string& op,
-                              const json& args, int timeout_ms) {
+PlaneCtxReply KnowledgeSearch(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                              const std::string& op, const json& args, int timeout_ms) {
   const auto query = args.value("query", json()).is_string() ? args.at("query").get<std::string>()
                                                              : std::string{};
   if (query.empty() || query.size() > 4096) {
@@ -113,7 +131,7 @@ PlaneCtxReply KnowledgeSearch(const PlaneToolsScope& scope, const std::string& o
                                        kMaxSearchResults)},
                   {"selected_knowledge_ids", scope.selected_knowledge_ids}});
   const auto target = KnowledgeServiceId(scope.desired_state);
-  const auto response = SendKnowledge(scope, "POST", "/v1/search", body, timeout_ms);
+  const auto response = send(scope, "POST", "/v1/search", body, timeout_ms);
   const auto parsed = json::parse(response.body, nullptr, false);
   if (response.status_code != 200 || !parsed.is_object() ||
       !parsed.value("results", json(nullptr)).is_array()) {
@@ -132,13 +150,13 @@ PlaneCtxReply KnowledgeSearch(const PlaneToolsScope& scope, const std::string& o
   return PlaneCtxReply{std::move(results), Receipt(op, target, "ok", response.body.size())};
 }
 
-PlaneCtxReply KnowledgeRead(const PlaneToolsScope& scope, const std::string& op,
-                            const json& args, int timeout_ms) {
+PlaneCtxReply KnowledgeRead(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                            const std::string& op, const json& args, int timeout_ms) {
   const auto block_id = args.value("blockId", json()).is_string()
                             ? args.at("blockId").get<std::string>()
                             : std::string{};
   if (!IsBlockId(block_id)) throw PlaneCtxError("invalid_block_id", Receipt(op, "", "error", 0));
-  const auto response = SendKnowledge(scope, "GET", "/v1/blocks/" + block_id, nullptr, timeout_ms);
+  const auto response = send(scope, "GET", "/v1/blocks/" + block_id, nullptr, timeout_ms);
   const auto parsed = json::parse(response.body, nullptr, false);
   const auto block = parsed.is_object() ? parsed.value("block", json(nullptr)) : json(nullptr);
   const auto receipt_status = [&](const std::string& status) {
@@ -148,16 +166,22 @@ PlaneCtxReply KnowledgeRead(const PlaneToolsScope& scope, const std::string& op,
       parsed.value("status", std::string{}) == "deleted") {
     throw PlaneCtxError("not_found", receipt_status("error"));
   }
-  // The block must be in the knowledge of the plane: the selected knowledge
-  // when the plane selects it, else a block that the plane owns.
+  // The rule of the Knowledge Vault search: a block that the plane owns or
+  // that the plane selects, in the scope of the call owner, not expired, and
+  // a private block only for a scoped request.
   const auto knowledge_id = block.value("knowledge_id", std::string{});
   const auto& selected = scope.selected_knowledge_ids;
   const bool in_plane =
-      selected.empty()
-          ? block.value("owner_plane_id", std::string{}) == scope.desired_state.plane_name
-          : std::find(selected.begin(), selected.end(), knowledge_id) != selected.end();
-  const auto requested = RequestedScopes(ApplyScope(scope, json::object()));
-  if (!in_plane || !ScopeAllowed(block.value("scope_ids", json::array()), requested)) {
+      block.value("owner_plane_id", std::string{}) == scope.desired_state.plane_name ||
+      std::find(selected.begin(), selected.end(), knowledge_id) != selected.end();
+  const auto access = ApplyScope(scope, json::object());
+  const auto requested = RequestedScopes(access);
+  const auto payload = block.value("payload", json::object());
+  const bool hidden = payload.is_object() && payload.value("visibility", json()) == "private" &&
+                      requested.empty();
+  if (!in_plane || hidden || Expired(block) ||
+      !naim::knowledge::KnowledgeScopeAllowed(block.value("scope_ids", json::array()), requested,
+                                              access.value("owner_scope", std::string{}))) {
     throw PlaneCtxError("not_found", receipt_status("error"));
   }
   return PlaneCtxReply{json{{"blockId", block_id},
@@ -167,6 +191,328 @@ PlaneCtxReply KnowledgeRead(const PlaneToolsScope& scope, const std::string& op,
                             {"type", block.value("type", std::string{})},
                             {"body", block.value("body", std::string{})}},
                        receipt_status("ok")};
+}
+
+// --- Skill data: the keys that program skills keep in the Knowledge Vault ---
+
+json DataReceipt(const std::string& op, const std::string& block_id, std::size_t bytes,
+                 const std::string& version_id = {}) {
+  json receipt{{"op", op},
+               {"blockId", block_id},
+               {"bytes", bytes},
+               {"at", ControllerTimeSupport::UtcNowSqlTimestamp()}};
+  if (!version_id.empty()) receipt["versionId"] = version_id;
+  return receipt;
+}
+
+// One key of the namespace (plane, owner, root skill) of a call. The
+// controller derives the block id; the program never chooses it.
+struct SkillDataKey {
+  std::string plane;
+  std::string owner_key;
+  std::string key;
+  std::string key_sha256;
+  std::string block_id;
+};
+
+std::string ArgText(const json& args, const char* name) {
+  const auto value = args.value(name, json());
+  return value.is_string() ? value.get<std::string>() : std::string{};
+}
+
+SkillDataKey ResolveSkillDataKey(const PlaneToolsScope& scope, const std::string& op,
+                                 const json& args, const std::string& effect) {
+  const auto error = [&](const std::string& code) {
+    return PlaneCtxError(code, DataReceipt(op, "", 0));
+  };
+  if (std::find(scope.effects.begin(), scope.effects.end(), effect) == scope.effects.end()) {
+    throw error("effect_not_allowed");
+  }
+  SkillDataKey item;
+  item.plane = scope.desired_state.plane_name;
+  item.owner_key = KnowledgeOwnerIdentity::OwnerKey(scope.owner_kind, scope.owner_user_id);
+  // The key of a secured connection changes with each session: its data
+  // would stay without an owner.
+  if (item.owner_key.empty() || scope.owner_scope.empty() ||
+      (effect == "write" && item.owner_key.starts_with("secured_connection:"))) {
+    throw error("owner_required");
+  }
+  if (scope.root_skill_id.empty()) throw error("not_supported");
+  item.key = ArgText(args, "key");
+  if (item.key.empty() || item.key.size() > kMaxSkillDataKeyBytes ||
+      std::any_of(item.key.begin(), item.key.end(),
+                  [](unsigned char ch) { return ch < 0x20 || ch == 0x7f; })) {
+    throw error("invalid_key");
+  }
+  item.key_sha256 = naim::ComputeSha256Hex(item.key);
+  item.block_id = KnowledgeOwnerIdentity::SkillDataBlockId(
+      KnowledgeOwnerIdentity::Secret(scope.db_path), item.plane, item.owner_key,
+      scope.root_skill_id, item.key);
+  return item;
+}
+
+// Writes of one namespace run one at a time in this process: the quota
+// count, the expiry cleanup and the write of a key do not interleave. The
+// store transaction of UpsertSkillDataKey keeps the quota across processes.
+std::shared_ptr<std::mutex> NamespaceLock(const std::string& name) {
+  static std::mutex guard;
+  static std::map<std::string, std::weak_ptr<std::mutex>> locks;
+  const std::lock_guard lock(guard);
+  for (auto it = locks.begin(); it != locks.end();) {
+    it = it->second.expired() ? locks.erase(it) : std::next(it);
+  }
+  auto& slot = locks[name];
+  auto mutex = slot.lock();
+  if (!mutex) {
+    mutex = std::make_shared<std::mutex>();
+    slot = mutex;
+  }
+  return mutex;
+}
+
+std::size_t Utf8Chars(const std::string& text) {
+  return static_cast<std::size_t>(std::count_if(text.begin(), text.end(), [](unsigned char ch) {
+    return (ch & 0xC0) != 0x80;
+  }));
+}
+
+std::string Writer(const PlaneToolsScope& scope) {
+  return "skill:" + scope.skill_id + "@" + std::to_string(scope.skill_version);
+}
+
+// One Knowledge Vault request of a skill data operation. A failed transport
+// is the task error knowledge_unavailable.
+HttpResponse SendData(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                      const std::string& op, const std::string& block_id,
+                      const std::string& method, const std::string& path, const json& body,
+                      int timeout_ms) {
+  try {
+    return send(scope, method, path, body, timeout_ms);
+  } catch (const std::exception&) {
+    throw PlaneCtxError("knowledge_unavailable", DataReceipt(op, block_id, 0));
+  }
+}
+
+// Removes blocks with their values (not a deletion record). Returns the ids
+// of the blocks that existed.
+std::vector<std::string> PurgeData(const PlaneKnowledgeTransport& send,
+                                   const PlaneToolsScope& scope, const std::string& op,
+                                   const std::vector<std::string>& block_ids,
+                                   const std::string& reason, int timeout_ms) {
+  const auto response =
+      SendData(send, scope, op, block_ids.front(), "POST", "/v1/blocks/purge-batch",
+               json{{"block_ids", block_ids}, {"reason", reason}, {"purged_by", Writer(scope)}},
+               timeout_ms);
+  const auto parsed = json::parse(response.body, nullptr, false);
+  if (response.status_code != 200 || !parsed.is_object() ||
+      !parsed.value("purged", json()).is_array()) {
+    throw PlaneCtxError("knowledge_unavailable",
+                        DataReceipt(op, block_ids.front(), response.body.size()));
+  }
+  std::vector<std::string> purged;
+  for (const auto& id : parsed.at("purged")) {
+    if (id.is_string()) purged.push_back(id.get<std::string>());
+  }
+  return purged;
+}
+
+// Purges the expired keys of the namespace. A failure keeps the rows for a
+// later put; an expired key is absent anyway.
+void PurgeExpiredSkillData(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                           naim::ControllerStore& store, const SkillDataKey& item,
+                           const std::string& op, std::int64_t now_ms, int timeout_ms) {
+  const auto rows = store.LoadExpiredSkillDataKeys(item.plane, item.owner_key,
+                                                   scope.root_skill_id, now_ms,
+                                                   kExpiredKeysPerPut);
+  if (rows.empty()) return;
+  std::vector<std::string> block_ids;
+  for (const auto& row : rows) block_ids.push_back(row.block_id);
+  try {
+    PurgeData(send, scope, op, block_ids, "skill_data_expired", timeout_ms);
+  } catch (const PlaneCtxError&) {
+    return;
+  }
+  for (const auto& row : rows) {
+    store.DeleteSkillDataKey(item.plane, item.owner_key, scope.root_skill_id, row.key_sha256);
+  }
+}
+
+// The current block of a key, or null.
+json CurrentBlock(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                  const std::string& op, const SkillDataKey& item, int timeout_ms) {
+  const auto response =
+      SendData(send, scope, op, item.block_id, "GET", "/v1/blocks/" + item.block_id, nullptr,
+               timeout_ms);
+  if (response.status_code == 404) return json(nullptr);
+  const auto parsed = json::parse(response.body, nullptr, false);
+  const auto block = parsed.is_object() ? parsed.value("block", json()) : json();
+  if (response.status_code != 200 || !block.is_object()) {
+    throw PlaneCtxError("knowledge_unavailable",
+                        DataReceipt(op, item.block_id, response.body.size()));
+  }
+  // Only a current block of this owner and namespace is the value of the key.
+  const auto payload = block.value("payload", json::object());
+  if (parsed.value("status", std::string{}) == "deleted" ||
+      block.value("owner_plane_id", std::string{}) != item.plane ||
+      block.value("type", std::string{}) != "skill_data" ||
+      block.value("scope_ids", json::array()) != json::array({scope.owner_scope}) ||
+      !payload.is_object() || !payload.contains("value") ||
+      payload.value("key", std::string{}) != item.key ||
+      payload.value("rootSkillId", std::string{}) != scope.root_skill_id) {
+    return json(nullptr);
+  }
+  return block;
+}
+
+PlaneCtxReply KnowledgePut(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                           const std::string& op, const json& args, int timeout_ms) {
+  const auto item = ResolveSkillDataKey(scope, op, args, "write");
+  const auto invalid = [&](const std::string& code) {
+    return PlaneCtxError(code, DataReceipt(op, item.block_id, 0));
+  };
+  if (!args.contains("value")) throw invalid("invalid_arguments");
+  const auto& value = args.at("value");
+  const auto value_text = value.dump();
+  if (value_text.size() > kMaxSkillDataValueBytes) throw invalid("value_too_large");
+  const auto title_arg = args.value("title", json());
+  if (!title_arg.is_null() &&
+      (!title_arg.is_string() || title_arg.get<std::string>().empty() ||
+       Utf8Chars(title_arg.get<std::string>()) > kMaxSkillDataTitleChars)) {
+    throw invalid("invalid_arguments");
+  }
+  const auto expiry_arg = args.value("expiresInSeconds", json());
+  if (!expiry_arg.is_null() &&
+      (!expiry_arg.is_number_integer() || expiry_arg.get<long long>() < kMinSkillDataExpirySeconds ||
+       expiry_arg.get<long long>() > kMaxSkillDataExpirySeconds)) {
+    throw invalid("invalid_arguments");
+  }
+  const auto expected = args.value("expectedVersionId", json());
+  if (!expected.is_null() &&
+      (!expected.is_string() || expected.get<std::string>().size() > kMaxVersionIdBytes)) {
+    throw invalid("invalid_arguments");
+  }
+  const auto title = title_arg.is_string() ? title_arg.get<std::string>() : item.key;
+
+  const auto lock = NamespaceLock(item.plane + "\n" + item.owner_key + "\n" + scope.root_skill_id);
+  const std::lock_guard namespace_guard(*lock);
+  // A replay of an operation that the vault already did returns its result.
+  if (!scope.operation_id.empty()) {
+    const auto current = CurrentBlock(send, scope, op, item, timeout_ms);
+    const auto operation =
+        current.is_object() ? current.at("payload").value("operation", json()) : json();
+    if (operation.is_object() && operation.value("id", std::string{}) == scope.operation_id) {
+      const auto version_id = current.value("version_id", std::string{});
+      return PlaneCtxReply{json{{"blockId", item.block_id},
+                                {"versionId", version_id},
+                                {"created", operation.value("created", false)}},
+                           DataReceipt(op, item.block_id, value_text.size(), version_id)};
+    }
+  }
+  naim::ControllerStore store(scope.db_path);
+  store.Initialize();
+  const auto now_ms = NowEpochMs();
+  PurgeExpiredSkillData(send, scope, store, item, op, now_ms, timeout_ms);
+  const auto existing =
+      store.LoadSkillDataKey(item.plane, item.owner_key, scope.root_skill_id, item.key_sha256);
+  const bool expired =
+      existing && existing->expires_at != 0 && existing->expires_at <= now_ms;
+  const bool created = !existing || expired;
+  // The value of an expired key goes before the new write.
+  if (expired) PurgeData(send, scope, op, {item.block_id}, "skill_data_expired", timeout_ms);
+
+  const std::int64_t expires_at =
+      expiry_arg.is_null() ? 0 : now_ms + expiry_arg.get<std::int64_t>() * 1000;
+  json payload{{"value", value},
+               {"key", item.key},
+               {"rootSkillId", scope.root_skill_id},
+               {"skillId", scope.skill_id},
+               {"version", scope.skill_version},
+               {"operation", {{"id", scope.operation_id}, {"created", created}}}};
+  if (expires_at > 0) payload["expires_at_epoch_ms"] = expires_at;
+  json block{{"block_id", item.block_id},
+             {"knowledge_id", item.block_id},
+             {"owner_plane_id", item.plane},
+             {"type", "skill_data"},
+             {"title", title},
+             {"body", value.is_string() ? value.get<std::string>() : value_text},
+             {"scope_ids", json::array({scope.owner_scope})},
+             {"created_by", Writer(scope)},
+             {"payload", payload}};
+  if (expected.is_string()) {
+    block["expected_version_id"] = expected;
+  } else {
+    // The same title and value give the same version.
+    block["version_id"] =
+        "v" + naim::ComputeSha256Hex(json{{"title", title}, {"value", value}}.dump()).substr(0, 32);
+  }
+
+  naim::SkillDataKeyRecord row;
+  row.plane_name = item.plane;
+  row.owner_key = item.owner_key;
+  row.root_skill_id = scope.root_skill_id;
+  row.key_sha256 = item.key_sha256;
+  row.block_id = item.block_id;
+  row.bytes = static_cast<std::int64_t>(value_text.size());
+  row.expires_at = expires_at;
+  // A new key takes its place in the quota before the write. A write with an
+  // unknown outcome (no answer, a server error) may have stored the block, so
+  // the key keeps its place; get gives null and delete frees it.
+  if (created && !store.UpsertSkillDataKey(row, now_ms, kMaxSkillDataKeys)) {
+    throw invalid("quota_exceeded");
+  }
+  const auto response =
+      SendData(send, scope, op, item.block_id, "POST", "/v1/blocks", block, timeout_ms);
+  const auto parsed = json::parse(response.body, nullptr, false);
+  const auto written = parsed.is_object() ? parsed.value("block", json()) : json();
+  if (response.status_code != 201 || !written.is_object()) {
+    // A refused write stored nothing: a new key without an earlier row
+    // gives its place back.
+    if (!existing && response.status_code >= 400 && response.status_code < 500) {
+      store.DeleteSkillDataKey(item.plane, item.owner_key, scope.root_skill_id, item.key_sha256);
+    }
+    if (response.status_code == 409) throw invalid("version_conflict");
+    throw PlaneCtxError("knowledge_unavailable",
+                        DataReceipt(op, item.block_id, response.body.size()));
+  }
+  if (!created && !store.UpsertSkillDataKey(row, NowEpochMs(), kMaxSkillDataKeys)) {
+    // The key expired during the write and the namespace is full.
+    PurgeData(send, scope, op, {item.block_id}, "skill_data_quota", timeout_ms);
+    store.DeleteSkillDataKey(item.plane, item.owner_key, scope.root_skill_id, item.key_sha256);
+    throw invalid("quota_exceeded");
+  }
+  const auto version_id = written.value("version_id", std::string{});
+  return PlaneCtxReply{
+      json{{"blockId", item.block_id}, {"versionId", version_id}, {"created", created}},
+      DataReceipt(op, item.block_id, value_text.size(), version_id)};
+}
+
+PlaneCtxReply KnowledgeGet(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                           const std::string& op, const json& args, int timeout_ms) {
+  const auto item = ResolveSkillDataKey(scope, op, args, "read");
+  const auto block = CurrentBlock(send, scope, op, item, timeout_ms);
+  if (!block.is_object() || Expired(block)) {
+    return PlaneCtxReply{json(nullptr), DataReceipt(op, item.block_id, 0)};
+  }
+  const auto version_id = block.value("version_id", std::string{});
+  const auto& value = block.at("payload").at("value");
+  return PlaneCtxReply{json{{"blockId", item.block_id},
+                            {"versionId", version_id},
+                            {"value", value},
+                            {"title", block.value("title", std::string{})},
+                            {"updatedAt", block.value("created_at", std::string{})}},
+                       DataReceipt(op, item.block_id, value.dump().size(), version_id)};
+}
+
+PlaneCtxReply KnowledgeDelete(const PlaneKnowledgeTransport& send, const PlaneToolsScope& scope,
+                              const std::string& op, const json& args, int timeout_ms) {
+  const auto item = ResolveSkillDataKey(scope, op, args, "write");
+  const auto lock = NamespaceLock(item.plane + "\n" + item.owner_key + "\n" + scope.root_skill_id);
+  const std::lock_guard namespace_guard(*lock);
+  naim::ControllerStore store(scope.db_path);
+  store.Initialize();
+  const auto purged = PurgeData(send, scope, op, {item.block_id}, "skill_data_deleted", timeout_ms);
+  store.DeleteSkillDataKey(item.plane, item.owner_key, scope.root_skill_id, item.key_sha256);
+  return PlaneCtxReply{json{{"deleted", !purged.empty()}}, DataReceipt(op, item.block_id, 0)};
 }
 
 PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const json& args,
@@ -212,13 +558,25 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                        Receipt(op, url, "ok", response->body.size())};
 }
 
-PlaneCtxReply RunControllerOperation(const PlaneToolsScope& scope, const std::string& op,
+PlaneCtxReply RunControllerOperation(const PlaneKnowledgeTransport& send,
+                                     const PlaneToolsScope& scope, const std::string& op,
                                      const json& args, int timeout_ms) {
   if (!args.is_object()) throw PlaneCtxError("invalid_arguments", Receipt(op, "", "error", 0));
   if (op == "http.get") return HttpGet(scope, op, args, timeout_ms);
   const bool knowledge = scope.desired_state.knowledge && scope.desired_state.knowledge->enabled;
-  if (knowledge && op == "knowledge.search") return KnowledgeSearch(scope, op, args, timeout_ms);
-  if (knowledge && op == "knowledge.read") return KnowledgeRead(scope, op, args, timeout_ms);
+  if (!knowledge || !op.starts_with("knowledge.")) {
+    throw PlaneCtxError("not_supported", Receipt(op, "", "error", 0));
+  }
+  auto call = scope;
+  if (call.owner_scope.empty()) {
+    call.owner_scope = KnowledgeOwnerIdentity::OwnerScopeOf(
+        call.db_path, call.desired_state.plane_name, call.owner_kind, call.owner_user_id);
+  }
+  if (op == "knowledge.search") return KnowledgeSearch(send, call, op, args, timeout_ms);
+  if (op == "knowledge.read") return KnowledgeRead(send, call, op, args, timeout_ms);
+  if (op == "knowledge.put") return KnowledgePut(send, call, op, args, timeout_ms);
+  if (op == "knowledge.get") return KnowledgeGet(send, call, op, args, timeout_ms);
+  if (op == "knowledge.delete") return KnowledgeDelete(send, call, op, args, timeout_ms);
   throw PlaneCtxError("not_supported", Receipt(op, "", "error", 0));
 }
 
@@ -230,8 +588,52 @@ PlaneToolsRunnerReply RunInPlaneRunner(const std::string& db_path, const std::st
 
 }  // namespace
 
-PlaneToolsBackends DefaultPlaneToolsBackends() {
-  return PlaneToolsBackends{RunInPlaneRunner, RunControllerOperation, nullptr};
+void PurgePlaneSkillData(const std::string& db_path, const std::string& plane_name,
+                         PlaneKnowledgeTransport knowledge) {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto secret = store.LoadKnowledgeOwnerSecret();
+    const auto state = store.LoadDesiredState(plane_name);
+    if (!secret || !state || !state->knowledge) return;
+    if (!knowledge) knowledge = SendThroughVaultService;
+    PlaneToolsScope scope;
+    scope.db_path = db_path;
+    scope.desired_state = *state;
+    const auto prefix = KnowledgeOwnerIdentity::SkillDataPlanePrefix(*secret, plane_name);
+    std::string cursor;
+    for (int page = 0; page < 1000; ++page) {
+      json body{{"block_id_prefix", prefix},
+                {"limit", 1000},
+                {"reason", "plane_deleted"},
+                {"purged_by", "naim-controller"}};
+      if (!cursor.empty()) body["start_after"] = cursor;
+      const auto response =
+          knowledge(scope, "POST", "/v1/blocks/purge-prefix", body, 30000);
+      const auto parsed = json::parse(response.body, nullptr, false);
+      if (response.status_code != 200 || !parsed.is_object()) {
+        throw std::runtime_error("Knowledge Vault answered HTTP " +
+                                 std::to_string(response.status_code));
+      }
+      if (parsed.value("complete", true)) return;
+      cursor = parsed.value("next_cursor", std::string{});
+      if (cursor.empty()) return;
+    }
+  } catch (const std::exception& error) {
+    std::cerr << "[naim-controller] skill data of deleted plane " << plane_name
+              << " was not purged: " << error.what() << "\n";
+  }
+}
+
+PlaneToolsBackends DefaultPlaneToolsBackends(PlaneKnowledgeTransport knowledge) {
+  if (!knowledge) knowledge = SendThroughVaultService;
+  return PlaneToolsBackends{
+      RunInPlaneRunner,
+      [knowledge = std::move(knowledge)](const PlaneToolsScope& scope, const std::string& op,
+                                         const json& args, int timeout_ms) {
+        return RunControllerOperation(knowledge, scope, op, args, timeout_ms);
+      },
+      nullptr};
 }
 
 }  // namespace naim::controller

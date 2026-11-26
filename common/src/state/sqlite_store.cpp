@@ -443,6 +443,22 @@ CREATE TABLE IF NOT EXISTS skill_calls (
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
 );
 
+-- Keys of the data that program skills keep in the plane Knowledge Vault:
+-- one row per key of a namespace (plane, owner, root skill). expires_at is
+-- in epoch milliseconds, 0 when the key does not expire.
+CREATE TABLE IF NOT EXISTS skill_data_keys (
+    plane_name TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    root_skill_id TEXT NOT NULL,
+    key_sha256 TEXT NOT NULL,
+    block_id TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (plane_name, owner_key, root_skill_id, key_sha256),
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS interaction_sessions (
     session_id TEXT PRIMARY KEY,
     plane_name TEXT NOT NULL,
@@ -800,6 +816,8 @@ CREATE TABLE IF NOT EXISTS scheduler_node_runtime (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 )SQL";
+
+constexpr const char *kKnowledgeOwnerSecretKey = "knowledge_owner_secret";
 
 std::string PlaneRuntimeTokenSettingKey(const std::string &plane_name) {
   return "plane_runtime_token:" + plane_name;
@@ -1911,6 +1929,29 @@ std::string ControllerStore::LoadOrCreatePlaneRuntimeToken(
     }
     Exec(AsSqlite(db_), "COMMIT;");
     return *token;
+  } catch (...) {
+    Exec(AsSqlite(db_), "ROLLBACK;");
+    throw;
+  }
+}
+
+std::optional<std::string> ControllerStore::LoadKnowledgeOwnerSecret() const {
+  auto secret = ControllerSettingsRepository(AsSqlite(db_)).LoadSetting(kKnowledgeOwnerSecretKey);
+  if (!secret.has_value() || secret->empty()) return std::nullopt;
+  return secret;
+}
+
+std::string ControllerStore::LoadOrCreateKnowledgeOwnerSecret() {
+  Exec(AsSqlite(db_), "BEGIN IMMEDIATE TRANSACTION;");
+  try {
+    auto secret =
+        ControllerSettingsRepository(AsSqlite(db_)).LoadSetting(kKnowledgeOwnerSecretKey);
+    if (!secret.has_value() || secret->empty()) {
+      secret = ComputeSha256Hex(RandomTokenBase64(48));
+      ControllerSettingsRepository(AsSqlite(db_)).UpsertSetting(kKnowledgeOwnerSecretKey, *secret);
+    }
+    Exec(AsSqlite(db_), "COMMIT;");
+    return *secret;
   } catch (...) {
     Exec(AsSqlite(db_), "ROLLBACK;");
     throw;

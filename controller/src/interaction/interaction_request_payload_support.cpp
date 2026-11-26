@@ -42,7 +42,7 @@ std::string InteractionRequestPayloadSupport::CanonicalResponseMode(
 
 nlohmann::json InteractionRequestPayloadSupport::ApplyKnowledgeScope(
     const nlohmann::json &payload, nlohmann::json request,
-    std::string_view owner_kind) const {
+    std::string_view owner_kind, std::string_view owner_scope) const {
   std::string company_scope;
   if (payload.contains("knowledge_scope_id")) {
     const auto &scope = payload.at("knowledge_scope_id");
@@ -62,11 +62,12 @@ nlohmann::json InteractionRequestPayloadSupport::ApplyKnowledgeScope(
       request["scope_ids"].push_back(company_scope);
     }
     request["scope_ids"].push_back(owner_kind);
-  } else if (!company_scope.empty()) {
-    request["scope_id"] = company_scope;
-  } else {
+    request["include_graph"] = false;
     return request;
   }
+  if (owner_scope.starts_with("owner:")) request["owner_scope"] = std::string(owner_scope);
+  if (company_scope.empty()) return request;
+  request["scope_id"] = company_scope;
   request["include_graph"] = false;
   return request;
 }

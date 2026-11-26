@@ -1,5 +1,6 @@
 #include "plane/plane_service.h"
 
+#include "skills/plane_tools_service.h"
 #include <algorithm>
 #include <iostream>
 #include <iterator>
@@ -95,6 +96,7 @@ bool PlaneService::FinalizeDeletedPlaneIfReady(
     return false;
   }
 
+  PurgePlaneSkillData(store.db_path(), plane_name);
   store.DeletePlane(plane_name);
   lifecycle_support_->AppendPlaneEvent(
       store,

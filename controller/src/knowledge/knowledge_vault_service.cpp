@@ -1182,32 +1182,26 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, &access);
 }
 
-HttpResponse KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_path,
-    const HttpRequest& request, const std::string& upstream_path, int timeout_ms,
-    const naim::knowledge::KnowledgeRetrievalTrace& trace) const {
-  return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr, &trace);
+HttpResponse KnowledgeVaultService::ProxyOwnerRequest(
+    const std::string& db_path, const HttpRequest& request, const std::string& upstream_path,
+    int timeout_ms, const std::vector<std::string>& protected_scopes) const {
+  return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr,
+                                       nullptr, &protected_scopes);
 }
 
-HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
-    const std::string& db_path, const HttpRequest& request,
-    const std::string& upstream_path, int timeout_ms,
+HttpResponse KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_path,
+    const HttpRequest& request, const std::string& upstream_path, int timeout_ms,
+    const naim::knowledge::KnowledgeRetrievalTrace& trace,
+    const std::vector<std::string>& protected_scopes) const {
+  return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr, &trace,
+                                       &protected_scopes);
+}
+
+std::map<std::string, std::string> KnowledgeVaultService::RuntimeHeaders(
+    const HttpRequest& request, const std::string& upstream_path,
     const naim::knowledge::ClientSyncAccessContext* access,
-    const naim::knowledge::KnowledgeRetrievalTrace* trace) const {
-  const int effective_timeout_ms =
-      timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
-  auto service_id = std::string("kv_default");
-  if (const auto selected = request.query_params.find("service_id");
-      selected != request.query_params.end() && !selected->second.empty()) {
-    service_id = selected->second;
-  }
-  const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
-  if (!record.has_value()) {
-    return BuildJsonResponse(
-        404,
-        nlohmann::json{{"status", "not_found"},
-                       {"service_id", service_id},
-                       {"message", "knowledge vault service not configured"}});
-  }
+    const naim::knowledge::KnowledgeRetrievalTrace* trace,
+    const std::vector<std::string>* protected_scopes) {
   std::map<std::string, std::string> headers;
   const std::string content_type = HeaderValue(request, "Content-Type");
   if (!content_type.empty()) {
@@ -1223,12 +1217,47 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
     // request. Missing subject context alone must not select global access.
     headers["x-naim-knowledge-client-sync-mode"] = "operator";
   }
+  if (protected_scopes != nullptr) {
+    nlohmann::json admitted = nlohmann::json::array();
+    for (const auto& scope : *protected_scopes) {
+      if (naim::knowledge::IsProtectedKnowledgeScope(scope)) admitted.push_back(scope);
+    }
+    if (!admitted.empty()) {
+      headers[std::string(naim::knowledge::kProtectedScopesHeader)] = admitted.dump();
+    }
+  }
   if (trace != nullptr) {
     headers["x-naim-knowledge-retrieval-trace"] = nlohmann::json{
         {"request_id", trace->request_id}, {"trace_id", trace->trace_id},
         {"span_id", trace->span_id}, {"plane_id", trace->plane_id},
         {"scope_ids", trace->scope_ids}, {"origin", "model_retrieval"}}.dump();
   }
+  return headers;
+}
+
+HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
+    const std::string& db_path, const HttpRequest& request,
+    const std::string& upstream_path, int timeout_ms,
+    const naim::knowledge::ClientSyncAccessContext* access,
+    const naim::knowledge::KnowledgeRetrievalTrace* trace,
+    const std::vector<std::string>* protected_scopes) const {
+  const int effective_timeout_ms =
+      timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
+  auto service_id = std::string("kv_default");
+  if (const auto selected = request.query_params.find("service_id");
+      selected != request.query_params.end() && !selected->second.empty()) {
+    service_id = selected->second;
+  }
+  const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
+  if (!record.has_value()) {
+    return BuildJsonResponse(
+        404,
+        nlohmann::json{{"status", "not_found"},
+                       {"service_id", service_id},
+                       {"message", "knowledge vault service not configured"}});
+  }
+  const auto headers =
+      RuntimeHeaders(request, upstream_path, access, trace, protected_scopes);
   std::string path = upstream_path;
   bool first_query_param = true;
   for (const auto& [key, value] : request.query_params) {

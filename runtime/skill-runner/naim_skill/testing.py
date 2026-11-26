@@ -2,7 +2,8 @@
 
 Skill tests run in the sandbox without real files, devices or networks.
 `FakeContext` answers every context operation from test data in memory and
-fails when the skill uses an effect that it did not declare.
+fails when the skill uses an effect that it did not declare. The keys of
+`ctx.knowledge.put` live in `channel.data` with the limits of the plane.
 """
 
 from __future__ import annotations
@@ -10,11 +11,19 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ._context import Context, ContextError
 from ._operations import operation
+
+# The limits of the skill data of the plane (controller plane tools).
+MAX_KEY_BYTES = 128
+MAX_VALUE_BYTES = 64 * 1024
+MAX_TITLE_CHARS = 200
+MIN_EXPIRY_SECONDS = 60
+MAX_EXPIRY_SECONDS = 365 * 24 * 3600
+MAX_KEYS = 1000
 
 
 class UndeclaredEffectError(AssertionError):
@@ -42,6 +51,10 @@ class FakeChannel:
                               for path, content in entries.items()}
                       for grant, entries in (files or {}).items()}
         self.knowledge = {str(block["id"]): dict(block) for block in knowledge}
+        # Skill data: key -> {"value", "title", "versionId", "updatedAt",
+        # "expiresAt"}.
+        self.data: dict[str, dict[str, Any]] = {}
+        self._versions = 0
         self.http = dict(http or {})
         self.devices = devices
         self.ui = ui
@@ -105,6 +118,59 @@ class FakeChannel:
         if blockId not in self.knowledge:
             raise ContextError(f"Knowledge block not found: {blockId}")
         return self.knowledge[blockId]
+
+    def _live(self, key: str) -> dict[str, Any] | None:
+        if not key or len(key.encode("utf-8")) > MAX_KEY_BYTES or any(
+                ord(char) < 0x20 or ord(char) == 0x7f for char in key):
+            raise ContextError("invalid_key")
+        entry = self.data.get(key)
+        if entry is not None and entry["expiresAt"] is not None \
+                and entry["expiresAt"] <= self.now:
+            del self.data[key]
+            entry = None
+        return entry
+
+    def _knowledge_put(self, key: str, value: Any, title: str | None = None,
+                       expiresInSeconds: int | None = None,
+                       expectedVersionId: str | None = None) -> dict[str, Any]:
+        entry = self._live(key)
+        if len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+               .encode("utf-8")) > MAX_VALUE_BYTES:
+            raise ContextError("value_too_large")
+        if title is not None and not 0 < len(title) <= MAX_TITLE_CHARS:
+            raise ContextError("invalid_arguments")
+        if expiresInSeconds is not None and not (
+                MIN_EXPIRY_SECONDS <= expiresInSeconds <= MAX_EXPIRY_SECONDS):
+            raise ContextError("invalid_arguments")
+        current = entry["versionId"] if entry else ""
+        if expectedVersionId is not None and expectedVersionId != current:
+            raise ContextError("version_conflict")
+        if entry is None and sum(
+                1 for name in list(self.data) if self._live(name)) >= MAX_KEYS:
+            raise ContextError("quota_exceeded")
+        self._versions += 1
+        self.data[key] = {
+            "value": json.loads(json.dumps(value)), "title": title or key,
+            "versionId": f"v{self._versions}",
+            "updatedAt": self.now.isoformat(),
+            "expiresAt": None if expiresInSeconds is None
+            else self.now + timedelta(seconds=expiresInSeconds)}
+        return {"blockId": f"skill-data-test-{key}",
+                "versionId": self.data[key]["versionId"],
+                "created": entry is None}
+
+    def _knowledge_get(self, key: str) -> dict[str, Any] | None:
+        entry = self._live(key)
+        if entry is None:
+            return None
+        return {"blockId": f"skill-data-test-{key}",
+                "versionId": entry["versionId"],
+                "value": json.loads(json.dumps(entry["value"])),
+                "title": entry["title"], "updatedAt": entry["updatedAt"]}
+
+    def _knowledge_delete(self, key: str) -> dict[str, Any]:
+        return {"deleted": self._live(key) is not None
+                and self.data.pop(key, None) is not None}
 
     def _http_get(self, url: str) -> dict[str, Any]:
         if url not in self.http:

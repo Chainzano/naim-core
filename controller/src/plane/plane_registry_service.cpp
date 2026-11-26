@@ -1,5 +1,6 @@
 #include "plane/plane_registry_service.h"
 
+#include "skills/plane_tools_service.h"
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -66,6 +67,7 @@ json PlaneRegistryService::BuildPlanesPayload(const std::string& db_path) const 
         !lifecycle_support_->CanFinalizeDeletedPlane(store, plane.name)) {
       continue;
     }
+    PurgePlaneSkillData(store.db_path(), plane.name);
     store.DeletePlane(plane.name);
     lifecycle_support_->AppendPlaneEvent(
         store,

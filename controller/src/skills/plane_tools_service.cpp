@@ -211,7 +211,9 @@ json BackendEntry(const PlaneTools& tools, const PlaneToolsScope& scope, const j
     return entry;
   }
   try {
-    auto reply = tools.backends().ctx(scope, pending.at("op").get<std::string>(),
+    auto operation_scope = scope;
+    operation_scope.operation_id = scope.call_id + ":" + pending.at("seq").dump();
+    auto reply = tools.backends().ctx(operation_scope, pending.at("op").get<std::string>(),
                                       pending.at("args"), timeout_ms);
     entry["ok"] = true;
     entry["value"] = std::move(reply.value);
@@ -289,7 +291,15 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       context.owner_user_id,
       context.requested_session_id.value_or(""),
       scope_id.is_string() ? scope_id.get<std::string>() : std::string{},
-      state.knowledge ? state.knowledge->selected_knowledge_ids : std::vector<std::string>{}};
+      state.knowledge ? state.knowledge->selected_knowledge_ids : std::vector<std::string>{},
+      // A call sets its skill fields.
+      std::string{},
+      0,
+      std::string{},
+      std::vector<std::string>{},
+      std::string{},
+      std::string{},
+      std::string{}};
   tools->backends_ = std::move(backends);
   naim::ControllerStore store(resolution.db_path);
   store.Initialize();
@@ -641,7 +651,19 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
     const auto chain = BuildSkillRunnerChain(store, *version);
     const auto input_schema = ParseJson(version->input_schema_json, json::object());
     const auto output_schema = ParseJson(version->output_schema_json, json::object());
-    const auto scope = tools_->CallScope(call);
+    auto scope = tools_->CallScope(call);
+    scope.call_id = call.id;
+    scope.skill_id = call.skill_id;
+    scope.skill_version = call.version;
+    scope.root_skill_id = chain.at(0).at("skillId").get<std::string>();
+    if (const auto* skill = tools_->FindSkill(call.skill_id); skill != nullptr) {
+      for (const auto& effect : VersionEffects(*version)) {
+        if (std::find(skill->allowed_effects.begin(), skill->allowed_effects.end(), effect) !=
+            skill->allowed_effects.end()) {
+          scope.effects.push_back(effect);
+        }
+      }
+    }
     const auto remaining_ms = [&]() {
       return static_cast<int>(
           std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count());

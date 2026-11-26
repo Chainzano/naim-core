@@ -22,6 +22,12 @@ class KnowledgeVaultHttpService final {
       const HttpRequest& request,
       const naim::DesiredState& desired_state,
       const std::string& plane_name) const;
+  // The private data of owners (subject memory, skill data) is not open
+  // through the generic Knowledge Vault routes for a caller that is not an
+  // administrator: `owner_scope` is removed, and a protected scope in
+  // `scope_ids` / `scope_id` or a subject memory or skill data id (path or
+  // body) is refused. Returns the refusal, else changes `request` in place.
+  static std::optional<HttpResponse> GuardProtectedKnowledge(HttpRequest* request);
   static HttpRequest BuildPlaneScopedRequest(
       const HttpRequest& request,
       const naim::DesiredState& desired_state,

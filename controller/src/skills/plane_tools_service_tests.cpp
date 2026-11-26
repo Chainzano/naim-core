@@ -1,7 +1,11 @@
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -17,6 +21,8 @@
 #include <sqlite3.h>
 
 #include "interaction/interaction_conversation_service.h"
+#include "knowledge/knowledge_owner_identity.h"
+#include "knowledge/knowledge_store.h"
 #include "interaction/interaction_public_response.h"
 #include "interaction/interaction_service.h"
 #include "interaction/interaction_text_post_processor.h"
@@ -1166,11 +1172,15 @@ void TestStoredKnowledgeScope() {
   Expect(world.ctx_scopes.size() == 1 && world.ctx_scopes.at(0).knowledge_scope_id == "company-a" &&
              world.ctx_scopes.at(0).owner_kind == "user",
          "a resumed call uses the knowledge scope that it started with");
+  Expect(world.ctx_scopes.at(0).skill_id == "mixed" && world.ctx_scopes.at(0).skill_version == 1 &&
+             world.ctx_scopes.at(0).root_skill_id == "mixed" &&
+             world.ctx_scopes.at(0).effects == std::vector<std::string>{"read"},
+         "the ctx scope names the called version, its root skill and its allowed effects");
   Expect(ToolResult(next.requests.at(0).at("messages"), "run-mixed").at("data").at("hits") == 2,
          "the call completes after the knowledge operation");
 
-  // The controller backends: no knowledge.put, no dot-only block ids, no
-  // http.get without browsing.
+  // The controller backends: no knowledge.put without the effect write, no
+  // dot-only block ids, no http.get without browsing.
   auto scope = world.ctx_scopes.at(0);
   scope.desired_state.knowledge = naim::KnowledgeSettings{};
   scope.desired_state.knowledge->enabled = true;
@@ -1183,14 +1193,501 @@ void TestStoredKnowledgeScope() {
     }
     return std::string("no error");
   };
-  Expect(error_of("knowledge.put", {{"key", "k"}, {"value", json::object()}}) == "not_supported",
-         "knowledge.put is not a controller operation");
+  Expect(error_of("knowledge.put", {{"key", "k"}, {"value", json::object()}}) ==
+             "effect_not_allowed",
+         "knowledge.put needs the effect write");
   Expect(error_of("knowledge.read", {{"blockId", ".."}}) == "invalid_block_id",
          "a dot-only block id is rejected");
   Expect(error_of("http.get", {{"url", "https://example.com"}}) == "not_supported",
          "http.get needs WebGateway browsing");
   Expect(backends.revoke == nullptr, "the caller sets the revocation");
   std::cout << "ok: plane-tools-stored-knowledge-scope" << '\n';
+}
+
+void TestRootSkillOfChain() {
+  World world("root");
+  const auto factory = MakeFactory();
+  auto child = ProgramVersion("Skill", {"read"});
+  child["extends"] = {{"skillId", "kv-count"}, {"version", 1}};
+  factory.CreateVersion(world.db_path, "mixed", child);
+  factory.ApproveVersion(world.db_path, "mixed", 2);
+  FakeModel model;
+  model.replies = {ToolCalls(json::array(
+      {Call("run-mixed", "skill_run", {{"skillId", "mixed"}, {"arguments", json::object()}})}))};
+  auto context = Context(world, UserPayload("mixed"), {"files"});
+  const auto first = model.Executor().Execute(world.resolution, context);
+  Expect(world.run_requests.at(0).at("chain").size() == 2, "the call runs the chain");
+  auto history = UserPayload("mixed");
+  for (const auto& message : first.continuation_messages) history["messages"].push_back(message);
+  history["messages"].push_back({{"role", "tool"}, {"tool_call_id", "run-mixed"},
+                                 {"content", json{{"ok", true}, {"value", "eA=="}}.dump()}});
+  FakeModel next;
+  next.replies = {Text("done")};
+  auto next_context = Context(world, history, {"files"});
+  next.Executor().Execute(world.resolution, next_context);
+  Expect(!world.ctx_scopes.empty() && world.ctx_scopes.at(0).skill_id == "mixed" &&
+             world.ctx_scopes.at(0).skill_version == 2 &&
+             world.ctx_scopes.at(0).root_skill_id == "kv-count",
+         "the data namespace of a child skill is the root skill of its chain");
+  std::cout << "ok: plane-tools-root-skill-of-chain" << '\n';
+}
+
+// A Knowledge Vault service in this process for the controller backends.
+struct FakeVault {
+  explicit FakeVault(const fs::path& path) : store(path.string()) { store.Open(); }
+
+  HttpResponse Send(const PlaneToolsScope& scope, const std::string& method,
+                    const std::string& path, const json& body) {
+    {
+      const std::lock_guard lock(mutex);
+      requests.push_back(method + " " + path);
+    }
+    if (fail_transport) throw std::runtime_error("no route to the vault");
+    HttpResponse response;
+    const auto respond = [&](int status, const json& value) {
+      response.status_code = status;
+      response.body = value.dump();
+      return response;
+    };
+    if (fail_writes && method == "POST" && path == "/v1/blocks") {
+      return respond(503, {{"status", "unavailable"}});
+    }
+    // The runtime admits the owner scope that the controller names.
+    std::vector<std::string> admitted;
+    if (!scope.owner_scope.empty()) admitted.push_back(scope.owner_scope);
+    const std::string blocks = "/v1/blocks/";
+    if (method == "POST" && path == "/v1/blocks") {
+      const auto result = store.WriteBlock(body);
+      return respond(result.value("status", std::string{}) == "version_conflict" ? 409 : 201,
+                     result);
+    }
+    if (method == "POST" && path == "/v1/blocks/purge-batch") {
+      return respond(200, store.PurgeBlocks(body));
+    }
+    if (method == "POST" && path == "/v1/blocks/purge-prefix") {
+      return respond(200, store.PurgeBlocksByPrefix(body));
+    }
+    if (method == "POST" && path == "/v1/search") return respond(200, store.Search(body));
+    if (path.starts_with(blocks) && (method == "GET" || method == "DELETE")) {
+      const auto id = path.substr(blocks.size());
+      const auto result =
+          method == "GET" ? store.ReadBlock(id, admitted) : store.DeleteBlock(id, body);
+      return respond(result.contains("error") ? 404 : 200, result);
+    }
+    return respond(404, {{"status", "not_found"}});
+  }
+
+  naim::knowledge_runtime::KnowledgeStore store;
+  std::mutex mutex;
+  std::vector<std::string> requests;
+  std::atomic<bool> fail_writes = false;
+  std::atomic<bool> fail_transport = false;
+};
+
+std::int64_t CountSkillDataRows(const std::string& db_path, const std::string& where = "1") {
+  sqlite3* db = nullptr;
+  sqlite3_open(db_path.c_str(), &db);
+  sqlite3_stmt* statement = nullptr;
+  sqlite3_prepare_v2(db, ("SELECT COUNT(*) FROM skill_data_keys WHERE " + where).c_str(), -1,
+                     &statement, nullptr);
+  sqlite3_step(statement);
+  const auto count = sqlite3_column_int64(statement, 0);
+  sqlite3_finalize(statement);
+  sqlite3_close(db);
+  return count;
+}
+
+void TestSkillData() {
+  World world("skill-data");
+  FakeVault vault(world.root / "vault");
+  const auto backends = DefaultPlaneToolsBackends(
+      [&](const PlaneToolsScope& scope, const std::string& method, const std::string& path,
+          const json& body, int timeout_ms) {
+        Expect(scope.desired_state.knowledge && timeout_ms > 0,
+               "the vault request has the plane knowledge and a timeout");
+        return vault.Send(scope, method, path, body);
+      });
+  const auto secret = KnowledgeOwnerIdentity::Secret(world.db_path);
+  const auto user_scope = KnowledgeOwnerIdentity::OwnerScope(secret, "tools-plane", "user", 7);
+  PlaneToolsScope user;
+  user.db_path = world.db_path;
+  user.desired_state = world.resolution.desired_state;
+  user.desired_state.knowledge = naim::KnowledgeSettings{};
+  user.desired_state.knowledge->enabled = true;
+  user.owner_kind = "user";
+  user.owner_user_id = 7;
+  user.skill_id = "notes-writer";
+  user.skill_version = 3;
+  user.root_skill_id = "notes-root";
+  user.effects = {"read", "write"};
+  auto other = user;
+  other.owner_user_id = 8;
+  auto anonymous = user;
+  anonymous.owner_kind = "anonymous";
+  anonymous.owner_user_id.reset();
+  const auto call = [&](const PlaneToolsScope& scope, const std::string& op, const json& args) {
+    return backends.ctx(scope, op, args, 5000);
+  };
+  const auto error_of = [&](const PlaneToolsScope& scope, const std::string& op,
+                            const json& args) {
+    try {
+      call(scope, op, args);
+    } catch (const PlaneCtxError& error) {
+      return std::string(error.what());
+    }
+    return std::string("no error");
+  };
+
+  // put and get; an identical put changes nothing.
+  const json value{{"city", "Рига"}, {"count", 3}};
+  const auto put = call(user, "knowledge.put", {{"key", "prefs"}, {"value", value}});
+  const auto block_id = put.value.at("blockId").get<std::string>();
+  Expect(put.value.at("created") == true &&
+             block_id == KnowledgeOwnerIdentity::SkillDataBlockId(secret, "tools-plane", "user:7",
+                                                                  "notes-root", "prefs") &&
+             block_id.starts_with(KnowledgeOwnerIdentity::SkillDataPlanePrefix(secret,
+                                                                               "tools-plane")) &&
+             block_id.find(naim::ComputeSha256Hex("prefs").substr(0, 32)) == std::string::npos &&
+             !put.value.at("versionId").get<std::string>().empty(),
+         "put derives the block id with the controller secret from the plane, the owner, the "
+         "root skill and the key");
+  Expect(user_scope.starts_with("owner:") &&
+             user_scope != "owner:" + naim::ComputeSha256Hex("tools-plane\nuser:7") &&
+             user_scope != KnowledgeOwnerIdentity::OwnerScope("another-secret", "tools-plane",
+                                                              "user", 7),
+         "the owner scope needs the controller secret");
+  Expect(put.receipt.at("op") == "knowledge.put" && put.receipt.at("blockId") == block_id &&
+             put.receipt.at("versionId") == put.value.at("versionId") &&
+             put.receipt.at("bytes") == value.dump().size() && put.receipt.contains("at"),
+         "the put receipt names the block, the version and the bytes");
+  const auto stored = vault.store.ReadBlock(block_id).at("block");
+  Expect(stored.at("type") == "skill_data" && stored.at("owner_plane_id") == "tools-plane" &&
+             stored.at("scope_ids") == json::array({user_scope}) &&
+             stored.at("created_by") == "skill:notes-writer@3" &&
+             stored.at("title") == "prefs" && stored.at("body") == value.dump() &&
+             stored.at("payload").at("rootSkillId") == "notes-root" &&
+             stored.at("payload").at("skillId") == "notes-writer" &&
+             stored.at("payload").at("version") == 3 &&
+             !stored.at("payload").contains("expires_at_epoch_ms"),
+         "the block has the owner scope, the type skill_data and the payload of the key");
+  const auto got = call(user, "knowledge.get", {{"key", "prefs"}});
+  Expect(got.value.at("value") == value && got.value.at("blockId") == block_id &&
+             got.value.at("versionId") == put.value.at("versionId") &&
+             got.value.at("title") == "prefs" && !got.value.at("updatedAt").get<std::string>().empty(),
+         "get returns the value of the key");
+  const auto again = call(user, "knowledge.put", {{"key", "prefs"}, {"value", value}});
+  Expect(again.value.at("created") == false &&
+             again.value.at("versionId") == put.value.at("versionId"),
+         "an identical put keeps the version");
+
+  // Versions: a stale expected version is a conflict.
+  Expect(error_of(user, "knowledge.put",
+                  {{"key", "prefs"}, {"value", 1}, {"expectedVersionId", "v-stale"}}) ==
+             "version_conflict",
+         "a stale expected version is a version conflict");
+  const auto updated = call(user, "knowledge.put",
+                            {{"key", "prefs"},
+                             {"value", "текст"},
+                             {"title", "Заметка"},
+                             {"expectedVersionId", put.value.at("versionId")}});
+  Expect(updated.value.at("created") == false &&
+             updated.value.at("versionId") != put.value.at("versionId") &&
+             vault.store.ReadBlock(block_id).at("block").at("body") == "текст" &&
+             call(user, "knowledge.get", {{"key", "prefs"}}).value.at("title") == "Заметка",
+         "a put with the current version writes a new version; a text value is the body");
+  Expect(error_of(user, "knowledge.put", {{"key", "fresh"}, {"value", 1},
+                                          {"expectedVersionId", ""}}) == "no error" &&
+             error_of(user, "knowledge.put", {{"key", "fresh"}, {"value", 1},
+                                              {"expectedVersionId", ""}}) == "version_conflict",
+         "an empty expected version creates a key only once");
+  Expect(CountSkillDataRows(world.db_path, "key_sha256 = '" + naim::ComputeSha256Hex("fresh") +
+                                               "'") == 1,
+         "a refused write of an existing key keeps its row");
+  Expect(error_of(user, "knowledge.put",
+                  {{"key", "stale-new"}, {"value", 1}, {"expectedVersionId", "v-x"}}) ==
+                 "version_conflict" &&
+             CountSkillDataRows(world.db_path, "key_sha256 = '" +
+                                                   naim::ComputeSha256Hex("stale-new") + "'") == 0,
+         "a refused write of a new key gives its place back");
+
+  // Replay: the same operation returns its first result and writes nothing.
+  auto replay = user;
+  replay.operation_id = "0123456789abcdef0123456789abcdef:4";
+  const auto first_put = call(replay, "knowledge.put", {{"key", "replayed"}, {"value", "first"}});
+  const auto replayed = call(replay, "knowledge.put",
+                             {{"key", "replayed"},
+                              {"value", "second"},
+                              {"expectedVersionId", "v-stale"},
+                              {"expiresInSeconds", 600}});
+  Expect(replayed.value == first_put.value && first_put.value.at("created") == true &&
+             call(user, "knowledge.get", {{"key", "replayed"}}).value.at("value") == "first",
+         "a replayed put returns the first result without a write");
+  auto next_operation = replay;
+  next_operation.operation_id = "0123456789abcdef0123456789abcdef:5";
+  Expect(call(next_operation, "knowledge.put", {{"key", "replayed"}, {"value", "second"}})
+                 .value.at("created") == false &&
+             call(user, "knowledge.get", {{"key", "replayed"}}).value.at("value") == "second",
+         "another operation writes the key");
+
+  // Owners: another user, an anonymous client, another root skill.
+  Expect(call(other, "knowledge.get", {{"key", "prefs"}}).value.is_null(),
+         "another owner does not get the key");
+  const auto foreign = call(other, "knowledge.put", {{"key", "prefs"}, {"value", "theirs"}});
+  Expect(foreign.value.at("created") == true && foreign.value.at("blockId") != block_id &&
+             call(user, "knowledge.get", {{"key", "prefs"}}).value.at("value") == "текст",
+         "another owner writes its own key");
+  Expect(error_of(anonymous, "knowledge.put", {{"key", "prefs"}, {"value", 1}}) ==
+                 "owner_required" &&
+             error_of(anonymous, "knowledge.get", {{"key", "prefs"}}) == "owner_required",
+         "an anonymous client has no skill data");
+  auto secured = user;
+  secured.owner_kind = "secured_connection:0123456789abcdef01234567";
+  secured.owner_user_id.reset();
+  Expect(error_of(secured, "knowledge.put", {{"key", "prefs"}, {"value", 1}}) ==
+                 "owner_required" &&
+             error_of(secured, "knowledge.delete", {{"key", "prefs"}}) == "owner_required" &&
+             call(secured, "knowledge.get", {{"key", "prefs"}}).value.is_null(),
+         "a secured connection cannot write skill data: its key changes each session");
+  auto other_root = user;
+  other_root.root_skill_id = "other-root";
+  Expect(call(other_root, "knowledge.get", {{"key", "prefs"}}).value.is_null(),
+         "another root skill does not get the key");
+  auto child = user;
+  child.skill_id = "notes-child";
+  child.skill_version = 1;
+  Expect(call(child, "knowledge.get", {{"key", "prefs"}}).value.at("value") == "текст",
+         "a child skill of the root shares the data");
+  auto subject = user;
+  subject.owner_kind = "external_subject:sa-1:hash-1";
+  subject.owner_user_id.reset();
+  const auto subject_put = call(subject, "knowledge.put", {{"key", "prefs"}, {"value", "s"}});
+  Expect(vault.store.ReadBlock(subject_put.value.at("blockId")).at("block").at("scope_ids") ==
+             json::array({"external_subject:sa-1:hash-1"}),
+         "the data of an external subject has the subject scope");
+
+  // Search and read: only the owner finds its data.
+  const auto found = [&](const PlaneToolsScope& scope, const std::string& id) {
+    for (const auto& item : call(scope, "knowledge.search", {{"query", "текст"}}).value) {
+      if (item.at("blockId") == id) return true;
+    }
+    return false;
+  };
+  Expect(found(user, block_id) && !found(other, block_id) && !found(anonymous, block_id),
+         "only the owner search finds the skill data");
+  Expect(error_of(user, "knowledge.read", {{"blockId", block_id}}) == "no error" &&
+             error_of(other, "knowledge.read", {{"blockId", block_id}}) == "not_found" &&
+             error_of(anonymous, "knowledge.read", {{"blockId", block_id}}) == "not_found",
+         "only the owner reads the skill data block");
+  auto company = user;
+  company.knowledge_scope_id = "company-a";
+  Expect(found(company, block_id) &&
+             error_of(company, "knowledge.read", {{"blockId", block_id}}) == "no error",
+         "a company-scoped call of the owner finds its data");
+  auto selecting = user;
+  selecting.selected_knowledge_ids = {"some-other-knowledge"};
+  Expect(error_of(selecting, "knowledge.read", {{"blockId", block_id}}) == "no error",
+         "read accepts a plane block when the plane selects other knowledge");
+
+  // Effects and arguments.
+  auto reader = user;
+  reader.effects = {"read"};
+  auto none = user;
+  none.effects.clear();
+  Expect(error_of(reader, "knowledge.put", {{"key", "k"}, {"value", 1}}) == "effect_not_allowed" &&
+             error_of(reader, "knowledge.delete", {{"key", "k"}}) == "effect_not_allowed" &&
+             error_of(reader, "knowledge.get", {{"key", "k"}}) == "no error" &&
+             error_of(none, "knowledge.get", {{"key", "k"}}) == "effect_not_allowed",
+         "put and delete need write, get needs read");
+  Expect(error_of(user, "knowledge.put", {{"key", ""}, {"value", 1}}) == "invalid_key" &&
+             error_of(user, "knowledge.put", {{"key", std::string(129, 'k')}, {"value", 1}}) ==
+                 "invalid_key" &&
+             error_of(user, "knowledge.put", {{"key", "a\nb"}, {"value", 1}}) == "invalid_key" &&
+             error_of(user, "knowledge.get", {{"key", 5}}) == "invalid_key" &&
+             error_of(user, "knowledge.put", {{"key", std::string(128, 'k')}, {"value", 1}}) ==
+                 "no error",
+         "a key has 1 to 128 bytes without control characters");
+  Expect(error_of(user, "knowledge.put", {{"key", "big"}, {"value", std::string(65535, 'x')}}) ==
+                 "value_too_large" &&
+             error_of(user, "knowledge.put",
+                      {{"key", "big"}, {"value", std::string(65534, 'x')}}) == "no error",
+         "a value has at most 64 KiB of JSON");
+  std::string long_title;
+  for (int i = 0; i < 201; ++i) long_title += "я";
+  Expect(error_of(user, "knowledge.put", {{"key", "t"}, {"value", 1}, {"title", long_title}}) ==
+                 "invalid_arguments" &&
+             error_of(user, "knowledge.put",
+                      {{"key", "t"}, {"value", 1}, {"title", long_title.substr(2)}}) ==
+                 "no error" &&
+             error_of(user, "knowledge.put", {{"key", "t"}}) == "invalid_arguments" &&
+             error_of(user, "knowledge.put",
+                      {{"key", "t"}, {"value", 1}, {"expiresInSeconds", 59}}) ==
+                 "invalid_arguments" &&
+             error_of(user, "knowledge.put",
+                      {{"key", "t"}, {"value", 1}, {"expiresInSeconds", 31536001}}) ==
+                 "invalid_arguments" &&
+             error_of(user, "knowledge.put",
+                      {{"key", "t"}, {"value", 1}, {"expectedVersionId", 5}}) ==
+                 "invalid_arguments",
+         "title, value, expiry and expected version are checked");
+
+  // Expiry: an expired key is absent and the next put deletes it.
+  const auto expiring =
+      call(user, "knowledge.put", {{"key", "soon"}, {"value", "x"}, {"expiresInSeconds", 60}});
+  const auto expiring_id = expiring.value.at("blockId").get<std::string>();
+  auto expiring_block = vault.store.ReadBlock(expiring_id).at("block");
+  Expect(expiring_block.at("payload").at("expires_at_epoch_ms").get<std::int64_t>() > 0 &&
+             call(user, "knowledge.get", {{"key", "soon"}}).value.at("value") == "x",
+         "a key with an expiry is present before it expires");
+  expiring_block["payload"]["expires_at_epoch_ms"] = 1;
+  expiring_block["version_id"] = "v-expired";
+  vault.store.WriteBlock(expiring_block);
+  ExecSql(world.db_path, "UPDATE skill_data_keys SET expires_at = 1 WHERE block_id = '" +
+                             expiring_id + "'");
+  Expect(call(user, "knowledge.get", {{"key", "soon"}}).value.is_null() &&
+             error_of(user, "knowledge.read", {{"blockId", expiring_id}}) == "not_found",
+         "an expired key is absent");
+  call(user, "knowledge.put", {{"key", "later"}, {"value", 1}});
+  Expect(vault.store.ReadBlock(expiring_id).contains("error") &&
+             CountSkillDataRows(world.db_path, "block_id = '" + expiring_id + "'") == 0,
+         "the next put of the namespace purges the expired key and its block");
+
+  // delete, and the same put after a delete.
+  call(user, "knowledge.put", {{"key", "prefs"}, {"value", "текст"}});
+  Expect(call(user, "knowledge.delete", {{"key", "prefs"}}).value == json{{"deleted", true}} &&
+             call(user, "knowledge.get", {{"key", "prefs"}}).value.is_null() &&
+             call(user, "knowledge.delete", {{"key", "prefs"}}).value == json{{"deleted", false}},
+         "delete removes the key once");
+  Expect(vault.store.ReadBlock(block_id).contains("error") &&
+             vault.store.Search({{"plane_id", "tools-plane"}, {"query", "текст"},
+                                 {"owner_scope", user_scope}})
+                     .dump()
+                     .find(block_id) == std::string::npos,
+         "a deleted value is purged: no block and no deletion record keep it");
+  Expect(call(user, "knowledge.put", {{"key", "prefs"}, {"value", "текст"}}).value.at("created") ==
+                 true &&
+             call(user, "knowledge.get", {{"key", "prefs"}}).value.at("value") == "текст",
+         "a deleted key can be written again with the same value");
+  Expect(vault.store.ReadBlock(block_id).contains("block") &&
+             !vault.store.ReadBlock(block_id).contains("status"),
+         "the block of the key is current again");
+
+  // A failed transport is knowledge_unavailable; a new key keeps its place.
+  vault.fail_transport = true;
+  Expect(error_of(user, "knowledge.put", {{"key", "offline"}, {"value", 1}}) ==
+                 "knowledge_unavailable" &&
+             error_of(user, "knowledge.get", {{"key", "offline"}}) == "knowledge_unavailable" &&
+             error_of(user, "knowledge.delete", {{"key", "offline"}}) == "knowledge_unavailable" &&
+             CountSkillDataRows(world.db_path, "key_sha256 = '" +
+                                                   naim::ComputeSha256Hex("offline") + "'") == 1,
+         "a failed transport is a task error");
+  vault.fail_transport = false;
+  call(user, "knowledge.delete", {{"key", "offline"}});
+
+  // A write with an unknown outcome keeps the place of a new key.
+  vault.fail_writes = true;
+  Expect(error_of(user, "knowledge.put", {{"key", "lost"}, {"value", 1}}) ==
+                 "knowledge_unavailable" &&
+             CountSkillDataRows(world.db_path, "key_sha256 = '" +
+                                                   naim::ComputeSha256Hex("lost") + "'") == 1,
+         "a failed write keeps the place of the key");
+  vault.fail_writes = false;
+  call(user, "knowledge.delete", {{"key", "lost"}});
+
+  // Quota: 1000 live keys per namespace; expired keys do not count.
+  const std::string user_owner = "user:7";
+  const auto live = CountSkillDataRows(
+      world.db_path, "owner_key = '" + user_owner + "' AND root_skill_id = 'notes-root'");
+  std::string rows;
+  for (std::int64_t i = 0; i < kMaxSkillDataKeys - 1 - live; ++i) {
+    rows += std::string(rows.empty() ? "" : ",") + "('tools-plane','" + user_owner +
+            "','notes-root','fake-" + std::to_string(i) + "','fake-block-" + std::to_string(i) +
+            "',1,0,CURRENT_TIMESTAMP)";
+  }
+  ExecSql(world.db_path, "INSERT INTO skill_data_keys(plane_name, owner_key, root_skill_id, "
+                         "key_sha256, block_id, bytes, expires_at, updated_at) VALUES " +
+                             rows);
+  // Two new keys at once for the last place: one of them gets it.
+  std::vector<std::string> results(2);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 2; ++i) {
+    threads.emplace_back([&, i] {
+      results[static_cast<std::size_t>(i)] =
+          error_of(user, "knowledge.put", {{"key", "race-" + std::to_string(i)}, {"value", i}});
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  std::sort(results.begin(), results.end());
+  Expect(results == std::vector<std::string>{"no error", "quota_exceeded"},
+         "two new keys for the last place: one is written, one gets quota_exceeded");
+  Expect(error_of(user, "knowledge.put", {{"key", "prefs"}, {"value", "changed"}}) ==
+                 "no error" &&
+             error_of(other, "knowledge.put", {{"key", "own"}, {"value", 1}}) == "no error" &&
+             error_of(other_root, "knowledge.put", {{"key", "own"}, {"value", 1}}) == "no error",
+         "a full namespace still updates its keys and does not limit other namespaces");
+  ExecSql(world.db_path, "UPDATE skill_data_keys SET expires_at = 1 WHERE key_sha256 = 'fake-0'");
+  Expect(error_of(user, "knowledge.put", {{"key", "after-expiry"}, {"value", 1}}) == "no error" &&
+             CountSkillDataRows(world.db_path, "key_sha256 = 'fake-0'") == 0,
+         "an expired key gives its place to a new key");
+
+  // The plane delete purges the skill data blocks of the plane; rows go
+  // with the plane.
+  vault.store.WriteBlock({{"block_id", "plain-note"}, {"knowledge_id", "plain-note"},
+                          {"plane_id", "tools-plane"}, {"body", "plain"}});
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  auto with_knowledge = *store.LoadDesiredState("tools-plane");
+  with_knowledge.knowledge = naim::KnowledgeSettings{};
+  with_knowledge.knowledge->enabled = true;
+  store.ReplaceDesiredState(with_knowledge, 2);
+  PurgePlaneSkillData(world.db_path, "tools-plane",
+                      [&](const PlaneToolsScope& scope, const std::string& method,
+                          const std::string& path, const json& body, int) {
+                        return vault.Send(scope, method, path, body);
+                      });
+  Expect(vault.store.ReadBlock(block_id).contains("error") &&
+             vault.store.ReadBlock(subject_put.value.at("blockId")).contains("error") &&
+             vault.store.ReadBlock("plain-note").contains("block"),
+         "the plane purge removes only the skill data blocks of the plane");
+  store.DeletePlane("tools-plane");
+  Expect(CountSkillDataRows(world.db_path) == 0, "the skill data rows are deleted with the plane");
+  std::cout << "ok: plane-tools-skill-data" << '\n';
+}
+
+void TestSkillDataQuotaAcrossConnections() {
+  World world("skill-data-quota");
+  for (int round = 0; round < 10; ++round) {
+    const auto root = "root-" + std::to_string(round);
+    std::string rows;
+    for (int i = 0; i < kMaxSkillDataKeys - 1; ++i) {
+      rows += std::string(rows.empty() ? "" : ",") + "('tools-plane','user:1','" + root +
+              "','key-" + std::to_string(i) + "','block-" + std::to_string(i) +
+              "',1,0,CURRENT_TIMESTAMP)";
+    }
+    ExecSql(world.db_path, "INSERT INTO skill_data_keys(plane_name, owner_key, root_skill_id, "
+                           "key_sha256, block_id, bytes, expires_at, updated_at) VALUES " +
+                               rows);
+    // Two store connections without the lock of the backends.
+    std::atomic<int> written = 0;
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 2; ++i) {
+      threads.emplace_back([&, i] {
+        naim::ControllerStore store(world.db_path);
+        store.Initialize();
+        naim::SkillDataKeyRecord row;
+        row.plane_name = "tools-plane";
+        row.owner_key = "user:1";
+        row.root_skill_id = root;
+        row.key_sha256 = "race-" + std::to_string(i);
+        row.block_id = "race-block-" + std::to_string(i);
+        if (store.UpsertSkillDataKey(row, 1, kMaxSkillDataKeys)) ++written;
+      });
+    }
+    for (auto& thread : threads) thread.join();
+    Expect(written == 1 && CountSkillDataRows(world.db_path, "root_skill_id = '" + root + "'") ==
+                               kMaxSkillDataKeys,
+           "two connections never take more than the quota");
+  }
+  std::cout << "ok: plane-tools-skill-data-quota-across-connections" << '\n';
 }
 
 void TestRunnerBusy() {
@@ -1333,6 +1830,9 @@ int plane_tools_service_tests() {
   TestDeltaFilter();
   TestOwnerBindingAndExpiry();
   TestStoredKnowledgeScope();
+  TestRootSkillOfChain();
+  TestSkillData();
+  TestSkillDataQuotaAcrossConnections();
   TestRunnerBusy();
   TestRevokeThroughUpstream();
   TestPersistOnlyUnfinished();

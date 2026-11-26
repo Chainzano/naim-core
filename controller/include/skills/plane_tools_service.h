@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "http/controller_http_transport.h"
 #include "interaction/interaction_types.h"
 
 namespace naim::controller {
@@ -49,6 +50,20 @@ struct PlaneToolsScope {
   std::string session_id;
   std::string knowledge_scope_id;
   std::vector<std::string> selected_knowledge_ids;
+  // The context operations of a call also get the called version, the root
+  // skill of its chain (the namespace of its data) and the effects that the
+  // version declares and the plane binding allows.
+  std::string skill_id;
+  int skill_version = 0;
+  std::string root_skill_id;
+  std::vector<std::string> effects;
+  // The skill call and its operation "<call id>:<seq>": a put that the vault
+  // already did for this operation is not done again.
+  std::string call_id;
+  std::string operation_id;
+  // The protected Knowledge Vault scope of the owner (KnowledgeOwnerIdentity).
+  // The knowledge backends set it when it is empty.
+  std::string owner_scope;
 };
 
 // The result of one controller context operation and its receipt.
@@ -96,9 +111,27 @@ struct PlaneToolsBackends {
       revoke;
 };
 
+// One request to the plane Knowledge Vault service: the method, the service
+// path (for example /v1/search) and the JSON body (null: no body).
+using PlaneKnowledgeTransport = std::function<HttpResponse(
+    const PlaneToolsScope& scope, const std::string& method,
+    const std::string& path, const nlohmann::json& body, int timeout_ms)>;
+
+// The most keys that one namespace (plane, owner, root skill) of program
+// skill data keeps.
+inline constexpr int kMaxSkillDataKeys = 1000;
+
 // The backends of a controller process: the plane skill runner and the plane
-// Knowledge Vault and WebGateway. The caller sets `revoke`.
-PlaneToolsBackends DefaultPlaneToolsBackends();
+// Knowledge Vault and WebGateway. The caller sets `revoke`. A null
+// `knowledge` sends through the KnowledgeVaultService of the controller.
+PlaneToolsBackends DefaultPlaneToolsBackends(
+    PlaneKnowledgeTransport knowledge = nullptr);
+
+// Purges all skill data blocks of a plane from its Knowledge Vault (block id
+// prefix). The controller calls it when it deletes the plane; a failure is
+// logged.
+void PurgePlaneSkillData(const std::string& db_path, const std::string& plane_name,
+                         PlaneKnowledgeTransport knowledge = nullptr);
 
 // The plane tools of one request. Prepare builds it before the request runs;
 // it does not change after that.

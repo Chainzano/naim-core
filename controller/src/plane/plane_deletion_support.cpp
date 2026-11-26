@@ -1,5 +1,6 @@
 #include "plane/plane_deletion_support.h"
 
+#include "skills/plane_tools_service.h"
 #include <utility>
 
 namespace naim::controller::plane_deletion_support {
@@ -19,6 +20,7 @@ bool FinalizeDeletedPlaneIfReady(
     return false;
   }
 
+  PurgePlaneSkillData(store.db_path(), plane_name);
   store.DeletePlane(plane_name);
   event_appender(
       store,

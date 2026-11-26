@@ -67,7 +67,13 @@ class Files:
 
 
 class Knowledge:
-    """The Knowledge Vault of the plane."""
+    """The Knowledge Vault of the plane.
+
+    `search` and `read` see the knowledge of the plane in the scope of the
+    request owner. `put`, `get` and `delete` keep the data of the skill: one
+    value per key, visible only to the same owner in the same plane. All
+    versions and child skills of one root skill share the keys.
+    """
 
     def __init__(self, channel: Channel) -> None:
         self._channel = channel
@@ -79,6 +85,38 @@ class Knowledge:
     def read(self, block_id: str) -> dict[str, Any]:
         return self._channel.call("knowledge.read", {
             "blockId": _text("block_id", block_id)})
+
+    def put(self, key: str, value: Any, *, title: str | None = None,
+            expires_in_seconds: int | None = None,
+            expected_version_id: str | None = None) -> dict[str, Any]:
+        """Write the JSON value of a key.
+
+        Return `{"blockId", "versionId", "created"}`. With
+        `expected_version_id` the write happens only when the key has this
+        version ("" : only when the key is absent).
+        """
+        args: dict[str, Any] = {"key": _text("key", key), "value": value}
+        if title is not None:
+            args["title"] = _text("title", title)
+        if expires_in_seconds is not None:
+            if isinstance(expires_in_seconds, bool) \
+                    or not isinstance(expires_in_seconds, int):
+                raise TypeError("expires_in_seconds must be an integer")
+            args["expiresInSeconds"] = expires_in_seconds
+        if expected_version_id is not None:
+            args["expectedVersionId"] = _text("expected_version_id",
+                                              expected_version_id)
+        return self._channel.call("knowledge.put", args)
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        """Return `{"blockId", "versionId", "value", "title", "updatedAt"}`,
+        or None when the key is absent or expired."""
+        return self._channel.call("knowledge.get", {"key": _text("key", key)})
+
+    def delete(self, key: str) -> dict[str, Any]:
+        """Delete a key. Return `{"deleted": bool}`."""
+        return self._channel.call("knowledge.delete",
+                                  {"key": _text("key", key)})
 
 
 class Http:

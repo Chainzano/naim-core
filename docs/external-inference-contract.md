@@ -333,10 +333,11 @@ Execution:
   request with `stop_reason: plane_round_limit`. Token and time budgets are shared with the request.
 - `ctx.knowledge.search` and `ctx.knowledge.read` use the plane Knowledge Vault with the knowledge
   scope that the call started with: the owner, `knowledge_scope_id` and the selected knowledge of
-  the plane, with the rules of the interaction knowledge context. `knowledge.read` returns only
-  blocks of the selected knowledge (of the plane when it selects none). A resumed call keeps this
-  scope. `ctx.http.get` uses the plane WebGateway fetch when browsing is enabled, bounded by the
-  rest of the call time. Program skills cannot write to the Knowledge Vault in this stage.
+  the plane, with the rules of the interaction knowledge context. `knowledge.read` returns a block
+  that the plane owns or selects, in the scope of the call owner and not expired (the rule of the
+  Knowledge Vault search). A resumed call keeps this scope. `ctx.http.get` uses the plane
+  WebGateway fetch when browsing is enabled, bounded by the rest of the call time.
+- `ctx.knowledge.put/get/delete` keep the data of a skill (see "Skill data").
 - The controller sends a busy runner (`503 busy`) the run again with a short backoff while the call
   has time left; `runner_busy` comes only at the time limit. `limits.timeout_ms` bounds the whole
   call, also across client answers.
@@ -344,6 +345,98 @@ Execution:
   upstream SkillsFactory when the controller has one) with the reason `executor: <violation>`; the
   tool result is `{"error":"skill_revoked"}`. A chain version that the program names as the source
   is only a hint from untrusted code: it is added to the reason and is not revoked.
+
+### Skill data
+
+A program keeps JSON values by key in the plane Knowledge Vault. The controller does these
+operations (group `knowledge`; the run suspends like for `knowledge.search`):
+
+| Operation | Effect | Arguments | Value |
+|---|---|---|---|
+| `knowledge.put` | `write` | `key`, `value` (any JSON), `title`?, `expiresInSeconds`?, `expectedVersionId`? | `{"blockId","versionId","created"}` |
+| `knowledge.get` | `read` | `key` | `{"blockId","versionId","value","title","updatedAt"}`, or `null` when the key is absent or expired |
+| `knowledge.delete` | `write` | `key` | `{"deleted": bool}` |
+
+- The plane binding must allow the effect (`allowed_effects`); the version declares it.
+- Namespace: the plane, the request owner and the root skill of the called chain (the first skill
+  of the `extends` chain). All versions and child skills of one root share the keys; another root
+  skill cannot write them. The owner key is `user:<id>`, `service_account:<id>`,
+  `secured_connection:<hash>` or the `external_subject:...` owner. An anonymous request gets
+  `owner_required`. A secured connection can read but not write (`owner_required`), because its
+  key changes with each session. A resumed call keeps the owner of the call.
+- Identity: the controller secret `knowledge_owner_secret` (controller setting, made on first use;
+  never in desired state, assignments, runtimes or responses) keys HMAC-SHA256 values, so nobody
+  outside the controller can compute them. The block id is also the knowledge id; the program
+  never chooses it:
+
+  ```text
+  skill-data-<HMAC(plane)[:16]>-<HMAC(plane, owner key)[:32]>-<HMAC(root)[:16]>-<HMAC(key)[:32]>
+  ```
+
+  The protected scope of the owner is the subject scope of an external subject, else
+  `owner:<HMAC("owner", plane, owner key)>` (64 hex). The chat knowledge context uses the same
+  scope.
+- Block: type `skill_data`, title `title` or the key, body the value (a string as is, else compact
+  JSON), `created_by` `skill:<skillId>@<version>`, payload `{value, key, rootSkillId, skillId,
+  version, operation: {id, created}, expires_at_epoch_ms?}`, and the protected scope of the owner.
+- Visibility: only the same owner in the same plane sees the data, in `knowledge.search`,
+  `knowledge.read` and in the knowledge context of its chat requests (the controller adds the field
+  `owner_scope`; a company-scoped request of the owner also sees it). Other owners and anonymous
+  requests do not see it. Subject client sync never exports or changes `skill_data` blocks.
+- Limits: `key` 1 to 128 bytes without control characters, `value` at most 64 KiB of JSON, `title`
+  1 to 200 characters, `expiresInSeconds` 60 to 31536000, at most 1000 live keys per namespace
+  (the controller table `skill_data_keys`; a store transaction counts and adds a key, so two
+  controller connections cannot pass the limit). A new key over the limit gets `quota_exceeded`; an
+  update of a key is always allowed. An expired key is absent; the next `put` of the namespace
+  purges expired keys.
+- Deletes remove the value: `knowledge.delete`, the expiry cleanup and the plane delete use the
+  purge routes (`/v1/blocks/purge-batch`, `/v1/blocks/purge-prefix` with the plane part of the
+  id), not a deletion record. `knowledge.delete` returns `deleted: true` when a block existed.
+  When the controller deletes a plane, it purges the skill data of the plane (a vault failure is
+  logged) and the table rows go with the plane.
+- Versions: `expectedVersionId` writes only when the key has this version (`""`: only when the key
+  is absent), else `version_conflict`. Without it, the version comes from the title and the value:
+  the same value gives the same version.
+- Replay: each put stores its operation id (`<skill call id>:<seq>`). A put of an operation whose
+  block is already current returns the stored result (`versionId` and `created` of the first run)
+  and writes nothing, also when `expectedVersionId` or the expiry would now differ. `created` is
+  true when the key had no live value before the operation.
+- A write with an unknown outcome (no answer, a server error) keeps the quota place of a new key:
+  `get` returns `null` and `delete` frees it. A refused write (4xx) of a key without an earlier row
+  gives the place back.
+- Task errors: `owner_required`, `invalid_key`, `invalid_arguments`, `value_too_large`,
+  `quota_exceeded`, `version_conflict`, `effect_not_allowed`, `knowledge_unavailable` (also for a
+  failed transport) and `not_supported` (the plane has no Knowledge Vault). Receipt:
+  `{"op","blockId","versionId"?,"bytes","at"}`.
+
+### Knowledge Vault scopes
+
+A block scope with the prefix `external_subject:` or `owner:` is protected: it holds the private
+data of one owner (subject memory, skill data).
+
+- Runtime: a protected scope counts only when the controller admits it in the header
+  `x-naim-knowledge-protected-scopes` (a JSON array). The controller sets this header only from typed
+  parameters on paths that checked the owner: the subject memory route, the plane tools and the chat
+  knowledge context. Public request headers never reach the runtime. A read request keeps only
+  admitted protected scopes in `scope_ids`, `scope_id` and `owner_scope`. `GET /v1/blocks/<id>`,
+  `GET /v1/heads/<knowledge id>` and `GET /v1/blocks/<id>/neighbors` answer as not found for a
+  block with a protected scope that is not admitted. Search, context, graph, catalog, query route,
+  markdown export and the operator client sync export omit such blocks (also as redacted ids).
+- Search: a protected block is visible only to a request that names its scope (`scope_ids` /
+  `scope_id`, or `owner_scope` for an `owner:` scope). A block whose scopes are all protected is
+  decided by this owner match alone; the company scope filter applies to the other blocks. Such a
+  block is indexed only under its scopes, not in the plane-wide retrieval index, and the owner scope
+  has its own candidate budget (32 per term), so owner data does not take the candidates of the
+  plane knowledge.
+- Controller routes `/api/v1/knowledge-vault/*` and `/api/v1/planes/<plane>/knowledge-vault/*`
+  (also the MCP `knowledge.*` operations, which use them): for a caller that is not an
+  administrator (a service account too), the controller removes `owner_scope` from the body and
+  refuses with 403 `protected_knowledge` a protected value in `scope_ids` / `scope_id`, a path
+  `blocks/<id>` or `heads/<id>` with an id that starts with `skill-data-` or `subject-memory-`,
+  such an id in the body (`block_id`, `knowledge_id`, `from_block_id`, `to_block_id`, `center_id`,
+  `block_ids`, `knowledge_ids`, `center_ids`) and a `block_id_prefix` that can select such ids.
+  An administrator keeps the raw routes, but the runtime still shows private blocks only for
+  admitted scopes; the owner routes are the only read path of private data.
 
 ### Continuation messages
 

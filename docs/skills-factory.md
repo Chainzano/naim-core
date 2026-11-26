@@ -47,7 +47,10 @@ Plane-scoped catalog:
   allowed_effects?}`. `allowed_effects` is a subset of `read`, `write`, `network` and `device`
   (default `["read"]`): the program effects that the plane allows for this skill. A program runs
   through `skill_run` only when every effect of its version except `none` is allowed. The client
-  still approves its own file, device and app operations (`naim_ctx`).
+  still approves its own file, device and app operations (`naim_ctx`). `write` also lets the
+  program keep its data in the plane Knowledge Vault (`ctx.knowledge.put` and `delete`; see "Skill
+  data" in `external-inference-contract.md`). The data of a skill belongs to its root skill and to
+  the request owner; the controller purges it when it deletes the plane.
 - `DELETE /api/v1/planes/<plane>/skills/<skill_id>`: detach only
 - `GET /api/v1/planes/<plane>/skills/packages/<sha256>`: a package blob of an attached skill or its
   chain, for the plane skills runtime

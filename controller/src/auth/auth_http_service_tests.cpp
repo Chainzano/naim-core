@@ -1190,6 +1190,40 @@ void TestOperatorRoutesRequireAccess() {
   // checks only that the knowledge vault check lets the search pass.
   Expect(!knowledge_refusal("/api/v1/knowledge-vault/search"),
          "a reader can search the knowledge vault");
+  // Private owner data is not open through the raw routes, except for an
+  // administrator.
+  const auto protected_refusal = [&](const std::string &method, const std::string &path,
+                                     const json &body, const std::string &credential) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    if (!body.is_null()) request.body = body.dump();
+    if (credential.starts_with("naim_sa_")) {
+      request.headers["authorization"] = "Bearer " + credential;
+    } else {
+      request.headers["cookie"] = "naim.sid=" + credential;
+    }
+    return router.HandleRequest(request).body.find("protected_knowledge") != std::string::npos;
+  };
+  for (const auto *credential : {"reader-web"}) {
+    Expect(protected_refusal("GET", "/api/v1/knowledge-vault/blocks/skill-data-0-1-2-3", nullptr,
+                             credential) &&
+               protected_refusal("GET", "/api/v1/knowledge-vault/blocks/subject-memory-1", nullptr,
+                                 credential) &&
+               protected_refusal("POST", "/api/v1/knowledge-vault/search",
+                                 json{{"query", "x"},
+                                      {"scope_ids", json::array({"external_subject:a:b"})}},
+                                 credential),
+           std::string(credential) + " cannot read private owner data");
+    Expect(!protected_refusal("POST", "/api/v1/knowledge-vault/search",
+                              json{{"query", "x"}, {"owner_scope", "owner:abc"}}, credential) &&
+               !protected_refusal("GET", "/api/v1/knowledge-vault/blocks/public-1", nullptr,
+                                  credential),
+           std::string(credential) + " keeps ordinary knowledge reads");
+  }
+  Expect(!protected_refusal("GET", "/api/v1/knowledge-vault/blocks/skill-data-0-1-2-3", nullptr,
+                            "admin-web"),
+         "an administrator keeps the raw routes");
 
   HttpRequest stream;
   stream.path = "/api/v1/live/stream";

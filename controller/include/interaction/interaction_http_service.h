@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -15,7 +16,26 @@
 #include "interaction/interaction_types.h"
 #include "naim/core/platform_compat.h"
 
+#include "naim/knowledge/knowledge_types.h"
+
 class AuthSupportService;
+
+namespace naim::controller {
+
+// The Knowledge Vault context request of a chat request: the body with the
+// knowledge scope of the owner, the protected scopes that the controller
+// admits for it, and the retrieval trace.
+struct KnowledgeContextRequest {
+  nlohmann::json body = nlohmann::json::object();
+  std::vector<std::string> protected_scopes;
+  naim::knowledge::KnowledgeRetrievalTrace trace;
+};
+
+// Throws std::invalid_argument for an invalid knowledge_scope_id.
+KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResolution& resolution,
+                                                     const InteractionRequestContext& context);
+
+}  // namespace naim::controller
 
 class InteractionHttpService {
  public:

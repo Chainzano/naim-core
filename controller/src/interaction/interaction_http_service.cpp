@@ -18,6 +18,7 @@
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_sse_frame_builder.h"
+#include "knowledge/knowledge_owner_identity.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "skills/plane_skills_service.h"
 #include "skills/plane_tools_service.h"
@@ -137,6 +138,46 @@ InteractionHttpService::ResolveRequestBrowsing(
       resolution, request_context);
 }
 
+namespace naim::controller {
+
+KnowledgeContextRequest BuildKnowledgeContextRequest(const PlaneInteractionResolution& resolution,
+                                                     const InteractionRequestContext& context) {
+  const auto& state = resolution.desired_state;
+  KnowledgeContextRequest result;
+  nlohmann::json body = {
+      {"plane_id", state.plane_name},
+      {"query", LatestUserQuery(context.payload)},
+      {"request_id", context.request_id},
+      {"token_budget", KnowledgeContextBudget(state)},
+      {"include_graph", state.knowledge ? state.knowledge->context_policy.include_graph : false},
+      {"max_graph_depth", state.knowledge ? state.knowledge->context_policy.max_graph_depth : 0},
+      {"selected_knowledge_ids",
+       state.knowledge ? state.knowledge->selected_knowledge_ids : std::vector<std::string>{}},
+  };
+  result.body = InteractionRequestPayloadSupport{}.ApplyKnowledgeScope(
+      context.payload, std::move(body), context.owner_kind,
+      KnowledgeOwnerIdentity::OwnerScopeOf(resolution.db_path, state.plane_name,
+                                           context.owner_kind, context.owner_user_id));
+  // The controller checked the owner: the runtime may show its private data.
+  result.protected_scopes = naim::knowledge::RequestProtectedScopes(result.body);
+  auto& trace = result.trace;
+  trace.request_id = context.request_id;
+  trace.trace_id = context.request_id;
+  trace.span_id = context.request_id + ":knowledge";
+  trace.plane_id = state.plane_name;
+  for (const auto& scope : result.body.value("scope_ids", nlohmann::json::array())) {
+    if (scope.is_string()) trace.scope_ids.push_back(scope.get<std::string>());
+  }
+  for (const auto* field : {"scope_id", "owner_scope"}) {
+    if (result.body.value(field, nlohmann::json()).is_string()) {
+      trace.scope_ids.push_back(result.body.at(field).get<std::string>());
+    }
+  }
+  return result;
+}
+
+}  // namespace naim::controller
+
 std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestKnowledge(
     const naim::controller::PlaneInteractionResolution& resolution,
@@ -146,36 +187,19 @@ InteractionHttpService::ResolveRequestKnowledge(
     return std::nullopt;
   }
 
-  const auto& knowledge = *resolution.desired_state.knowledge;
-  nlohmann::json body = {
-      {"plane_id", resolution.desired_state.plane_name},
-      {"query", LatestUserQuery(request_context->payload)},
-      {"request_id", request_context->request_id},
-      {"token_budget",
-       naim::controller::KnowledgeContextBudget(resolution.desired_state)},
-      {"include_graph", knowledge.context_policy.include_graph},
-      {"max_graph_depth", knowledge.context_policy.max_graph_depth},
-      {"selected_knowledge_ids", knowledge.selected_knowledge_ids},
-  };
+  naim::controller::KnowledgeContextRequest context_request;
   try {
-    body = InteractionRequestPayloadSupport{}.ApplyKnowledgeScope(
-        request_context->payload, std::move(body), request_context->owner_kind);
+    context_request = naim::controller::BuildKnowledgeContextRequest(resolution, *request_context);
   } catch (const std::invalid_argument& error) {
     return naim::controller::InteractionValidationError{"invalid_knowledge_scope", error.what()};
   }
+  const auto& body = context_request.body;
+  const auto& retrieval_trace = context_request.trace;
   HttpRequest proxy_request;
   proxy_request.method = "POST";
   proxy_request.path = "/api/v1/knowledge-vault/context";
   proxy_request.headers["Content-Type"] = "application/json";
   proxy_request.body = body.dump();
-  naim::knowledge::KnowledgeRetrievalTrace retrieval_trace;
-  retrieval_trace.request_id = request_context->request_id;
-  retrieval_trace.trace_id = request_context->request_id;
-  retrieval_trace.span_id = request_context->request_id + ":knowledge";
-  retrieval_trace.plane_id = resolution.desired_state.plane_name;
-  if (body.contains("scope_ids")) for (const auto& scope : body.at("scope_ids"))
-    if (scope.is_string()) retrieval_trace.scope_ids.push_back(scope.get<std::string>());
-  if (body.contains("scope_id") && body.at("scope_id").is_string()) retrieval_trace.scope_ids.push_back(body.at("scope_id"));
   const auto finish_activity = [&](const std::vector<std::string>& block_ids, const std::string& outcome) {
     try {
       HttpRequest included;
@@ -194,7 +218,8 @@ InteractionHttpService::ResolveRequestKnowledge(
           resolution.db_path,
           proxy_request,
           "/v1/context",
-          kInteractionKnowledgeContextTimeoutMs, retrieval_trace);
+          kInteractionKnowledgeContextTimeoutMs, retrieval_trace,
+          context_request.protected_scopes);
   const auto knowledge_latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - knowledge_started_at).count();
   const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
