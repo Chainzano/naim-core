@@ -515,6 +515,102 @@ void TestStreamSegmentMergesToolCallDeltas(bool streaming) {
   std::cout << "ok: interaction-stream-merges-tool-call-deltas" << '\n';
 }
 
+void TestAutoReasoningRaisesAtBudget() {
+  // Two attempts: a reasoning that the engine closed at the standard budget,
+  // then the high run. A reasoning without the end text keeps one attempt.
+  for (const bool cut : {true, false}) {
+    const naim::controller::InteractionUpstreamEventParser parser;
+    const naim::controller::InteractionTextPostProcessor text_processor;
+    std::vector<std::string> modes;
+    int closed = 0;
+    const naim::controller::InteractionStreamSegmentExecutor executor(
+        [&](const auto&, auto payload, bool, const auto&, bool) {
+          modes.push_back(payload.value("reasoning_mode", std::string{}));
+          return std::string("{}");
+        },
+        [&](const auto&, const auto&, const auto&, const auto&) {
+          naim::controller::InteractionStreamingUpstreamConnection stream;
+          const std::string reasoning =
+              cut && modes.size() == 1
+                  ? "Step one.\n\nI must answer now.\n"
+                  : "Done.";
+          const std::string answer =
+              modes.back() == "high" ? "right" : (cut ? "early" : "plain");
+          const std::string wire =
+              "data: " +
+              nlohmann::json{{"model", "inkling"},
+                             {"choices",
+                              nlohmann::json::array(
+                                  {{{"delta", {{"reasoning_content", reasoning}}}}})}}
+                  .dump() +
+              "\n\ndata: " +
+              nlohmann::json{{"model", "inkling"},
+                             {"choices",
+                              nlohmann::json::array(
+                                  {{{"delta", {{"content", answer}}},
+                                    {"finish_reason", "stop"}}})}}
+                  .dump() +
+              "\n\ndata: [DONE]\n\n";
+          stream.read_next_chunk = [wire, delivered = false]() mutable {
+            if (delivered)
+              return std::string{};
+            delivered = true;
+            return wire;
+          };
+          stream.close = [&] { ++closed; };
+          return stream;
+        },
+        [](const auto&, const auto&, const auto&, const auto&) {
+          return naim::controller::InteractionUpstreamResponse{500, "", {}};
+        },
+        [&](std::string text) {
+          return text_processor.SanitizeInteractionText(std::move(text));
+        },
+        [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
+        [&](const auto& payload) {
+          return text_processor.ExtractInteractionText(payload);
+        },
+        [&](const auto& payload) {
+          return parser.ExtractInteractionFinishReason(payload);
+        });
+    naim::controller::InteractionRequestContext context;
+    context.payload = nlohmann::json{{"messages", nlohmann::json::array()},
+                                     {"reasoning_mode", "auto"}};
+    naim::controller::ResolvedInteractionPolicy policy;
+    auto resolution = BuildToolTestResolution();
+    resolution.desired_state.interaction->reasoning =
+        naim::InteractionSettings::ReasoningBudgets{};
+    resolution.desired_state.inference.reasoning_end_text = "I must answer now.";
+    std::string sent;
+    bool raised_event = false;
+    const auto result = executor.Execute(
+        resolution, context, policy, "session-auto", "req-auto", context.payload,
+        0,
+        [&](const auto&, const auto& delta) {
+          sent += delta;
+          return true;
+        },
+        [&](const std::string& event_name, const nlohmann::json& payload) {
+          raised_event = raised_event || (event_name == "progress" &&
+                                          payload.value("reasoning_raised", false));
+          return true;
+        });
+    if (cut) {
+      Expect(modes == std::vector<std::string>{"standard", "high"},
+             "auto must start standard and raise to high at the budget");
+      Expect(sent == "right" && result.cleaned_text == "right",
+             "the answer of the cut attempt must not reach the client");
+      Expect(result.summary.reasoning_raised && raised_event && closed == 2,
+             "the raise must be reported and both streams closed");
+    } else {
+      Expect(modes == std::vector<std::string>{"standard"} && sent == "plain" &&
+                 !result.summary.reasoning_raised && !raised_event,
+             "a reasoning within the budget must keep one standard attempt");
+    }
+  }
+  std::cout << "ok: interaction-auto-reasoning-raises-at-budget" << '\n';
+}
+
 void TestStreamSessionDoesNotCompareFirstSegmentWithItself() {
   const naim::controller::InteractionStreamSessionExecutor executor(
       [](const auto&, int) { return false; },
@@ -1082,6 +1178,7 @@ int interaction_http_support_tests() {
   TestStreamSegmentMergesToolCallDeltas(true);
   TestDefaultStreamRetainsFinalAnswer();
   TestStreamSessionDoesNotCompareFirstSegmentWithItself();
+  TestAutoReasoningRaisesAtBudget();
   TestReasoningTraceBound();
   TestReasoningTraceNeedsPlaneAndRequest();
   TestReasoningTraceKeepsEveryDelta();

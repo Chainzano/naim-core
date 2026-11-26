@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string_view>
 #include <thread>
 
 #include "browsing/plane_browsing_service.h"
@@ -239,6 +240,19 @@ bool IsDuplicateContinuationSegment(
       NormalizeContinuationText(segments.back().text);
   return !previous.empty() && previous == candidate;
 }
+// An auto attempt reached the plane reasoning budget before any answer
+// reached the client.
+struct ReasoningLimitReached {};
+
+// The engine closes a reasoning at its budget with the plane end text.
+bool ReasoningEndsWith(std::string_view reasoning, std::string_view end) {
+  while (!reasoning.empty() &&
+         std::isspace(static_cast<unsigned char>(reasoning.back())))
+    reasoning.remove_suffix(1);
+  return !end.empty() && reasoning.size() >= end.size() &&
+         reasoning.substr(reasoning.size() - end.size()) == end;
+}
+
 }  // namespace
 
 nlohmann::json InteractionRequestValidator::ParsePayload(
@@ -586,6 +600,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
          }},
         {"model_metrics", segment.model_metrics},
         {"marker_seen", segment.marker_seen},
+        {"reasoning_raised", segment.reasoning_raised},
     });
   }
   int upstream_latency_ms = 0;
@@ -596,8 +611,10 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
   int dispatch_queue_wait_ms = 0;
   std::vector<nlohmann::json> model_metrics;
   int first_delta_ms = 0;
+  bool reasoning_raised = false;
   for (const auto& segment : result.segments) {
     upstream_latency_ms += segment.latency_ms;
+    reasoning_raised = reasoning_raised || segment.reasoning_raised;
     prompt_build_ms += segment.prompt_build_ms;
     upstream_request_ms += segment.upstream_request_ms;
     response_parse_ms += segment.response_parse_ms;
@@ -617,6 +634,7 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
       {"segment_count", static_cast<int>(result.segments.size())},
       {"continuation_count", result.continuation_count},
       {"finish_reason", result.final_finish_reason},
+      {"reasoning_raised", reasoning_raised},
       {"usage",
        nlohmann::json{
            {"prompt_tokens", effective_usage.prompt_tokens},
@@ -903,6 +921,7 @@ nlohmann::json InteractionStreamPresenter::BuildSegmentCompleteEvent(
        }},
       {"model_metrics", summary.model_metrics},
       {"marker_seen", summary.marker_seen},
+      {"reasoning_raised", summary.reasoning_raised},
   };
 }
 
@@ -1976,6 +1995,51 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const std::string &session_id, const std::string &request_id,
     const nlohmann::json &payload, int segment_index, SendDeltaFn send_delta,
     SendEventFn send_event, std::function<bool()> context_acknowledged) const {
+  const auto attempt = [&](const nlohmann::json &attempt_payload,
+                           const std::string *raise_on_reasoning_end) {
+    return ExecuteAttempt(resolution, request_context, resolved_policy,
+                          session_id, request_id, attempt_payload,
+                          segment_index, send_delta, send_event,
+                          context_acknowledged, raise_on_reasoning_end);
+  };
+  if (payload.value("reasoning_mode", nlohmann::json{}) != "auto")
+    return attempt(payload, nullptr);
+  // Auto starts with the standard budget. At the budget the engine closes
+  // the reasoning with the plane end text. Before any answer reaches the
+  // client, the request runs again with high reasoning and no budget.
+  auto mode_payload = payload;
+  mode_payload["reasoning_mode"] = "standard";
+  const auto &end_text = resolution.desired_state.inference.reasoning_end_text;
+  if (end_text.empty() || !resolution.desired_state.interaction ||
+      !resolution.desired_state.interaction->reasoning)
+    return attempt(mode_payload, nullptr);
+  try {
+    return attempt(mode_payload, &end_text);
+  } catch (const ReasoningLimitReached &) {
+  }
+  if (!send_event("progress",
+                  nlohmann::json{{"request_id", request_id},
+                                 {"source", "runtime"},
+                                 {"phase", "model"},
+                                 {"segment_index", segment_index},
+                                 {"reasoning_mode", "high"},
+                                 {"reasoning_raised", true}}))
+    throw std::runtime_error("public progress delivery failed");
+  mode_payload["reasoning_mode"] = "high";
+  auto result = attempt(mode_payload, nullptr);
+  result.summary.reasoning_raised = true;
+  return result;
+}
+
+StreamedInteractionSegmentResult
+InteractionStreamSegmentExecutor::ExecuteAttempt(
+    const PlaneInteractionResolution &resolution,
+    const InteractionRequestContext &request_context,
+    const ResolvedInteractionPolicy &resolved_policy,
+    const std::string &session_id, const std::string &request_id,
+    const nlohmann::json &payload, int segment_index, SendDeltaFn send_delta,
+    SendEventFn send_event, std::function<bool()> context_acknowledged,
+    const std::string *raise_on_reasoning_end) const {
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
   const InteractionModelIdentityBuilder model_identity_builder;
   const InteractionTextPostProcessor text_post_processor;
@@ -2268,6 +2332,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       bool upstream_stream_finished = false;
       std::string openai_stream_raw_text;
       std::string openai_stream_emitted_text;
+      std::string reasoning_tail;
       std::string transport_buffer = std::move(stream.initial_body);
       std::string sse_buffer;
       if (stream.chunked_transfer) {
@@ -2352,6 +2417,16 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
               const nlohmann::json& delta = choice.at("delta");
               if (reasoning_trace) {
                 result.reasoning.Append(InteractionReasoningTrace::Text(delta));
+              }
+              if (raise_on_reasoning_end) {
+                reasoning_tail += InteractionReasoningTrace::Text(delta);
+                constexpr std::size_t kTail = 1024;
+                if (reasoning_tail.size() > kTail)
+                  reasoning_tail.erase(0, reasoning_tail.size() - kTail);
+                if (openai_stream_emitted_text.empty() &&
+                    accumulated_tool_calls.empty() &&
+                    ReasoningEndsWith(reasoning_tail, *raise_on_reasoning_end))
+                  throw ReasoningLimitReached{};
               }
               if (delta.contains("content")) {
                 const nlohmann::json& content = delta.at("content");
@@ -2592,6 +2667,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       close_stream();
       throw;
     }
+  } catch (const ReasoningLimitReached &) {
+    throw;
   } catch (...) {
     if (!resolution.target->route_via_hostd_proxy &&
         runtime_text_support.IsBlank(result.cleaned_text)) {

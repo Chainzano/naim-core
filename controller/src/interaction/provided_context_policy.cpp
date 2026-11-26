@@ -212,8 +212,9 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
   }
   if (payload.contains("reasoning_mode")) {
     const auto& mode = payload.at("reasoning_mode");
-    Require(mode == "instant" || mode == "standard" || mode == "high",
-            "reasoning_mode", "expected instant, standard or high");
+    Require(mode == "instant" || mode == "standard" || mode == "high" ||
+                mode == "auto",
+            "reasoning_mode", "expected instant, standard, high or auto");
   }
   if (payload.contains("include_reasoning"))
     Require(payload.at("include_reasoning").is_boolean(), "include_reasoning",
