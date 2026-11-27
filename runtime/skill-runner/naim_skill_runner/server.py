@@ -12,7 +12,7 @@ packages to a private temporary folder for one request.
                       "limits": {...}, "journal": [entry, ...]}
     GET  /v1/health
 
-A package is {"skillId", "version", "entrypoint", "effects",
+A package is {"skillId", "version", "entrypoint", "effects", "ctxGroups",
 "files": [{"path", "contentBase64"}]}. The chain lists the versions from the
 root skill to the checked or called skill. `/v1/run` answers the call outcome
 (`Outcome.to_json()`) and `progress`: the stages that the program sent in
@@ -51,11 +51,12 @@ from jsonschema.exceptions import SchemaError
 
 from .cgroups import DEFAULT_ROOT, CgroupManager, is_cgroup2, mount_cgroup2
 from .checks import PACKAGE_LIMIT, check_package
-from .runner import JournalEntry, Limits, SkillPackage, SkillRunner
+from .runner import (LIBRARIES, JournalEntry, Limits, SkillPackage,
+                     SkillRunner)
 from .sandbox import BubblewrapLauncher
 from .seccomp_filter import build_filter
 
-RUNTIME = {"python": "3.13", "libraries": "naim-skill-libs-2026.11"}
+RUNTIME = {"python": "3.13", "libraries": LIBRARIES}
 BODY_LIMIT = 8 * 1024 * 1024
 MAX_FILES = 200
 PATH_PART = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -91,11 +92,10 @@ def write_chain(chain: object, root: Path) -> list[SkillPackage]:
             raise RequestError("Invalid package")
         skill_id, version = item.get("skillId"), item.get("version")
         entrypoint, effects = item.get("entrypoint"), item.get("effects")
-        files = item.get("files")
+        groups, files = item.get("ctxGroups"), item.get("files")
         if (not isinstance(skill_id, str) or not isinstance(version, int)
                 or isinstance(version, bool) or not isinstance(entrypoint, str)
-                or not isinstance(effects, list)
-                or not all(isinstance(effect, str) for effect in effects)
+                or not _texts(effects) or not _texts(groups)
                 or not isinstance(files, list) or len(files) > MAX_FILES):
             raise RequestError("Invalid package fields")
         directory = root / f"package-{index}"
@@ -118,8 +118,14 @@ def write_chain(chain: object, root: Path) -> list[SkillPackage]:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             path.write_bytes(content)
         packages.append(SkillPackage(skill_id, version, entrypoint,
-                                     frozenset(effects), directory))
+                                     frozenset(effects), directory,
+                                     frozenset(groups)))
     return packages
+
+
+def _texts(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str)
+                                           for item in value)
 
 
 def check_chain(chain: list[SkillPackage],
@@ -128,7 +134,7 @@ def check_chain(chain: list[SkillPackage],
     ancestors = tuple(package.skill_id for package in reversed(chain[:-1]))
     problems = [problem.to_json() for problem in
                 check_package(leaf.directory, leaf.skill_id, leaf.entrypoint,
-                              ancestors)]
+                              ancestors, leaf.ctx_groups)]
     for name in ("inputSchema", "outputSchema"):
         if name not in schemas:
             continue

@@ -6,6 +6,8 @@ import base64
 from datetime import datetime
 from typing import Any, Protocol
 
+from ._operations import MAX_READ_BYTES
+
 
 class ContextError(Exception):
     """A context operation failed, for example a file was not found."""
@@ -47,10 +49,38 @@ class Files:
                   encoding: str = "utf-8") -> str:
         return self.read_bytes(grant_id, path).decode(encoding)
 
-    def read_bytes(self, grant_id: str, path: str) -> bytes:
+    def read_bytes(self, grant_id: str, path: str, offset: int = 0,
+                   length: int | None = None) -> bytes:
+        """Read a file, or `length` bytes from `offset`.
+
+        One operation returns at most 2 MiB. Without `length` the method
+        reads the whole file in parts of 2 MiB; each part is one operation.
+        """
+        if length is not None:
+            return self._read_part(grant_id, path, offset, length)
+        data = bytearray()
+        while True:
+            part = self._read_part(grant_id, path, offset + len(data),
+                                   MAX_READ_BYTES)
+            data += part
+            if len(part) < MAX_READ_BYTES:
+                return bytes(data)
+
+    def _read_part(self, grant_id: str, path: str, offset: int,
+                   length: int) -> bytes:
+        for name, value, low in (("offset", offset, 0), ("length", length, 1)):
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or value < low:
+                raise TypeError(f"{name} must be an integer of at least {low}")
+        if length > MAX_READ_BYTES:
+            raise ValueError(f"length must be at most {MAX_READ_BYTES}")
         value = self._channel.call("files.read_bytes", {
-            "grantId": _text("grant_id", grant_id), "path": _text("path", path)})
-        return base64.b64decode(_text("file data", value), validate=True)
+            "grantId": _text("grant_id", grant_id), "path": _text("path", path),
+            "offset": offset, "length": length})
+        data = base64.b64decode(_text("file data", value), validate=True)
+        if len(data) > length:
+            raise ContextError("The client returned more bytes than asked")
+        return data
 
     def write_text(self, grant_id: str, path: str, text: str,
                    encoding: str = "utf-8") -> dict[str, Any]:

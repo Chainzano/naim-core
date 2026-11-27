@@ -14,11 +14,12 @@ from .fixtures import CSV_REPORT, CSV_REPORT_TEST, TABLE_READ, PackageTestCase
 class CheckTests(PackageTestCase):
     def checks(self, source: str, *, tests: dict[str, str] | None = None,
                skill_id: str = "probe", entrypoint: str = "skill:Probe",
-               ancestors: tuple[str, ...] = ()) -> set[str]:
+               ancestors: tuple[str, ...] = (),
+               ctx_groups: frozenset[str] = frozenset({"files"})) -> set[str]:
         files = {"skill.py": source, **(tests or {})}
         package = self.package(skill_id, files)
         problems = check_package(package.directory, skill_id, entrypoint,
-                                 ancestors)
+                                 ancestors, ctx_groups)
         return {problem.check for problem in problems}
 
     def probe(self, body: str, imports: str = "") -> set[str]:
@@ -160,6 +161,25 @@ class CheckTests(PackageTestCase):
                   check_package(package.directory, "probe", "skill:Probe")]
         self.assertTrue(any("limit" in message for message in checks))
         self.assertTrue(any("plain files" in message for message in checks))
+
+    def test_ctx_groups(self):
+        source = ("from naim_skill import Skill\n\n\nclass Probe(Skill):\n"
+                  "    skill_id = 'probe'\n\n"
+                  "    def execute(self, args, ctx):\n"
+                  "        ctx.knowledge.search('x')\n"
+                  "        return {'now': ctx.now().isoformat()}\n")
+        self.assertEqual(self.checks(source, ctx_groups=frozenset()),
+                         {"ctx_groups"})
+        self.assertEqual(self.checks(source,
+                                     ctx_groups=frozenset({"knowledge"})),
+                         set())
+        self.assertEqual(self.checks(source, ctx_groups=frozenset(
+            {"knowledge", "disk"})), {"ctx_groups"})
+        # Tests reach the test context, not the executor.
+        self.assertEqual(self.checks(source.replace(
+            "ctx.knowledge.search('x')\n", ""), ctx_groups=frozenset(),
+            tests={"tests/test_skill.py": "def f(ctx):\n    ctx.files\n"}),
+            set())
 
     def test_tests_may_use_the_test_context(self):
         self.assertEqual(self.checks(

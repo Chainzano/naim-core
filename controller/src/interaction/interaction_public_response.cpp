@@ -308,6 +308,9 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       payload.value("application_result_schema",
                     Json{{"type", "object"}, {"maxProperties", 0}}),
       summaries);
+  // Without an application result schema the result is always {}: a model
+  // that fills it anyway does not fail the response.
+  const bool result_requested = payload.contains("application_result_schema");
   auto append_schema = AppendSchema(summaries);
   const auto language =
       ControllerLanguageSupport::ResolveInteractionPreferredLanguage(
@@ -467,6 +470,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     for (int round = 0; round < max_rounds;) {
       bool segment_recorded = false;
       bool streamed_current_text = false;
+      // The final answer broke its schema (not an update, a part or a limit).
+      bool final_schema_invalid = false;
       int text_tool_index = -1;
       try {
         const auto elapsed =
@@ -502,16 +507,14 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         if (require_action)
           payload["tools"].push_back(
               Function("report_progress", round_progress_schema));
-        payload["tool_choice"] =
-            require_action ? Json{{"type", "function"},
-                                  {"function", {{"name", "report_progress"}}}}
-            : force_append_retry
-                ? Json{{"type", "function"},
-                       {"function", {{"name", "append_response"}}}}
-            : force_finish_retry
-                ? Json{{"type", "function"},
-                       {"function", {{"name", "finish_response"}}}}
-                : Json("required");
+        // A call that must come next is forced with "required" and a tool
+        // list of only that tool. Some engines (llama.cpp) accept only a
+        // string tool_choice and ignore a named one.
+        const char *forced = require_action       ? "report_progress"
+                             : force_append_retry ? "append_response"
+                             : force_finish_retry ? "finish_response"
+                                                  : nullptr;
+        payload["tool_choice"] = "required";
         payload["parallel_tool_calls"] = false;
         payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
         payload.erase("thinking_token_budget");
@@ -600,8 +603,16 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           pending_updates.push_back(args);
           paired_progress_published = true;
         };
+        auto request = payload;
+        if (forced) {
+          Json only = Json::array();
+          for (const auto &tool : payload.at("tools"))
+            if (tool.at("function").value("name", "") == forced)
+              only.push_back(tool);
+          request["tools"] = std::move(only);
+        }
         const auto segment = run(
-            payload, model_call_index++,
+            request, model_call_index++,
             [&](const std::string &event, const Json &value) {
               if (event == "progress" && value.value("phase", "") == "model")
                 emit("response.progress",
@@ -790,7 +801,14 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         if (paired && !paired_progress_published)
           pending_updates.push_back(args[0]);
         if (names[terminal] == "finish_response") {
-          Validate(schema, args[terminal]);
+          if (!result_requested && args[terminal].is_object())
+            args[terminal]["result"] = Json::object();
+          try {
+            Validate(schema, args[terminal]);
+          } catch (const ResponseError &) {
+            final_schema_invalid = true;
+            throw;
+          }
           if (!saw_tool_delta) {
             streamed_names[terminal] = names[terminal];
             streamed_arguments[terminal] = arguments[terminal];
@@ -903,7 +921,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
             json_error ? "response_tool_contract" : response_error->what();
         const bool retryable_model_output =
             code == "response_truncated" || code == "response_tool_contract" ||
-            code == "response_json_invalid" ||
+            code == "response_json_invalid" || final_schema_invalid ||
             code == "response_chunk_limit" ||
             code == "parallel_response_tools" ||
             code == "response_tool_order" ||
@@ -920,8 +938,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         ++retry_count;
         if (code == "response_truncated")
           reasoning_recovery = true;
-        force_append_retry = !accepted_text.empty() || text_tool_index >= 0;
-        force_finish_retry = !force_append_retry && application_tool_count == 0;
+        // A final answer that breaks its schema is asked again as a final
+        // answer; a cut or broken text continues with a bounded part.
+        force_append_retry =
+            !final_schema_invalid && (!accepted_text.empty() || text_tool_index >= 0);
+        force_finish_retry =
+            !force_append_retry && (final_schema_invalid || application_tool_count == 0);
         continue;
       }
     }

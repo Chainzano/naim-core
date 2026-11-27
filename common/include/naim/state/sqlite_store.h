@@ -480,6 +480,10 @@ struct SkillVersionRecord {
   std::string input_schema_json = "{}";
   std::string output_schema_json = "{}";
   std::vector<std::string> effects;
+  // Program only: the ctx groups that the code uses (files, devices, ui,
+  // knowledge, http). The controller places a call by them. A version that
+  // has no groups (stored before the field) is not admitted.
+  std::optional<std::vector<std::string>> ctx_groups;
   std::string limits_json = "{}";
   std::vector<SkillPackageFileRecord> package_files;
   std::string package_sha256;
@@ -539,6 +543,14 @@ struct SkillCallRecord {
   std::string status = "running";  // running, suspended, completed or failed
   std::string result_json = "null";
   int duration_ms = 0;
+  // "plane": the plane skill runner runs the program; "device": the client
+  // executor runs it and answers naim_skill_exec.
+  std::string placement = "plane";
+  // The journal that the client executor reported: entries with hashes,
+  // not values. journal_json keeps the entries that the ctx route served.
+  std::string client_journal_json = "[]";
+  // Grows by one with each update; an update of an older copy fails.
+  int revision = 0;
   std::string created_at;
   std::string updated_at;
   // Empty on insert: 24 hours after the insert. A completed or failed call
@@ -897,10 +909,12 @@ public:
   void InsertSkillCall(const SkillCallRecord &call);
   // A call that has not expired.
   std::optional<SkillCallRecord> LoadSkillCall(const std::string &id) const;
-  // Writes the call when its stored status is `expected_status`. Returns
-  // false when another request changed the call first. A completed or failed
-  // call drops its journal and is kept for 30 days.
-  bool UpdateSkillCall(const SkillCallRecord &call,
+  // Writes the call when its stored status is `expected_status` and its
+  // stored revision is `call.revision`; then `call.revision` grows by one.
+  // Returns false when another request changed the call first. A completed
+  // or failed call drops its journal and is kept for 30 days. An open device
+  // call keeps the expiry of its insert (24 hours after its start).
+  bool UpdateSkillCall(SkillCallRecord &call,
                        const std::string &expected_status);
   // The row of one skill data key, also an expired one.
   std::optional<SkillDataKeyRecord> LoadSkillDataKey(

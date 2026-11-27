@@ -60,6 +60,18 @@ int provided_context_policy_tests() {
     invalid[field] = "untrusted-reference";
     Rejected(invalid);
   }
+  // Program skills: explicit instructions skills and the client executor.
+  auto skills = payload;
+  skills["skill_ids"] = json::array({"maglev-console-task"});
+  skills["naim_ctx"] = {{"capabilities", {"files"}}};
+  naim::controller::ProvidedContextPolicy{}.Validate(skills);
+  for (const auto &bad : {json::array({1}), json::array({""}), json("id")}) {
+    auto invalid = skills;
+    invalid["skill_ids"] = bad;
+    Rejected(invalid);
+  }
+  skills["naim_ctx"] = "files";
+  Rejected(skills);
   auto invalid = payload;
   invalid["context_mode"] = "unknown";
   Rejected(invalid);

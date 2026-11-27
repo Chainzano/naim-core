@@ -81,12 +81,37 @@ nullable `message.content`, and `finish_reason=tool_calls`. The controller does 
 continuation after a tool call.
 
 The plane owns the tool names `skill_read`, `skill_run`, `skill_draft`, `skill_revoke`,
-`skill_create_background` and `naim_ctx`. A client tool with one of these names is rejected with
-`400 reserved_plane_tool` (`default` and `public-v1`).
+`skill_create_background`, `naim_ctx` and `naim_skill_exec`. A client tool with one of these names
+is rejected with `400 reserved_plane_tool` (`default` and `public-v1`). `naim_ctx` and
+`naim_skill_exec` are plane-issued client calls: they are never in `tools[]`.
 
-`naim_ctx` declares the context operations of program skills that the client does itself:
-`{"capabilities": ["files", "devices", "ui"]}` (any unique subset; absent means none). Other keys
-or values give `400 malformed_request`. See "Plane Tools".
+A `provided_only` request (the client gives the whole context; `auto_skills` stays off) can
+carry `naim_ctx` and `skill_ids`. The plane then adds only: the explicit `skill_ids[]`
+instructions skills (the same `Skill:` / `Instructions:` block and the same rules as other
+requests: an attached, enabled skill with an approved current instructions version), and its
+plane tools with the program skill index and their rules. These texts come in one system
+message before the messages of the client, which stay unchanged and in their order. No other context is added (no plane system
+prompt, knowledge, browsing or language text), and no internal key reaches the model. The
+client fields are checked before the controller adds its internal keys (`_naim*`); a client
+request that sends such a key itself gets `400 invalid_context_mode`. The trusted envelope from
+the controller to the interaction runtime carries these keys, and the runtime checks only the
+client fields of it; a raw request to the runtime keeps the client check.
+
+`naim_ctx` declares the context operations of program skills that the client does itself and
+its program executor:
+
+```json
+{"capabilities": ["files", "devices"],
+ "executor": {"runtime": "python-3.13", "libs": "naim-skill-libs-2026.11",
+              "sandbox": "seatbelt", "maxPackageBytes": 4194304}}
+```
+
+`capabilities` is any unique subset of `files`, `devices`, `ui` (absent means none). `executor` is
+optional; its keys are exact, `sandbox` is `appcontainer`, `bubblewrap` or `seatbelt`, and
+`maxPackageBytes` (all package blobs of the chain) is 1 MiB to 64 MiB. Other keys or values give
+`400 malformed_request` (`details.field` names `naim_ctx`, `naim_ctx.capabilities` or
+`naim_ctx.executor`). An unknown `runtime` or `libs` is not an error: the executor is then not
+used. See "Plane Tools" and "Client executor".
 
 ## Status Contract
 
@@ -313,25 +338,37 @@ with an approved current version and no `blocked_reason`, the controller adds tw
 each model call and a skill index to the system prompt (one line per skill: id, name, first text
 line of its usage). The tools of skill creation are in "Skill creation":
 
-- `skill_read {"skillId"}` returns `{"skillId","version","name","usage","inputSchema","effects"}`.
+- `skill_read {"skillId"}` returns `{"skillId","version","name","usage","inputSchema","effects",
+  "ctxGroups"}`.
 - `skill_run {"skillId","version"?,"arguments":{}}` runs the program skill (default: the current
   version) and returns `{"status","data","message","evidence","receipt"}` or
   `{"error":"<code>","message","receipt"?}`. The receipt is `{"skillCallId","skillId","version",
-  "packageSha256","durationMs","ctxReceipts":[...]}`.
+  "packageSha256","durationMs","placement","ctxReceipts":[...]}`; a device run also has
+  `executor`.
 
-`skill_run` checks: the skill is available on the plane; the version is approved; its chain is
-valid; the arguments match the input schema; the plane binding allows every effect of the version
-except `none` (`allowed_effects`, see `skills-factory.md`); a version with the effect `device` needs
-at least one `naim_ctx` capability. A failed check is a tool result, not an HTTP error. Error codes
-include `skill_unavailable`, `version_not_approved`, `chain_invalid`, `invalid_arguments`,
-`effect_not_allowed`, `client_capability_missing`, `runner_unavailable`, `runner_busy`, `timeout`,
-`skill_revoked`, `skill_call_expired`, `skill_call_interrupted` and `plane_round_limit`.
+`skill_run` checks: the skill is available on the plane; the version is approved and declares
+`ctxGroups`; its chain is valid; the arguments match the input schema; the plane binding allows
+every effect of the version except `none` (`allowed_effects`, see `skills-factory.md`). Then the
+placement rule chooses where the program runs (see "Client executor"). A failed check is a tool
+result, not an HTTP error. Error codes include `skill_unavailable`, `version_not_approved`,
+`ctx_groups_missing`, `chain_invalid`, `invalid_arguments`, `effect_not_allowed`,
+`client_capability_missing`, `runner_unavailable`, `runner_busy`, `timeout`, `skill_revoked`,
+`client_result_invalid`, `client_protocol`, `skill_violation_reported`, `skill_call_expired`,
+`skill_call_interrupted` and `plane_round_limit`.
 
 Execution:
 
 - The controller runs plane tool calls between model calls in the same request (`default` stream
-  and non-stream, `public-v1`). The model never sees `naim_ctx`; the client never gets
-  `skill_read` or `skill_run` to answer.
+  and non-stream, `public-v1`). The model never sees `naim_ctx` or `naim_skill_exec`; the client
+  never gets `skill_read` or `skill_run` to answer.
+- `public-v1`: the plane prompt tells the model to answer only through tool calls and to end with
+  `finish_response` after the skill results. A call that must come next (a retry of a final
+  answer or of a part, a required action explanation) is forced with `tool_choice: "required"`
+  and a tool list of only that tool, never with a named `tool_choice` (llama.cpp accepts only a
+  string). A `finish_response.result` is `{}` when the request has no
+  `application_result_schema`, whatever the model writes there. A `finish_response` that breaks
+  its schema is retried as a final answer (at most 2 retries); a schema fault of an application
+  tool update, an `append_response`, a progress report or the text limit fails as before.
 - A request has at most 8 plane rounds. After them the model gets no plane tools, and a further
   plane call returns `{"error":"plane_round_limit"}`. A model that still calls plane tools ends the
   request with `stop_reason: plane_round_limit`. Token and time budgets are shared with the request.
@@ -361,8 +398,11 @@ rules of skill creation in the system prompt:
   `entrypoint`, `outputSchema`, `limits`, `extends` and `files: [{"path","content"}]` (text; a file
   that is not UTF-8 has `contentBase64`) of the current version, so that the model can write a child.
 - `skill_draft {"skillId"?,"name","groupPath"?,"usage","extends"?:{"skillId","version"?},
-  "entrypoint","inputSchema","outputSchema","effects","limits"?,"files":[{"path","content"}]}`
-  makes a draft version and reviews it (see below).
+  "entrypoint","inputSchema","outputSchema","effects","ctxGroups","limits"?,
+  "files":[{"path","content"}]}` makes a draft version and reviews it (see below). The rules in
+  the prompt (the same package rules in a response and in a job) list the fields, the usage
+  headings, the `module:Class` entrypoint, the class attribute `skill_id = "<skillId>"`, the `ctx`
+  API, the test import path and one complete example draft.
 - `skill_revoke {"skillId","version","reason"}` revokes a version of a skill that a model created in
   this plane, through the revoke path of SkillsFactory (the upstream when the controller has one).
   The reason is `model: <reason>`. Result: `{"status":"revoked","skillId","version"}`.
@@ -403,8 +443,9 @@ plane. The controller reads the stored desired state again at each call of `skil
   10 drafts in all, a background job 5. A runner fault (`503`)
   returns `{"error":"runner_unavailable"}` and does not count.
 - Result: `{"status":"approved"|"rejected","skillId","name","version","attempt","attemptsLeft",
-  "problems":[{"check","path","line","message"}],"tests":{"total","failed","report"},"runnable",
-  "missingEffects":[...]}` (`attachError` when the attach failed). An approved skill is in the
+  "problems":[{"check","path","line","message"}],"tests":{"total","failed","report","violation",
+  "error"},"runnable","missingEffects":[...]}` (`attachError` when the attach failed).
+  `tests.violation` says why the package did not load, for example a wrong `skill_id`. An approved skill is in the
   `skill_run` enum of the next model call of the same response.
 - Progress: `{"phase":"skill_authoring","skillId","version","stage","attempt"}` with the stages
   `checks`, `tests`, `approved` or `rejected` (`default` stream `progress` events; `public-v1`
@@ -449,7 +490,8 @@ Job API (plane credential, like the chat request):
 - `GET /api/v1/planes/<plane>/skill-authoring/jobs?limit=` (1 to 100, default 20): the jobs of the
   caller; an administrator (web session) gets all jobs of the plane.
 - `GET /api/v1/planes/<plane>/skill-authoring/jobs/<id>`: `{"jobId","plane","status","task",
-  "skillId","extends","attempts","result","notified","createdAt","updatedAt"}`.
+  "skillId","extends","attempts","result","notified","createdAt","updatedAt"}`. `attempts` is the
+  number of drafts that became versions.
 - `POST /api/v1/planes/<plane>/skill-authoring/jobs/<id>/cancel`: cancels a queued or running job
   (`409 job_finished` for a finished job).
 - The owner sees only its jobs (`404 job_not_found` for others). An anonymous caller gets
@@ -550,10 +592,11 @@ data of one owner (subject memory, skill data).
 ### Continuation messages
 
 Only an unfinished response has hidden rounds: the client must answer tool calls (`default`:
-`finish_reason: tool_calls`, also for `naim_ctx`; `public-v1`: `response.tool_required`). Then the
-rounds come in `naim.continuation_messages` (`default`, non-stream response and the stream
-`complete` and `session_complete` events) or `continuation_messages` (`public-v1`). They are the
-plane rounds, `append_response` and `report_progress` rounds and the `naim_ctx` view, and they end
+`finish_reason: tool_calls`, also for `naim_ctx` and `naim_skill_exec`; `public-v1`:
+`response.tool_required`). Then the rounds come in `naim.continuation_messages` (`default`,
+non-stream response and the stream `complete` and `session_complete` events) or
+`continuation_messages` (`public-v1`). They are the plane rounds, `append_response` and
+`report_progress` rounds and the `naim_ctx` or `naim_skill_exec` view, and they end
 with the assistant message of the calls that the client answers (in `default`, followed by the
 results of its plane calls).
 
@@ -604,3 +647,112 @@ client does the operation (it approves it itself) and answers in the next reques
   failed call keeps its arguments and result (not its journal) 30 days.
 - Without the capability the call fails with `client_capability_missing`; the version is not
   revoked.
+
+### Client executor (`naim_skill_exec`)
+
+Code goes to the data. The controller chooses the place of each `skill_run` call after the checks
+of "Plane Tools":
+
+1. `D` = the `ctxGroups` of the version ∩ {`files`, `devices`, `ui`}.
+2. `D` empty: the plane skill runner runs the program.
+3. A group of `D` that is not in `naim_ctx.capabilities`: `client_capability_missing`.
+4. `naim_ctx.executor` matches: `runtime` = `python-<runtime.python of the version>`, `libs` =
+   `runtime.libraries` of the version, and the package blobs of the chain are at most
+   `maxPackageBytes`: the device runs the program.
+5. Else the plane skill runner runs it, with `naim_ctx` for the device operations.
+
+A skill with device and plane groups goes to the device when rule 4 holds. The call stores
+`placement` (`plane` or `device`); the receipt has it.
+
+Hand-off. The controller replaces the `skill_run` call (same id) with:
+
+```json
+{"id": "<skill_run call id>", "type": "function",
+ "function": {"name": "naim_skill_exec", "arguments": "<JSON text of:>"}}
+{"skillCallId": "<32 hex>", "skillId": "pdf-word-count", "version": 2, "packageSha256": "<hex>",
+ "chain": [{"skillId": "pdf-text", "version": 1, "entrypoint": "skill:PdfTextSkill",
+            "effects": ["read"], "ctxGroups": ["files"], "packageSha256": "<hex>",
+            "packageBytes": 5120}, {"skillId": "pdf-word-count", "...": "same keys"}],
+ "arguments": {}, "inputSchema": {}, "outputSchema": {},
+ "limits": {"timeout_ms": 30000, "memory_mb": 512, "output_kb": 256, "ctx_calls": 50},
+ "runtime": "python-3.13", "libs": "naim-skill-libs-2026.11", "expiresAt": "<UTC ISO 8601>"}
+```
+
+`chain` lists the versions from the root skill to the called skill. `default` ends with
+`finish_reason: tool_calls`, `public-v1` with `response.tool_required`; the hidden rounds are in
+the continuation messages. The client answers in the next request with
+`{"role":"tool","tool_call_id":"<same id>","content":"<JSON text of:>"}`:
+
+```json
+{"status": "completed",
+ "result": {"status": "ok", "data": {}, "message": "", "evidence": []},
+ "error": "", "violation": "", "violationSource": null, "durationMs": 640,
+ "journal": [{"seq": 0, "op": "files.read_bytes", "group": "files", "argsSha256": "<hex>",
+              "ok": true, "error": "", "valueBytes": 812345, "valueSha256": "<hex>",
+              "receipt": {}}],
+ "executor": {"os": "macos", "sandbox": "seatbelt", "python": "3.13.15",
+              "libs": "naim-skill-libs-2026.11"}}
+```
+
+`argsSha256` is the SHA-256 of the canonical JSON of the operation arguments (sorted keys, no
+spaces, UTF-8). The journal has hashes, not values: file data stays on the device. The controller
+checks the answer of an open device call of the same owner and session (else the history gets
+`skill_call_expired`, as for `naim_ctx`):
+
+- `status`: `completed`, `failed` or `unavailable`; another value or shape: `client_result_invalid`.
+- `executor` is `{os, sandbox, python, libs}`, each a text of at most 64 bytes; else
+  `client_protocol`.
+- `completed`: `result` is `{status: ok|error|needs_input, data: {}, message, evidence?}`, at
+  most `limits.output_kb`, and the `data` of an `ok` result matches `outputSchema`; else
+  `client_result_invalid`.
+- The journal has the seqs 0..n-1 with n ≤ `limits.ctx_calls`, each `{seq, op, argsSha256,
+  receipt?}` (receipt object of at most 4 KiB), and every operation that the ctx route served has
+  the same `seq`, `op` and `argsSha256`. An entry that the ctx route did not serve must be an
+  operation of a device group that the version declares (`files`, `devices`, `ui`) or of `clock`
+  or `random`; a `knowledge` or `http` entry must come from the ctx route. Else
+  `client_protocol`.
+- `failed` with a `violation`: `skill_violation_reported`; the report is logged and the version is
+  not revoked (a client must not revoke a shared skill). Without a violation the error code is the
+  part of `error` before `:` when it is one of `static_check`, `timeout`, `memory_limit`,
+  `output_limit`, `message_limit`, `ctx_call_limit`, `journal_limit`, `invalid_arguments`,
+  `program_exit`, `executor_error` or `user_denied`, else `client_failed`; the message has at
+  most 500 bytes.
+- `unavailable` (the sandbox does not work, a package fetch failed): the plane runs the call once
+  with `naim_ctx`, from an empty journal; the call stays in the plane. After the ctx route served
+  an operation of the call, `unavailable` is `client_protocol`: a rerun would repeat the effects.
+- These client faults never revoke a version. The plane runner keeps its own revocation rule.
+- A success is the normal `skill_run` result; the receipt has `placement: "device"`, `executor`,
+  `durationMs` (from the client, bounded by `timeout_ms`) and `ctxReceipts`: the receipt of each
+  served operation, and each other client receipt with `"origin":"client"`.
+- The call stores `placement` and `client_journal_json`. An open device call expires 24 hours
+  after its start (ctx operations do not extend it), a finished call 30 days after it finished. The history rewrite makes the pair the
+  `skill_run` call with the final result.
+
+Routes of a device call (the chat credential, `AuthenticatePlaneRequest`). The call must be open,
+`placement=device`, and belong to the plane and the owner of the caller; a call of a continued
+session needs `?session_id=<session>`. Else `404`.
+
+- `GET /api/v1/planes/<plane>/interaction/skill-calls/<id>/packages/<sha256>`: the canonical
+  package blob `{"files":[{"path","contentBase64"}]}` of a version in the chain of the call
+  (`404 package_not_found` for another hash). The client checks `sha256(body)` and safe relative
+  paths.
+- `POST /api/v1/planes/<plane>/interaction/skill-calls/<id>/ctx` `{"seq","op","args"}` →
+  `200 {"ok","value","error","receipt"}`: one operation of the groups `knowledge` and `http` that
+  the controller does with the backends of the plane (scope of the call, operation id
+  `<id>:<seq>`, at most 30 s). The group must be in `ctxGroups` and the effect in the binding
+  effects of the version; else `403 effect_not_allowed`. A stored `seq` with the same `op` and
+  `args` answers its stored entry again (no second effect); other arguments:
+  `409 ctx_seq_conflict`. At most `limits.ctx_calls` operations (`409 ctx_call_limit`); an
+  operation that runs at the same time: `409 skill_call_running`. The served entries of a call
+  have at most 32 MiB (the runner journal limit); an operation above it ends the call with
+  `409 journal_limit`. Task errors are `ok:false`. Each write of a call compares the revision of
+  the loaded copy, so two requests never both write the journal.
+
+Skill run without a model turn: `POST /api/v1/planes/<plane>/interaction/skill-runs` (same
+credential) with `{"skillId","version"?,"arguments":{},"naim_ctx"?}` runs one `skill_run` call
+through the same plane tools loop and placement rule. The answer is
+`{"status":"completed","result":<skill_run result>}` or
+`{"status":"tool_required","message":<assistant message with a naim_ctx or naim_skill_exec call>}`.
+The client answers with `{"messages":[<that message>, {"role":"tool","tool_call_id","content"}],
+"naim_ctx"?}` and gets the next answer of the same form. A wrong body gives
+`400 invalid_request`; a plane without available program skills gives `404 skill_unavailable`.

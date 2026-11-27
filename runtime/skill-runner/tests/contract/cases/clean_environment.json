@@ -1,0 +1,29 @@
+{
+  "name": "clean_environment",
+  "sandbox": true,
+  "chain": [
+    {
+      "skillId": "probe",
+      "version": 1,
+      "entrypoint": "skill:Probe",
+      "effects": [
+        "none"
+      ],
+      "ctxGroups": [],
+      "files": {
+        "skill.py": "import os\nfrom naim_skill import Skill\n\n\nclass Probe(Skill):\n    skill_id = \"probe\"\n    effects = frozenset(['none'])\n\n    def execute(self, args, ctx):\n        return {\"names\": sorted(os.environ)}\n"
+      }
+    }
+  ],
+  "expect": {
+    "status": "completed",
+    "result": {
+      "status": "ok",
+      "data": {
+        "names": {
+          "$excludes": "PATH"
+        }
+      }
+    }
+  }
+}

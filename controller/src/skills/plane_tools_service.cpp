@@ -13,8 +13,10 @@
 #include <nlohmann/json-schema.hpp>
 #include <openssl/rand.h>
 
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "skills/skill_authoring_service.h"
+#include "skills/skill_version_input.h"
 #include "skills/skills_factory_service.h"
 
 namespace naim::controller {
@@ -24,21 +26,31 @@ namespace {
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-constexpr std::array<const char*, 6> kPlaneToolNames{
-    kSkillReadTool,   kSkillRunTool,   kSkillDraftTool,
-    kSkillRevokeTool, kSkillCreateBackgroundTool, kNaimCtxTool};
+constexpr std::array<const char*, 7> kPlaneToolNames{
+    kSkillReadTool,   kSkillRunTool,   kSkillDraftTool,        kSkillRevokeTool,
+    kSkillCreateBackgroundTool, kNaimCtxTool, kNaimSkillExecTool};
 // A call runs the program again after each controller operation. The runner
 // bounds the operations by limits.ctx_calls; this bounds a faulty runner.
 constexpr int kMaxRunsPerDrive = 256;
 // The runner request carries the packages. The rest covers the transfer.
 constexpr int kRunnerTransferMs = 10000;
-constexpr int kDefaultTimeoutMs = 30000;
+constexpr int kDefaultTimeoutMs = kSkillTimeoutMs;
 // A running call older than its time limit and this margin has stopped.
 constexpr int kStaleMarginSeconds = 30;
 constexpr int kFirstBusyBackoffMs = 200;
 constexpr int kMaxBusyBackoffMs = 2000;
 constexpr std::size_t kMaxRevokeReasonBytes = 1900;
 constexpr std::size_t kMaxSummaryBytes = 200;
+// One ctx route operation of a device call.
+constexpr int kDeviceCtxTimeoutMs = 30000;
+// One receipt of a client journal entry.
+constexpr std::size_t kMaxClientReceiptBytes = 4096;
+// The runner journal limit (runner.py JOURNAL_LIMIT) for the entries that
+// the ctx route serves.
+constexpr std::size_t kMaxServedJournalBytes = 32 * 1024 * 1024;
+// Texts that a client executor reports.
+constexpr std::size_t kMaxClientTextBytes = 64;
+constexpr std::size_t kMaxClientErrorBytes = 500;
 
 int ElapsedMs(Clock::time_point started) {
   return static_cast<int>(
@@ -76,15 +88,6 @@ std::optional<std::time_t> ParseStoreTime(const std::string& text) {
   return timegm(&parts);
 }
 
-std::string CallName(const json& call) {
-  if (!call.is_object() || !call.contains("function") || !call.at("function").is_object()) {
-    return {};
-  }
-  const auto& function = call.at("function");
-  return function.contains("name") && function.at("name").is_string()
-             ? function.at("name").get<std::string>()
-             : std::string{};
-}
 
 json CallArguments(const json& call) {
   const auto& function = call.at("function");
@@ -161,6 +164,11 @@ json Admit(naim::ControllerStore& store, const PlaneTools::Skill* skill,
                                                     " of skill '" + skill->id + "' is " +
                                                     version->review_status);
   }
+  if (!version->ctx_groups) {
+    return PlaneToolErrorContent("ctx_groups_missing",
+                                 "Version " + std::to_string(version->version) + " of skill '" +
+                                     skill->id + "' declares no ctxGroups; create a new version");
+  }
   try {
     if (const auto problem = SkillChainProblem(store, *version); !problem.empty()) {
       return PlaneToolErrorContent("chain_invalid", problem);
@@ -235,6 +243,72 @@ std::string ErrorCode(const std::string& error) {
 
 bool IsPlaneCallName(const std::string& name) { return IsReservedPlaneToolName(name); }
 
+// A plane-issued client call: the client answers it, never the model.
+bool IsClientCallName(const std::string& name) {
+  return name == kNaimCtxTool || name == kNaimSkillExecTool;
+}
+
+int LimitValue(const json& limits, const char* name, int fallback) {
+  const auto value = limits.is_object() ? limits.value(name, json(fallback)) : json(fallback);
+  return value.is_number_integer() ? value.get<int>() : fallback;
+}
+
+// The runner canonical JSON (sorted keys, no spaces) and its hash.
+std::string ArgsSha256(const json& args) { return naim::ComputeSha256Hex(args.dump()); }
+
+// "YYYY-MM-DD HH:MM:SS" of the store as UTC ISO 8601.
+std::string StoreTimeIso(const std::string& text) {
+  if (text.size() != 19) return text;
+  return text.substr(0, 10) + "T" + text.substr(11) + "Z";
+}
+
+// An operation that the controller does for a device call (the ctx route):
+// the groups knowledge and http.
+const SkillOperation* ControllerOperation(const std::string& op) {
+  const auto* operation = FindSkillOperation(op);
+  return operation != nullptr && (std::string_view(operation->group) == "knowledge" ||
+                                  std::string_view(operation->group) == "http")
+             ? operation
+             : nullptr;
+}
+
+bool Contains(const std::vector<std::string>& items, const std::string& item) {
+  return std::find(items.begin(), items.end(), item) != items.end();
+}
+
+// The scope of the context operations of a stored call: the request owner
+// and knowledge of the call, the called version, the root skill of its chain
+// and the effects that the version declares and the plane binding allows.
+PlaneToolsScope OperationScope(const PlaneTools& tools, const naim::SkillCallRecord& call,
+                               const naim::SkillVersionRecord& version,
+                               const std::string& root_skill_id) {
+  auto scope = tools.CallScope(call);
+  scope.call_id = call.id;
+  scope.skill_id = call.skill_id;
+  scope.skill_version = call.version;
+  scope.root_skill_id = root_skill_id;
+  if (const auto* skill = tools.FindSkill(call.skill_id); skill != nullptr) {
+    for (const auto& effect : VersionEffects(version)) {
+      if (Contains(skill->allowed_effects, effect)) scope.effects.push_back(effect);
+    }
+  }
+  return scope;
+}
+
+// An open device call of the caller: the client executor runs it.
+std::optional<naim::SkillCallRecord> OpenDeviceCall(const PlaneTools& tools,
+                                                    naim::ControllerStore& store,
+                                                    const std::string& call_id) {
+  if (!IsCallId(call_id)) return std::nullopt;
+  auto call = store.LoadSkillCall(call_id);
+  if (!call || !tools.OwnsCall(*call) || call->placement != "device" ||
+      (call->status != "suspended" && call->status != "running")) {
+    return std::nullopt;
+  }
+  return call;
+}
+
+
 json SkillRunCall(const std::string& id, const json& arguments) {
   return json{{"id", id},
               {"type", "function"},
@@ -252,6 +326,21 @@ json SkillRunCall(const std::string& id, const json& arguments) {
 
 }  // namespace
 
+std::string PlaneToolCallName(const nlohmann::json& call) {
+  if (!call.is_object() || !call.contains("function") || !call.at("function").is_object()) {
+    return {};
+  }
+  const auto& function = call.at("function");
+  return function.contains("name") && function.at("name").is_string()
+             ? function.at("name").get<std::string>()
+             : std::string{};
+}
+
+PlaneSkillCallReply SkillCallRouteError(int status, const std::string& code,
+                                        const std::string& message) {
+  return PlaneSkillCallReply{status, json{{"error", code}, {"message", message}}, std::nullopt};
+}
+
 nlohmann::json PlaneToolErrorContent(const std::string& code, const std::string& message) {
   return json{{"error", code}, {"message", message}};
 }
@@ -264,10 +353,6 @@ nlohmann::json ParsePlaneToolJson(const std::string& text, nlohmann::json fallba
 bool IsReservedPlaneToolName(std::string_view name) {
   return std::find(kPlaneToolNames.begin(), kPlaneToolNames.end(), name) !=
          kPlaneToolNames.end();
-}
-
-bool IsNaimCtxCapability(std::string_view capability) {
-  return capability == "files" || capability == "devices" || capability == "ui";
 }
 
 std::string TruncateUtf8(std::string text, std::size_t max_bytes) {
@@ -292,6 +377,7 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
   const auto& state = resolution.desired_state;
   auto tools = std::make_shared<PlaneTools>();
   tools->capabilities_ = context.naim_ctx_capabilities;
+  tools->executor_ = context.naim_ctx_executor;
   const auto scope_id = context.payload.value("knowledge_scope_id", json(nullptr));
   tools->scope_ = PlaneToolsScope{
       resolution.db_path,
@@ -335,10 +421,11 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
     }
   }
 
-  // The latest naim_ctx call of each skill call in the history, and the
-  // client answer to it.
+  // The latest naim_ctx or naim_skill_exec call of each skill call in the
+  // history, and the client answer to it.
   struct Latest {
     int seq = -1;
+    bool device = false;
     std::string tool_call_id;
     std::optional<json> content;
   };
@@ -351,18 +438,21 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       continue;
     }
     for (const auto& call : message.at("tool_calls")) {
-      if (CallName(call) != kNaimCtxTool) continue;
+      const auto name = PlaneToolCallName(call);
+      if (!IsClientCallName(name)) continue;
       tools->has_naim_ctx_ = true;
+      const bool device = name == kNaimSkillExecTool;
       const auto arguments = CallArguments(call);
       if (!arguments.is_object() || !arguments.contains("skillCallId") ||
-          !arguments.at("skillCallId").is_string() || !arguments.contains("seq") ||
-          !arguments.at("seq").is_number_integer()) {
+          !arguments.at("skillCallId").is_string() ||
+          (!device && (!arguments.contains("seq") || !arguments.at("seq").is_number_integer()))) {
         continue;
       }
       const auto call_id = arguments.at("skillCallId").get<std::string>();
       if (!IsCallId(call_id)) continue;
       Latest item;
-      item.seq = arguments.at("seq").get<int>();
+      item.device = device;
+      item.seq = device ? -1 : arguments.at("seq").get<int>();
       item.tool_call_id = call.value("id", std::string{});
       for (std::size_t next = index + 1; next < messages.size(); ++next) {
         const auto& answer = messages.at(next);
@@ -396,10 +486,23 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
         store.UpdateSkillCall(stopped, "running");
         continue;
       }
-      tools->resumes_.push_back(Resume{call_id, item.seq, json(nullptr)});
+      tools->resumes_.push_back(Resume{call_id, item.seq, json(nullptr), item.device});
       continue;
     }
     if (call->status != "suspended") continue;
+    if (item.device) {
+      // The call went back to the plane, or the answer is of an older hand-off.
+      if (call->placement != "device") continue;
+      if (!item.content) {
+        *error = InteractionValidationError{
+            "naim_skill_exec_result_missing",
+            "The naim_skill_exec call of skill call " + call_id + " has no tool result", false,
+            json{{"skillCallId", call_id}}};
+        return nullptr;
+      }
+      tools->resumes_.push_back(Resume{call_id, -1, *item.content, true});
+      continue;
+    }
     const auto pending = ParsePlaneToolJson(call->pending_json, json::object());
     if (item.seq != pending.value("seq", -1)) {
       *error = InteractionValidationError{
@@ -416,7 +519,7 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
           false, json{{"skillCallId", call_id}}};
       return nullptr;
     }
-    tools->resumes_.push_back(Resume{call_id, item.seq, *item.content});
+    tools->resumes_.push_back(Resume{call_id, item.seq, *item.content, false});
   }
   if (tools->skills_.empty() && !tools->has_naim_ctx_ && !tools->authoring_) return nullptr;
   return tools;
@@ -489,6 +592,15 @@ std::string PlaneTools::SystemInstruction() const {
     const auto rules = SkillAuthoringInstruction(background());
     text = background() ? rules + (text.empty() ? "" : "\n\n" + text)
                         : (text.empty() ? "" : text + "\n\n") + rules;
+  }
+  const auto& interaction = scope_.desired_state.interaction;
+  if (!text.empty() && !background() && interaction &&
+      interaction->response_protocol == "public-v1") {
+    // public-v1 accepts only tool calls. After a plane round the next call
+    // is a plane tool again or the final answer.
+    text += "\n\nAnswer only through tool calls; never write text outside a tool. After the "
+            "skill results, call finish_response with the answer in text and result {} (or "
+            "the result that the request schema asks for).";
   }
   return text;
 }
@@ -564,6 +676,10 @@ nlohmann::json PlaneTools::Definitions() const {
              {{"type", "array"},
               {"items", {{"type", "string"},
                          {"enum", {"none", "read", "write", "network", "device"}}}}}},
+            {"ctxGroups",
+             {{"type", "array"},
+              {"items", {{"type", "string"},
+                         {"enum", {"files", "devices", "ui", "knowledge", "http"}}}}}},
             {"limits", object},
             {"files",
              {{"type", "array"},
@@ -572,7 +688,8 @@ nlohmann::json PlaneTools::Definitions() const {
                 {"properties", {{"path", {{"type", "string"}}}, {"content", {{"type", "string"}}}}},
                 {"required", {"path", "content"}},
                 {"additionalProperties", false}}}}}},
-           {"name", "usage", "entrypoint", "inputSchema", "outputSchema", "effects", "files"});
+           {"name", "usage", "entrypoint", "inputSchema", "outputSchema", "effects", "ctxGroups",
+            "files"});
   if (background()) return definitions;
   function(kSkillRevokeTool,
            "Revoke a version of a skill that a model created in this plane, for example when "
@@ -598,7 +715,7 @@ void PlaneToolsLoop::ApplyTools(nlohmann::json* tools, std::size_t position) con
   tools->erase(std::remove_if(tools->begin(), tools->end(),
                               [](const json& tool) {
                                 return tool.is_object() && tool.contains("function") &&
-                                       IsPlaneCallName(CallName(tool));
+                                       IsPlaneCallName(PlaneToolCallName(tool));
                               }),
                tools->end());
   if (rounds_ >= tools_->max_rounds()) return;
@@ -628,7 +745,8 @@ nlohmann::json PlaneToolsLoop::ReadSkill(const nlohmann::json& arguments) const 
             {"name", skill->name},
             {"usage", version->usage},
             {"inputSchema", ParsePlaneToolJson(version->input_schema_json, json::object())},
-            {"effects", version->effects}};
+            {"effects", version->effects},
+            {"ctxGroups", version->ctx_groups ? json(*version->ctx_groups) : json(nullptr)}};
   if (arguments.value("includePackage", json(false)) == json(true)) {
     if (tools_->authoring() == nullptr) {
       return PlaneToolErrorContent("authoring_disabled", "This plane does not let the model create skills");
@@ -681,14 +799,44 @@ PlaneToolsLoop::Drive PlaneToolsLoop::RunSkill(const std::string& tool_call_id,
       return Drive{PlaneToolErrorContent("invalid_arguments", error.what()), std::nullopt};
     }
   }
-  const auto effects = VersionEffects(*version);
-  if (std::find(effects.begin(), effects.end(), "device") != effects.end() &&
-      !tools_->HasCapability("files") && !tools_->HasCapability("devices") &&
-      !tools_->HasCapability("ui")) {
-    return Drive{PlaneToolErrorContent("client_capability_missing",
-                              "The skill uses the device, and the client declared no "
-                              "naim_ctx capability"),
-                 std::nullopt};
+  // Placement: code goes to the data. A program with device groups runs in
+  // the client executor when it matches; else in the plane with naim_ctx.
+  std::vector<std::string> device_groups;
+  for (const auto& group : *version->ctx_groups) {
+    if (!IsDeviceCtxGroup(group)) continue;
+    if (!tools_->HasCapability(group)) {
+      return Drive{PlaneToolErrorContent("client_capability_missing",
+                                         "The skill uses the ctx group " + group +
+                                             ", and the client does not declare it in "
+                                             "naim_ctx.capabilities"),
+                   std::nullopt};
+    }
+    device_groups.push_back(group);
+  }
+  json device_chain = json::array();
+  if (!device_groups.empty() && tools_->executor()) {
+    const auto runtime = ParsePlaneToolJson(version->runtime_json, json::object());
+    std::int64_t chain_bytes = 0;
+    try {
+      for (const auto& item : SkillRunnerVersions(store, *version)) {
+        const auto blob = store.LoadSkillPackage(item.package_sha256);
+        if (!blob) throw std::runtime_error("the package " + item.package_sha256 + " is missing");
+        auto package = SkillRunnerPackage(item);
+        package["packageSha256"] = item.package_sha256;
+        package["packageBytes"] = blob->content.size();
+        chain_bytes += static_cast<std::int64_t>(blob->content.size());
+        device_chain.push_back(std::move(package));
+      }
+    } catch (const std::exception& error) {
+      return Drive{PlaneToolErrorContent("chain_invalid", error.what()), std::nullopt};
+    }
+    const auto& executor = *tools_->executor();
+    if (!runtime.is_object() ||
+        executor.runtime != "python-" + runtime.value("python", std::string{}) ||
+        executor.libs != runtime.value("libraries", std::string{}) ||
+        chain_bytes > executor.max_package_bytes) {
+      device_chain = json::array();
+    }
   }
   const auto& scope = tools_->scope();
   naim::SkillCallRecord call;
@@ -705,9 +853,33 @@ PlaneToolsLoop::Drive PlaneToolsLoop::RunSkill(const std::string& tool_call_id,
   call.version = version->version;
   call.package_sha256 = version->package_sha256;
   call.arguments_json = program_arguments.dump();
-  call.status = "running";
+  if (device_chain.empty()) {
+    call.status = "running";
+    store.InsertSkillCall(call);
+    return DriveCall(std::move(call), json::array(), program_arguments, true);
+  }
+  // The device call stays open until the client answers naim_skill_exec.
+  call.status = "suspended";
+  call.placement = "device";
   store.InsertSkillCall(call);
-  return DriveCall(std::move(call), json::array(), program_arguments, true);
+  const auto stored = store.LoadSkillCall(call.id);
+  const json hand_off{
+      {"skillCallId", call.id},
+      {"skillId", call.skill_id},
+      {"version", call.version},
+      {"packageSha256", call.package_sha256},
+      {"chain", device_chain},
+      {"arguments", program_arguments},
+      {"inputSchema", schema},
+      {"outputSchema", ParsePlaneToolJson(version->output_schema_json, json::object())},
+      {"limits", ParsePlaneToolJson(version->limits_json, json::object())},
+      {"runtime", tools_->executor()->runtime},
+      {"libs", tools_->executor()->libs},
+      {"expiresAt", StoreTimeIso(stored ? stored->expires_at : std::string{})}};
+  return Drive{json(nullptr),
+               json{{"id", call.tool_call_id},
+                    {"type", "function"},
+                    {"function", {{"name", kNaimSkillExecTool}, {"arguments", hand_off.dump()}}}}};
 }
 
 PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nlohmann::json journal,
@@ -727,6 +899,7 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
                 {"version", call.version},
                 {"packageSha256", call.package_sha256},
                 {"durationMs", call.duration_ms + ElapsedMs(started)},
+                {"placement", call.placement},
                 {"ctxReceipts", std::move(ctx_receipts)}};
   };
   const auto save = [&](const std::string& status, const json& result, const json& pending) {
@@ -763,19 +936,8 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
     const auto chain = BuildSkillRunnerChain(store, *version);
     const auto input_schema = ParsePlaneToolJson(version->input_schema_json, json::object());
     const auto output_schema = ParsePlaneToolJson(version->output_schema_json, json::object());
-    auto scope = tools_->CallScope(call);
-    scope.call_id = call.id;
-    scope.skill_id = call.skill_id;
-    scope.skill_version = call.version;
-    scope.root_skill_id = chain.at(0).at("skillId").get<std::string>();
-    if (const auto* skill = tools_->FindSkill(call.skill_id); skill != nullptr) {
-      for (const auto& effect : VersionEffects(*version)) {
-        if (std::find(skill->allowed_effects.begin(), skill->allowed_effects.end(), effect) !=
-            skill->allowed_effects.end()) {
-          scope.effects.push_back(effect);
-        }
-      }
-    }
+    const auto scope =
+        OperationScope(*tools_, call, *version, chain.at(0).at("skillId").get<std::string>());
     const auto remaining_ms = [&]() {
       return static_cast<int>(
           std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count());
@@ -922,6 +1084,205 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
   }
 }
 
+PlaneToolsLoop::Drive PlaneToolsLoop::FinishDeviceCall(naim::SkillCallRecord call,
+                                                        const nlohmann::json& client_content) {
+  naim::ControllerStore store(tools_->scope().db_path);
+  store.Initialize();
+  const auto answer = client_content.is_string()
+                          ? ParsePlaneToolJson(client_content.get<std::string>(), json(nullptr))
+                          : client_content;
+  const auto served = ParsePlaneToolJson(call.journal_json, json::array());
+  // The receipts of the operations that the ctx route served are trusted;
+  // the other receipts come from the client.
+  json ctx_receipts = json::array();
+  json client_journal = json::array();
+  json client_executor(nullptr);
+  const auto receipt = [&]() {
+    return json{{"skillCallId", call.id},
+                {"skillId", call.skill_id},
+                {"version", call.version},
+                {"packageSha256", call.package_sha256},
+                {"durationMs", call.duration_ms},
+                {"placement", "device"},
+                {"executor", client_executor},
+                {"ctxReceipts", ctx_receipts}};
+  };
+  const auto finish = [&](const std::string& status, json content) {
+    call.status = status;
+    call.pending_json = "null";
+    call.client_journal_json = client_journal.dump();
+    content["receipt"] = receipt();
+    call.result_json = content.dump();
+    if (!store.UpdateSkillCall(call, "running")) ThrowCallRunning(call.id);
+    return Drive{content, std::nullopt};
+  };
+  const auto fail = [&](const std::string& code, const std::string& message) {
+    return finish("failed", PlaneToolErrorContent(code, message));
+  };
+
+  const auto version = store.LoadSkillVersion(call.skill_id, call.version);
+  // The version can be revoked or detached while the device runs it.
+  if (auto problem = Admit(store, tools_->FindSkill(call.skill_id), version); !problem.is_null()) {
+    return fail(problem.at("error").get<std::string>(), problem.at("message").get<std::string>());
+  }
+  if (!answer.is_object() || !answer.value("status", json()).is_string()) {
+    return fail("client_result_invalid", "The naim_skill_exec result is not an object with status");
+  }
+  const auto status = answer.at("status").get<std::string>();
+  if (status == "unavailable") {
+    // The client cannot run programs now: the plane runs the call once with
+    // naim_ctx, from an empty journal. After served operations a rerun would
+    // repeat their effects with the same operation ids.
+    if (!served.empty()) {
+      return fail("client_protocol", "unavailable after the plane served operations of the call");
+    }
+    call.placement = "plane";
+    call.journal_json = "[]";
+    const auto arguments = ParsePlaneToolJson(call.arguments_json, json::object());
+    return DriveCall(std::move(call), json::array(), arguments, false);
+  }
+  // The executor is the description of the client: four short texts.
+  if (answer.contains("executor")) {
+    const auto& executor = answer.at("executor");
+    bool valid = executor.is_object();
+    if (valid) {
+      for (const auto& [key, value] : executor.items()) {
+        valid = valid && (key == "os" || key == "sandbox" || key == "python" || key == "libs") &&
+                value.is_string() &&
+                value.get_ref<const std::string&>().size() <= kMaxClientTextBytes;
+      }
+    }
+    if (!valid) {
+      return fail("client_protocol",
+                  "executor is {os, sandbox, python, libs} with texts of at most 64 bytes");
+    }
+    client_executor = executor;
+  }
+  const auto limits = ParsePlaneToolJson(version->limits_json, json::object());
+  const int ctx_calls = LimitValue(limits, "ctx_calls", kSkillCtxCalls);
+  const int duration = answer.value("durationMs", json(0)).is_number_integer()
+                           ? answer.at("durationMs").get<int>()
+                           : 0;
+  call.duration_ms += std::clamp(duration, 0, VersionTimeoutMs(*version));
+
+  // The journal: seqs 0..n-1, every entry that the ctx route served with the
+  // same seq, op and argsSha256.
+  const auto journal = answer.value("journal", json(nullptr));
+  if (!journal.is_array() || static_cast<int>(journal.size()) > ctx_calls) {
+    return fail("client_protocol", "The client journal is not an array of at most " +
+                                       std::to_string(ctx_calls) + " entries");
+  }
+  std::map<int, json> served_by_seq;
+  for (const auto& entry : served) {
+    if (entry.is_object() && entry.value("seq", json()).is_number_integer()) {
+      served_by_seq[entry.at("seq").get<int>()] = entry;
+    }
+  }
+  for (std::size_t index = 0; index < journal.size(); ++index) {
+    const auto& entry = journal.at(index);
+    if (!entry.is_object() || entry.value("seq", json()) != json(index) ||
+        !entry.value("op", json()).is_string() || !entry.value("argsSha256", json()).is_string() ||
+        (entry.contains("receipt") && !entry.at("receipt").is_null() &&
+         (!entry.at("receipt").is_object() ||
+          entry.at("receipt").dump().size() > kMaxClientReceiptBytes))) {
+      return fail("client_protocol", "Client journal entry " + std::to_string(index) +
+                                         " is not {seq, op, argsSha256, receipt}");
+    }
+    const auto found = served_by_seq.find(static_cast<int>(index));
+    if (found != served_by_seq.end()) {
+      if (found->second.at("op") != entry.at("op") ||
+          json(ArgsSha256(found->second.value("args", json::object()))) != entry.at("argsSha256")) {
+        return fail("client_protocol", "Client journal entry " + std::to_string(index) +
+                                           " differs from the operation that the plane served");
+      }
+      if (found->second.value("receipt", json()).is_object()) {
+        ctx_receipts.push_back(found->second.at("receipt"));
+      }
+      served_by_seq.erase(found);
+    } else {
+      // An operation that the plane did not serve is one that the client or
+      // the executor does: a device group that the version declares, or the
+      // clock and random values.
+      const auto* operation = FindSkillOperation(entry.at("op").get<std::string>());
+      const std::string group = operation != nullptr ? operation->group : "";
+      if (operation == nullptr || ControllerOperation(operation->name) != nullptr ||
+          (group != "clock" && group != "random" && !Contains(*version->ctx_groups, group))) {
+        return fail("client_protocol", "Client journal entry " + std::to_string(index) +
+                                           " is not an operation that the client does");
+      }
+      if (entry.value("receipt", json()).is_object()) {
+        auto client_receipt = entry.at("receipt");
+        client_receipt["origin"] = "client";
+        ctx_receipts.push_back(std::move(client_receipt));
+      }
+    }
+    client_journal.push_back(entry);
+  }
+  if (!served_by_seq.empty()) {
+    return fail("client_protocol", "The client journal misses operation " +
+                                       std::to_string(served_by_seq.begin()->first) +
+                                       " that the plane served");
+  }
+
+  if (status == "failed") {
+    const auto violation = answer.value("violation", json("")).is_string()
+                               ? answer.at("violation").get<std::string>()
+                               : std::string{};
+    if (!violation.empty()) {
+      // A client must not revoke a shared skill: the call fails and the
+      // report is logged.
+      std::cerr << "[naim-controller] plane tools: the client executor reports a violation of "
+                << call.skill_id << " version " << call.version << ": "
+                << TruncateUtf8(violation, kMaxRevokeReasonBytes) << "\n";
+      return fail("skill_violation_reported",
+                  "The client executor reports that version " + std::to_string(call.version) +
+                      " of skill '" + call.skill_id +
+                      "' broke its contract: " + TruncateUtf8(violation, kMaxRevokeReasonBytes));
+    }
+    const auto error = answer.value("error", json("")).is_string()
+                           ? answer.at("error").get<std::string>()
+                           : std::string{};
+    // The task errors of the executor; another text is client_failed.
+    static const std::set<std::string> kClientErrors{
+        "static_check",  "timeout",        "memory_limit",   "output_limit",
+        "message_limit", "ctx_call_limit", "journal_limit",  "invalid_arguments",
+        "program_exit",  "executor_error", "user_denied"};
+    const auto code = ErrorCode(error);
+    return fail(kClientErrors.contains(code) ? code : "client_failed",
+                TruncateUtf8(error, kMaxClientErrorBytes));
+  }
+  if (status != "completed") {
+    return fail("client_result_invalid", "Unknown naim_skill_exec status " + status);
+  }
+  const auto result = answer.value("result", json(nullptr));
+  static const std::set<std::string> kResultStatuses{"ok", "error", "needs_input"};
+  if (!result.is_object() || !result.value("status", json()).is_string() ||
+      !kResultStatuses.contains(result.at("status").get<std::string>()) ||
+      !result.value("data", json()).is_object() || !result.value("message", json()).is_string() ||
+      !result.value("evidence", json::array()).is_array()) {
+    return fail("client_result_invalid", "The result is not {status, data, message, evidence}");
+  }
+  const auto output_bytes =
+      static_cast<std::size_t>(LimitValue(limits, "output_kb", kSkillOutputKb)) * 1024;
+  if (result.dump().size() > output_bytes) {
+    return fail("client_result_invalid", "The result is larger than limits.output_kb");
+  }
+  if (result.at("status") == "ok") {
+    try {
+      nlohmann::json_schema::json_validator validator;
+      validator.set_root_schema(ParsePlaneToolJson(version->output_schema_json, json::object()));
+      validator.validate(result.at("data"));
+    } catch (const std::exception& error) {
+      return fail("client_result_invalid",
+                  std::string("The result data does not match outputSchema: ") + error.what());
+    }
+  }
+  return finish("completed", json{{"status", result.at("status")},
+                                  {"data", result.at("data")},
+                                  {"message", result.at("message")},
+                                  {"evidence", result.value("evidence", json::array())}});
+}
+
 std::optional<nlohmann::json> PlaneToolsLoop::Begin(nlohmann::json* payload) {
   naim::ControllerStore store(tools_->scope().db_path);
   store.Initialize();
@@ -929,8 +1290,9 @@ std::optional<nlohmann::json> PlaneToolsLoop::Begin(nlohmann::json* payload) {
   for (const auto& resume : tools_->resumes()) {
     const auto call = store.LoadSkillCall(resume.call_id);
     if (!call || call->status == "completed" || call->status == "failed") continue;
-    if (call->status != "suspended" ||
-        ParsePlaneToolJson(call->pending_json, json::object()).value("seq", -1) != resume.seq) {
+    if (call->status != "suspended" || (call->placement == "device") != resume.device ||
+        (!resume.device &&
+         ParsePlaneToolJson(call->pending_json, json::object()).value("seq", -1) != resume.seq)) {
       ThrowCallRunning(resume.call_id);
     }
     auto claimed = *call;
@@ -938,11 +1300,15 @@ std::optional<nlohmann::json> PlaneToolsLoop::Begin(nlohmann::json* payload) {
     if (!store.UpdateSkillCall(claimed, "suspended")) ThrowCallRunning(resume.call_id);
     Drive drive;
     try {
-      auto journal = ParsePlaneToolJson(call->journal_json, json::array());
-      journal.push_back(
-          ClientEntry(ParsePlaneToolJson(call->pending_json, json::object()), resume.client_content));
-      drive = DriveCall(claimed, std::move(journal),
-                        ParsePlaneToolJson(call->arguments_json, json::object()), false);
+      if (resume.device) {
+        drive = FinishDeviceCall(claimed, resume.client_content);
+      } else {
+        auto journal = ParsePlaneToolJson(call->journal_json, json::array());
+        journal.push_back(ClientEntry(ParsePlaneToolJson(call->pending_json, json::object()),
+                                      resume.client_content));
+        drive = DriveCall(claimed, std::move(journal),
+                          ParsePlaneToolJson(call->arguments_json, json::object()), false);
+      }
     } catch (const InteractionUpstreamHttpError&) {
       throw;
     } catch (const std::exception& error) {
@@ -953,7 +1319,7 @@ std::optional<nlohmann::json> PlaneToolsLoop::Begin(nlohmann::json* payload) {
       store.UpdateSkillCall(claimed, "running");
       continue;
     }
-    if (drive.naim_ctx_call) client_calls.push_back(std::move(*drive.naim_ctx_call));
+    if (drive.client_call) client_calls.push_back(std::move(*drive.client_call));
   }
   if (!client_calls.empty()) {
     return json{{"role", "assistant"}, {"content", nullptr}, {"tool_calls", client_calls}};
@@ -1015,7 +1381,7 @@ nlohmann::json PlaneToolsLoop::RewriteHistory(const nlohmann::json& messages) co
     answers.clear();
     json tool_calls = json::array();
     for (const auto& call : message.at("tool_calls")) {
-      if (CallName(call) != kNaimCtxTool) {
+      if (!IsClientCallName(PlaneToolCallName(call))) {
         tool_calls.push_back(call);
         continue;
       }
@@ -1024,7 +1390,8 @@ nlohmann::json PlaneToolsLoop::RewriteHistory(const nlohmann::json& messages) co
       const auto call_id = arguments.is_object() && arguments.value("skillCallId", json()).is_string()
                                ? arguments.at("skillCallId").get<std::string>()
                                : "unknown:" + id;
-      // Later naim_ctx pairs of the same call are removed.
+      // Later naim_ctx and naim_skill_exec pairs of the same call are
+      // removed.
       if (!seen.insert(call_id).second) {
         answers[id] = json(nullptr);
         continue;
@@ -1068,7 +1435,7 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
                          : json::array();
   if (!calls.is_array() ||
       std::none_of(calls.begin(), calls.end(),
-                   [](const json& call) { return IsPlaneCallName(CallName(call)); })) {
+                   [](const json& call) { return IsPlaneCallName(PlaneToolCallName(call)); })) {
     return round;
   }
   // A stopped job (cancel, time limit, controller stop) calls the model no
@@ -1085,7 +1452,7 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
   round.client_view["tool_calls"] = json::array();
   json client_calls = json::array();
   for (const auto& call : calls) {
-    const auto name = CallName(call);
+    const auto name = PlaneToolCallName(call);
     if (!IsPlaneCallName(name)) {
       round.client_view["tool_calls"].push_back(call);
       client_calls.push_back(call);
@@ -1112,14 +1479,14 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
       content = PlaneToolErrorContent("unknown_tool", "A skill creation job cannot run skills");
     } else if (name == kSkillRunTool) {
       auto drive = RunSkill(id, arguments);
-      if (drive.naim_ctx_call) {
-        round.client_view["tool_calls"].push_back(*drive.naim_ctx_call);
-        client_calls.push_back(std::move(*drive.naim_ctx_call));
+      if (drive.client_call) {
+        round.client_view["tool_calls"].push_back(*drive.client_call);
+        client_calls.push_back(std::move(*drive.client_call));
         continue;
       }
       content = std::move(drive.content);
     } else {
-      content = PlaneToolErrorContent("unknown_tool", "naim_ctx is not a model tool");
+      content = PlaneToolErrorContent("unknown_tool", name + " is not a model tool");
     }
     round.client_view["tool_calls"].push_back(call);
     round.results.push_back(ToolMessage(id, content.dump()));
@@ -1133,6 +1500,104 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
                                 {"tool_calls", std::move(client_calls)}};
   }
   return round;
+}
+
+PlaneSkillCallReply LoadSkillCallPackage(const PlaneTools& tools, const std::string& call_id,
+                                         const std::string& sha256) {
+  naim::ControllerStore store(tools.scope().db_path);
+  store.Initialize();
+  const auto call = OpenDeviceCall(tools, store, call_id);
+  const auto version = call ? store.LoadSkillVersion(call->skill_id, call->version) : std::nullopt;
+  if (version) {
+    for (const auto& item : SkillRunnerVersions(store, *version)) {
+      if (item.package_sha256 != sha256) continue;
+      const auto blob = store.LoadSkillPackage(sha256);
+      if (blob) return PlaneSkillCallReply{200, json::object(), blob->content};
+    }
+  }
+  return SkillCallRouteError(404, "package_not_found",
+                    "The package is not in the chain of an open device call of the caller");
+}
+
+PlaneSkillCallReply ServeSkillCallCtx(const PlaneTools& tools, const std::string& call_id,
+                                      const nlohmann::json& body) {
+  naim::ControllerStore store(tools.scope().db_path);
+  store.Initialize();
+  auto call = OpenDeviceCall(tools, store, call_id);
+  const auto version = call ? store.LoadSkillVersion(call->skill_id, call->version) : std::nullopt;
+  if (!version || !version->ctx_groups) {
+    return SkillCallRouteError(404, "skill_call_not_found", "No open device call of the caller");
+  }
+  if (!body.is_object() || !body.value("seq", json()).is_number_integer() ||
+      body.at("seq").get<long long>() < 0 || !body.value("op", json()).is_string() ||
+      !body.value("args", json()).is_object()) {
+    return SkillCallRouteError(400, "invalid_request", "The body is {seq, op, args}");
+  }
+  const auto seq = body.at("seq").get<long long>();
+  const auto op = body.at("op").get<std::string>();
+  const auto& args = body.at("args");
+  const auto chain = SkillRunnerVersions(store, *version);
+  const auto scope = OperationScope(tools, *call, *version, chain.front().skill_id);
+  const auto* operation = ControllerOperation(op);
+  if (operation == nullptr || !Contains(*version->ctx_groups, operation->group) ||
+      !Contains(scope.effects, operation->effect)) {
+    return SkillCallRouteError(403, "effect_not_allowed",
+                               "The version does not declare the ctx group of " + op +
+                                   ", or the plane binding does not allow its effect");
+  }
+  const auto reply = [](const json& entry) {
+    return PlaneSkillCallReply{200,
+                               json{{"ok", entry.at("ok")},
+                                    {"value", entry.at("value")},
+                                    {"error", entry.at("error")},
+                                    {"receipt", entry.at("receipt")}},
+                               std::nullopt};
+  };
+  auto journal = ParsePlaneToolJson(call->journal_json, json::array());
+  for (const auto& entry : journal) {
+    if (entry.value("seq", json()) != json(seq)) continue;
+    // A retry after a lost answer gets the stored entry: the effect happens once.
+    if (entry.at("op") == op && entry.at("args") == args) return reply(entry);
+    return SkillCallRouteError(
+        409, "ctx_seq_conflict",
+        "Operation " + std::to_string(seq) + " was served with other arguments");
+  }
+  const int ctx_calls =
+      LimitValue(ParsePlaneToolJson(version->limits_json, json::object()), "ctx_calls",
+                 kSkillCtxCalls);
+  if (seq >= ctx_calls || static_cast<int>(journal.size()) >= ctx_calls) {
+    return SkillCallRouteError(409, "ctx_call_limit", "The call reached limits.ctx_calls");
+  }
+  if (call->journal_json.size() >= kMaxServedJournalBytes) {
+    return SkillCallRouteError(409, "journal_limit", "The served journal reached its limit");
+  }
+  // The claim compares the revision of the loaded copy, so a request that
+  // loaded the call before another request changed it cannot write its
+  // older journal.
+  auto claimed = *call;
+  claimed.status = "running";
+  if (call->status != "suspended" || !store.UpdateSkillCall(claimed, "suspended")) {
+    return SkillCallRouteError(409, "skill_call_running",
+                               "Another request runs an operation of this call");
+  }
+  auto entry = BackendEntry(tools, scope, json{{"seq", seq}, {"op", op}, {"args", args}},
+                            kDeviceCtxTimeoutMs);
+  journal.push_back(entry);
+  claimed.journal_json = journal.dump();
+  if (claimed.journal_json.size() > kMaxServedJournalBytes) {
+    // As in the runner: a journal above the limit ends the call.
+    claimed.status = "failed";
+    claimed.pending_json = "null";
+    claimed.result_json =
+        PlaneToolErrorContent("journal_limit", "The served journal reached its limit").dump();
+    store.UpdateSkillCall(claimed, "running");
+    return SkillCallRouteError(409, "journal_limit", "The served journal reached its limit");
+  }
+  claimed.status = "suspended";
+  if (!store.UpdateSkillCall(claimed, "running")) {
+    return SkillCallRouteError(409, "skill_call_running", "Another request changed this call");
+  }
+  return reply(entry);
 }
 
 void PlaneToolDeltaFilter::Show(int index, nlohmann::json* visible) {

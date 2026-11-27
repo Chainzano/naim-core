@@ -103,6 +103,7 @@ SkillVersionRecord Program(const std::string& skill_id, int version,
   record.input_schema_json = R"({"type":"object"})";
   record.output_schema_json = R"({"type":"object","required":["total"]})";
   record.effects = {"read"};
+  record.ctx_groups = std::vector<std::string>{"files"};
   record.limits_json = R"({"timeout_ms":30000})";
   record.package_files = {{"skill.py", std::string(64, 'a'), 120},
                           {"tests/test_skill.py", std::string(64, 'b'), 80}};
@@ -131,7 +132,8 @@ void EqualVersion(const SkillVersionRecord& actual, const SkillVersionRecord& ex
              actual.runtime_json == expected.runtime_json &&
              actual.input_schema_json == expected.input_schema_json &&
              actual.output_schema_json == expected.output_schema_json &&
-             actual.effects == expected.effects && actual.limits_json == expected.limits_json &&
+             actual.effects == expected.effects && actual.ctx_groups == expected.ctx_groups &&
+             actual.limits_json == expected.limits_json &&
              actual.package_files.size() == expected.package_files.size() &&
              actual.package_files[0].path == expected.package_files[0].path &&
              actual.package_files[0].sha256 == expected.package_files[0].sha256 &&

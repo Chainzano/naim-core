@@ -96,11 +96,13 @@ class FakeChannel:
                 for name, data in sorted(self._grant(grantId).items())
                 if name.startswith(prefix)]
 
-    def _files_read_bytes(self, grantId: str, path: str) -> str:
+    def _files_read_bytes(self, grantId: str, path: str, offset: int,
+                          length: int) -> str:
         entries = self._grant(grantId)
         if path not in entries:
             raise ContextError(f"File not found: {path}")
-        return base64.b64encode(entries[path]).decode("ascii")
+        return base64.b64encode(
+            entries[path][offset:offset + length]).decode("ascii")
 
     def _files_write_bytes(self, grantId: str, path: str,
                            data: str) -> dict[str, Any]:

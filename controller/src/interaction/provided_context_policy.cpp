@@ -157,6 +157,20 @@ void ValidateTools(const json &payload) {
 }
 } // namespace
 
+void ProvidedContextPolicy::ValidateControllerPayload(const json &payload) const {
+  if (!payload.is_object()) {
+    Validate(payload);
+    return;
+  }
+  auto client_fields = payload;
+  for (const auto &item : payload.items()) {
+    const auto &key = item.key();
+    if (key.starts_with("_naim") || key.starts_with("__naim"))
+      client_fields.erase(key);
+  }
+  Validate(client_fields);
+}
+
 bool ProvidedContextPolicy::IsProvidedOnly(const json &payload) const {
   return payload.is_object() &&
          payload.value("context_mode", json{}) == "provided_only";
@@ -193,7 +207,11 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             "parallel_tool_calls",
                                             "interaction_profile",
                                             "reasoning_mode",
-                                            "include_reasoning"};
+                                            "include_reasoning",
+                                            // Program skills: the plane tools
+                                            // of the client executor.
+                                            "naim_ctx",
+                                            "skill_ids"};
   for (const auto &item : payload.items())
     Require(fields.contains(item.key()), item.key(),
             "unsupported field in provided-only context");
@@ -205,6 +223,18 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
       "require store=false, auto_skills=false and web_lookup_disabled=true");
   if (payload.contains("stream"))
     Require(payload.at("stream").is_boolean(), "stream", "expected a boolean");
+  // skill_ids names attached instructions skills; it is not a private
+  // reference, so only short ids are allowed.
+  if (payload.contains("skill_ids")) {
+    const auto &ids = payload.at("skill_ids");
+    bool valid = ids.is_array() && ids.size() <= 64;
+    for (const auto &id : valid ? ids : json::array())
+      valid = valid && id.is_string() && !id.get_ref<const std::string &>().empty() &&
+              id.get_ref<const std::string &>().size() <= 128;
+    Require(valid, "skill_ids", "expected at most 64 skill ids");
+  }
+  if (payload.contains("naim_ctx"))
+    Require(payload.at("naim_ctx").is_object(), "naim_ctx", "expected an object");
   if (payload.contains("interaction_profile")) {
     const auto& profile = payload.at("interaction_profile");
     Require(profile.is_string() && !profile.get_ref<const std::string&>().empty(),

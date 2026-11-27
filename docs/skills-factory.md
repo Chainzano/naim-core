@@ -56,6 +56,11 @@ Plane-scoped catalog:
   chain, for the plane skills runtime
 - `POST /api/v1/planes/<plane>/skills/resolve-context`: lexical selection debug
 
+Errors of the plane-scoped catalog: 400 invalid input; 404 `not_found` for a plane, skill or
+package that does not exist and for a skill that is not attached to the plane (GET, PATCH and
+DELETE of `/skills/<skill_id>`, packages); 409 `conflict` for a real conflict, for example a plane
+without enabled skills, a plane that is not `llm`, or a failed apply of the desired state.
+
 Skill content cannot be created or changed through the plane API.
 
 Model Library:
@@ -76,7 +81,7 @@ Program version:
 ```json
 {"kind": "program", "usage": "## Когда применять ...", "extends": {"skillId": "table-read", "version": 2},
  "entrypoint": "skill:CsvReportSkill", "inputSchema": {"type": "object"},
- "outputSchema": {"type": "object"}, "effects": ["read"],
+ "outputSchema": {"type": "object"}, "effects": ["read"], "ctxGroups": ["files"],
  "limits": {"timeout_ms": 30000, "memory_mb": 512, "output_kb": 256, "ctx_calls": 50},
  "package": {"files": [{"path": "skill.py", "contentBase64": "..."}]},
  "author": {"model": "...", "session": "...", "createdIn": "background"}}
@@ -84,15 +89,24 @@ Program version:
 
 Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
 
-- Program usage has the sections "Когда применять / When to use", "Аргументы / Arguments",
-  "Результат / Result" and "Ограничения / Limits", at most 4 KB. Instructions usage: 64 KB.
+- Program usage has the Markdown heading lines `## When to use`, `## Arguments`, `## Result` and
+  `## Limits` (or `## Когда применять`, `## Аргументы`, `## Результат`, `## Ограничения`), at most
+  4 KB. Instructions usage: 64 KB.
 - A program skill ID uses `a-z`, `0-9` and `-`, starts with a letter, at most 64 characters.
 - The runtime is fixed: Python 3.13 and `naim-skill-libs-2026.11`.
 - `effects` is a subset of `none`, `read`, `write`, `network`, `device`.
+- `ctxGroups` (required, may be empty) is a subset of `files`, `devices`, `ui`, `knowledge`,
+  `http`: the context groups that the code uses (`ctx.now` and `ctx.random` need none). The
+  controller places each call by them: `files`, `devices` and `ui` are the data of the client
+  device (see "Client executor" in `external-inference-contract.md`). The static check
+  `ctx_groups` reports an undeclared `ctx.<group>` use, and the executor refuses such an
+  operation with the violation `undeclared_group: <op>`. A version stored before the field has no
+  `ctxGroups` and is not admitted to `skill_run` (`ctx_groups_missing`); make a new version. The
+  version JSON has `ctxGroups` (`null` for such a version).
 - Limits are within the plane maxima; the defaults are the maxima.
 - The package has 1 to 200 files, at most 1 MB, safe relative paths and the entrypoint module.
 - `extends` names an approved program version; the chain has at most 4 levels and no cycle; the
-  child declares all effects of its parent.
+  child declares all effects and all ctx groups of its parent.
 - `author.createdIn` is `session`, `reply`, `background` or `operator`. The controller writes
   `cascade`, `seed` and `migration` versions itself. `author` can also have `plane`, `owner` and
   `jobId` (at most 256 bytes each): the controller writes them for a version that a model created
@@ -101,15 +115,18 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
 ## Review and revocation
 
 - Approve of an instructions draft: the version is approved and becomes current.
-- Approve of a program draft: the controller sends the chain with its packages to the skill
-  runner (`runtime/skill-runner`, `/v1/check` with the schemas, then `/v1/test`). Passed: approved
-  and current. Failed: rejected with the problems or the test report. A runner fault keeps the
-  draft (503).
+- Approve of a program draft: the controller sends the chain with its packages and `ctxGroups` to
+  the skill runner (`runtime/skill-runner`, `/v1/check` with the schemas, then `/v1/test`).
+  Passed: approved and current. Failed: rejected with the problems or the test report. A runner
+  fault keeps the draft (503). The checks are `syntax`, `imports`, `calls`, `attributes`,
+  `determinism`, `hierarchy`, `ctx_groups`, `package`, `schemas` and `tests`.
 - The skill runner address and token come from `NAIM_SKILL_RUNNER_URL` and
   `NAIM_SKILL_RUNNER_TOKEN` of the controller process.
-- Executor revocation: a program run that breaks its contract (`journal_mismatch`,
-  `undeclared_effect`, `output_schema`, `result_shape`, protocol, or a class of the hierarchy)
-  revokes only the called version, with the reason `executor: <violation>`. The chain version that
+- Executor revocation: a plane runner run that breaks its contract (`journal_mismatch`,
+  `undeclared_effect`, `undeclared_group`, `output_schema`, `result_shape`, protocol, or a class
+  of the hierarchy) revokes only the called version, with the reason `executor: <violation>`. A
+  violation that a client executor reports fails the call with `skill_violation_reported` and is
+  logged; it does not revoke, because a client must not revoke a shared skill. The chain version that
   the program names as the source is a hint from untrusted code: it is written into the reason
   (`(named source: <skill> version <n>)`) and is not revoked. The controller revokes through the
   SkillsFactory upstream when it has one, else locally, like the operator revoke API.
@@ -154,6 +171,14 @@ Code: `controller/src/skills/skill_authoring_service.cpp`.
   built-in skills. The operator API can still change model skills.
 - Author: `{"createdIn","plane","model","session","owner","jobId"?}`; `owner` is the owner kind of
   the request, with `:<user id>` for a user.
+- Rules: the response and the background job get the same package rules
+  (`SkillAuthoringInstruction`): the `skill_draft` fields, the four usage headings, the
+  `module:Class` entrypoint, the class attributes `skill_id = "<skillId>"` and `effects`, the
+  `ctx` API, the test import path `skills.<skillId with _ for ->.<module>` and one complete
+  example draft that passes the checks and the tests. A rejected draft gives the model the
+  problems and `tests.report`, `tests.violation` and `tests.error`.
+- Job `attempts` counts the drafts that became versions; a draft that the input rules refused
+  made no version. The bound of 5 drafts counts all `skill_draft` calls.
 
 ## Built-in skills
 
@@ -290,6 +315,71 @@ instance from its locally applied plane state, so the token is not written into 
 throws `PlaneSkillRunnerUnavailable` when the plane has no runner, the runner does not answer, the
 token is refused, or the cgroups are not ready.
 
+### Client executors
+
+The same runner (`naim_skill`, `naim_skill_runner`, `locks/`) runs programs on client devices; a
+client copies these folders from naim-node by commit. The trusted runner runs outside the
+sandbox:
+
+    python3.13 -S -s -P -m naim_skill_runner run --launcher <name> -
+
+with `PYTHONPATH=<runner>:<libraries>`; the request is on stdin and the `Outcome` on stdout. The
+command has no backends: it stops at the first operation outside `clock` and `random`, and the
+client runs it again with the longer journal (the same replay as the plane).
+
+- Boot: every launcher starts the program with `python -S -s -P -c BOOT`. The start code puts only
+  the folder of `naim_skill` and the folder of the pinned libraries on the module path (`--libs`;
+  default: the folder of the `jsonschema` of the runner, in a plane the site packages of the
+  runner virtual environment) and sets the resource limits before it imports skill code.
+- `--launcher bubblewrap` (default; Linux): the plane launcher. On the command line it needs the
+  exported filter `--seccomp FILE` (a client has no libseccomp; without the file the runner
+  refuses to start); `python3 -m naim_skill_runner seccomp --arch
+  x86_64|aarch64 --out naim-skill-seccomp-<arch>.bpf` exports it on a build host with
+  `python3-seccomp`. Limits: `RLIMIT_AS`, `RLIMIT_NPROC` 0 and the runner deadline; a client has
+  no call cgroups. Ubuntu 24.04 needs the AppArmor profile of `runtime/execution/packaging`.
+- `--launcher seatbelt` (macOS, `sandbox_macos.py`): `/usr/bin/sandbox-exec -p <profile>`. The
+  profile denies all; it allows the exec of the real interpreter, reads of `/System`, `/usr/lib`,
+  `/private/var/db/dyld`, the interpreter prefix (its `sys.base_prefix`), the libraries,
+  `naim_skill`, the package folders and the root folder entry (Python stops with SIGABRT without
+  it), `sysctl-read` and read and write of the call temporary folder only. Metadata reads are
+  allowed outside the home folder; in the home folder only for the read folders and their
+  parent folders (the last matching rule wins). No network, no `process-fork`, no
+  `mach-lookup`. macOS refuses `RLIMIT_AS`: a watchdog thread reads `proc_pid_rusage`
+  (`ri_phys_footprint`) every 100 ms and stops the program above `memory_mb` + 64 MiB with the
+  task error `memory_limit`; it checks that the child was not reaped before it stops it.
+- `--launcher appcontainer` (Windows, `sandbox_windows.py`): `--sandbox-helper
+  naim-skill-sandbox.exe` (`runtime/execution`, target `NaimExecution::SkillSandbox`) starts
+  Python in the less privileged AppContainer `Maglev.SkillExec` without capabilities, in a job
+  with the memory, CPU time, one process and UI limits, with separate stdin, stdout and stderr.
+  The packages and `naim_skill` are copied into the call folder (read only for the profile); the
+  helper writes `{"exit","limit"}`, and `limit` gives the task error. The CPU time limit only
+  posts a message (`JOB_OBJECT_POST_AT_END_OF_JOB`); the helper then stops the job and reports
+  `timeout`. The launcher runs the base `python.exe` (a virtual environment `python.exe` starts
+  a child process, which the job refuses) and grants its folder. The helper grants the profile
+  read access at run time without administrator rights; for a folder that the user cannot change
+  (Python in Program Files) the installer must grant the `Maglev.SkillExec` profile read and
+  execute access on the Python and library folders. The session of the runner
+  uses threads for the pipes, so it works on every platform.
+- `naim_skill_runner info --launcher <name>` prints `{"runtime":"python-3.13","python",
+  "libs":"naim-skill-libs-2026.11","launcher","seccomp","selfTest"}`; `seccomp` is true when a
+  filter is loaded. The self-test runs the probes
+  network, write outside temp, home read, exec (launchers that refuse it), new process, memory
+  and time; `passed` is true only when all pass. A client declares `naim_ctx.executor` only
+  after a passed self-test.
+- `files.read_bytes(grant_id, path, offset=0, length=None)`: one operation returns at most
+  2 MiB (`{"grantId","path","offset","length"}`); without `length` the method reads the whole
+  file in parts of 2 MiB, one operation each.
+- Library locks: `runtime/skill-runner/locks/<platform>.txt` (`linux-x86_64`, `linux-aarch64`,
+  `macos-arm64`, `windows-amd64`) pin `requirements.txt` with all dependencies and wheel hashes
+  (`uv pip compile ... --generate-hashes`, command in each file). Install with `pip install
+  --require-hashes --only-binary=:all: --target DIR -r locks/<platform>.txt`. The plane image
+  installs `locks/linux-$(uname -m).txt`.
+- Contract suite: `runtime/skill-runner/tests/contract/` runs the self-test probes and the JSON
+  cases of `tests/contract/cases/` (chain, arguments, journal, expected `Outcome`) on the
+  launcher of `NAIM_SKILL_LAUNCHER` (`bubblewrap`, `seatbelt`, `appcontainer` with
+  `NAIM_SKILL_SANDBOX_HELPER`, or `none`); without it, the sandbox of the platform. A client runs
+  the same suite on its packaged runtime.
+
 ### Interaction-time activation
 
 - Only the current version of an `instructions` skill without `blocked_reason` is added to the
@@ -298,6 +388,11 @@ token is refused, or the cgroups are not ready.
   `skills.programs.enabled=true` the model gets the skill index and the plane tools `skill_read`
   and `skill_run` (see "Plane Tools" in `external-inference-contract.md`). An explicit
   `skill_ids[]` item that names a program skill is skipped without an error.
+- A plane with `interaction.response_protocol: public-v1` needs its response skill: an attached,
+  enabled instructions skill named by `interaction.response_skill_id` with an approved current
+  version. Without it each request fails with `public_response_configuration`. Program skills
+  and plane tools do not change this rule: the response skill is the output style of the plane;
+  the plane tools only add the skill index and the final-call rule.
 - If `skill_ids[]` is present and non-empty, explicit selection takes precedence.
 - Otherwise `auto_skills` defaults to `true`, and the plane selects a bounded set of instructions
   skills lexically by name, usage and `match_terms`. This selection stays until the skill index

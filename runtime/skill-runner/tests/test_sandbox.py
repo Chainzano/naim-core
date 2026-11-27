@@ -1,7 +1,7 @@
 """Tests of the bubblewrap barrier.
 
 These packages break the static rules on purpose. The sandbox must stop them
-even when the first barrier misses them. Set NAIM_SKILL_RUNNER_SANDBOX=bwrap
+even when the first barrier misses them. Set NAIM_SKILL_LAUNCHER=bubblewrap
 to make these tests fail, not skip, on a machine without bubblewrap.
 """
 
@@ -15,21 +15,15 @@ import unittest
 
 from naim_skill_runner import (BackendReply, BubblewrapLauncher, Limits,
                                SkillRunner)
-from naim_skill_runner.seccomp_filter import build_filter
+from naim_skill_runner.__main__ import main
+from naim_skill_runner.launchers import make_launcher
 
 from .fixtures import (ANY_INPUT, ANY_OUTPUT, PDF_INPUT, PDF_OUTPUT,
-                       PackageTestCase, minimal_pdf, sandbox_mode,
-                       single_skill)
+                       PackageTestCase, launcher_name, minimal_pdf,
+                       seccomp_filter, single_skill)
 
-REQUIRED = sandbox_mode() == "bwrap"
+REQUIRED = launcher_name() == "bubblewrap"
 AVAILABLE = shutil.which("bwrap") is not None
-
-
-def seccomp_filter() -> bytes | None:
-    try:
-        return build_filter()
-    except Exception:  # No system Python with libseccomp bindings.
-        return None
 
 
 FILTER = seccomp_filter()
@@ -150,6 +144,36 @@ class SeccompFilterTests(PackageTestCase):
         # A classic BPF instruction has 8 bytes.
         self.assertEqual(len(FILTER) % 8, 0)
         self.assertGreater(len(FILTER), 8 * 40)
+
+    def test_export_per_architecture(self):
+        filters = {}
+        for arch in ("x86_64", "aarch64"):
+            out = self.root / f"naim-skill-seccomp-{arch}.bpf"
+            self.assertEqual(main(["seccomp", "--arch", arch, "--out",
+                                   str(out)]), 0)
+            filters[arch] = out.read_bytes()
+            self.assertEqual(len(filters[arch]) % 8, 0)
+        self.assertNotEqual(filters["x86_64"], filters["aarch64"])
+        native = {"x86_64": "x86_64", "aarch64": "aarch64"}.get(
+            platform.machine())
+        if native:
+            self.assertEqual(filters[native], FILTER)
+
+    @unittest.skipUnless(REQUIRED or AVAILABLE, "bubblewrap is not available")
+    def test_exported_filter_in_the_client_launcher(self):
+        out = self.root / "filter.bpf"
+        out.write_bytes(FILTER)
+        source = "import ctypes\nimport errno\n" + single_skill("probe", """
+            libc = ctypes.CDLL(None, use_errno=True)
+            ctypes.set_errno(0)
+            libc.unshare(0x10000000)
+            return {"errno": errno.errorcode.get(ctypes.get_errno(), "")}
+        """)
+        package = self.package("probe", {"skill.py": source})
+        outcome = SkillRunner(make_launcher("bubblewrap", seccomp=out)).run(
+            [package], {}, input_schema=ANY_INPUT, output_schema=ANY_OUTPUT)
+        self.assertEqual(outcome.result["data"], {"errno": "EPERM"},
+                         outcome.to_json())
 
     @unittest.skipUnless(REQUIRED or AVAILABLE, "bubblewrap is not available")
     @unittest.skipUnless(platform.machine() == "x86_64",

@@ -66,9 +66,11 @@ inline std::string Base64(const std::string& text) {
 }
 
 inline json ProgramVersion(const std::string& class_name, const std::vector<std::string>& effects,
-                    const json& limits = json::object()) {
+                    const json& limits = json::object(),
+                    const std::vector<std::string>& ctx_groups = {"files"}) {
   return json{
       {"limits", limits},
+      {"ctxGroups", ctx_groups},
       {"kind", "program"},
       {"usage", kUsage},
       {"entrypoint", "skill:" + class_name},
@@ -135,17 +137,25 @@ struct World {
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto factory = MakeFactory();
-    const std::vector<std::pair<std::string, std::vector<std::string>>> programs_list{
-        {"kv-count", {"read"}},   {"pdf-words", {"read"}}, {"web-get", {"network"}},
-        {"bad-skill", {"read"}},  {"ui-skill", {"device"}}, {"writer", {"write"}},
-        {"rogue", {"read"}},      {"garbage", {"read"}},    {"mixed", {"read"}},
-        {"busy-skill", {"read"}}};
-    for (const auto& [id, effects] : programs_list) {
+    // Each skill: its effects and its ctx groups.
+    const std::vector<std::tuple<std::string, std::vector<std::string>, std::vector<std::string>>>
+        programs_list{{"kv-count", {"read"}, {"knowledge"}},
+                      {"pdf-words", {"read"}, {"files"}},
+                      {"web-get", {"network"}, {"http"}},
+                      {"bad-skill", {"read"}, {}},
+                      {"ui-skill", {"device"}, {"ui"}},
+                      {"writer", {"write"}, {"files"}},
+                      {"rogue", {"read"}, {}},
+                      {"garbage", {"read"}, {}},
+                      {"mixed", {"read"}, {"files", "knowledge"}},
+                      {"busy-skill", {"read"}, {}}};
+    for (const auto& [id, effects, groups] : programs_list) {
       factory.CreateSkill(db_path, json{{"id", id}, {"name", id + " name"}});
       factory.CreateVersion(db_path, id,
                             ProgramVersion("Skill", effects,
                                            id == "busy-skill" ? json{{"timeout_ms", 1500}}
-                                                              : json::object()));
+                                                              : json::object(),
+                                           groups));
       factory.ApproveVersion(db_path, id, 1);
     }
     factory.CreateSkill(db_path, json{{"id", "notes"}, {"name", "notes"}});
@@ -243,6 +253,10 @@ struct World {
                                                {"line", 1}, {"message", "os is not allowed"}}})}};
       }
       return json{{"passed", true}, {"problems", json::array()}};
+    }
+    if (!test_violation.empty()) {
+      return json{{"passed", false}, {"total", 0}, {"failed", 0}, {"skipped", 0},
+                  {"report", ""}, {"error", ""}, {"violation", test_violation}};
     }
     if (tests_fail > 0) {
       --tests_fail;
@@ -354,6 +368,8 @@ struct World {
   SkillsFactoryHttpService revoker{RequestSupport(), MakeFactory()};
   bool checks_fail = false;
   int tests_fail = 0;
+  // The test run of a review reports this violation when it is set.
+  std::string test_violation;
   std::vector<std::tuple<std::string, std::string, json>> factory_requests;
   SkillsFactoryHttpService authoring_factory{
       RequestSupport(),

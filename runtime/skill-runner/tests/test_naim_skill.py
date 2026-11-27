@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from naim_skill import Context, ContextError, Result, Skill
-from naim_skill._operations import OPERATIONS
+from naim_skill._operations import MAX_READ_BYTES, OPERATIONS
 from naim_skill.testing import FakeContext, UndeclaredEffectError, context_for
 
 
@@ -81,6 +81,22 @@ class FakeContextTests(unittest.TestCase):
         ctx = FakeContext(files={"g": {}})
         with self.assertRaises(ContextError):
             ctx.files.read_bytes("g", "absent.pdf")
+
+    def test_read_bytes_in_parts(self):
+        data = bytes(range(256)) * (5 * 1024 * 1024 // 256 + 3)
+        ctx = FakeContext(files={"g": {"big.bin": data}})
+        self.assertEqual(ctx.files.read_bytes("g", "big.bin"), data)
+        self.assertEqual(
+            [(args["offset"], args["length"]) for op, args in ctx.channel.calls],
+            [(0, MAX_READ_BYTES), (MAX_READ_BYTES, MAX_READ_BYTES),
+             (2 * MAX_READ_BYTES, MAX_READ_BYTES)])
+        self.assertEqual(ctx.files.read_bytes("g", "big.bin", offset=10,
+                                              length=4), data[10:14])
+        for offset, length in ((-1, 4), (0, 0), (0, MAX_READ_BYTES + 1),
+                               (True, 4)):
+            with self.assertRaises((TypeError, ValueError)):
+                ctx.files.read_bytes("g", "big.bin", offset=offset,
+                                     length=length)
 
     def test_files_list(self):
         ctx = FakeContext(files={"g": {"a/1.csv": "x", "a/2.csv": "yy",

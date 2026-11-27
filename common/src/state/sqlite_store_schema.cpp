@@ -245,6 +245,10 @@ void InitializeSchema(
   sqlite_store_support::EnsureAccessKeySchema(db);
   EnsureColumn(db, "plane_skill_bindings", "allowed_effects_json",
                "allowed_effects_json TEXT NOT NULL DEFAULT '[\"read\"]'");
+  EnsureColumn(db, "skill_calls", "placement", "placement TEXT NOT NULL DEFAULT 'plane'");
+  EnsureColumn(db, "skill_calls", "client_journal_json",
+               "client_journal_json TEXT NOT NULL DEFAULT '[]'");
+  EnsureColumn(db, "skill_calls", "revision", "revision INTEGER NOT NULL DEFAULT 0");
   EnsureColumn(
       db,
       "model_library_download_jobs",

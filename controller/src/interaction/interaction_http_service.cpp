@@ -260,7 +260,17 @@ InteractionHttpService::ResolveRequestContext(
           request_context->payload)) {
     naim::controller::ProvidedContextPolicy{}.Validate(
         request_context->payload);
-    return std::nullopt;
+    // The client gives the whole context. The plane adds only the explicit
+    // skill_ids instructions (auto_skills is off) and its plane tools with
+    // the program skill index.
+    const auto skills_started_at = std::chrono::steady_clock::now();
+    const auto skills_error = ResolveRequestSkills(resolution, request_context);
+    request_context->skills_resolve_ms =
+        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - skills_started_at)
+                             .count());
+    if (skills_error) return skills_error;
+    return ResolveRequestPlaneTools(resolution, request_context);
   }
   if (const auto error = naim::controller::PreparePublicResponse(resolution, request_context)) return error;
   const auto skills_started_at = std::chrono::steady_clock::now();

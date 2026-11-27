@@ -15,6 +15,14 @@ Json Call(const std::string &id, const std::string &name,
           {"type", "function"},
           {"function", {{"name", name}, {"arguments", arguments}}}};
 }
+// The tool that a request forces: tool_choice "required" with one tool. The
+// retries use only a string tool_choice, which every engine accepts.
+std::string ForcedTool(const Json &payload) {
+  const auto &tools = payload.at("tools");
+  return payload.at("tool_choice") == "required" && tools.size() == 1
+             ? tools.at(0).at("function").at("name").get<std::string>()
+             : std::string{};
+}
 } // namespace
 int interaction_public_response_tests() {
   PlaneInteractionResolution resolution;
@@ -37,7 +45,8 @@ int interaction_public_response_tests() {
         resolution, context, policy,
         [&](const Json &payload, int round, const auto &send) {
           ++rounds;
-          Check(payload.at("tools").size() == 2, "plane must own public tools");
+          Check(payload.at("tools").size() == 2 || !ForcedTool(payload).empty(),
+                "plane must own public tools");
           Check(payload.at("tool_choice") == "required",
                 "public protocol must require a structured tool response");
           const auto &text_schema = payload.at("tools")
@@ -138,8 +147,15 @@ int interaction_public_response_tests() {
         "duplicate text accepted");
   Check(exercise(R"({"text":"valid","result":{"unexpected":1}})", "tool_calls",
                  false)
+                .public_response.at("result") == Json::object(),
+        "without an application result schema the model result is ignored");
+  context.payload["application_result_schema"] = {{"type", "object"},
+                                                  {"maxProperties", 0}};
+  Check(exercise(R"({"text":"valid","result":{"unexpected":1}})", "tool_calls",
+                 false)
                 .stop_reason == "response_schema_invalid",
         "schema violations need a typed failure without private output");
+  context.payload.erase("application_result_schema");
   Check(exercise(
             Json{{"text", std::string(30000, 'x')}, {"result", Json::object()}}
                 .dump(),
@@ -274,8 +290,7 @@ int interaction_public_response_tests() {
         } else if (turn == 1) {
           Check(payload.at("thinking_token_budget") == 50,
                 "truncated answer must reserve tokens for the answer");
-          Check(payload.at("tool_choice").at("function").at("name") ==
-                    "append_response",
+          Check(ForcedTool(payload) == "append_response",
                 "truncated answer must request a bounded part");
           segment = respond(Json::array({Call("part", "append_response",
                                               R"({"text":"Part one. "})")}),
@@ -360,8 +375,7 @@ int interaction_public_response_tests() {
         ++malformed_turns;
         if (malformed_turns == 1)
           return respond(Json::array(), send);
-        Check(payload.at("tool_choice").at("function").at("name") ==
-                  "finish_response",
+        Check(ForcedTool(payload) == "finish_response",
               "malformed direct answer must retry with a required final tool");
         return respond(
             Json::array({Call("fixed", "finish_response",
@@ -555,7 +569,7 @@ int interaction_public_response_tests() {
         [&](const Json &payload, int round, const auto &send) {
           ++model_calls;
           if (round == 1)
-            Check(payload.at("tool_choice").is_object() &&
+            Check(ForcedTool(payload) == "report_progress" &&
                       payload.at("parallel_tool_calls") == false,
                   "fallback must force one action explanation");
           if (round == 0 && wrong_summary)
@@ -734,6 +748,32 @@ int interaction_public_response_tests() {
           Check(json_response.public_response == response.public_response,
                 "JSON and SSE final results differ");
         }
+
+  {
+    // A schema fault of an application tool update is not a final answer:
+    // no forced finish retry, the response fails at once as before.
+    auto app_context = context;
+    app_context.payload["tools"] = Json::array(
+        {{{"type", "function"},
+          {"function",
+           {{"name", "read_company"}, {"parameters", {{"type", "object"}}}}}}});
+    int calls = 0;
+    const auto failed = ExecutePublicResponseWithRunner(
+        resolution, app_context, policy,
+        [&](const Json &payload, int, const auto &send) {
+          ++calls;
+          Check(ForcedTool(payload).empty(), "no forced tool for an update fault");
+          return respond(
+              Json::array({Call("read-1", "read_company",
+                                R"({"_naim_public_update":{"kind":"bad","summary":""}})")}),
+              send);
+        },
+        [](const std::string &, const Json &) { return true; });
+    Check(failed.completion_status == "failed" && calls == 1 &&
+              (failed.stop_reason == "response_schema_invalid" ||
+               failed.stop_reason == "response_progress_invalid"),
+          "an application tool update fault fails without a finish retry");
+  }
 
   std::cout << "ok: public response streaming, Unicode, isolation, truncation, "
                "schema and disconnect\n";

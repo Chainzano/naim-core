@@ -27,6 +27,9 @@
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
 #include "interaction/tool_disclosure_service.h"
+#include "interaction/interaction_service.h"
+#include "skills/plane_skills_service.h"
+#include "skills/plane_tools_service.h"
 #include "naim/state/state_json.h"
 
 namespace {
@@ -1788,9 +1791,88 @@ void TestQuietStreamCancellation() {
 
 }  // namespace
 
+// A provided-only request with skill_ids and naim_ctx: the controller checks
+// the client fields, adds its resolution keys, and sends the envelope; the
+// runtime prepares and runs it. A client cannot send the controller keys.
+void TestProvidedOnlyProgramSkillsEnvelope() {
+#ifndef _WIN32
+  using nlohmann::json;
+  auto state = BuildDesiredState();
+  state.interaction->max_prompt_tokens = 1024;
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = state;
+  resolution.status_payload = {{"plane_name", "test-plane"}};
+  const naim::controller::InteractionRequestValidator validator;
+  auto forged = ProvidedPayload();
+  forged[naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey] = json::array();
+  naim::controller::InteractionRequestContext refused;
+  const auto forged_error = validator.ValidateAndNormalizeRequest(resolution, forged, &refused);
+  Expect(forged_error.has_value() && forged_error->code == "invalid_context_mode",
+         "a client cannot send the controller key _naim_applied_skills");
+
+  auto client = ProvidedPayload();
+  client["skill_ids"] = json::array({"notes"});
+  client["naim_ctx"] = {{"capabilities", {"files"}}};
+  naim::controller::InteractionRequestContext context;
+  Expect(!validator.ValidateAndNormalizeRequest(resolution, client, &context),
+         "the controller admits skill_ids and naim_ctx in a provided-only request");
+  // The keys of the skills and plane tools resolution (PlaneSkillsService,
+  // ResolveRequestPlaneTools), as the live failure showed them.
+  using Skills = naim::controller::PlaneSkillsService;
+  context.payload[Skills::kAppliedSkillsPayloadKey] = json::array();
+  context.payload[Skills::kAutoAppliedSkillsPayloadKey] = json::array();
+  context.payload[Skills::kSkillResolutionModePayloadKey] = "explicit";
+  context.payload[naim::controller::PlaneSkillsService::kSystemInstructionPayloadKey] =
+      "Skills currently applied for this request:\n\nSkill: Notes\nInstructions:\nBe short.";
+  context.payload[naim::controller::kPlaneToolsSystemInstructionPayloadKey] =
+      "Program skills of this plane.";
+  const auto expect_context = [&](const json& actual, const char* stage) {
+    const auto& messages = actual.at("messages");
+    const auto text = messages.at(0).value("content", std::string{});
+    Expect(messages.size() == client.at("messages").size() + 1 &&
+               messages.at(0).at("role") == "system" &&
+               text.find("Skill: Notes") != std::string::npos &&
+               text.find("Program skills of this plane.") != std::string::npos &&
+               json(std::vector<json>(messages.begin() + 1, messages.end())) ==
+                   client.at("messages") &&
+               actual.dump().find("_naim_applied_skills") == std::string::npos &&
+               actual.dump().find("_naim_skill_resolution_mode") == std::string::npos,
+           std::string(stage) + ": the explicit skills and the skill index come first, the "
+                                "client messages stay, and no controller key reaches the model");
+  };
+  for (const bool preparation : {true, false}) {
+    // The chat fixture answers one request: no tokenizer call before it.
+    state.interaction->max_prompt_tokens = preparation ? 1024 : 0;
+    naim::controller::InteractionRuntimeExecutionRequest envelope;
+    envelope.desired_state = state;
+    envelope.payload = context.payload;
+    envelope.structured_output_json = true;
+    envelope.resolved_policy = naim::controller::InteractionCompletionPolicySupport{}
+                                   .ResolvePolicy(state, context.payload);
+    const auto body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(envelope);
+    TempDir temp;
+    WriteSnapshot(temp.path(), state);
+    ProvidedPayloadCaptureServer upstream(preparation ? -1 : 0);
+    auto runtime = BuildServer(temp.path());
+    runtime.config_.upstream_base =
+        "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+    auto request = RawChatRequest(body);
+    if (preparation) request.path = "/v1/chat/completions/prepare";
+    const auto response = runtime.HandlePost(request);
+    upstream.Wait();
+    Expect(response.status_code == 200 &&
+               response.headers.at("x-naim-context-mode") == "provided_only",
+           preparation ? "the prepare of the envelope succeeds"
+                       : "the chat of the envelope succeeds");
+    expect_context(json::parse(upstream.request_body()), preparation ? "prepare" : "chat");
+  }
+#endif
+}
+
 int interaction_runtime_server_tests() {
   TestProvidedRuntimePreservesPayloadAndAcknowledges();
   TestProvidedPreparationUsesOnlyActualTokenizer();
+  TestProvidedOnlyProgramSkillsEnvelope();
   TestProvidedPreparationRejectsGenerationOptions();
   TestQuietStreamCancellation();
   TestRawRequestUsesLocalSnapshot();
