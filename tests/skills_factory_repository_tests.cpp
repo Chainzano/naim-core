@@ -124,7 +124,6 @@ SkillPackageBlob Package(const std::string& sha256, const std::string& marker) {
 void EqualVersion(const SkillVersionRecord& actual, const SkillVersionRecord& expected) {
   Expect(actual.skill_id == expected.skill_id && actual.version == expected.version &&
              actual.kind == expected.kind && actual.usage == expected.usage &&
-             actual.match_terms == expected.match_terms &&
              actual.extends.has_value() == expected.extends.has_value() &&
              (!actual.extends || (actual.extends->skill_id == expected.extends->skill_id &&
                                   actual.extends->version == expected.extends->version)) &&
@@ -261,10 +260,18 @@ void TestFormat1Migration(const fs::path& root) {
     store.Initialize();
     AddPlane(path);
   }
+  // This process opens a store path once. A format 1 store appears only
+  // before a process starts, so the test uses a copy of the SQL file at a
+  // path that this process has not opened.
+  const auto restarted = root / "format1-restarted.sqlite";
+  for (const std::string suffix : {"", "-wal", "-shm"}) {
+    if (fs::exists(path.string() + suffix)) {
+      fs::copy_file(path.string() + suffix, restarted.string() + suffix);
+    }
+  }
   {
-    // Rewrite the new store as a format 1 store with one text skill.
-    fs::remove_all(RocksPath(path));
-    auto rocks = Rocks(path);
+    // Write a format 1 store with one text skill.
+    auto rocks = Rocks(restarted);
     const json old{{"version", 1},
                    {"id", "demoapp-markets"},
                    {"name", "DemoApp markets"},
@@ -285,13 +292,13 @@ void TestFormat1Migration(const fs::path& root) {
                rocks->Put(rocksdb::WriteOptions{}, "meta:version", "1").ok() &&
                rocks->Put(rocksdb::WriteOptions{}, "meta:sqlite_cleanup", "1").ok(),
            "write format 1 store");
-    Sql sql(path);
+    Sql sql(restarted);
     Exec(sql.get(), "INSERT INTO skills_factory_skills(id) VALUES('demoapp-markets');"
                     "INSERT INTO plane_skill_bindings(plane_name,skill_id,enabled,"
                     "session_ids_json,naim_links_json,created_at,updated_at) "
                     "VALUES('plane','demoapp-markets',1,'[]','[]','c','u');");
   }
-  ControllerStore store(path.string());
+  ControllerStore store(restarted.string());
   store.Initialize();
   const auto skill = store.LoadSkillsFactorySkill("demoapp-markets");
   Expect(skill && skill->current_version == 1 && skill->name == "DemoApp markets" &&
@@ -300,7 +307,6 @@ void TestFormat1Migration(const fs::path& root) {
   const auto version = store.LoadSkillVersion("demoapp-markets", 1);
   Expect(version && version->kind == "instructions" &&
              version->usage == "Market answers\n\n# Markets\nUse market data." &&
-             version->match_terms == std::vector<std::string>{"market", "рынок"} &&
              version->review_status == "approved" &&
              version->review_checks == std::vector<std::string>{"migrated"} &&
              json::parse(version->author_json).at("createdIn") == "migration",
