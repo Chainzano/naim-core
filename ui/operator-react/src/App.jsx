@@ -135,7 +135,7 @@ function NavigationRail() {
         { key: "training", label: "Training", meta: "Workflows, runs and results", badgeClass: trainingClass, badge: badge(trainingClass, `${activeTrainingJobCount} active`) },
         { key: "nodes", label: "Nodes", meta: plural(dashboardHostItems.length, "node"), badgeClass: nodeClass, badge: badge(nodeClass, `${globalObservationSummary.healthyNodes} healthy`) },
         { key: "knowledge", label: "Knowledge", meta: knowledgeVaultNavMeta, badgeClass: knowledgeVaultNavClass, badge: badge(knowledgeVaultNavClass, `${knowledgeGraphSummary.nodeCount} items`) },
-        { key: "skills", label: "Skills", meta: plural(skillsFactory.items.length, "canonical skill"), badgeClass: skillClass, badge: badge(skillClass, `${skillsFactory.items.length} items`) },
+        { key: "skills", label: "Skills", meta: plural(skillsFactory.items.length, "skill"), badgeClass: skillClass, badge: badge(skillClass, `${skillsFactory.items.length} items`) },
         { key: "access", label: "Access", meta: "Profile, keys and users", badge: <span>{authState.user?.role || "user"}</span> },
         { key: "settings", label: "Settings", meta: "Email, Hugging Face and training" },
       ]}

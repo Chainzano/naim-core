@@ -1,6 +1,71 @@
 #include "naim/knowledge/knowledge_types.h"
 
+#include <algorithm>
+
 namespace naim::knowledge {
+
+bool IsProtectedKnowledgeScope(std::string_view scope_id) {
+  return scope_id.starts_with("external_subject:") || scope_id.starts_with("owner:");
+}
+
+bool KnowledgeScopeAllowed(const nlohmann::json& record_scope_ids,
+                           const std::vector<std::string>& requested_scope_ids,
+                           std::string_view owner_scope) {
+  const auto requested = [&](std::string_view scope_id) {
+    return std::find(requested_scope_ids.begin(), requested_scope_ids.end(), scope_id) !=
+           requested_scope_ids.end();
+  };
+  if (!owner_scope.starts_with("owner:")) owner_scope = {};
+  bool all_protected = record_scope_ids.is_array() && !record_scope_ids.empty();
+  if (record_scope_ids.is_array()) {
+    for (const auto& scope : record_scope_ids) {
+      if (!scope.is_string() || !IsProtectedKnowledgeScope(scope.get_ref<const std::string&>())) {
+        all_protected = false;
+        continue;
+      }
+      const auto& scope_id = scope.get_ref<const std::string&>();
+      if ((owner_scope.empty() || scope_id != owner_scope) && !requested(scope_id)) return false;
+    }
+  }
+  if (all_protected || requested_scope_ids.empty() || !record_scope_ids.is_array() ||
+      record_scope_ids.empty()) {
+    return true;
+  }
+  return std::any_of(record_scope_ids.begin(), record_scope_ids.end(), [&](const nlohmann::json& scope) {
+    return scope.is_string() && requested(scope.get_ref<const std::string&>());
+  });
+}
+
+std::vector<std::string> RequestProtectedScopes(const nlohmann::json& request) {
+  std::vector<std::string> scopes;
+  const auto add = [&](const nlohmann::json& value) {
+    if (value.is_string() && IsProtectedKnowledgeScope(value.get_ref<const std::string&>()) &&
+        std::find(scopes.begin(), scopes.end(), value.get_ref<const std::string&>()) ==
+            scopes.end()) {
+      scopes.push_back(value.get<std::string>());
+    }
+  };
+  if (!request.is_object()) return scopes;
+  if (const auto it = request.find("scope_ids"); it != request.end() && it->is_array()) {
+    for (const auto& value : *it) add(value);
+  }
+  for (const auto* field : {"scope_id", "owner_scope"}) {
+    if (const auto it = request.find(field); it != request.end()) add(*it);
+  }
+  return scopes;
+}
+
+bool ProtectedScopesAdmitted(const nlohmann::json& record_scope_ids,
+                             const std::vector<std::string>& admitted) {
+  if (!record_scope_ids.is_array()) return true;
+  return std::all_of(record_scope_ids.begin(), record_scope_ids.end(),
+                     [&](const nlohmann::json& scope) {
+                       return !scope.is_string() ||
+                              !IsProtectedKnowledgeScope(scope.get_ref<const std::string&>()) ||
+                              std::find(admitted.begin(), admitted.end(),
+                                        scope.get_ref<const std::string&>()) != admitted.end();
+                     });
+}
 
 std::vector<std::string> KnowledgeJsonCodec::StringArray(const nlohmann::json& value, const char* key) {
   if (!value.contains(key) || !value.at(key).is_array()) {

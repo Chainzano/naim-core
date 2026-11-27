@@ -14,6 +14,7 @@
 
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/skill_record_codec.h"
 #include "naim/state/state_json_runtime_codecs.h"
 #include "naim/state/state_json_settings_codecs.h"
 #include "naim/state/worker_group_topology.h"
@@ -308,44 +309,6 @@ UserRecord UserRecordFromJson(const json& value) {
   user_record.last_login_at = value.value("last_login_at", user_record.last_login_at);
 
   return user_record;
-}
-
-json ToJson(const SkillsFactorySkillRecord& skill_record) {
-  return json{
-              {"id", skill_record.id},
-              {"name", skill_record.name},
-              {"group_path", skill_record.group_path},
-              {"description", skill_record.description},
-              {"content", skill_record.content},
-              {"match_terms", skill_record.match_terms},
-              {"internal", skill_record.internal},
-              {"created_at", skill_record.created_at},
-              {"updated_at", skill_record.updated_at},
-              };
-}
-
-SkillsFactorySkillRecord SkillsFactorySkillRecordFromJson(const json& value) {
-  SkillsFactorySkillRecord skill_record;
-
-  if (!value.is_object()) {
-    return skill_record;
-  }
-
-  skill_record.id = value.value("id", skill_record.id);
-  skill_record.name = value.value("name", skill_record.name);
-  skill_record.group_path = value.value("group_path", skill_record.group_path);
-  skill_record.description = value.value("description", skill_record.description);
-  skill_record.content = value.value("content", skill_record.content);
-
-  if (value.contains("match_terms") && value.at("match_terms").is_array()) {
-    skill_record.match_terms = value.at("match_terms").get<std::vector<std::string>>();
-  }
-
-  skill_record.internal = value.value("internal", skill_record.internal);
-  skill_record.created_at = value.value("created_at", skill_record.created_at);
-  skill_record.updated_at = value.value("updated_at", skill_record.updated_at);
-
-  return skill_record;
 }
 
 json DesiredStateToJson(const DesiredState& state) {
@@ -1191,6 +1154,7 @@ json ToJsonSkillBinding(const PlaneSkillBindingRecord &binding) {
       {"enabled", binding.enabled},
       {"session_ids", binding.session_ids},
       {"naim_links", binding.naim_links},
+      {"allowed_effects", binding.allowed_effects},
   };
 }
 
@@ -1210,6 +1174,11 @@ PlaneSkillBindingRecord SkillBindingFromJson(const json &value) {
     binding.naim_links =
         value.at("naim_links").get<std::vector<std::string>>();
   }
+  if (value.contains("allowed_effects") &&
+      value.at("allowed_effects").is_array()) {
+    binding.allowed_effects =
+        value.at("allowed_effects").get<std::vector<std::string>>();
+  }
   return binding;
 }
 }  // namespace
@@ -1226,13 +1195,16 @@ std::string SerializePlaneMigrationBundleJson(const PlaneMigrationBundle &state)
     value["owner_surface"] = ToJsonDelegatedOwner(*state.owner_surface);
   }
 
-  auto jarr = json::array();
-  for (const auto & skill : state.skills) {
-    jarr.push_back(ToJson(skill));
-
+  auto skills = json::array();
+  for (const auto &skill : state.skills) {
+    skills.push_back(EncodeSkillRecord(skill));
   }
-
-  value["skills"] = jarr;
+  value["skills"] = std::move(skills);
+  auto versions = json::array();
+  for (const auto &version : state.skill_versions) {
+    versions.push_back(EncodeSkillVersion(version));
+  }
+  value["skill_versions"] = std::move(versions);
 
   auto bindings = json::array();
   for (const auto &binding : state.skill_bindings) {
@@ -1282,13 +1254,16 @@ PlaneMigrationBundle DserializePlaneMigrationBundleJson(const std::string &json_
     bundle.owner_user = UserRecordFromJson(value.at("owner_user"));
   }
 
-  // Parse list of skills
+  // Skills and their current versions use the canonical storage format.
   if (value.contains("skills") && value.at("skills").is_array()) {
     bundle.skills.reserve(value.at("skills").size());
     for (const auto &skill_json : value.at("skills")) {
-      if (skill_json.is_object()) {
-        bundle.skills.push_back(SkillsFactorySkillRecordFromJson(skill_json));
-      }
+      bundle.skills.push_back(DecodeSkillRecord(skill_json));
+    }
+  }
+  if (value.contains("skill_versions") && value.at("skill_versions").is_array()) {
+    for (const auto &version_json : value.at("skill_versions")) {
+      bundle.skill_versions.push_back(DecodeSkillVersion(version_json));
     }
   }
 

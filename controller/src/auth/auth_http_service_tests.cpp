@@ -1,12 +1,15 @@
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -1190,6 +1193,40 @@ void TestOperatorRoutesRequireAccess() {
   // checks only that the knowledge vault check lets the search pass.
   Expect(!knowledge_refusal("/api/v1/knowledge-vault/search"),
          "a reader can search the knowledge vault");
+  // Private owner data is not open through the raw routes, except for an
+  // administrator.
+  const auto protected_refusal = [&](const std::string &method, const std::string &path,
+                                     const json &body, const std::string &credential) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    if (!body.is_null()) request.body = body.dump();
+    if (credential.starts_with("naim_sa_")) {
+      request.headers["authorization"] = "Bearer " + credential;
+    } else {
+      request.headers["cookie"] = "naim.sid=" + credential;
+    }
+    return router.HandleRequest(request).body.find("protected_knowledge") != std::string::npos;
+  };
+  for (const auto *credential : {"reader-web"}) {
+    Expect(protected_refusal("GET", "/api/v1/knowledge-vault/blocks/skill-data-0-1-2-3", nullptr,
+                             credential) &&
+               protected_refusal("GET", "/api/v1/knowledge-vault/blocks/subject-memory-1", nullptr,
+                                 credential) &&
+               protected_refusal("POST", "/api/v1/knowledge-vault/search",
+                                 json{{"query", "x"},
+                                      {"scope_ids", json::array({"external_subject:a:b"})}},
+                                 credential),
+           std::string(credential) + " cannot read private owner data");
+    Expect(!protected_refusal("POST", "/api/v1/knowledge-vault/search",
+                              json{{"query", "x"}, {"owner_scope", "owner:abc"}}, credential) &&
+               !protected_refusal("GET", "/api/v1/knowledge-vault/blocks/public-1", nullptr,
+                                  credential),
+           std::string(credential) + " keeps ordinary knowledge reads");
+  }
+  Expect(!protected_refusal("GET", "/api/v1/knowledge-vault/blocks/skill-data-0-1-2-3", nullptr,
+                            "admin-web"),
+         "an administrator keeps the raw routes");
 
   HttpRequest stream;
   stream.path = "/api/v1/live/stream";
@@ -1211,7 +1248,188 @@ void TestOperatorRoutesRequireAccess() {
   std::cout << "ok: operator-routes-require-access" << '\n';
 }
 
+void TestSkillAuthoringJobRoutes() {
+  auto temp = MakeTempDir("naim-skill-authoring-job-routes");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin = store.CreateBootstrapAdmin("admin");
+  store.CreateRegistrationInvite(admin.id, "invite-reader", "2099-01-01 00:00:00");
+  const auto reader = store.CreateInvitedUser("invite-reader", "reader");
+  store.CreateRegistrationInvite(admin.id, "invite-other", "2099-01-01 00:00:00");
+  const auto other = store.CreateInvitedUser("invite-other", "other");
+  for (const auto &[token, user_id] :
+       std::vector<std::pair<std::string, int>>{
+           {"admin-web", admin.id}, {"reader-web", reader.id}, {"other-web", other.id}}) {
+    naim::AuthSessionRecord session;
+    session.token_hash = naim::ComputeSha256Hex(token);
+    session.user_id = user_id;
+    session.session_kind = "web";
+    session.expires_at = "2099-01-01 00:00:00";
+    store.InsertAuthSession(session);
+  }
+  const std::string plane = "jobs-plane";
+  store.ReplaceDesiredState(BuildProtectedDesiredState(plane), 1);
+  const auto add_job = [&](const std::string &id, const std::string &owner_kind,
+                           std::optional<int> owner_user_id, const std::string &session) {
+    naim::SkillAuthoringJobRecord job;
+    job.id = id;
+    job.plane_name = plane;
+    job.owner_kind = owner_kind;
+    job.owner_user_id = owner_user_id;
+    job.session_id = session;
+    job.task = "task of " + id;
+    Expect(store.InsertSkillAuthoringJob(job, 2, 20).empty(), "the job is stored");
+  };
+  add_job("reader-job", "user", reader.id, "s1");
+  add_job("other-job", "user", other.id, "s2");
+  add_job("anonymous-job", "anonymous", std::nullopt, "s3");
+
+  AuthSupportService auth;
+  naim::controller::ControllerRuntimeSupportService runtime;
+  naim::controller::DesiredStatePolicyService policy;
+  naim::controller::InteractionRuntimeSupportService interaction_runtime;
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  naim::controller::ControllerHealthService health;
+  naim::controller::ControllerHttpRouter::Deps deps;
+  deps.build_json_response = [](int status, const json &payload,
+                                const std::map<std::string, std::string> &headers) {
+    HttpResponse response;
+    response.status_code = status;
+    response.content_type = "application/json";
+    response.body = payload.dump();
+    response.headers = headers;
+    return response;
+  };
+  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
+                                                std::nullopt, false, auth, interaction, health,
+                                                {}, {}, std::move(deps));
+  const std::string base = "/api/v1/planes/" + plane + "/skill-authoring/jobs";
+  const auto call = [&](const std::string &method, const std::string &path,
+                        const std::string &credential) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    if (!credential.empty()) request.headers["cookie"] = "naim.sid=" + credential;
+    const auto response = router.HandleRequest(request);
+    return std::make_pair(response.status_code, json::parse(response.body, nullptr, false));
+  };
+  const auto ids = [](const json &payload) {
+    std::vector<std::string> result;
+    for (const auto &job : payload.at("jobs")) result.push_back(job.at("jobId"));
+    std::sort(result.begin(), result.end());
+    return result;
+  };
+  Expect(call("GET", base, "").first == 401, "the job API needs a plane credential");
+  auto listed = call("GET", base, "reader-web");
+  Expect(listed.first == 200 && ids(listed.second) == std::vector<std::string>{"reader-job"},
+         "an owner lists only its jobs");
+  listed = call("GET", base, "admin-web");
+  Expect(listed.first == 200 &&
+             ids(listed.second) ==
+                 std::vector<std::string>{"anonymous-job", "other-job", "reader-job"},
+         "an administrator lists all jobs of the plane");
+  {
+    HttpRequest request;
+    request.method = "GET";
+    request.path = base;
+    request.query_params["limit"] = "0";
+    request.headers["cookie"] = "naim.sid=admin-web";
+    Expect(router.HandleRequest(request).status_code == 400, "the limit is checked");
+  }
+  auto read = call("GET", base + "/reader-job", "reader-web");
+  Expect(read.first == 200 && read.second.at("status") == "queued" &&
+             read.second.at("task") == "task of reader-job",
+         "an owner reads its job");
+  Expect(call("GET", base + "/other-job", "reader-web").first == 404 &&
+             call("GET", base + "/anonymous-job", "reader-web").first == 404,
+         "an owner cannot read the job of another owner");
+  Expect(call("GET", base + "/other-job", "admin-web").first == 200,
+         "an administrator reads every job of the plane");
+  Expect(call("GET", "/api/v1/planes/missing-plane/skill-authoring/jobs/reader-job", "admin-web")
+                 .first == 404,
+         "a job is read only through its plane");
+  Expect(call("GET", base + "/reader-job/cancel", "reader-web").first == 405 &&
+             call("POST", base + "/reader-job", "reader-web").first == 405,
+         "the job routes check the method");
+  Expect(call("POST", base + "/other-job/cancel", "reader-web").first == 404,
+         "an owner cannot cancel the job of another owner");
+  const auto cancelled = call("POST", base + "/reader-job/cancel", "reader-web");
+  Expect(cancelled.first == 200 && cancelled.second.at("status") == "cancelled",
+         "an owner cancels its open job");
+  Expect(call("POST", base + "/reader-job/cancel", "reader-web").first == 409,
+         "a finished job cannot be cancelled");
+  Expect(call("POST", base + "/other-job/cancel", "admin-web").first == 200,
+         "an administrator cancels a job of the plane");
+}
+
+
 } // namespace
+
+
+// The routes of client executors: plane credential, method and route checks
+// before any plane resolution.
+void TestSkillCallRoutes() {
+  auto temp = MakeTempDir("naim-skill-call-routes");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin = store.CreateBootstrapAdmin("admin");
+  naim::AuthSessionRecord session;
+  session.token_hash = naim::ComputeSha256Hex("calls-web");
+  session.user_id = admin.id;
+  session.session_kind = "web";
+  session.expires_at = "2099-01-01 00:00:00";
+  store.InsertAuthSession(session);
+  const std::string plane = "calls-plane";
+  store.ReplaceDesiredState(BuildProtectedDesiredState(plane), 1);
+  AuthSupportService auth;
+  naim::controller::ControllerRuntimeSupportService runtime;
+  naim::controller::DesiredStatePolicyService policy;
+  naim::controller::InteractionRuntimeSupportService interaction_runtime;
+  InteractionHttpService interaction{InteractionHttpSupport(runtime, policy, interaction_runtime)};
+  naim::controller::ControllerHealthService health;
+  naim::controller::ControllerHttpRouter::Deps deps;
+  deps.build_json_response = [](int status, const json &payload,
+                                const std::map<std::string, std::string> &headers) {
+    HttpResponse response;
+    response.status_code = status;
+    response.body = payload.dump();
+    response.headers = headers;
+    return response;
+  };
+  naim::controller::ControllerHttpRouter router(db_path.string(), temp.path.string(),
+                                                std::nullopt, false, auth, interaction, health,
+                                                {}, {}, std::move(deps));
+  const auto call = [&](const std::string &method, const std::string &path, bool signed_in) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    request.body = "{}";
+    if (signed_in) request.headers["cookie"] = "naim.sid=calls-web";
+    const auto response = router.HandleRequest(request);
+    return std::make_pair(response.status_code, json::parse(response.body, nullptr, false));
+  };
+  const std::string base = "/api/v1/planes/" + plane + "/interaction/";
+  const std::string id(32, 'a');
+  for (const auto &route : std::vector<std::string>{"skill-runs", "skill-calls/" + id + "/ctx"}) {
+    Expect(call("POST", base + route, false).first == 401,
+           "a skill call route needs the plane credential");
+  }
+  Expect(call("GET", base + "skill-calls/" + id + "/packages/" + std::string(64, 'b'), false)
+                 .first == 401,
+         "the package route needs the plane credential");
+  Expect(call("GET", base + "skill-runs", true).first == 405,
+         "skill-runs accepts POST only");
+  Expect(call("POST", base + "skill-calls/" + id + "/packages/x", true).first == 405,
+         "the package route accepts GET only");
+  const auto unknown = call("POST", base + "skill-calls/" + id + "/other", true);
+  Expect(unknown.first == 404 && unknown.second.at("error") == "not_found",
+         "an unknown skill call route is not found");
+  Expect(call("POST", "/api/v1/planes/missing-plane/interaction/skill-runs", true).first == 404,
+         "an unknown plane is not found");
+  std::cout << "ok: skill-call-routes" << '\n';
+}
 
 int auth_http_service_tests() {
   TestSshVerifyCanIssueCookieOnlySession();
@@ -1224,6 +1442,8 @@ int auth_http_service_tests() {
   TestPendingAuthFlowCapacityIsBounded();
   TestPersonalEmailSessionAndOriginGuards();
   TestOperatorRoutesRequireAccess();
+  TestSkillAuthoringJobRoutes();
+  TestSkillCallRoutes();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 }

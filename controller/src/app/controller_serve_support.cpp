@@ -19,6 +19,7 @@
 #include "app/controller_connector_service.h"
 #include "communication/communication_http_service.h"
 #include "mcp/mcp_keys.h"
+#include "skills/skill_authoring_service.h"
 
 namespace naim::controller::serve_support {
 
@@ -71,6 +72,15 @@ int ServeControllerHttp(
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   });
+  // Background skill creation jobs: a model loop per job through the plane
+  // interaction path.
+  SkillAuthoringWorker skill_authoring_worker(
+      db_path, [&interaction_http_service, db_path](
+                   const naim::SkillAuthoringJobRecord& job,
+                   const std::shared_ptr<SkillAuthoring>& authoring) {
+        interaction_http_service.RunSkillAuthoringJob(db_path, job, authoring);
+      });
+  skill_authoring_worker.Start();
   ControllerUiService controller_ui_service;
   ControllerHealthService controller_health_service;
   MaglevDeviceHttpService maglev_device_http_service(auth_support);

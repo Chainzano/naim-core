@@ -1,5 +1,7 @@
 #include "knowledge/knowledge_vault_http_service.h"
 
+#include <algorithm>
+#include <array>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,6 +81,79 @@ bool MissingOrEmptyArray(const nlohmann::json& value, const char* key) {
 }
 
 }  // namespace
+
+namespace {
+
+constexpr std::array<std::string_view, 2> kPrivateIdPrefixes{"skill-data-", "subject-memory-"};
+
+bool PrivateId(std::string_view id) {
+  return std::any_of(kPrivateIdPrefixes.begin(), kPrivateIdPrefixes.end(),
+                     [&](std::string_view prefix) { return id.starts_with(prefix); });
+}
+
+// A purge prefix that can select a private id.
+bool PrivatePrefix(std::string_view prefix) {
+  return std::any_of(kPrivateIdPrefixes.begin(), kPrivateIdPrefixes.end(),
+                     [&](std::string_view id) {
+                       return id.starts_with(prefix) || prefix.starts_with(id);
+                     });
+}
+
+bool NamesPrivateId(const nlohmann::json& body) {
+  for (const auto* field : {"block_id", "knowledge_id", "from_block_id", "to_block_id",
+                            "center_id"}) {
+    const auto value = body.value(field, nlohmann::json());
+    if (value.is_string() && PrivateId(value.get_ref<const std::string&>())) return true;
+  }
+  for (const auto* field : {"block_ids", "knowledge_ids", "center_ids"}) {
+    const auto values = body.value(field, nlohmann::json::array());
+    if (values.is_array() && std::any_of(values.begin(), values.end(), [](const auto& value) {
+          return value.is_string() && PrivateId(value.template get_ref<const std::string&>());
+        })) {
+      return true;
+    }
+  }
+  const auto prefix = body.value("block_id_prefix", nlohmann::json());
+  return prefix.is_string() && PrivatePrefix(prefix.get_ref<const std::string&>());
+}
+
+}  // namespace
+
+std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
+    HttpRequest* request) {
+  const auto refuse = [](const std::string& message) {
+    return KnowledgeVaultService::BuildJsonResponse(
+        403, nlohmann::json{{"status", "forbidden"},
+                            {"code", "protected_knowledge"},
+                            {"message", message}});
+  };
+  std::string path = request->path;
+  constexpr std::string_view planes = "/api/v1/planes/";
+  if (path.starts_with(planes)) {
+    const auto end = path.find('/', planes.size());
+    if (end != std::string::npos) path = "/api/v1" + path.substr(end);
+  }
+  constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
+  if (path.starts_with(prefix)) {
+    const auto suffix = path.substr(prefix.size());
+    for (const std::string_view collection : {"blocks/", "heads/"}) {
+      if (suffix.starts_with(collection) &&
+          PrivateId(std::string_view(suffix).substr(collection.size()))) {
+        return refuse("private owner data is not open through this route");
+      }
+    }
+  }
+  if (request->body.empty()) return std::nullopt;
+  auto body = nlohmann::json::parse(request->body, nullptr, false);
+  if (!body.is_object()) return std::nullopt;
+  body.erase("owner_scope");
+  if (!naim::knowledge::RequestProtectedScopes(body).empty()) {
+    return refuse("protected scopes are not open through this route");
+  }
+  if (NamesPrivateId(body)) return refuse("private owner data is not open through this route");
+  request->body = body.dump();
+  return std::nullopt;
+}
 
 KnowledgeVaultHttpService::KnowledgeVaultHttpService(KnowledgeVaultService service)
     : service_(std::move(service)) {}

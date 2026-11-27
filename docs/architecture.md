@@ -91,6 +91,7 @@ Current plane deployment contract:
 - `app` containers are the exception and may be deployed to an external host over SSH
 - when a plane runs replicated `skills-<plane>` containers, they must live on the same machine as
   the plane's `app` container, or on the selected execution node when there is no external app host
+- `skill-runner-<plane>` (with `skills.programs.enabled`) runs on the node of `skills-<plane>`
 - plane creation must capture the SSH address plus either a key path or username/password for that
   external app host
 - plane creation still captures worker count and soft GPU allocation intent

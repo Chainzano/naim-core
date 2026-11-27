@@ -235,10 +235,32 @@ const WorkerGroupMemberSpec* FindWorkerGroupMember(
 
 void RemoveServingAuthority(std::map<std::string, std::string>& environment) {
   for (const auto* name : {"NAIM_CONTROLLER_URL", "NAIM_HOSTD_CONTROLLER_URL",
-                           "NAIM_INTERACTION_DIRECT_PROXY_TOKEN", "NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE",
+                           "NAIM_PLANE_RUNTIME_TOKEN", "NAIM_SKILL_RUNNER_TOKEN",
+                           "NAIM_KNOWLEDGE_SERVICE_TOKEN_FILE",
                            "NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE"}) {
     environment.erase(name);
   }
+}
+
+// The skill runner starts bubblewrap for each program: it needs its own
+// seccomp and AppArmor profiles (the default ones deny the namespace and mount
+// calls of bubblewrap) and `systempaths=unconfined`, because the kernel lets
+// a user namespace mount a new /proc only when no part of the current /proc
+// is covered by another mount, and Docker covers some /proc paths. The
+// program itself has no capabilities and its own seccomp filter.
+void ApplySkillRunnerHardening(ComposeService& service) {
+  service.program_sandbox = true;
+  service.extra_hosts.clear();
+  service.user = "18170:18170";
+  service.read_only_root = true;
+  service.tmpfs = {"/tmp:rw,nosuid,nodev"};
+  service.cap_drop = {"ALL"};
+  service.security_opts = {
+      "no-new-privileges:true",
+      "seccomp=/etc/naim/security/naim-skill-runner.seccomp.json",
+      "apparmor=naim-skill-runner",
+      "systempaths=unconfined",
+  };
 }
 
 ComposeService BuildComposeService(
@@ -395,9 +417,13 @@ ComposeService BuildComposeService(
       service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
     }
   }
-  service.security_opts.push_back(
-      service.use_nvidia_runtime ? "apparmor=naim-gpu-runtime"
-                                 : "apparmor=naim-container-runtime");
+  if (instance.role == InstanceRole::SkillRunner) {
+    ApplySkillRunnerHardening(service);
+  } else {
+    service.security_opts.push_back(
+        service.use_nvidia_runtime ? "apparmor=naim-gpu-runtime"
+                                   : "apparmor=naim-container-runtime");
+  }
   if (instance.role == InstanceRole::Infer) {
     service.healthcheck =
         "CMD-SHELL /runtime/infer/inferctl.sh probe-url "
@@ -631,6 +657,8 @@ std::string ToString(InstanceRole role) {
       return "voice-module";
     case InstanceRole::VoiceMaker:
       return "voice-maker";
+    case InstanceRole::SkillRunner:
+      return "skill-runner";
   }
   return "unknown";
 }

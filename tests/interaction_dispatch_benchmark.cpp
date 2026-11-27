@@ -33,7 +33,6 @@ void Generate(bool interactive) {
   const auto body =
       Json{{"context_mode", "provided_only"},
            {"store", false},
-           {"auto_skills", false},
            {"web_lookup_disabled", true},
            {"max_tokens", interactive ? 8 : 192},
            {"temperature", 0},

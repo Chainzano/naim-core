@@ -56,6 +56,11 @@ int launcher_runtime_lock_tests();
 int read_model_service_tests();
 int runtime_status_tests();
 int plane_skills_service_tests();
+int plane_skill_runner_client_tests();
+int hostd_skill_runner_cgroup_supervisor_tests();
+int plane_tools_service_tests();
+int plane_skill_call_http_service_tests();
+int skill_authoring_service_tests();
 int skills_factory_service_tests();
 int telemetry_live_store_tests();
 int telemetry_workload_tests();
@@ -221,6 +226,9 @@ int main(int argc, char** argv) {
         {"web_ui_service_tests", web_ui_service_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"skills_factory_service_tests", skills_factory_service_tests},
+        {"plane_tools_service_tests", plane_tools_service_tests},
+        {"plane_skill_call_http_service_tests", plane_skill_call_http_service_tests},
+        {"skill_authoring_service_tests", skill_authoring_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
         {"model_library_service_tests", model_library_service_tests},
         {"knowledge_client_sync_access_tests", knowledge_client_sync_access_tests},
@@ -334,6 +342,8 @@ int main(int argc, char** argv) {
          plane_desired_state_request_parser_tests},
         {"plane_observation_matcher_tests", plane_observation_matcher_tests},
         {"plane_skills_service_tests", plane_skills_service_tests},
+        {"plane_skill_runner_client_tests", plane_skill_runner_client_tests},
+        {"hostd_skill_runner_cgroup_supervisor_tests", hostd_skill_runner_cgroup_supervisor_tests},
         {"read_model_service_tests", read_model_service_tests},
         {"runtime_status_tests", runtime_status_tests},
         {"telemetry_live_store_tests", telemetry_live_store_tests},
@@ -431,7 +441,12 @@ int main(int argc, char** argv) {
     read_model_service_tests();
     runtime_status_tests();
     plane_skills_service_tests();
+    plane_skill_runner_client_tests();
+    hostd_skill_runner_cgroup_supervisor_tests();
     skills_factory_service_tests();
+    plane_tools_service_tests();
+    plane_skill_call_http_service_tests();
+    skill_authoring_service_tests();
     telemetry_live_store_tests();
     telemetry_workload_tests();
     node_selection_bench_tests();

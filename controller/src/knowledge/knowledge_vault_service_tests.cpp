@@ -1,9 +1,11 @@
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <sqlite3.h>
 
 #include "app/controller_time_support.h"
@@ -1231,6 +1233,82 @@ void TestRepositoryWaitsForConcurrentWriter() {
 
 }  // namespace
 
+void TestOwnerRequestNamesOnlyTypedProtectedScopes() {
+  HttpRequest request;
+  request.method = "POST";
+  request.headers["Content-Type"] = "application/json";
+  // A public header with the same name never reaches the runtime.
+  request.headers[std::string(naim::knowledge::kProtectedScopesHeader)] =
+      R"(["owner:forged"])";
+  request.body = R"({"query":"alpha","owner_scope":"owner:abc"})";
+  using Service = naim::controller::KnowledgeVaultService;
+  const auto generic = Service::RuntimeHeaders(request, "/v1/search", nullptr, nullptr, nullptr);
+  Expect(generic.size() == 1 && generic.contains("Content-Type"),
+         "a generic proxy request forwards no public header and names no protected scope");
+  const std::vector<std::string> admitted{"owner:abc", "company"};
+  const auto owner = Service::RuntimeHeaders(request, "/v1/search", nullptr, nullptr, &admitted);
+  const auto header = owner.find(std::string(naim::knowledge::kProtectedScopesHeader));
+  Expect(header != owner.end() && header->second == R"(["owner:abc"])",
+         "an owner request names only its typed protected scopes");
+  const std::vector<std::string> none{"company"};
+  Expect(!Service::RuntimeHeaders(request, "/v1/search", nullptr, nullptr, &none)
+              .contains(std::string(naim::knowledge::kProtectedScopesHeader)),
+         "an owner request without a protected scope sends no header");
+  std::cout << "ok: knowledge-vault-owner-request-header" << '\n';
+}
+
+void TestGuardProtectedKnowledge() {
+  using Service = naim::controller::KnowledgeVaultHttpService;
+  const auto guard = [](const std::string& method, const std::string& path,
+                        const nlohmann::json& body) {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    if (!body.is_null()) request.body = body.dump();
+    const auto refused = Service::GuardProtectedKnowledge(&request);
+    return std::make_pair(refused.has_value() ? refused->status_code : 0, request);
+  };
+  for (const auto* path :
+       {"/api/v1/knowledge-vault/blocks/skill-data-0123-4567",
+        "/api/v1/knowledge-vault/blocks/subject-memory-abc",
+        "/api/v1/knowledge-vault/blocks/skill-data-0123/neighbors",
+        "/api/v1/knowledge-vault/heads/subject-memory-abc",
+        "/api/v1/planes/plane-a/knowledge-vault/blocks/skill-data-0123"}) {
+    for (const auto* method : {"GET", "PUT", "DELETE"}) {
+      Expect(guard(method, path, nullptr).first == 403,
+             std::string(method) + " " + path + " must be refused");
+    }
+  }
+  Expect(guard("GET", "/api/v1/knowledge-vault/blocks/public-1", nullptr).first == 0,
+         "an ordinary block stays readable");
+  const auto stripped = guard("POST", "/api/v1/knowledge-vault/search",
+                              {{"query", "alpha"}, {"owner_scope", "owner:abc"},
+                               {"scope_id", "company"}});
+  const auto stripped_body = nlohmann::json::parse(stripped.second.body);
+  Expect(stripped.first == 0 && !stripped_body.contains("owner_scope") &&
+             stripped_body.at("scope_id") == "company",
+         "a client owner scope is removed and a company scope stays");
+  for (const auto& body : nlohmann::json::array(
+           {{{"query", "x"}, {"scope_ids", nlohmann::json::array({"company", "owner:abc"})}},
+            {{"query", "x"}, {"scope_id", "external_subject:svc:alice"}},
+            {{"block_id", "skill-data-0123"}, {"body", "x"}},
+            {{"block_id", "new"}, {"knowledge_id", "subject-memory-1"}},
+            {{"block_id", "new"}, {"scope_ids", nlohmann::json::array({"owner:abc"})}},
+            {{"relation_id", "r"}, {"from_block_id", "a"}, {"to_block_id", "skill-data-1"}},
+            {{"block_ids", nlohmann::json::array({"a", "subject-memory-2"})}},
+            {{"block_id_prefix", "skill"}},
+            {{"block_id_prefix", "skill-data-0123"}},
+            {{"center_ids", nlohmann::json::array({"skill-data-9"})}}})) {
+    Expect(guard("POST", "/api/v1/planes/plane-a/knowledge-vault/search", body).first == 403,
+           "a protected scope or a private id must be refused: " + body.dump());
+  }
+  Expect(guard("POST", "/api/v1/knowledge-vault/blocks/purge-prefix",
+               {{"block_id_prefix", "notes-"}})
+                 .first == 0,
+         "an ordinary purge prefix stays open");
+  std::cout << "ok: knowledge-vault-guard-protected-knowledge" << '\n';
+}
+
 int knowledge_vault_service_tests() {
   for (const auto* endpoint : {"graph-overview", "graph-neighborhood", "graph-activity"}) {
     HttpRequest read;
@@ -1282,6 +1360,8 @@ int knowledge_vault_service_tests() {
   TestStatusReportsUnavailableWhenHostdIsStale();
   TestProxyFailsFastWhenHostdIsStale();
   TestProxyTimeoutSupersedesQueuedAssignment();
+  TestOwnerRequestNamesOnlyTypedProtectedScopes();
+  TestGuardProtectedKnowledge();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
   TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault();
   TestMaintenanceReportsUnavailableConfiguredDefault();

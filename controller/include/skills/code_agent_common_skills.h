@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "naim/state/sqlite_store.h"
+#include "skills/built_in_skill_seed.h"
 
 namespace naim::controller {
 
@@ -13,7 +14,6 @@ struct CodeAgentCommonSkillDefinition {
   const char* group_path{};
   const char* description{};
   const char* content{};
-  std::vector<std::string> match_terms;
 };
 
 inline const std::vector<CodeAgentCommonSkillDefinition>&
@@ -32,10 +32,6 @@ CodeAgentCommonSkillDefinitions() {
           "by the proposed change. 4. Explain why a smaller option is enough, or "
           "why anything smaller would be unsafe. 5. End with explicit risks or "
           "assumptions.",
-          {"safe change", "minimal fix", "smallest fix", "safest fix",
-           "минимальный безопасный фикс", "маленький патч",
-           "минимальный способ", "минимальный безопасный способ",
-           "безопасное изменение"},
       },
       {
           "code-agent-api-contract-guard",
@@ -49,9 +45,6 @@ CodeAgentCommonSkillDefinitions() {
           "client, UI, tests, and docs. 4. Verify both the happy path and at least "
           "one failure path. If a contract change is unavoidable, state it "
           "explicitly and minimize its blast radius.",
-          {"api contract", "endpoint contract", "status code", "request shape",
-           "response shape", "не ломай API контракт", "проверь эндпоинты",
-           "статусы ответа"},
       },
       {
           "code-agent-root-cause-debug",
@@ -64,9 +57,6 @@ CodeAgentCommonSkillDefinitions() {
           "file paths or code path evidence. 3. Explain why the cited path "
           "produces the observed symptom; do not stop at a nearby symptom. 4. If "
           "evidence is incomplete, say what is still missing instead of guessing.",
-          {"root cause", "корневая причина", "найди причину бага",
-           "разбери регрессию", "unauthorized", "401", "forbidden",
-           "auth bug", "session token", "почему curl", "почему 401"},
       },
       {
           "code-agent-deploy-path-check",
@@ -82,8 +72,6 @@ CodeAgentCommonSkillDefinitions() {
           "If the user is asking how deployment should be validated, do not start "
           "pull, restart, or deploy actions automatically. Execute deployment "
           "steps only when the user explicitly asks you to perform the rollout.",
-          {"deploy", "deployment", "rollout", "cluster node", "live verification",
-           "путь выката", "деплой", "рестарт", "live проверка"},
       },
       {
           "code-agent-repo-map",
@@ -99,9 +87,6 @@ CodeAgentCommonSkillDefinitions() {
           "evidence paths over generic architecture advice. 5. If the chain is "
           "incomplete, end with a short Unknowns section instead of inventing "
           "structure.",
-          {"repo map", "repository map", "карта репозитория", "карта модулей",
-           "структура кода", "где менять", "какие модули", "dependency chain",
-           "trace flow"},
       },
       {
           "code-agent-remote-ops",
@@ -113,8 +98,6 @@ CodeAgentCommonSkillDefinitions() {
           "uptime, journalctl, or systemctl status before proposing any mutating "
           "remote action. Summarize the concrete remote result and leave risky "
           "follow-up steps pending approval.",
-          {"remote ops", "через ssh", "подключись по ssh", "journalctl на",
-           "systemctl на", "на удаленной машине"},
       },
       {
           "code-agent-plane-lifecycle-check",
@@ -128,9 +111,6 @@ CodeAgentCommonSkillDefinitions() {
           "applied_generation, state, assignments, and readiness signals. 4. If a "
           "change only looks correct in steady state, probe the transition states "
           "as well. Treat lifecycle regressions as first-class bugs.",
-          {"plane lifecycle", "create plane", "start plane", "stop plane",
-           "restart plane", "жизненный цикл плейна", "create edit start stop",
-           "applied_generation"},
       },
       {
           "code-agent-refactor-rules-enforcer",
@@ -145,8 +125,6 @@ CodeAgentCommonSkillDefinitions() {
           "Avoid mixing behavior changes with structure-only refactors unless "
           "required for safety. Explain which repository rules drove the refactor "
           "when the reasoning is not obvious.",
-          {"refactor", "refactoring rules", "рефакторинг по правилам",
-           "split oversized files", "dead code"},
       },
       {
           "code-agent-pr-review",
@@ -157,8 +135,6 @@ CodeAgentCommonSkillDefinitions() {
           "status with gh before summarizing. Keep the result findings-first, "
           "grounded in actual changed files and diff output. If there are no local "
           "changes, say that explicitly instead of inventing findings.",
-          {"pr review", "code review", "review current changes", "сделай ревью",
-           "проведи code review"},
       },
       {
           "code-agent-skill-authoring",
@@ -171,8 +147,6 @@ CodeAgentCommonSkillDefinitions() {
           "concrete, ordered, and testable. 4. Avoid overlap with nearby skills "
           "unless the distinction is explicit. A good skill should be easy to "
           "select, easy to verify, and hard to misuse.",
-          {"write skill", "skill authoring", "create skill", "написать skill",
-           "триггеры", "узкий scope"},
       },
       {
           "code-agent-state-schema-guard",
@@ -186,9 +160,6 @@ CodeAgentCommonSkillDefinitions() {
           "break. 3. Verify round-trip behavior for the changed state. 4. Look for "
           "missing migration or partial-update paths, not just compile errors. Do "
           "not change desired-state or persisted schema in only one layer.",
-          {"desired-state", "state schema", "projector", "validator",
-           "renderer", "store", "desired-state схема",
-           "projector validator renderer store"},
       },
       {
           "code-agent-build-and-test",
@@ -201,8 +172,6 @@ CodeAgentCommonSkillDefinitions() {
           "directories when they already exist. Summarize concrete build and test "
           "outcomes, including failing command names or the fact that all checks "
           "passed.",
-          {"build and test", "собери и прогони тесты", "запусти тесты",
-           "run tests", "build this repo"},
       },
       {
           "code-agent-test-first-fix",
@@ -217,7 +186,6 @@ CodeAgentCommonSkillDefinitions() {
           "approach only, do not start editing files, running tests, or applying "
           "changes on your own. Switch from explanation to execution only when the "
           "user explicitly asks you to perform the fix.",
-          {"test first", "regression test", "сначала тест", "потом фикс"},
       },
       {
           "code-agent-ui-runtime-parity",
@@ -231,8 +199,6 @@ CodeAgentCommonSkillDefinitions() {
           "updated feature. 4. Cross-check the UI against the backend API it "
           "depends on. Do not assume that code presence alone means the user-facing "
           "feature is available.",
-          {"ui runtime parity", "live bundle", "source build live",
-           "проверь UI в source", "build и live bundle"},
       },
       {
           "code-agent-github-workflow",
@@ -246,8 +212,6 @@ CodeAgentCommonSkillDefinitions() {
           "another repo is named explicitly, and avoid extra commentary. Use git "
           "only when repository context or branch state matters. Summarize the "
           "resulting GitHub state with issue or PR identifiers.",
-          {"create issue", "github issue", "open issue", "создай issue",
-           "issue в github", "gh workflow"},
       },
       {
           "code-agent-issue-closeout",
@@ -262,8 +226,6 @@ CodeAgentCommonSkillDefinitions() {
           "scope is truly complete. 4. If the user asks for guidance, do not mutate "
           "issue state on your own. Close or update issues only when the user "
           "explicitly asks you to perform the closeout.",
-          {"issue closeout", "close issue", "закрытие issue", "completed",
-           "closeout после проверки"},
       },
   };
   return definitions;
@@ -278,19 +240,12 @@ inline std::vector<std::string> CodeAgentCommonSkillIds() {
 }
 
 inline void EnsureCodeAgentCommonSkillRecords(naim::ControllerStore& store) {
+  std::vector<BuiltInInstructionsSkill> skills;
   for (const auto& definition : CodeAgentCommonSkillDefinitions()) {
-    store.UpsertSkillsFactorySkill(naim::SkillsFactorySkillRecord{
-        definition.id,
-        definition.name,
-        definition.group_path,
-        definition.description,
-        definition.content,
-        definition.match_terms,
-        false,
-        "",
-        "",
-    });
+    skills.push_back({definition.id, definition.name, definition.group_path,
+                      BuiltInUsage(definition.description, definition.content)});
   }
+  EnsureBuiltInInstructionsSkills(store, skills);
 }
 
 }  // namespace naim::controller

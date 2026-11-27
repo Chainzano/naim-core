@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_AUTHORING_EFFECTS, normalizeModelAuthoringEffects } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VLLM_KV_CACHE_DTYPES, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
 import { appEntryFromDesiredState, chooseDefaultPlaneNode, deriveExecutionNodeFromDesiredStateV2, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, normalizeTopologyNodes, normalizeWorkerAssignments, renderEnvText, syncDerivedPlaneFields } from "./formHelpers.js";
 
@@ -9,6 +10,9 @@ export function buildNewPlaneFormState() {
   return syncDerivedPlaneFields({
     planeName: "new-plane",
     skillsEnabled: false,
+    programsEnabled: false,
+    modelAuthoringEnabled: true,
+    modelAuthoringEffects: [...DEFAULT_MODEL_AUTHORING_EFFECTS],
     browsingEnabled: false,
     knowledgeEnabled: false,
     knowledgeServiceId: "kv_default",
@@ -249,6 +253,11 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     ...defaults,
     planeName,
     skillsEnabled: Boolean(value?.skills?.enabled),
+    programsEnabled: Boolean(value?.skills?.programs?.enabled),
+    modelAuthoringEnabled: value?.skills?.programs?.model_authoring?.enabled ?? true,
+    modelAuthoringEffects: Array.isArray(value?.skills?.programs?.model_authoring?.allowed_effects)
+      ? normalizeModelAuthoringEffects(value.skills.programs.model_authoring.allowed_effects)
+      : [...DEFAULT_MODEL_AUTHORING_EFFECTS],
     browsingEnabled: Boolean(browsing?.enabled),
     knowledgeEnabled: Boolean(value?.knowledge?.enabled),
     knowledgeServiceId: value?.knowledge?.service_id || defaults.knowledgeServiceId,

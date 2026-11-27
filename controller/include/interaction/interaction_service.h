@@ -1,12 +1,30 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "interaction/interaction_types.h"
 
 namespace naim::controller {
+
+// The bounds of naim_ctx.executor.maxPackageBytes (the whole chain).
+inline constexpr std::int64_t kMinExecutorPackageBytes = 1024 * 1024;
+inline constexpr std::int64_t kMaxExecutorPackageBytes = 64 * 1024 * 1024;
+
+// The client capabilities of the request field naim_ctx.capabilities.
+bool IsNaimCtxCapability(std::string_view capability);
+
+// Reads the request field naim_ctx: {"capabilities": [...], "executor":
+// {"runtime", "libs", "sandbox", "maxPackageBytes"}}. Both keys are optional
+// and exact. Returns the invalid field and a message, or nullopt.
+std::optional<std::pair<std::string, std::string>> ParseNaimCtx(
+    const nlohmann::json& value, std::vector<std::string>* capabilities,
+    std::optional<NaimCtxExecutor>* executor);
 
 class InteractionRequestValidator {
  public:

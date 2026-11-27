@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -15,6 +17,8 @@
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
+
+class PlaneTools;
 
 class InteractionUpstreamHttpError : public std::runtime_error {
  public:
@@ -158,6 +162,24 @@ struct InteractionSessionResult {
   nlohmann::json effective_completion_policy = nullptr;
   // Kept only for a requested trace; assistant_message never carries it.
   InteractionReasoningTrace reasoning;
+  // Only for an unfinished response (the client must answer tool calls): the
+  // hidden rounds of the request and the assistant message of those calls.
+  // The client adds them to its history, then its tool results.
+  nlohmann::json continuation_messages = nlohmann::json::array();
+  // The notices of the background skill creation jobs of the session that
+  // finished before this request (naim.skill_authoring).
+  nlohmann::json skill_authoring = nlohmann::json::array();
+};
+
+// naim_ctx.executor: the program skill executor of the client. The
+// controller sends a program call to the client (naim_skill_exec) only when
+// the runtime and the library set match the version and the chain fits.
+struct NaimCtxExecutor {
+  std::string runtime;
+  std::string libs;
+  // appcontainer, bubblewrap or seatbelt.
+  std::string sandbox;
+  std::int64_t max_package_bytes = 0;
 };
 
 struct InteractionRequestContext {
@@ -180,6 +202,15 @@ struct InteractionRequestContext {
   bool persist_conversation = true;
   bool interactive_dispatch = false;
   int dispatch_timeout_ms = 90000;
+  // naim_ctx.capabilities: the context operations that the client does.
+  std::vector<std::string> naim_ctx_capabilities;
+  // naim_ctx.executor, or empty when the client has no program executor.
+  std::optional<NaimCtxExecutor> naim_ctx_executor;
+  // The plane tools of this request, or null.
+  std::shared_ptr<const PlaneTools> plane_tools;
+  // The notices of finished background skill creation jobs of the owner and
+  // the session; the request reports them once.
+  nlohmann::json skill_authoring_notices = nlohmann::json::array();
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

@@ -9,13 +9,26 @@ import { updatePlaneDialogForm } from "./planeEditor/controls.jsx";
 import { validatePlaneV2Form } from "./planeEditor/validation.js";
 import { PlaneEditor } from "./pages/PlaneEditorPage.jsx";
 import {
+  acceptsInstructionsVersion,
+  buildCreateFactorySkillPayload,
+  buildFactorySkillMetadataPayload,
+  buildInstructionsVersionPayload,
   buildSkillsFactoryGroupTree,
   collectGroupSkillIds,
+  decodeSkillPackageFile,
   filterPlaneSelectableSkills,
   filterSkillsFactoryItems,
   formatSkillGroupPath,
+  formatSkillVersion,
   NO_GROUP_TREE_PATH,
+  normalizeSkillVersion,
+  parseSkillDetail,
+  reviewedSkillVersion,
+  reviewStatusClass,
+  skillAvailability,
+  skillKind,
   sortSkillsFactoryItems,
+  summarizeSkillTests,
 } from "./skillsFactory.js";
 import { formatPlaneDashboardSkillsSummary } from "./planeSkills.js";
 
@@ -25,18 +38,22 @@ describe("skillsFactory utils", () => {
       id: "skill-zeta",
       name: "Zeta",
       group_path: "code-agent/debugging",
-      description: "Blue answer",
-      content: "Always answer BLUE",
-      plane_count: 1,
+      kind: "instructions",
+      usage_summary: "Always answer BLUE",
+      review_status: "approved",
+      current_version: 2,
+      blocked_reason: "",
       plane_names: ["maglev"],
     },
     {
       id: "skill-alpha",
       name: "Alpha",
       group_path: "code-agent",
-      description: "Shared answer",
-      content: "Always answer ALPHA",
-      plane_count: 3,
+      kind: "program",
+      usage_summary: "Count words in a PDF",
+      review_status: "approved",
+      current_version: 1,
+      blocked_reason: "parent table-read v2 is revoked",
       plane_names: ["maglev", "demo", "prod"],
     },
   ];
@@ -48,9 +65,15 @@ describe("skillsFactory utils", () => {
     ]);
   });
 
-  it("filters across id, content, and plane usage", () => {
+  it("filters across id, usage summary, kind, blocked reason, and plane usage", () => {
     expect(filterSkillsFactoryItems(items, "blue").map((item) => item.id)).toEqual([
       "skill-zeta",
+    ]);
+    expect(filterSkillsFactoryItems(items, "program").map((item) => item.id)).toEqual([
+      "skill-alpha",
+    ]);
+    expect(filterSkillsFactoryItems(items, "revoked").map((item) => item.id)).toEqual([
+      "skill-alpha",
     ]);
     expect(filterPlaneSelectableSkills(items, "prod").map((item) => item.id)).toEqual([
       "skill-alpha",
@@ -84,9 +107,7 @@ describe("skillsFactory utils", () => {
         id: "skill-ungrouped",
         name: "Ungrouped",
         group_path: "",
-        description: "No group skill",
-        content: "No group content",
-        plane_count: 0,
+        current_version: 0,
         plane_names: [],
       },
     ]);
@@ -100,9 +121,7 @@ describe("skillsFactory utils", () => {
             id: "skill-ungrouped",
             name: "Ungrouped",
             group_path: "",
-            description: "No group skill",
-            content: "No group content",
-            plane_count: 0,
+            current_version: 0,
             plane_names: [],
           },
         ],
@@ -110,6 +129,147 @@ describe("skillsFactory utils", () => {
         NO_GROUP_TREE_PATH,
       ).map((item) => item.id),
     ).toEqual(["skill-ungrouped"]);
+  });
+});
+
+describe("skillsFactory versions", () => {
+  const programVersion = {
+    skillId: "csv-report",
+    version: 3,
+    kind: "program",
+    usage: "## When to use\nCount rows.",
+    extends: { skillId: "table-read", version: 2 },
+    entrypoint: "skill:CsvReportSkill",
+    runtime: { python: "3.13", libraries: "naim-skill-libs-2026.11" },
+    inputSchema: { type: "object" },
+    outputSchema: { type: "object" },
+    effects: ["read"],
+    limits: { timeout_ms: 30000, memory_mb: 512, output_kb: 256, ctx_calls: 50 },
+    package: { files: [{ path: "skill.py", sha256: "ab", size: 120 }], sha256: "cd" },
+    tests: { passed: false, total: 4, failed: 1, skipped: 1, report: "FAIL: test_empty", runAt: "2026-11-26T10:00:00Z" },
+    author: { model: "inkling-2-mini", session: "s-1", createdIn: "session" },
+    review: {
+      status: "rejected",
+      checks: ["syntax", "imports"],
+      reason: "tests failed",
+      problems: [{ check: "effects", path: "skill.py", line: 12, message: "network is not declared" }],
+    },
+    createdAt: "2026-11-26T09:00:00Z",
+    reviewedAt: "2026-11-26T10:00:00Z",
+  };
+
+  it("normalizes the version JSON of the controller", () => {
+    const version = normalizeSkillVersion(programVersion);
+    expect(version).toMatchObject({
+      version: 3,
+      kind: "program",
+      extends: { skillId: "table-read", version: 2 },
+      packageSha256: "cd",
+      status: "rejected",
+      reason: "tests failed",
+      checks: ["syntax", "imports"],
+    });
+    expect(version.packageFiles).toHaveLength(1);
+    expect(version.problems[0].line).toBe(12);
+  });
+
+  it("gives safe defaults for a version summary", () => {
+    const version = normalizeSkillVersion({ version: 1, kind: "instructions", review: { status: "draft" } });
+    expect(version).toMatchObject({ version: 1, status: "draft", extends: null, tests: null });
+    expect(version).not.toHaveProperty("matchTerms");
+    expect(version.packageFiles).toEqual([]);
+    expect(normalizeSkillVersion(null).version).toBe(0);
+  });
+
+  it("summarizes the test report", () => {
+    expect(summarizeSkillTests(normalizeSkillVersion(programVersion).tests)).toMatchObject({
+      passed: false,
+      total: 4,
+      failed: 1,
+      skipped: 1,
+      succeeded: 2,
+      report: "FAIL: test_empty",
+    });
+    expect(summarizeSkillTests(null)).toBeNull();
+  });
+
+  it("parses the skill detail with versions newest first", () => {
+    const detail = parseSkillDetail({
+      id: "csv-report",
+      name: "CSV report",
+      current_version: 2,
+      plane_names: ["maglev"],
+      versions: [
+        { version: 1, kind: "program", review: { status: "approved" } },
+        { version: 3, kind: "program", review: { status: "draft" } },
+        { version: 2, kind: "program", review: { status: "approved" } },
+      ],
+    });
+    expect(detail.skill.name).toBe("CSV report");
+    expect(detail.versions.map((item) => item.version)).toEqual([3, 2, 1]);
+    expect(detail.planeNames).toEqual(["maglev"]);
+    expect(parseSkillDetail({ skill: { id: "a" }, planes: [{ plane_name: "demo" }] }).planeNames).toEqual(["demo"]);
+  });
+
+  it("takes the skill kind from the first version", () => {
+    const program = parseSkillDetail({ id: "a", versions: [{ version: 1, kind: "program" }] });
+    const instructions = parseSkillDetail({ id: "b", versions: [{ version: 1, kind: "instructions" }] });
+    const empty = parseSkillDetail({ id: "c", versions: [] });
+    expect(skillKind(program)).toBe("program");
+    expect(skillKind(empty)).toBe("");
+    expect(acceptsInstructionsVersion(program)).toBe(false);
+    expect(acceptsInstructionsVersion(instructions)).toBe(true);
+    expect(acceptsInstructionsVersion(empty)).toBe(true);
+  });
+
+  it("finds the reviewed version in an approve reply", () => {
+    expect(reviewedSkillVersion(programVersion).status).toBe("rejected");
+    expect(reviewedSkillVersion({ version: programVersion }).version).toBe(3);
+    expect(reviewedSkillVersion({ status: "conflict", message: "busy" })).toBeNull();
+  });
+
+  it("shows availability and review status", () => {
+    expect(skillAvailability({ current_version: 2 })).toMatchObject({ state: "available", label: "v2" });
+    expect(skillAvailability({ current_version: 0 })).toMatchObject({ state: "unavailable", label: "no approved version" });
+    expect(skillAvailability({ current_version: 2, blocked_reason: "parent revoked" }).state).toBe("blocked");
+    expect(formatSkillVersion(0)).toBe("no approved version");
+    expect(reviewStatusClass("approved")).toBe("is-healthy");
+    expect(reviewStatusClass("rejected")).toBe("is-critical");
+    expect(reviewStatusClass("revoked")).toBe("is-warning");
+    expect(reviewStatusClass("draft")).toBe("");
+  });
+
+  it("decodes UTF-8 package files and marks binary files", () => {
+    const text = "print('Привет')\n";
+    const base64 = btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+    expect(decodeSkillPackageFile(base64)).toEqual({ text, binary: false });
+    expect(decodeSkillPackageFile(btoa(String.fromCharCode(0xff, 0xfe, 0x00))).binary).toBe(true);
+  });
+
+  it("builds the create skill payload", () => {
+    expect(buildCreateFactorySkillPayload({ name: " CSV report ", groupPath: "data/tables", internal: true })).toEqual({
+      payload: { name: "CSV report", group_path: "data/tables", internal: true },
+    });
+    expect(buildCreateFactorySkillPayload({ id: "csv-report", name: "CSV" }).payload.id).toBe("csv-report");
+    expect(buildCreateFactorySkillPayload({ id: "CSV_Report", name: "CSV" }).error).toMatch(/Id must start/);
+    expect(buildCreateFactorySkillPayload({ name: " " }).error).toBe("Name is required.");
+    expect(buildFactorySkillMetadataPayload({ name: "A", groupPath: " g ", internal: false })).toEqual({
+      payload: { name: "A", group_path: "g", internal: false },
+    });
+  });
+
+  it("builds the instructions version payload", () => {
+    expect(
+      buildInstructionsVersionPayload({ usage: " Answer in English. " }),
+    ).toEqual({
+      payload: {
+        kind: "instructions",
+        usage: "Answer in English.",
+        author: { createdIn: "operator" },
+      },
+    });
+    expect(buildInstructionsVersionPayload({ usage: "" }).error).toBe("Usage is required.");
+    expect(buildInstructionsVersionPayload({ usage: "x".repeat(64 * 1024 + 1) }).error).toMatch(/64 KB/);
   });
 });
 

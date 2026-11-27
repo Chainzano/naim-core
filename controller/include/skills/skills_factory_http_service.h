@@ -11,6 +11,8 @@
 
 namespace naim::controller {
 
+inline constexpr const char* kSkillsFactoryApiRoot = "/api/v1/skills-factory";
+
 class SkillsFactoryHttpService final {
  public:
   SkillsFactoryHttpService(
@@ -22,6 +24,14 @@ class SkillsFactoryHttpService final {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const HttpRequest& request) const;
+
+  // Revokes a version as the operator revoke request: through the upstream
+  // SkillsFactory when one is configured, else locally. Throws when the
+  // revocation fails.
+  void RevokeVersion(const std::string& db_path,
+                     const std::string& skill_id,
+                     int version,
+                     const std::string& reason) const;
 
  private:
   std::optional<HttpResponse> HandleRequestLocal(

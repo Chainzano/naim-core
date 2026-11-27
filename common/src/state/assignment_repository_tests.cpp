@@ -1,5 +1,5 @@
 #include "naim/state/assignment_repository.h"
-#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/state_json.h"
@@ -562,15 +562,28 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
   interaction.role = naim::InstanceRole::Interaction;
   interaction.plane_name = state.plane_name;
   interaction.node_name = "buildhost";
-  interaction.environment["NAIM_INTERACTION_DIRECT_PROXY_TOKEN"] =
+  interaction.environment["NAIM_PLANE_RUNTIME_TOKEN"] =
       "legacy-derived-value";
   state.instances.push_back(interaction);
+  // A skills instance needs an llm plane with a model in the stored state. It
+  // gets the same variable as interaction (plane_runtime_token.cpp).
+  naim::InstanceSpec runner = interaction;
+  runner.environment.clear();
+  runner.name = "skill-runner-secret-plane";
+  runner.role = naim::InstanceRole::SkillRunner;
+  runner.environment["NAIM_SKILL_RUNNER_TOKEN"] = "stale-runner-value";
+  state.instances.push_back(runner);
+  naim::InstanceSpec infer = runner;
+  infer.environment.clear();
+  infer.name = "infer-secret-plane";
+  infer.role = naim::InstanceRole::Infer;
+  state.instances.push_back(infer);
   store.ReplaceDesiredState(state, 1);
 
   const auto stored_state = store.LoadDesiredState(state.plane_name);
   Expect(stored_state.has_value(), "expected stored desired state");
   Expect(
-      !naim::FindInteractionDirectProxyToken(*stored_state).has_value(),
+      !naim::FindPlaneRuntimeToken(*stored_state).has_value(),
       "desired state must not expose the interaction proxy secret");
 
   auto assignment = MakeAssignment(
@@ -584,14 +597,38 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
   Expect(first_assignments.size() == 1, "expected first runtime assignment");
   const auto first_state = naim::DeserializeDesiredStateJson(
       first_assignments.front().desired_state_json);
-  const auto first_token = naim::FindInteractionDirectProxyToken(first_state);
+  const auto first_token = naim::FindPlaneRuntimeToken(first_state);
   Expect(first_token.has_value(), "runtime assignment must contain a proxy secret");
   Expect(
       *first_token != "legacy-derived-value",
       "runtime assignment must replace a derived legacy token");
   Expect(
-      *first_token == store.LoadOrCreateInteractionDirectProxyToken(state.plane_name),
+      *first_token == store.LoadOrCreatePlaneRuntimeToken(state.plane_name),
       "controller and runtime assignment must use the same proxy secret");
+  for (const auto& instance : first_state.instances) {
+    const auto& env = instance.environment;
+    if (instance.role == naim::InstanceRole::SkillRunner) {
+      Expect(env.at("NAIM_SKILL_RUNNER_TOKEN") == *first_token &&
+                 env.count("NAIM_PLANE_RUNTIME_TOKEN") == 0,
+             "the skill runner must get the plane token as its service token");
+    } else if (instance.role == naim::InstanceRole::Infer) {
+      Expect(env.count("NAIM_PLANE_RUNTIME_TOKEN") == 0 &&
+                 env.count("NAIM_SKILL_RUNNER_TOKEN") == 0,
+             "model instances must not get the plane token");
+    } else {
+      Expect(env.at("NAIM_PLANE_RUNTIME_TOKEN") == *first_token,
+             "interaction must get the plane token");
+    }
+  }
+  Expect(store.LoadPlaneRuntimeToken(state.plane_name) == first_token &&
+             !store.LoadPlaneRuntimeToken("missing-plane").has_value(),
+         "the controller must read the plane token without creating one");
+  Expect(naim::PlaneRuntimeTokenMatches(*first_token, *first_token) &&
+             !naim::PlaneRuntimeTokenMatches(first_token->substr(1), *first_token) &&
+             !naim::PlaneRuntimeTokenMatches("", "") &&
+             !naim::PlaneRuntimeTokenMatches(std::string(first_token->size(), 'x'),
+                                             *first_token),
+         "the plane token compare must match only the same token");
 
   assignment.desired_generation = 2;
   store.EnqueueHostAssignments({assignment}, "stable secret test");
@@ -602,11 +639,11 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
   const auto stable_state = naim::DeserializeDesiredStateJson(
       stable_assignments.back().desired_state_json);
   Expect(
-      naim::FindInteractionDirectProxyToken(stable_state) == first_token,
+      naim::FindPlaneRuntimeToken(stable_state) == first_token,
       "proxy secret must stay stable until an explicit rotation");
 
   const std::string rotated_token =
-      store.RotateInteractionDirectProxyToken(state.plane_name);
+      store.RotatePlaneRuntimeToken(state.plane_name);
   Expect(rotated_token != *first_token, "rotation must replace the proxy secret");
   assignment.desired_generation = 3;
   store.EnqueueHostAssignments({assignment}, "rotated secret test");
@@ -617,15 +654,31 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
   const auto rotated_state = naim::DeserializeDesiredStateJson(
       rotated_assignments.back().desired_state_json);
   Expect(
-      naim::FindInteractionDirectProxyToken(rotated_state) ==
+      naim::FindPlaneRuntimeToken(rotated_state) ==
           std::optional<std::string>(rotated_token),
       "new runtime assignments must use the rotated proxy secret");
 
   store.DeletePlane(state.plane_name);
   Expect(
-      store.LoadOrCreateInteractionDirectProxyToken(state.plane_name) !=
+      store.LoadOrCreatePlaneRuntimeToken(state.plane_name) !=
           rotated_token,
       "plane deletion must revoke the stored proxy secret");
+
+  store.UpsertControllerSetting("interaction_direct_proxy_token:old-plane", "legacy-token");
+  store.UpsertControllerSetting("interaction_direct_proxy_token:both-plane", "legacy-other");
+  store.UpsertControllerSetting("plane_runtime_token:both-plane", "current-token");
+  {
+    naim::ControllerStore reopened(db_path);
+    reopened.Initialize();
+    Expect(reopened.LoadPlaneRuntimeToken("old-plane") ==
+                   std::optional<std::string>("legacy-token") &&
+               reopened.LoadPlaneRuntimeToken("both-plane") ==
+                   std::optional<std::string>("current-token"),
+           "the old interaction token must move to an empty plane runtime token key");
+    Expect(!reopened.LoadControllerSetting("interaction_direct_proxy_token:old-plane") &&
+               !reopened.LoadControllerSetting("interaction_direct_proxy_token:both-plane"),
+           "the old interaction token keys must be deleted");
+  }
 
   std::filesystem::remove(db_path);
   std::cout << "ok: interaction-proxy-secret-lifecycle\n";

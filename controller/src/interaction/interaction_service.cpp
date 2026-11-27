@@ -29,6 +29,7 @@
 #include "naim/runtime/model_adapter.h"
 #include "naim/state/worker_group_topology.h"
 #include "skills/plane_skills_service.h"
+#include "skills/plane_tools_service.h"
 
 namespace naim::controller {
 
@@ -253,7 +254,209 @@ bool ReasoningEndsWith(std::string_view reasoning, std::string_view end) {
          reasoning.substr(reasoning.size() - end.size()) == end;
 }
 
+// The plane tool rounds of one default protocol session.
+struct PlaneSession {
+  std::optional<PlaneToolsLoop> loop;
+  // The running payload: the request messages and the hidden rounds.
+  nlohmann::json base_payload;
+  // The last model call was a plane round.
+  bool after_round = false;
+  // The continuation ends with the calls that the client answers.
+  bool closed = false;
+  // A stream keeps the text that it sent in plane rounds in the answer.
+  bool keep_text = false;
+  // The size of the answer text at the end of the last plane round. A text
+  // continuation repeats only the text after it.
+  std::size_t round_text = 0;
+};
+
+PlaneSession StartPlaneSession(const InteractionRequestContext& context,
+                               PlaneToolsProgressFn progress, bool keep_text) {
+  PlaneSession plane;
+  plane.base_payload = context.payload;
+  plane.keep_text = keep_text;
+  if (context.plane_tools) {
+    plane.loop.emplace(context.plane_tools, std::move(progress));
+  }
+  return plane;
+}
+
+void ReturnToClient(InteractionSessionResult* result, const nlohmann::json& message) {
+  result->assistant_message = message;
+  result->completion_status = "completed";
+  result->stop_reason = "tool_calls";
+  result->final_finish_reason = "tool_calls";
+}
+
+// Resumes the suspended calls. Returns true when the client must answer
+// before the model runs.
+bool BeginPlaneSession(PlaneSession* plane, InteractionSessionResult* result) {
+  if (!plane->loop) return false;
+  const auto client = plane->loop->Begin(&plane->base_payload);
+  if (!client) return false;
+  ReturnToClient(result, *client);
+  result->continuation_messages.push_back(*client);
+  plane->closed = true;
+  return true;
+}
+
+// Plane rounds do not use the text continuation budget.
+int PlaneRounds(const PlaneSession& plane) {
+  return plane.loop ? plane.loop->rounds() : 0;
+}
+
+void ApplyPlaneTools(const PlaneSession& plane, nlohmann::json* payload) {
+  if (!plane.loop) return;
+  auto tools = payload->value("tools", nlohmann::json::array());
+  plane.loop->ApplyTools(&tools);
+  if (tools.empty()) {
+    payload->erase("tools");
+  } else {
+    (*payload)["tools"] = std::move(tools);
+  }
+}
+
+// Handles a model message with tool calls. Returns true when the session
+// calls the model again with the running payload.
+bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& policy,
+                   InteractionSessionResult* result) {
+  if (!plane->loop) return false;
+  auto round = plane->loop->Execute(result->assistant_message);
+  auto& continuation = result->continuation_messages;
+  switch (round.step) {
+    case PlaneToolsLoop::Step::kNone:
+      return false;
+    case PlaneToolsLoop::Step::kClient:
+      continuation.push_back(round.client_view);
+      for (auto& message : round.results) continuation.push_back(std::move(message));
+      ReturnToClient(result, round.client_message);
+      plane->closed = true;
+      return false;
+    case PlaneToolsLoop::Step::kLimit:
+      result->assistant_message = {{"role", "assistant"}, {"content", result->content}};
+      result->completion_status = "incomplete_due_to_limits";
+      result->stop_reason = "plane_round_limit";
+      result->final_finish_reason = "stop";
+      return false;
+    case PlaneToolsLoop::Step::kContinue:
+      break;
+  }
+  auto& messages = plane->base_payload["messages"];
+  continuation.push_back(round.assistant);
+  messages.push_back(round.assistant);
+  for (const auto& message : round.results) {
+    continuation.push_back(message);
+    messages.push_back(message);
+  }
+  if (!plane->keep_text) result->content.clear();
+  plane->round_text = result->content.size();
+  plane->after_round = true;
+  // The plane calls never reach the client as the answer.
+  result->assistant_message = nlohmann::json::object();
+  // Token and time budgets are shared with the plane rounds.
+  const bool tokens = result->total_completion_tokens >= policy.max_total_completion_tokens;
+  if (tokens || result->total_latency_ms >= policy.max_elapsed_time_ms) {
+    result->assistant_message = {{"role", "assistant"}, {"content", result->content}};
+    result->completion_status = "incomplete_due_to_limits";
+    result->stop_reason =
+        tokens ? "max_total_completion_tokens_reached" : "max_elapsed_time_ms_reached";
+    result->final_finish_reason = "length";
+    return false;
+  }
+  return true;
+}
+
+// Only an unfinished response (the client must answer tool calls) returns
+// the hidden rounds. They end with the assistant message of those calls.
+void ClosePlaneSession(const PlaneSession& plane, InteractionSessionResult* result) {
+  if (result->final_finish_reason != "tool_calls") {
+    result->continuation_messages = nlohmann::json::array();
+    // The streamed text of the plane rounds stays in the answer.
+    if (plane.keep_text && PlaneRounds(plane) > 0 && result->assistant_message.is_object() &&
+        !result->assistant_message.empty() && !result->assistant_message.contains("tool_calls")) {
+      result->assistant_message["content"] = result->content;
+    }
+    return;
+  }
+  if (result->continuation_messages.empty() || plane.closed) return;
+  result->continuation_messages.push_back(result->assistant_message);
+}
+
+// The plane fields of naim: the hidden rounds of an unfinished response and
+// the notices of finished background skill creation jobs.
+void AddContinuationMessages(nlohmann::json* naim, const InteractionSessionResult& result) {
+  if (!result.continuation_messages.empty()) {
+    (*naim)["continuation_messages"] = result.continuation_messages;
+  }
+  if (!result.skill_authoring.empty()) {
+    (*naim)["skill_authoring"] = result.skill_authoring;
+  }
+}
+
+nlohmann::json ContractMetadata(const PlaneInteractionResolution& resolution,
+                                const std::string& request_id,
+                                const InteractionSessionResult& session) {
+  auto naim = InteractionRequestContractSupport{}.BuildInteractionContractMetadata(
+      resolution, request_id, session.session_id,
+      static_cast<int>(session.segments.size()), session.continuation_count);
+  AddContinuationMessages(&naim, session);
+  return naim;
+}
+
 }  // namespace
+
+bool IsNaimCtxCapability(std::string_view capability) {
+  return capability == "files" || capability == "devices" || capability == "ui";
+}
+
+std::optional<std::pair<std::string, std::string>> ParseNaimCtx(
+    const nlohmann::json& value, std::vector<std::string>* capabilities,
+    std::optional<NaimCtxExecutor>* executor) {
+  const auto invalid = std::make_pair(std::string("naim_ctx"),
+                                      std::string("naim_ctx must be an object with a capabilities "
+                                                  "array and an optional executor"));
+  if (!value.is_object()) return invalid;
+  for (const auto& [key, item] : value.items()) {
+    if (key != "capabilities" && key != "executor") return invalid;
+  }
+  const auto items = value.value("capabilities", nlohmann::json::array());
+  if (!items.is_array()) return invalid;
+  capabilities->clear();
+  for (const auto& capability : items) {
+    if (!capability.is_string() || !IsNaimCtxCapability(capability.get<std::string>()) ||
+        std::find(capabilities->begin(), capabilities->end(), capability.get<std::string>()) !=
+            capabilities->end()) {
+      return std::make_pair(std::string("naim_ctx.capabilities"),
+                            std::string("naim_ctx.capabilities items must be unique: files, "
+                                        "devices or ui"));
+    }
+    capabilities->push_back(capability.get<std::string>());
+  }
+  executor->reset();
+  if (!value.contains("executor")) return std::nullopt;
+  const auto& shape = value.at("executor");
+  // The texts go back to the client in naim_skill_exec: short names only.
+  const auto text = [&](const char* key) {
+    return shape.contains(key) && shape.at(key).is_string() &&
+           !shape.at(key).get_ref<const std::string&>().empty() &&
+           shape.at(key).get_ref<const std::string&>().size() <= 64;
+  };
+  const bool exact = shape.is_object() && shape.size() == 4 && text("runtime") && text("libs") &&
+                     text("sandbox") && shape.contains("maxPackageBytes") &&
+                     shape.at("maxPackageBytes").is_number_integer();
+  const auto sandbox = exact ? shape.at("sandbox").get<std::string>() : std::string{};
+  const auto bytes = exact ? shape.at("maxPackageBytes").get<std::int64_t>() : 0;
+  if (!exact || (sandbox != "appcontainer" && sandbox != "bubblewrap" && sandbox != "seatbelt") ||
+      bytes < kMinExecutorPackageBytes || bytes > kMaxExecutorPackageBytes) {
+    return std::make_pair(std::string("naim_ctx.executor"),
+                          std::string("naim_ctx.executor must be {runtime, libs, sandbox: "
+                                      "appcontainer, bubblewrap or seatbelt, maxPackageBytes: "
+                                      "1 MiB to 64 MiB}"));
+  }
+  *executor = NaimCtxExecutor{shape.at("runtime").get<std::string>(),
+                              shape.at("libs").get<std::string>(), sandbox, bytes};
+  return std::nullopt;
+}
 
 nlohmann::json InteractionRequestValidator::ParsePayload(
     const std::string& body) const {
@@ -293,6 +496,12 @@ InteractionRequestValidator::ValidateToolFields(
       if (!tool_names.insert(function_name).second) {
         return InteractionValidationError{
             "malformed_request", field + ".function.name must be unique", false,
+            nlohmann::json{{"field", field + ".function.name"}}};
+      }
+      if (IsReservedPlaneToolName(function_name)) {
+        return InteractionValidationError{
+            "reserved_plane_tool",
+            "The tool name " + function_name + " is owned by the plane", false,
             nlohmann::json{{"field", field + ".function.name"}}};
       }
       if (function.contains("description") &&
@@ -548,16 +757,16 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
     context->normalized_model = active_model_id;
   }
 
-  if (payload.contains("auto_skills") && !payload.at("auto_skills").is_boolean()) {
+  // The model selects skills from the plane skill index; a request names
+  // skills only in skill_ids.
+  if (payload.contains("auto_skills")) {
     return InteractionValidationError{
         "malformed_request",
-        "auto_skills must be a boolean",
+        "auto_skills was removed: the model selects skills from the plane skill index, "
+        "or the request names them in skill_ids",
         false,
         nlohmann::json{{"field", "auto_skills"}},
     };
-  }
-  if (!payload.contains("auto_skills")) {
-    payload["auto_skills"] = true;
   }
   if (payload.contains("include_reasoning") &&
       !payload.at("include_reasoning").is_boolean()) {
@@ -568,6 +777,22 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
         nlohmann::json{{"field", "include_reasoning"}},
     };
   }
+  if (payload.contains("naim_ctx")) {
+    if (const auto invalid =
+            ParseNaimCtx(payload.at("naim_ctx"), &context->naim_ctx_capabilities,
+                         &context->naim_ctx_executor)) {
+      return InteractionValidationError{
+          "malformed_request",
+          invalid->second,
+          false,
+          nlohmann::json{{"field", invalid->first}},
+      };
+    }
+    payload.erase("naim_ctx");
+  }
+
+  // Only the controller sets the skill index.
+  payload.erase(kPlaneToolsSystemInstructionPayloadKey);
 
   context->payload = std::move(payload);
   return std::nullopt;
@@ -691,8 +916,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
   const InteractionRequestContractSupport request_contract_support;
   const auto applied_skills =
       request_contract_support.RequestAppliedSkills(request_context);
-  const auto auto_applied_skills =
-      request_contract_support.RequestAutoAppliedSkills(request_context);
   const auto skill_resolution_mode =
       request_contract_support.RequestSkillResolutionMode(request_context);
   const auto browsing_summary =
@@ -703,7 +926,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
       request_contract_support.RequestSkillsSessionId(request_context);
   nlohmann::json session_payload = BuildSessionPayload(result);
   session_payload["applied_skills"] = applied_skills;
-  session_payload["auto_applied_skills"] = auto_applied_skills;
   session_payload["skill_resolution_mode"] = skill_resolution_mode;
   session_payload["webgateway"] = browsing_summary;
   session_payload["skills_session_id"] =
@@ -785,7 +1007,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
             {"usage", session_payload.at("usage")},
             {"session", session_payload},
             {"applied_skills", applied_skills},
-            {"auto_applied_skills", auto_applied_skills},
             {"skill_resolution_mode", skill_resolution_mode},
             {"webgateway", browsing_summary},
             {"skills_session_id",
@@ -793,12 +1014,13 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
                  ? nlohmann::json(*skills_session_id)
                  : nlohmann::json(nullptr)},
             {"naim",
-             request_contract_support.BuildInteractionContractMetadata(
-                 resolution,
-                 request_context.request_id,
-                 result.session_id,
-                 static_cast<int>(result.segments.size()),
-                 result.continuation_count)},
+             [&] {
+               auto naim = request_contract_support.BuildInteractionContractMetadata(
+                   resolution, request_context.request_id, result.session_id,
+                   static_cast<int>(result.segments.size()), result.continuation_count);
+               AddContinuationMessages(&naim, result);
+               return naim;
+             }()},
             {"structured_output",
              nlohmann::json{
                  {"mode", StructuredOutputBackend(resolution, request_context)},
@@ -814,6 +1036,13 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
           ? result.assistant_message
           : nlohmann::json{{"role", "assistant"}, {"content", result.content}};
   result.reasoning.AttachTo(&assistant_message);
+  auto naim = request_contract_support.BuildInteractionContractMetadata(
+      resolution,
+      request_context.request_id,
+      result.session_id,
+      static_cast<int>(result.segments.size()),
+      result.continuation_count);
+  AddContinuationMessages(&naim, result);
   return {
       200,
       nlohmann::json{
@@ -830,20 +1059,13 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
           {"usage", session_payload.at("usage")},
           {"session", session_payload},
           {"applied_skills", applied_skills},
-          {"auto_applied_skills", auto_applied_skills},
           {"skill_resolution_mode", skill_resolution_mode},
           {"webgateway", browsing_summary},
           {"skills_session_id",
            skills_session_id.has_value()
                ? nlohmann::json(*skills_session_id)
                : nlohmann::json(nullptr)},
-          {"naim",
-           request_contract_support.BuildInteractionContractMetadata(
-               resolution,
-               request_context.request_id,
-               result.session_id,
-               static_cast<int>(result.segments.size()),
-               result.continuation_count)},
+          {"naim", std::move(naim)},
       },
   };
 }
@@ -867,8 +1089,6 @@ nlohmann::json InteractionStreamPresenter::BuildSessionStartedEvent(
        request_contract_support.ResolveInteractionActiveModelId(resolution)},
       {"applied_skills",
        request_contract_support.RequestAppliedSkills(request_context)},
-      {"auto_applied_skills",
-       request_contract_support.RequestAutoAppliedSkills(request_context)},
       {"skill_resolution_mode",
        request_contract_support.RequestSkillResolutionMode(request_context)},
       {"webgateway",
@@ -1010,8 +1230,6 @@ nlohmann::json InteractionStreamPresenter::BuildSessionCompleteEvent(
       {"session", session_payload},
       {"applied_skills",
        request_contract_support.RequestAppliedSkills(request_context)},
-      {"auto_applied_skills",
-       request_contract_support.RequestAutoAppliedSkills(request_context)},
       {"skill_resolution_mode",
        request_contract_support.RequestSkillResolutionMode(request_context)},
       {"webgateway",
@@ -1020,13 +1238,7 @@ nlohmann::json InteractionStreamPresenter::BuildSessionCompleteEvent(
        skills_session_id.has_value()
            ? nlohmann::json(*skills_session_id)
            : nlohmann::json(nullptr)},
-      {"naim",
-       request_contract_support.BuildInteractionContractMetadata(
-           resolution,
-           request_id,
-           session.session_id,
-           static_cast<int>(session.segments.size()),
-           session.continuation_count)},
+      {"naim", ContractMetadata(resolution, request_id, session)},
   };
 }
 
@@ -1055,8 +1267,6 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
       {"session", session_payload},
       {"applied_skills",
        request_contract_support.RequestAppliedSkills(request_context)},
-      {"auto_applied_skills",
-       request_contract_support.RequestAutoAppliedSkills(request_context)},
       {"skill_resolution_mode",
        request_contract_support.RequestSkillResolutionMode(request_context)},
       {"webgateway",
@@ -1065,13 +1275,7 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
        skills_session_id.has_value()
            ? nlohmann::json(*skills_session_id)
            : nlohmann::json(nullptr)},
-      {"naim",
-       request_contract_support.BuildInteractionContractMetadata(
-           resolution,
-           request_id,
-           session.session_id,
-           static_cast<int>(session.segments.size()),
-           session.continuation_count)},
+      {"naim", ContractMetadata(resolution, request_id, session)},
       {"structured_output",
        request_context.structured_output_json
            ? nlohmann::json{
@@ -1125,6 +1329,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const naim::runtime::ModelIdentity model_identity =
       model_identity_builder.BuildRuntimePreferred(resolution);
   InteractionSessionResult result;
+  result.skill_authoring = request_context.skill_authoring_notices;
   result.effective_completion_policy =
       completion_policy_support.DescribePolicy(resolved_policy);
   result.session_id = request_context.conversation_session_id.empty()
@@ -1134,8 +1339,13 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const bool reasoning_trace = InteractionReasoningTrace::Requested(
       resolution.desired_state, original_payload);
 
-  nlohmann::json current_payload = original_payload;
+  PlaneSession plane = StartPlaneSession(request_context, {}, false);
+  if (BeginPlaneSession(&plane, &result)) {
+    return result;
+  }
+  nlohmann::json current_payload = plane.base_payload;
   for (int segment_index = 0;; ++segment_index) {
+    ApplyPlaneTools(plane, &current_payload);
     const auto segment_started_at = std::chrono::steady_clock::now();
     InteractionUpstreamResponse upstream;
     std::string upstream_body;
@@ -1228,7 +1438,8 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
         ParseIntHeader(upstream.headers, "x-naim-dispatch-queue-wait-ms", 0);
     summary.model_metrics = ReadInteractionModelMetrics(upstream_payload);
     summary.marker_seen = marker_seen_in_segment;
-    if (IsDuplicateContinuationSegment(result.segments, clean_text)) {
+    if (!has_tool_calls && !plane.after_round &&
+        IsDuplicateContinuationSegment(result.segments, clean_text)) {
       result.completion_status = "completed";
       result.stop_reason = "duplicate_continuation_segment";
       break;
@@ -1279,10 +1490,17 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     }
 
     if (has_tool_calls) {
-      result.completion_status = "completed";
-      result.stop_reason = "tool_calls";
+      if (RunPlaneRound(&plane, policy, &result)) {
+        current_payload = plane.base_payload;
+        continue;
+      }
+      if (result.completion_status == "in_progress") {
+        result.completion_status = "completed";
+        result.stop_reason = "tool_calls";
+      }
       break;
     }
+    plane.after_round = false;
 
     if (result.marker_seen &&
         session_reached_target_length_(policy, result.total_completion_tokens)) {
@@ -1311,15 +1529,15 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
       result.stop_reason = "max_elapsed_time_ms_reached";
       break;
     }
-    if (segment_index >= policy.max_continuations) {
+    if (segment_index - PlaneRounds(plane) >= policy.max_continuations) {
       result.completion_status = "incomplete_due_to_limits";
       result.stop_reason = "max_continuations_reached";
       break;
     }
 
-    result.continuation_count = segment_index + 1;
+    result.continuation_count = segment_index + 1 - PlaneRounds(plane);
     current_payload = build_continuation_payload_(
-        original_payload,
+        plane.base_payload,
         result.content,
         policy,
         summary.finish_reason != "length",
@@ -1330,6 +1548,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     result.completion_status = "failed";
     result.stop_reason = "session_state_unresolved";
   }
+  ClosePlaneSession(plane, &result);
   return result;
 }
 
@@ -1646,9 +1865,9 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
     SendEventFn send_event,
     SendDoneFn send_done) const {
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
-  const nlohmann::json& original_payload = request_context.payload;
   const InteractionCompletionPolicySupport completion_policy_support;
   InteractionSessionResult session;
+  session.skill_authoring = request_context.skill_authoring_notices;
   session.effective_completion_policy =
       completion_policy_support.DescribePolicy(resolved_policy);
   session.session_id = session_id;
@@ -1692,8 +1911,21 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         "Interaction session started",
         nlohmann::json{{"plane_name", plane_name}});
 
-    nlohmann::json current_payload = original_payload;
-    for (int segment_index = 0;; ++segment_index) {
+    PlaneSession plane = StartPlaneSession(
+        request_context, [&](const nlohmann::json& event) {
+          auto progress = event;
+          progress["request_id"] = request_id;
+          progress["session_id"] = session.session_id;
+          progress["source"] = "runtime";
+          if (!send_event("progress", progress)) {
+            throw std::runtime_error("failed to write skill progress");
+          }
+        },
+        true);
+    const bool client_first = BeginPlaneSession(&plane, &session);
+    nlohmann::json current_payload = plane.base_payload;
+    for (int segment_index = 0; !client_first; ++segment_index) {
+      ApplyPlaneTools(plane, &current_payload);
       if (!send_event(
               "segment_started",
               stream_presenter.BuildSegmentStartedEvent(
@@ -1711,7 +1943,10 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
       if (session.model.empty() && !segment.model.empty()) {
         session.model = segment.model;
       }
-      if (IsDuplicateContinuationSegment(
+      const bool has_tool_calls = InteractionUpstreamEventParser{}.HasToolCalls(
+          segment.assistant_message);
+      if (!has_tool_calls && !plane.after_round &&
+          IsDuplicateContinuationSegment(
               session.segments, segment.summary.text)) {
         session.completion_status = "completed";
         session.stop_reason = "duplicate_continuation_segment";
@@ -1756,12 +1991,18 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
               {"total_tokens", segment.summary.total_tokens},
           });
 
-      if (InteractionUpstreamEventParser{}.HasToolCalls(
-              session.assistant_message)) {
-        session.completion_status = "completed";
-        session.stop_reason = "tool_calls";
+      if (has_tool_calls) {
+        if (RunPlaneRound(&plane, policy, &session)) {
+          current_payload = plane.base_payload;
+          continue;
+        }
+        if (session.completion_status == "in_progress") {
+          session.completion_status = "completed";
+          session.stop_reason = "tool_calls";
+        }
         break;
       }
+      plane.after_round = false;
 
       if (session.marker_seen &&
           session_reached_target_length_(policy, session.total_completion_tokens)) {
@@ -1790,13 +2031,13 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         session.stop_reason = "max_elapsed_time_ms_reached";
         break;
       }
-      if (segment_index >= policy.max_continuations) {
+      if (segment_index - PlaneRounds(plane) >= policy.max_continuations) {
         session.completion_status = "incomplete_due_to_limits";
         session.stop_reason = "max_continuations_reached";
         break;
       }
 
-      session.continuation_count = segment_index + 1;
+      session.continuation_count = segment_index + 1 - PlaneRounds(plane);
       if (!send_event(
               "continuation_started",
               stream_presenter.BuildContinuationStartedEvent(
@@ -1816,8 +2057,8 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
           });
 
       current_payload = build_continuation_payload_(
-          original_payload,
-          session.content,
+          plane.base_payload,
+          session.content.substr(plane.round_text),
           policy,
           segment.summary.finish_reason != "length",
           session.total_completion_tokens);
@@ -1827,6 +2068,7 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
       session.completion_status = "failed";
       session.stop_reason = "session_state_unresolved";
     }
+    ClosePlaneSession(plane, &session);
     emit_trace(
         "session",
         session.completion_status == "completed" ? "complete" : "incomplete",
@@ -1843,8 +2085,6 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         request_contract_support.RequestSkillsSessionId(request_context);
     session_payload["applied_skills"] =
         request_contract_support.RequestAppliedSkills(request_context);
-    session_payload["auto_applied_skills"] =
-        request_contract_support.RequestAutoAppliedSkills(request_context);
     session_payload["skill_resolution_mode"] =
         request_contract_support.RequestSkillResolutionMode(request_context);
     session_payload["webgateway"] =
@@ -2328,6 +2568,12 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       CompletionMarkerFilterState filter_state;
       nlohmann::json complete_payload = nlohmann::json::object();
       nlohmann::json accumulated_tool_calls = nlohmann::json::array();
+      // public-v1 reads the tool deltas itself and never sends them.
+      const bool hide_plane_tool_deltas =
+          request_context.plane_tools != nullptr &&
+          !(resolution.desired_state.interaction &&
+            resolution.desired_state.interaction->response_protocol == "public-v1");
+      PlaneToolDeltaFilter plane_tool_delta_filter;
       bool saw_complete = false;
       bool upstream_stream_finished = false;
       std::string openai_stream_raw_text;
@@ -2463,7 +2709,13 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
                 upstream_event_parser.MergeToolCallDeltas(
                     &accumulated_tool_calls, delta.at("tool_calls"));
                 mark_first_delta();
-                if (!send_event(
+                // The client never sees the calls of plane tools.
+                const auto visible_tool_calls =
+                    hide_plane_tool_deltas
+                        ? plane_tool_delta_filter.Filter(delta.at("tool_calls"))
+                        : delta.at("tool_calls");
+                if (!visible_tool_calls.empty() &&
+                    !send_event(
                         "delta",
                         nlohmann::json{
                             {"request_id", request_id},
@@ -2472,7 +2724,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
                             {"continuation_index", segment_index},
                             {"model", chunk_payload.value("model", std::string{})},
                             {"delta", ""},
-                            {"tool_calls", delta.at("tool_calls")},
+                            {"tool_calls", visible_tool_calls},
                         })) {
                   throw std::runtime_error(
                       "failed to write downstream tool-call delta");
@@ -2635,6 +2887,19 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
         }
       }
 
+      if (hide_plane_tool_deltas) {
+        // Calls that the filter still held at the end of the stream.
+        if (const auto held = plane_tool_delta_filter.Flush(); !held.empty() &&
+            !send_event("delta", nlohmann::json{{"request_id", request_id},
+                                                {"session_id", session_id},
+                                                {"segment_index", segment_index},
+                                                {"continuation_index", segment_index},
+                                                {"model", result.model},
+                                                {"delta", ""},
+                                                {"tool_calls", held}})) {
+          throw std::runtime_error("failed to write downstream tool-call delta");
+        }
+      }
       const auto segment_finished_at = std::chrono::steady_clock::now();
       const nlohmann::json usage =
           complete_payload.value("usage", nlohmann::json::object());
@@ -2890,7 +3155,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
             : primary_node;
     resolution.target->node_name = route_node;
     resolution.target->direct_proxy_token =
-        store.LoadOrCreateInteractionDirectProxyToken(plane_name);
+        store.LoadOrCreatePlaneRuntimeToken(plane_name);
     if (!IsControllerLocalNode(route_node) &&
         IsLoopbackRuntimeHost(resolution.target->host)) {
       const auto direct_runtime_host =

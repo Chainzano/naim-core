@@ -58,6 +58,10 @@ class InteractionRuntimeServer final {
   HttpResponse PrepareConversation(const HttpRequest &request);
   void ExecuteStream(naim::platform::SocketHandle client_fd, const HttpRequest& request);
   bool ShouldProxyRawRequestThroughController(const HttpRequest& request) const;
+  bool PlaneHasSkills() const;
+  void AddControllerProxyCredentials(
+      const HttpRequest& request,
+      std::vector<std::pair<std::string, std::string>>* headers) const;
   bool HasLocalPlaneStateSnapshot() const;
   HttpResponse ProxyRawRequestThroughController(
       const HttpRequest& request,

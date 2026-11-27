@@ -2,12 +2,14 @@
 #include "app/controller_language_support.h"
 #include "interaction/interaction_response_features.h"
 #include "naim/state/sqlite_store.h"
+#include "skills/plane_tools_service.h"
 #include <algorithm>
 #include <array>
 #include <boost/json/basic_parser_impl.hpp>
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <nlohmann/json-schema.hpp>
 #include <set>
 #include <string_view>
@@ -233,11 +235,16 @@ PreparePublicResponse(const PlaneInteractionResolution &r,
       throw std::invalid_argument("response Skill not attached");
     naim::ControllerStore store(r.db_path);
     const auto skill = store.LoadSkillsFactorySkill(id);
+    const auto current =
+        skill && skill->current_version > 0 && skill->blocked_reason.empty()
+            ? store.LoadSkillVersion(id, skill->current_version)
+            : std::nullopt;
     const auto binding =
         store.LoadPlaneSkillBinding(r.desired_state.plane_name, id);
-    if (!skill || skill->content.empty() || (binding && !binding->enabled))
+    // The response Skill is prompt text: an available instructions version.
+    if (!current || current->kind != "instructions" || current->usage.empty() ||
+        (binding && !binding->enabled))
       throw std::invalid_argument("response Skill unavailable");
-    c->payload["skills_required"] = true;
     for (const auto &tool : c->payload.value("tools", Json::array())) {
       const auto name = tool.at("function").at("name").get<std::string>();
       if (name == "finish_response" || name == "append_response" ||
@@ -283,6 +290,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   result.session_id = context.conversation_session_id.empty()
                           ? context.request_id
                           : context.conversation_session_id;
+  result.skill_authoring = context.skill_authoring_notices;
+  // The finished background skill creation jobs of the session.
+  const auto add_skill_authoring = [&] {
+    if (!result.skill_authoring.empty())
+      result.public_response["skill_authoring"] = result.skill_authoring;
+  };
   Json continuation = Json::array();
   auto payload = context.payload;
   payload.erase("thinking_token_budget");
@@ -294,6 +307,9 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       payload.value("application_result_schema",
                     Json{{"type", "object"}, {"maxProperties", 0}}),
       summaries);
+  // Without an application result schema the result is always {}: a model
+  // that fills it anyway does not fail the response.
+  const bool result_requested = payload.contains("application_result_schema");
   auto append_schema = AppendSchema(summaries);
   const auto language =
       ControllerLanguageSupport::ResolveInteractionPreferredLanguage(
@@ -326,8 +342,15 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   // A valid action explanation in the supplied continuation satisfies the
   // requirement on later application-owned tool rounds.
   bool progress_reported = false;
-  for (const auto &message : payload.value("messages", Json::array())) {
-    if (message.value("role", "") != "assistant")
+  // Only the rounds after the last user message belong to this turn.
+  const auto messages = payload.value("messages", Json::array());
+  auto turn_start = messages.begin();
+  for (auto it = messages.begin(); it != messages.end(); ++it)
+    if (it->is_object() && it->value("role", "") == "user")
+      turn_start = it + 1;
+  for (auto it = turn_start; it != messages.end(); ++it) {
+    const auto &message = *it;
+    if (!message.is_object() || message.value("role", "") != "assistant")
       continue;
     for (const auto &call : message.value("tool_calls", Json::array()))
       if (call.value("function", Json::object()).value("name", "") ==
@@ -406,16 +429,48 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         return true;
     return false;
   };
+  std::optional<PlaneToolsLoop> plane;
+  if (context.plane_tools)
+    plane.emplace(context.plane_tools, [&](const Json &event) {
+      Json progress = event;
+      progress["source"] = "runtime";
+      emit("response.progress", progress);
+    });
+  // The client answers the calls of `message` after the continuation.
+  auto tool_required = [&](const Json &message) {
+    result.assistant_message = message;
+    result.completion_status = "tool_required";
+    result.stop_reason = "tool_calls";
+    result.continuation_messages = continuation;
+    result.public_response = {{"protocol", "public-v1"},
+                              {"request_id", context.request_id},
+                              {"completion_status", "tool_required"},
+                              {"message", message},
+                              {"continuation_messages", continuation}};
+    result.public_response["response_features"] = features;
+    result.public_response["public_updates"] = public_updates;
+    add_skill_authoring();
+    emit("response.tool_required", result.public_response);
+    return result;
+  };
   try {
     emit("response.started",
          {{"source", "runtime"}, {"response_features", features}});
     emit("response.progress",
          {{"source", "runtime"}, {"phase", "context_ready"}});
+    if (plane) {
+      if (const auto client = plane->Begin(&payload)) {
+        continuation.push_back(*client);
+        return tool_required(*client);
+      }
+    }
     const int max_rounds =
         std::min(16, std::max(1, policy.policy.max_continuations + 1));
     for (int round = 0; round < max_rounds;) {
       bool segment_recorded = false;
       bool streamed_current_text = false;
+      // The final answer broke its schema (not an update, a part or a limit).
+      bool final_schema_invalid = false;
       int text_tool_index = -1;
       try {
         const auto elapsed =
@@ -446,19 +501,19 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                          kPublicUpdateKey),
                              required.end());
           }
+        if (plane)
+          plane->ApplyTools(&payload["tools"], application_tool_count);
         if (require_action)
           payload["tools"].push_back(
               Function("report_progress", round_progress_schema));
-        payload["tool_choice"] =
-            require_action ? Json{{"type", "function"},
-                                  {"function", {{"name", "report_progress"}}}}
-            : force_append_retry
-                ? Json{{"type", "function"},
-                       {"function", {{"name", "append_response"}}}}
-            : force_finish_retry
-                ? Json{{"type", "function"},
-                       {"function", {{"name", "finish_response"}}}}
-                : Json("required");
+        // A call that must come next is forced with "required" and a tool
+        // list of only that tool. Some engines (llama.cpp) accept only a
+        // string tool_choice and ignore a named one.
+        const char *forced = require_action       ? "report_progress"
+                             : force_append_retry ? "append_response"
+                             : force_finish_retry ? "finish_response"
+                                                  : nullptr;
+        payload["tool_choice"] = "required";
         payload["parallel_tool_calls"] = false;
         payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
         payload.erase("thinking_token_budget");
@@ -547,8 +602,16 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           pending_updates.push_back(args);
           paired_progress_published = true;
         };
+        auto request = payload;
+        if (forced) {
+          Json only = Json::array();
+          for (const auto &tool : payload.at("tools"))
+            if (tool.at("function").value("name", "") == forced)
+              only.push_back(tool);
+          request["tools"] = std::move(only);
+        }
         const auto segment = run(
-            payload, model_call_index++,
+            request, model_call_index++,
             [&](const std::string &event, const Json &value) {
               if (event == "progress" && value.value("phase", "") == "model")
                 emit("response.progress",
@@ -646,6 +709,47 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           throw ResponseError("parallel_response_tools");
         if (require_action && names[0] != "report_progress")
           throw ResponseError("response_action_explanation_required");
+        if (plane && IsReservedPlaneToolName(names[terminal])) {
+          if (args[terminal].is_discarded())
+            throw ResponseError("response_json_invalid");
+          Json progress_accepted;
+          if (paired) {
+            Validate(round_progress_schema, args[0]);
+            pending_updates.push_back(args[0]);
+            progress_accepted = {{"role", "tool"},
+                                 {"tool_call_id", calls.at(0).at("id")},
+                                 {"content", "{\"accepted\":true}"}};
+          }
+          publish_staged_updates();
+          Json plane_message = message;
+          plane_message["tool_calls"] = Json::array({calls.at(terminal)});
+          auto plane_round = plane->Execute(plane_message);
+          if (plane_round.step == PlaneToolsLoop::Step::kLimit)
+            throw ResponseError("plane_round_limit");
+          if (plane_round.step == PlaneToolsLoop::Step::kClient) {
+            Json client_view = message;
+            client_view["tool_calls"][terminal] =
+                plane_round.client_message.at("tool_calls").at(0);
+            continuation.push_back(client_view);
+            if (paired)
+              continuation.push_back(progress_accepted);
+            return tool_required(client_view);
+          }
+          continuation.push_back(message);
+          payload["messages"].push_back(message);
+          if (paired) {
+            continuation.push_back(progress_accepted);
+            payload["messages"].push_back(progress_accepted);
+          }
+          for (const auto &tool_result : plane_round.results) {
+            continuation.push_back(tool_result);
+            payload["messages"].push_back(tool_result);
+          }
+          force_append_retry = false;
+          force_finish_retry = false;
+          retry_count = 0;
+          continue;
+        }
         const bool application_call = application_tool_allowed(names[terminal]);
         if (!application_call && names[terminal] != "finish_response" &&
             names[terminal] != "append_response" &&
@@ -696,7 +800,14 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         if (paired && !paired_progress_published)
           pending_updates.push_back(args[0]);
         if (names[terminal] == "finish_response") {
-          Validate(schema, args[terminal]);
+          if (!result_requested && args[terminal].is_object())
+            args[terminal]["result"] = Json::object();
+          try {
+            Validate(schema, args[terminal]);
+          } catch (const ResponseError &) {
+            final_schema_invalid = true;
+            throw;
+          }
           if (!saw_tool_delta) {
             streamed_names[terminal] = names[terminal];
             streamed_arguments[terminal] = arguments[terminal];
@@ -715,15 +826,16 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                       {"content", result.content}};
           result.completion_status = "completed";
           result.stop_reason = "stop";
+          // A finished response has no hidden rounds for the client.
           result.public_response = {{"protocol", "public-v1"},
                                     {"request_id", context.request_id},
                                     {"completion_status", "completed"},
                                     {"text", result.content},
                                     {"result", args[terminal].at("result")},
-                                    {"message", result.assistant_message},
-                                    {"continuation_messages", continuation}};
+                                    {"message", result.assistant_message}};
           result.public_response["response_features"] = features;
           result.public_response["public_updates"] = public_updates;
+          add_skill_authoring();
           emit("response.completed", result.public_response);
           return result;
         }
@@ -797,18 +909,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         if (!application_call)
           throw ResponseError("response_tool_not_allowed");
         publish_staged_updates();
-        result.assistant_message = message;
-        result.completion_status = "tool_required";
-        result.stop_reason = "tool_calls";
-        result.public_response = {{"protocol", "public-v1"},
-                                  {"request_id", context.request_id},
-                                  {"completion_status", "tool_required"},
-                                  {"message", message},
-                                  {"continuation_messages", continuation}};
-        result.public_response["response_features"] = features;
-        result.public_response["public_updates"] = public_updates;
-        emit("response.tool_required", result.public_response);
-        return result;
+        return tool_required(message);
       } catch (const std::exception &error) {
         const auto *response_error =
             dynamic_cast<const ResponseError *>(&error);
@@ -819,7 +920,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
             json_error ? "response_tool_contract" : response_error->what();
         const bool retryable_model_output =
             code == "response_truncated" || code == "response_tool_contract" ||
-            code == "response_json_invalid" ||
+            code == "response_json_invalid" || final_schema_invalid ||
             code == "response_chunk_limit" ||
             code == "parallel_response_tools" ||
             code == "response_tool_order" ||
@@ -836,8 +937,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         ++retry_count;
         if (code == "response_truncated")
           reasoning_recovery = true;
-        force_append_retry = !accepted_text.empty() || text_tool_index >= 0;
-        force_finish_retry = !force_append_retry && application_tool_count == 0;
+        // A final answer that breaks its schema is asked again as a final
+        // answer; a cut or broken text continues with a bounded part.
+        force_append_retry =
+            !final_schema_invalid && (!accepted_text.empty() || text_tool_index >= 0);
+        force_finish_retry =
+            !force_append_retry && (final_schema_invalid || application_tool_count == 0);
         continue;
       }
     }
@@ -870,6 +975,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       result.public_response["error"]["details"] = upstream->details();
     result.public_response["response_features"] = features;
     result.public_response["public_updates"] = public_updates;
+    add_skill_authoring();
     emit("response.failed", result.public_response);
     return result;
   }

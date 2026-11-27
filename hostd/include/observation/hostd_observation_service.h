@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "backend/hostd_backend_factory.h"
 #include "naim/state/models.h"
@@ -40,6 +41,14 @@ class IHostdObservationSupport {
       const std::optional<int>& assignment_id,
       const std::optional<int>& rollout_action_id,
       const std::string& severity) const = 0;
+  // Delegates the cgroups of restarted skill-runner containers again. Returns
+  // the failures for the observed state.
+  virtual std::vector<std::string> SuperviseSkillRunnerCgroups(
+      const std::string& node_name, const std::string& state_root) const {
+    (void)node_name;
+    (void)state_root;
+    return {};
+  }
 };
 
 class HostdObservationService {

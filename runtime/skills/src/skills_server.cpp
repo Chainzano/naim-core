@@ -7,12 +7,14 @@
 #include <fstream>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <set>
 #include <stdexcept>
 
 #include "http/controller_http_server_support.h"
 #include "http/controller_http_transport.h"
 #include "infra/controller_network_manager.h"
+#include "naim/security/crypto_utils.h"
 
 namespace naim::skills {
 
@@ -187,15 +189,6 @@ HttpResponse SkillsServer::HandleRequest(const HttpRequest& request) {
   if (request.method == "POST") {
     return HandlePost(request);
   }
-  if (request.method == "PUT") {
-    return HandlePut(request);
-  }
-  if (request.method == "PATCH") {
-    return HandlePatch(request);
-  }
-  if (request.method == "DELETE") {
-    return HandleDelete(request);
-  }
   throw ApiError(405, "method_not_allowed", "method not allowed");
 }
 
@@ -215,39 +208,11 @@ HttpResponse SkillsServer::HandleGet(const HttpRequest& request) {
 
 HttpResponse SkillsServer::HandlePost(const HttpRequest& request) {
   const auto parts = SplitPath(request.path);
-  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "skills") {
-    return BuildJsonResponse(201, store_.CreateSkill(ParseJsonBody(request)));
-  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "sync") {
     return BuildJsonResponse(200, SyncFromController());
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "skills" && parts[2] == "resolve") {
     return BuildJsonResponse(200, store_.ResolveSkills(ParseJsonBody(request)));
-  }
-  throw ApiError(404, "not_found", "route not found");
-}
-
-HttpResponse SkillsServer::HandlePut(const HttpRequest& request) {
-  const auto parts = SplitPath(request.path);
-  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "skills") {
-    return BuildJsonResponse(200, store_.ReplaceSkill(parts[2], ParseJsonBody(request), false));
-  }
-  throw ApiError(404, "not_found", "route not found");
-}
-
-HttpResponse SkillsServer::HandlePatch(const HttpRequest& request) {
-  const auto parts = SplitPath(request.path);
-  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "skills") {
-    return BuildJsonResponse(200, store_.ReplaceSkill(parts[2], ParseJsonBody(request), true));
-  }
-  throw ApiError(404, "not_found", "route not found");
-}
-
-HttpResponse SkillsServer::HandleDelete(const HttpRequest& request) {
-  const auto parts = SplitPath(request.path);
-  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "skills") {
-    store_.DeleteSkill(parts[2]);
-    return BuildJsonResponse(200, nlohmann::json{{"deleted", true}, {"id", parts[2]}});
   }
   throw ApiError(404, "not_found", "route not found");
 }
@@ -306,6 +271,39 @@ void SkillsServer::StartControllerSyncLoop() {
   });
 }
 
+std::vector<std::pair<std::string, std::string>> SkillsServer::ControllerSyncHeaders() const {
+  std::vector<std::pair<std::string, std::string>> headers = {
+      {"Accept", "application/json"},
+      {"Cache-Control", "no-store"},
+      {"X-Naim-Plane-Runtime-Role", "skills"},
+      {"X-Naim-Plane-Runtime-Plane", config_.plane_name},
+      {"X-Naim-Plane-Runtime-Instance", config_.instance_name},
+      {"X-Naim-Plane-Runtime-Node", config_.node_name},
+  };
+  if (!config_.plane_runtime_token.empty()) {
+    headers.emplace_back("Authorization", "Bearer " + config_.plane_runtime_token);
+  }
+  return headers;
+}
+
+std::optional<std::string> SkillsServer::FetchPackage(
+    const naim::controller::ControllerEndpointTarget& target,
+    const std::string& sha256) const {
+  const std::string path = "/api/v1/planes/" + PercentEncodePathSegment(config_.plane_name) +
+                           "/skills/packages/" + PercentEncodePathSegment(sha256);
+  const auto response = SendControllerHttpRequest(target, "GET", path, "", ControllerSyncHeaders());
+  if (response.status_code != 200) {
+    std::cerr << "[naim-skills] package fetch failed: status=" << response.status_code
+              << " sha256=" << sha256 << "\n";
+    return std::nullopt;
+  }
+  if (naim::ComputeSha256Hex(response.body) != sha256) {
+    std::cerr << "[naim-skills] package fetch failed: sha256 mismatch sha256=" << sha256 << "\n";
+    return std::nullopt;
+  }
+  return response.body;
+}
+
 nlohmann::json SkillsServer::SyncFromController() {
   if (config_.controller_url.empty() || config_.plane_name.empty() ||
       config_.plane_name == "unknown") {
@@ -319,19 +317,7 @@ nlohmann::json SkillsServer::SyncFromController() {
     const auto target = ParseControllerEndpointTarget(config_.controller_url);
     const std::string path =
         "/api/v1/planes/" + PercentEncodePathSegment(config_.plane_name) + "/skills";
-    const auto response = SendControllerHttpRequest(
-        target,
-        "GET",
-        path,
-        "",
-        {
-            {"Accept", "application/json"},
-            {"Cache-Control", "no-store"},
-            {"X-Naim-Plane-Runtime-Role", "skills"},
-            {"X-Naim-Plane-Runtime-Plane", config_.plane_name},
-            {"X-Naim-Plane-Runtime-Instance", config_.instance_name},
-            {"X-Naim-Plane-Runtime-Node", config_.node_name},
-        });
+    const auto response = SendControllerHttpRequest(target, "GET", path, "", ControllerSyncHeaders());
     if (response.status_code != 200) {
       std::cerr << "[naim-skills] controller sync skipped: status="
                 << response.status_code << " path=" << path << "\n";
@@ -352,38 +338,56 @@ nlohmann::json SkillsServer::SyncFromController() {
       };
     }
 
-    std::set<std::string> selected_ids;
-    int synced_count = 0;
+    std::vector<nlohmann::json> items;
+    std::map<std::string, std::string> packages;
+    // Skills whose packages are not available now keep their replica copy.
+    std::set<std::string> keep_ids;
     for (const auto& item : payload.at("skills")) {
-      if (!item.is_object() || !item.contains("id") || !item.at("id").is_string()) {
+      if (!item.is_object() || !item.contains("id") || !item.at("id").is_string() ||
+          item.at("id").get_ref<const std::string&>().empty()) {
         continue;
       }
       const std::string skill_id = item.at("id").get<std::string>();
-      if (skill_id.empty()) {
-        continue;
+      std::set<std::string> needed;
+      const auto add_package = [&needed](const nlohmann::json& version) {
+        if (version.is_object() && version.contains("package") &&
+            version.at("package").is_object() &&
+            version.at("package").contains("sha256") &&
+            version.at("package").at("sha256").is_string() &&
+            !version.at("package").at("sha256").get_ref<const std::string&>().empty()) {
+          needed.insert(version.at("package").at("sha256").get<std::string>());
+        }
+      };
+      add_package(item.value("current", nlohmann::json(nullptr)));
+      for (const auto& version : item.value("chain", nlohmann::json::array())) {
+        add_package(version);
       }
-      selected_ids.insert(skill_id);
-      store_.ReplaceSkill(skill_id, item, false);
-      ++synced_count;
-    }
-
-    const auto existing = store_.ListSkills();
-    if (existing.is_array()) {
-      for (const auto& item : existing) {
-        if (!item.is_object() || !item.contains("id") || !item.at("id").is_string()) {
+      bool complete = true;
+      for (const auto& sha256 : needed) {
+        if (packages.count(sha256) != 0 || store_.HasPackage(sha256)) {
           continue;
         }
-        const std::string skill_id = item.at("id").get<std::string>();
-        if (!skill_id.empty() && selected_ids.count(skill_id) == 0) {
-          store_.DeleteSkill(skill_id);
+        auto blob = FetchPackage(target, sha256);
+        if (!blob.has_value()) {
+          complete = false;
+          break;
         }
+        packages.emplace(sha256, std::move(*blob));
       }
+      if (!complete) {
+        keep_ids.insert(skill_id);
+        continue;
+      }
+      items.push_back(item);
     }
 
-    std::cout << "[naim-skills] controller sync ok skills=" << synced_count << "\n";
+    store_.ReplaceCatalog(items, packages, keep_ids);
+    std::cout << "[naim-skills] controller sync skills=" << items.size()
+              << " failed=" << keep_ids.size() << "\n";
     return nlohmann::json{
-        {"status", "ok"},
-        {"skills", synced_count},
+        {"status", keep_ids.empty() ? "ok" : "partial"},
+        {"skills", items.size()},
+        {"failed_skill_ids", keep_ids},
         {"plane_name", config_.plane_name},
     };
   } catch (const std::exception& error) {

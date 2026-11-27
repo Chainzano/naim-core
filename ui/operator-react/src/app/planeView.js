@@ -1,19 +1,29 @@
 import { CHAT_LANGUAGE_OPTIONS } from "./constants.js";
 import { compactBytes } from "./format.js";
 
-export function buildEmptySkillForm() {
+// Binding of a Skills Factory skill to one plane.
+export function buildEmptySkillBindingForm() {
   return {
     id: "",
-    name: "",
-    groupPath: "",
-    description: "",
-    content: "",
-    matchTermsText: "",
-    internal: false,
     enabled: true,
     sessionIdsText: "",
     naimLinksText: "",
+    allowedEffects: ["read"],
   };
+}
+
+// Program effects that a plane binding can allow. Context operations on the
+// device (files, devices, UI) are approved by the client itself.
+export const PROGRAM_BINDING_EFFECTS = [
+  { value: "read", label: "Read", detail: "Knowledge Vault and client files" },
+  { value: "write", label: "Write", detail: "Changes data" },
+  { value: "network", label: "Network", detail: "Web pages through WebGateway" },
+  { value: "device", label: "Device", detail: "Device commands and app actions" },
+];
+
+export function normalizeAllowedEffects(value) {
+  const allowed = new Set(Array.isArray(value) ? value : ["read"]);
+  return PROGRAM_BINDING_EFFECTS.map((effect) => effect.value).filter((effect) => allowed.has(effect));
 }
 
 export function normalizeChatLanguage(value) {
@@ -179,8 +189,6 @@ export function compactSkillList(items) {
 
 export function buildChatEnrichmentMeta(payload = {}, session = {}, previous = null) {
   const appliedSkills = payload.applied_skills || session.applied_skills || previous?.appliedSkills || [];
-  const autoAppliedSkills =
-    payload.auto_applied_skills || session.auto_applied_skills || previous?.autoAppliedSkills || [];
   const knowledge =
     payload.knowledge ||
     payload.knowledge_context ||
@@ -197,13 +205,11 @@ export function buildChatEnrichmentMeta(payload = {}, session = {}, previous = n
     null;
   const hasPayload =
     (Array.isArray(appliedSkills) && appliedSkills.length > 0) ||
-    (Array.isArray(autoAppliedSkills) && autoAppliedSkills.length > 0) ||
     Boolean(knowledge) ||
     Boolean(compression);
   return hasPayload
     ? {
         appliedSkills,
-        autoAppliedSkills,
         knowledge,
         compression,
       }

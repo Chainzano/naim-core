@@ -12,7 +12,6 @@ void Expect(bool value, const char *message) {
 json Request() {
   return {{"context_mode", "provided_only"},
           {"store", false},
-          {"auto_skills", false},
           {"web_lookup_disabled", true},
           {"messages",
            json::array(
@@ -46,7 +45,11 @@ int provided_context_policy_tests() {
   policy.Validate(profiled);
   profiled["interaction_profile"] = 7;
   Rejected(profiled);
-  for (const auto *field : {"store", "auto_skills", "web_lookup_disabled"}) {
+  // auto_skills was removed: it is an unsupported field.
+  auto removed = payload;
+  removed["auto_skills"] = false;
+  Rejected(removed);
+  for (const auto *field : {"store", "web_lookup_disabled"}) {
     auto invalid = payload;
     invalid.erase(field);
     Rejected(invalid);
@@ -60,6 +63,18 @@ int provided_context_policy_tests() {
     invalid[field] = "untrusted-reference";
     Rejected(invalid);
   }
+  // Program skills: explicit instructions skills and the client executor.
+  auto skills = payload;
+  skills["skill_ids"] = json::array({"maglev-console-task"});
+  skills["naim_ctx"] = {{"capabilities", {"files"}}};
+  naim::controller::ProvidedContextPolicy{}.Validate(skills);
+  for (const auto &bad : {json::array({1}), json::array({""}), json("id")}) {
+    auto invalid = skills;
+    invalid["skill_ids"] = bad;
+    Rejected(invalid);
+  }
+  skills["naim_ctx"] = "files";
+  Rejected(skills);
   auto invalid = payload;
   invalid["context_mode"] = "unknown";
   Rejected(invalid);

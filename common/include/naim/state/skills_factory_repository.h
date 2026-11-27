@@ -12,6 +12,8 @@
 
 namespace naim {
 
+// Canonical skills: skill records, their versions and package blobs in
+// RocksDB, and the skill ID index in SQLite for plane binding foreign keys.
 class SkillsFactoryRepository final {
  public:
   explicit SkillsFactoryRepository(sqlite3* db);
@@ -22,14 +24,23 @@ class SkillsFactoryRepository final {
 
   void Initialize(const std::function<void()>& initialize_schema);
 
-  void UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill);
-  std::optional<SkillsFactorySkillRecord> LoadSkillsFactorySkill(const std::string& skill_id) const;
-  std::vector<SkillsFactorySkillRecord> LoadSkillsFactorySkills() const;
-  std::vector<SkillsFactorySkillRecord> UpsertAndLoadSkillsFactorySkills(
-      const std::vector<SkillsFactorySkillRecord>& seed_skills);
+  // Writes the skill record, the given versions and the package blobs that
+  // are not stored yet in one batch.
+  void SaveSkill(const SkillsFactorySkillRecord& skill,
+                 const std::vector<SkillVersionRecord>& versions,
+                 const std::vector<SkillPackageBlob>& packages);
+  std::optional<SkillsFactorySkillRecord> LoadSkill(const std::string& skill_id) const;
+  std::vector<SkillsFactorySkillRecord> LoadSkills() const;
+  std::optional<SkillVersionRecord> LoadVersion(const std::string& skill_id, int version) const;
+  std::vector<SkillVersionRecord> LoadVersions(const std::string& skill_id) const;
+  std::vector<SkillVersionRecord> LoadAllVersions() const;
+  std::optional<SkillPackageBlob> LoadPackage(const std::string& sha256) const;
   std::vector<PlaneSkillCatalogRecord> LoadPlaneSkillCatalog(
       const std::string& plane_name, const std::vector<std::string>& skill_ids) const;
-  bool DeleteSkillsFactorySkill(const std::string& skill_id);
+  // Deletes the skill, its versions and the package blobs that no other
+  // version uses. Removes the plane bindings of the skill.
+  bool DeleteSkill(const std::string& skill_id);
+
   void UpsertSkillsFactoryGroup(const SkillsFactoryGroupRecord& group);
   std::vector<SkillsFactoryGroupRecord> LoadSkillsFactoryGroups() const;
   bool DeleteSkillsFactoryGroup(const std::string& path);
@@ -44,7 +55,6 @@ class SkillsFactoryRepository final {
   int DeletePlaneSkillBindingsForSkill(const std::string& skill_id);
 
  private:
-  static SkillsFactorySkillRecord ReadSkillsFactorySkill(sqlite3_stmt* statement);
   static SkillsFactoryGroupRecord ReadSkillsFactoryGroup(sqlite3_stmt* statement);
   static PlaneSkillBindingRecord ReadPlaneSkillBinding(sqlite3_stmt* statement);
 

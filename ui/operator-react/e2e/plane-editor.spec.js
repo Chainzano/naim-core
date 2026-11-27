@@ -179,31 +179,36 @@ const hostdHosts = [
 const skillsFactoryPayload = {
   groups: [],
   skills: [
-    { id: "lt-demoapp-demoexchange-auth-session", name: "DemoExchange auth session", group_path: "lt-demoapp/demoexchange/auth", enabled: true },
-    { id: "lt-demoapp-demoexchange-account-balances", name: "DemoExchange account balances", group_path: "lt-demoapp/demoexchange/account", enabled: true },
-    { id: "lt-demoapp-demoexchange-market-data", name: "DemoExchange market data", group_path: "lt-demoapp/demoexchange/market-data", enabled: true },
-    { id: "lt-demoapp-demoexchange-market-exchange", name: "DemoExchange market exchange", group_path: "lt-demoapp/demoexchange/spot", enabled: true },
-    { id: "lt-demoapp-demoexchange-copy-trading-discovery", name: "DemoExchange copy trading discovery", group_path: "lt-demoapp/demoexchange/copy-trading", enabled: true },
-    { id: "lt-demoapp-demoexchange-copy-trading-actions", name: "DemoExchange copy trading actions", group_path: "lt-demoapp/demoexchange/copy-trading", enabled: true },
-    { id: "lt-demoapp-demoexchange-spot-order-clarification", name: "DemoExchange spot order clarification", group_path: "lt-demoapp/demoexchange/spot", enabled: true },
-    { id: "lt-demoapp-demoexchange-user-streams", name: "DemoExchange user streams", group_path: "lt-demoapp/demoexchange/streams", enabled: true },
-    { id: "lt-demoapp-market-overview-report", name: "Market overview report", group_path: "lt-demoapp/market", enabled: true },
-    { id: "lt-demoapp-market-asset-report", name: "Asset market report", group_path: "lt-demoapp/market", enabled: true },
-    { id: "lt-demoapp-market-forecast", name: "Asset market forecast", group_path: "lt-demoapp/market", enabled: true },
-    { id: "lt-demoapp-market-source-mix", name: "Asset source mix", group_path: "lt-demoapp/market", enabled: true },
+    { id: "lt-demoapp-demoexchange-auth-session", name: "DemoExchange auth session", group_path: "lt-demoapp/demoexchange/auth", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-account-balances", name: "DemoExchange account balances", group_path: "lt-demoapp/demoexchange/account", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-market-data", name: "DemoExchange market data", group_path: "lt-demoapp/demoexchange/market-data", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-market-exchange", name: "DemoExchange market exchange", group_path: "lt-demoapp/demoexchange/spot", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-copy-trading-discovery", name: "DemoExchange copy trading discovery", group_path: "lt-demoapp/demoexchange/copy-trading", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-copy-trading-actions", name: "DemoExchange copy trading actions", group_path: "lt-demoapp/demoexchange/copy-trading", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-spot-order-clarification", name: "DemoExchange spot order clarification", group_path: "lt-demoapp/demoexchange/spot", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-demoexchange-user-streams", name: "DemoExchange user streams", group_path: "lt-demoapp/demoexchange/streams", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-market-overview-report", name: "Market overview report", group_path: "lt-demoapp/market", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-market-asset-report", name: "Asset market report", group_path: "lt-demoapp/market", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-market-forecast", name: "Asset market forecast", group_path: "lt-demoapp/market", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
+    { id: "lt-demoapp-market-source-mix", name: "Asset source mix", group_path: "lt-demoapp/market", kind: "instructions", current_version: 1, review_status: "approved", plane_names: [] },
     {
       id: "lt-demoapp-demoexchange-account-balances-with-extra-long-regression-suffix",
       name: "DemoExchange account balances",
       group_path: "demoexchange/account",
-      enabled: true,
-      match_terms: ["balance", "portfolio"],
+      kind: "program",
+      current_version: 2,
+      review_status: "approved",
+      blocked_reason: "parent table-read v1 is revoked",
+      plane_names: [],
     },
     {
       id: "lt-demoapp-market-overview-report-with-extra-long-regression-suffix",
       name: "Market overview report",
       group_path: "demoexchange/market",
-      enabled: true,
-      match_terms: ["market", "overview"],
+      kind: "instructions",
+      current_version: 0,
+      review_status: "",
+      plane_names: [],
     },
   ],
 };
@@ -1063,5 +1068,72 @@ for (const viewport of [
     const generated = JSON.parse(await page.locator("#plane-editor-json").inputValue());
     expect(generated.interaction.reasoning).toEqual({ instant_budget: 256, standard_budget: 256 });
     expect(generated.runtime.reasoning_end_text).toBe("I must answer now.");
+  });
+}
+
+async function captureProgramSkills(page, name, wholeView = false) {
+  if (!process.env.NAIM_PROGRAM_SKILLS_SHOTS) return;
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(process.env.NAIM_PROGRAM_SKILLS_SHOTS, { recursive: true });
+  const section = page.locator("details.plane-advanced-section").filter({
+    has: page.getByText("Program skills", { exact: true }),
+  }).first();
+  await section.scrollIntoViewIfNeeded();
+  const path = `${process.env.NAIM_PROGRAM_SKILLS_SHOTS}/program-skills-${page.viewportSize().width}-${name}.png`;
+  if (wholeView) {
+    await page.screenshot({ path });
+    return;
+  }
+  // The sticky editor actions would cover the lower part of the section.
+  const actions = page.locator(".plane-editor-actions");
+  await actions.evaluate((element) => { element.style.visibility = "hidden"; });
+  await section.screenshot({ path });
+  await actions.evaluate((element) => { element.style.visibility = ""; });
+}
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`program skills switch and effect policy at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneEditor(page, viewport);
+    await openEditorStep(page, "Features");
+    const programs = page.getByRole("checkbox", { name: "Program skills", exact: true });
+    await expect(programs).toHaveCount(0);
+    await page.getByRole("button", { name: /^Skills Enable a dedicated plane-scoped Skills service/ }).click();
+    const authoring = page.getByRole("checkbox", { name: "Model creates skills", exact: true });
+    await expect(programs).not.toBeChecked();
+    await expect(authoring).toBeDisabled();
+    await programs.check();
+    await expect(authoring).toBeChecked();
+    await expect(authoring).toHaveAccessibleDescription(/changes only skills that a model created/);
+    const effects = page.getByRole("group", { name: "Effects of model skills" });
+    const effect = (label) => effects.getByRole("checkbox", { name: new RegExp(`^${label}`) });
+    await expect(effect("Read")).toBeChecked();
+    await expect(effect("Device")).toBeChecked();
+    await expect(effect("Write")).not.toBeChecked();
+    await expect(effect("Network")).not.toBeChecked();
+    await expectNoHorizontalOverflow(page);
+    await captureProgramSkills(page, "default");
+    await captureProgramSkills(page, "editor", true);
+
+    await authoring.uncheck();
+    await expect(authoring).toHaveAccessibleDescription(/Off: the model uses only approved skills/);
+    await expect(effect("Read")).toBeDisabled();
+    await captureProgramSkills(page, "off");
+
+    await authoring.check();
+    await effect("Write").check();
+    await effect("Device").uncheck();
+    await expectNoHorizontalOverflow(page);
+    await captureProgramSkills(page, "changed");
+
+    await openEditorStep(page, "Advanced");
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
+    expect(state.skills.programs).toEqual({
+      enabled: true,
+      model_authoring: { enabled: true, allowed_effects: ["read", "write"] },
+    });
   });
 }

@@ -232,8 +232,9 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
     if (!payload.at("expected_version_id").is_string()) {
       throw std::runtime_error("expected_version_id must be a string");
     }
+    // A deleted block has no current version: "" creates it again.
     const auto existing = repository_->GetJson("blocks:" + block.block_id);
-    const auto current = existing.has_value()
+    const auto current = existing.has_value() && !IsDeletedRecord(*existing)
         ? existing->value("version_id", std::string{}) : std::string{};
     if (current != payload.at("expected_version_id").get<std::string>()) {
       return nlohmann::json{{"status", "version_conflict"},
@@ -254,8 +255,9 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
     block.content_hash = naim::ComputeSha256Hex(block.title + "\n" + block.body);
   }
 
+  // An identical rewrite changes nothing; a deleted block is written again.
   if (const auto existing = repository_->GetJson("blocks:" + block.block_id);
-      existing.has_value() &&
+      existing.has_value() && !IsDeletedRecord(*existing) &&
       existing->value("version_id", std::string{}) == block.version_id &&
       existing->value("knowledge_id", std::string{}) == block.knowledge_id &&
       existing->value("content_hash", std::string{}) == block.content_hash &&
@@ -614,6 +616,75 @@ nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id) const {
   }
 
   return nlohmann::json{{"block", *block}};
+}
+
+nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id,
+                                         const std::vector<std::string>& admitted_scopes) const {
+  auto result = ReadBlock(block_id);
+  if (result.contains("block") &&
+      !naim::knowledge::ProtectedScopesAdmitted(
+          result.at("block").value("scope_ids", nlohmann::json::array()), admitted_scopes)) {
+    return nlohmann::json{{"error", "not_found"}, {"message", "block not found"}};
+  }
+  return result;
+}
+
+nlohmann::json KnowledgeStore::ResolveHead(const std::string& knowledge_id,
+                                           const std::vector<std::string>& admitted_scopes) const {
+  auto result = ResolveHead(knowledge_id);
+  const auto& head = result.at("head");
+  if (head.is_object()) {
+    const auto block = repository_->GetJson("blocks:" + head.value("head_block_id", std::string{}));
+    if (block.has_value() &&
+        !naim::knowledge::ProtectedScopesAdmitted(
+            block->value("scope_ids", nlohmann::json::array()), admitted_scopes)) {
+      return nlohmann::json{{"head", nullptr}};
+    }
+  }
+  return result;
+}
+
+std::vector<std::string> KnowledgeStore::AdmittedScopes(const nlohmann::json& payload) {
+  std::vector<std::string> scopes;
+  for (const auto& scope : JsonStringArray(payload.value(kAdmittedScopesField, nlohmann::json::array()))) {
+    if (naim::knowledge::IsProtectedKnowledgeScope(scope)) scopes.push_back(scope);
+  }
+  return scopes;
+}
+
+void KnowledgeStore::RestrictProtectedScopes(nlohmann::json& payload) {
+  if (!payload.is_object()) return;
+  const auto admitted = AdmittedScopes(payload);
+  const auto allowed = [&](const nlohmann::json& scope) {
+    return !scope.is_string() ||
+           !naim::knowledge::IsProtectedKnowledgeScope(scope.get_ref<const std::string&>()) ||
+           std::find(admitted.begin(), admitted.end(), scope.get_ref<const std::string&>()) !=
+               admitted.end();
+  };
+  if (auto it = payload.find("scope_ids"); it != payload.end() && it->is_array()) {
+    nlohmann::json kept = nlohmann::json::array();
+    for (const auto& scope : *it) {
+      if (allowed(scope)) kept.push_back(scope);
+    }
+    *it = std::move(kept);
+  }
+  for (const auto* field : {"scope_id", "owner_scope"}) {
+    if (auto it = payload.find(field); it != payload.end() && !allowed(*it)) payload.erase(it);
+  }
+}
+
+nlohmann::json KnowledgeStore::AdmittedAccess(const std::vector<std::string>& admitted_scopes) {
+  nlohmann::json access = nlohmann::json::object();
+  nlohmann::json subjects = nlohmann::json::array();
+  for (const auto& scope : admitted_scopes) {
+    if (scope.starts_with("owner:")) {
+      access["owner_scope"] = scope;
+    } else if (naim::knowledge::IsProtectedKnowledgeScope(scope)) {
+      subjects.push_back(scope);
+    }
+  }
+  if (!subjects.empty()) access["scope_ids"] = subjects;
+  return access;
 }
 
 nlohmann::json KnowledgeStore::ResolveHead(const std::string& knowledge_id) const {
@@ -1415,7 +1486,8 @@ bool KnowledgeStore::GraphBlockVisible(const nlohmann::json &block,
   const auto scope = access.value("scope_id", std::string{});
   if (!scope.empty())
     scopes.push_back(scope);
-  if (!ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), scopes))
+  if (!ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), scopes,
+                    RequestOwnerScope(access)))
     return false;
   const auto data = block.value("payload", nlohmann::json::object());
   if (data.is_object() && data.value("visibility", "") == "private" &&
@@ -1449,7 +1521,7 @@ nlohmann::json KnowledgeStore::Neighbors(const std::string &block_id,
       scopes.push_back(scope);
     if (!IsDeletedRecord(edge) &&
         ScopeAllowed(edge.value("scope_ids", nlohmann::json::array()),
-                     scopes) &&
+                     scopes, RequestOwnerScope(access)) &&
         from && to && GraphBlockVisible(*from, access) &&
         GraphBlockVisible(*to, access)) {
       const auto id = edge.value("relation_id", std::string{});
@@ -1514,6 +1586,7 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
              !scope_id.empty()) {
     requested_scopes.push_back(scope_id);
   }
+  const auto owner_scope = RequestOwnerScope(payload);
   const int limit = std::max(1, std::min(100, payload.value("limit", 20)));
   const std::string lowered_query = KnowledgeTextProcessor::Lowercase(query);
   auto query_terms = QueryTerms(query);
@@ -1530,6 +1603,10 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
     query_terms.resize(kMaximumIndexedTerms);
   }
   std::set<std::string> candidate_block_ids;
+  // The owner data has its own small budget, so that it does not take the
+  // candidates of the plane knowledge.
+  constexpr std::size_t kMaximumOwnerCandidatesPerTerm = 32;
+  std::set<std::string> owner_candidate_ids;
   if (!list_all) {
     for (const auto& knowledge_id : selected_filter) {
       if (candidate_block_ids.size() >= kMaximumIndexedCandidates) {
@@ -1546,6 +1623,13 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
     }
     if (!plane_id.empty()) {
       for (const auto& term : query_terms) {
+        if (!owner_scope.empty()) {
+          const auto prefix = ScopedRetrievalTermPrefix(plane_id, owner_scope, term);
+          for (const auto& key :
+               repository_->ScanRetrievalKeys(prefix, kMaximumOwnerCandidatesPerTerm)) {
+            if (key.size() > prefix.size()) owner_candidate_ids.insert(key.substr(prefix.size()));
+          }
+        }
         std::set<std::string> prefixes;
         if (requested_scopes.empty()) {
           prefixes.insert(RetrievalTermPrefix(plane_id, term));
@@ -1583,6 +1667,7 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
     }
   }
 
+  candidate_block_ids.insert(owner_candidate_ids.begin(), owner_candidate_ids.end());
   std::vector<std::pair<int, nlohmann::json>> scored_results;
   const auto score_block = [&](const nlohmann::json& block) {
     if (IsDeletedRecord(block)) {
@@ -1606,7 +1691,8 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
     }
     // Apply the caller's scope before ranking or consuming the result limit.
     if (!plane_id.empty() &&
-        !ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), requested_scopes)) {
+        !ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), requested_scopes,
+                      owner_scope)) {
       return;
     }
     int score = query.empty() || list_all
@@ -1628,13 +1714,16 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
         from == block.value("block_id", std::string{}) ? to : from;
       const auto neighbor = repository_->GetJson("blocks:" + neighbor_id);
       if (neighbor.has_value() && !IsDeletedRecord(*neighbor) &&
-          ScopeAllowed(neighbor->value("scope_ids", nlohmann::json::array()), requested_scopes) &&
+          ScopeAllowed(neighbor->value("scope_ids", nlohmann::json::array()), requested_scopes,
+                       owner_scope) &&
           (plane_id.empty() || neighbor->value("owner_plane_id", std::string{}) == plane_id)) {
         score += TokenSearchScore(lowered_query, query_terms, BlockSearchText(*neighbor), 3);
       }
     }
     const auto scope_ids = block.value("scope_ids", nlohmann::json::array());
-    if (!ScopeAllowed(scope_ids, requested_scopes)) {
+    if (!ScopeAllowed(scope_ids, requested_scopes, owner_scope)) {
+      // Private data of another owner is not shown, also not as an id.
+      if (!naim::knowledge::ProtectedScopesAdmitted(scope_ids, {})) return;
       scored_results.push_back({score, nlohmann::json{
                                                       {"block_id", block.value("block_id", std::string{})},
                                                       {"knowledge_id", knowledge_id},
@@ -1722,6 +1811,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
                                             {"plane_id", request.plane_id},
                                             {"scope_id", request.scope_id},
                                             {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
+                                            {"owner_scope", RequestOwnerScope(payload)},
                                             {"limit", std::max(1, std::min(20, request.token_budget / 600))},
                                             });
   nlohmann::json context = nlohmann::json::array();
@@ -1770,6 +1860,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
         {"scope_ids", payload.value("scope_ids", request.scope_id.empty()
             ? nlohmann::json::array() : nlohmann::json::array({request.scope_id}))},
         {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
+        {"owner_scope", RequestOwnerScope(payload)},
         {"_retrieval_trace", payload.value("_retrieval_trace", nlohmann::json::object())},
         {"max_nodes", 1000}, {"max_edges", 4000}});
     graph_warnings = graph.value("warnings", nlohmann::json::array());
@@ -3856,13 +3947,18 @@ void KnowledgeStore::IndexInteractionBlock(
   }
   const std::string reference =
     nlohmann::json{{"block_id", block_id}}.dump();
+  auto scopes = JsonStringArray(block.value("scope_ids", nlohmann::json::array()));
+  // Private data of one owner is found only through its scope, so that it
+  // does not take the candidate limit of the plane index.
+  const bool owner_private =
+      !scopes.empty() && std::all_of(scopes.begin(), scopes.end(), [](const std::string& scope) {
+        return naim::knowledge::IsProtectedKnowledgeScope(scope);
+      });
+  if (scopes.empty()) scopes.emplace_back();
   for (const auto& term : KnowledgeTextProcessor::TermsForBlock(block)) {
-    repository_->PutRetrieval(
-      batch,
-      RetrievalTermPrefix(plane_id, term) + block_id,
-      reference);
-    auto scopes = JsonStringArray(block.value("scope_ids", nlohmann::json::array()));
-    if (scopes.empty()) scopes.emplace_back();
+    if (!owner_private) {
+      repository_->PutRetrieval(batch, RetrievalTermPrefix(plane_id, term) + block_id, reference);
+    }
     for (const auto& scope : scopes)
       repository_->PutRetrieval(batch, ScopedRetrievalTermPrefix(plane_id, scope, term) + block_id,
                                 reference);
@@ -4053,32 +4149,16 @@ void KnowledgeStore::PersistReviewItem(const naim::knowledge::ReviewItem& item) 
 
 bool KnowledgeStore::ScopeAllowed(
   const nlohmann::json& record_scope_ids,
-  const std::vector<std::string>& requested_scope_ids) const {
-  if (record_scope_ids.is_array()) {
-    for (const auto& scope : record_scope_ids) {
-      if (!scope.is_string()) {
-        continue;
-      }
-      const auto& scope_id = scope.get_ref<const std::string&>();
-      if (scope_id.starts_with("external_subject:") &&
-          std::find(requested_scope_ids.begin(), requested_scope_ids.end(), scope_id) ==
-              requested_scope_ids.end()) {
-        return false;
-      }
-    }
-  }
-  if (requested_scope_ids.empty()) {
-    return true;
-  }
-  if (!record_scope_ids.is_array() || record_scope_ids.empty()) {
-    return true;
-  }
-  for (const auto& scope : requested_scope_ids) {
-    if (KnowledgeTextProcessor::JsonArrayContainsString(record_scope_ids, scope)) {
-      return true;
-    }
-  }
-  return false;
+  const std::vector<std::string>& requested_scope_ids,
+  const std::string& owner_scope) const {
+  return naim::knowledge::KnowledgeScopeAllowed(record_scope_ids, requested_scope_ids, owner_scope);
+}
+
+std::string KnowledgeStore::RequestOwnerScope(const nlohmann::json& payload) {
+  const auto value = payload.value("owner_scope", nlohmann::json());
+  return value.is_string() && value.get_ref<const std::string&>().starts_with("owner:")
+             ? value.get<std::string>()
+             : std::string{};
 }
 
 std::vector<std::string> KnowledgeStore::JsonStringArray(const nlohmann::json& value) {

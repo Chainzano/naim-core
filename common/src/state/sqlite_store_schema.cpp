@@ -243,6 +243,12 @@ void InitializeSchema(
     const LoadDesiredStateFn& load_desired_state) {
   Exec(db, std::string(bootstrap_sql));
   sqlite_store_support::EnsureAccessKeySchema(db);
+  EnsureColumn(db, "plane_skill_bindings", "allowed_effects_json",
+               "allowed_effects_json TEXT NOT NULL DEFAULT '[\"read\"]'");
+  EnsureColumn(db, "skill_calls", "placement", "placement TEXT NOT NULL DEFAULT 'plane'");
+  EnsureColumn(db, "skill_calls", "client_journal_json",
+               "client_journal_json TEXT NOT NULL DEFAULT '[]'");
+  EnsureColumn(db, "skill_calls", "revision", "revision INTEGER NOT NULL DEFAULT 0");
   EnsureColumn(
       db,
       "model_library_download_jobs",
@@ -327,36 +333,6 @@ void InitializeSchema(
       "planes",
       "desired_state_json",
       "desired_state_json TEXT NOT NULL DEFAULT ''");
-  // After migration this table contains only the foreign-key ID index.
-  if (sqlite_store_support::TableHasColumn(db, "skills_factory_skills", "content")) {
-    EnsureColumn(
-        db,
-        "skills_factory_skills",
-        "group_path",
-        "group_path TEXT NOT NULL DEFAULT ''");
-    EnsureColumn(
-        db,
-        "skills_factory_skills",
-        "match_terms_json",
-        "match_terms_json TEXT NOT NULL DEFAULT '[]'");
-    EnsureColumn(
-        db,
-        "skills_factory_skills",
-        "internal",
-        "internal INTEGER NOT NULL DEFAULT 0");
-    EnsureColumn(db, "skills_factory_skills", "match_patterns_json",
-                 "match_patterns_json TEXT NOT NULL DEFAULT '[]'");
-    EnsureColumn(db, "skills_factory_skills", "tool_groups_json",
-                 "tool_groups_json TEXT NOT NULL DEFAULT '[]'");
-    EnsureColumn(db, "skills_factory_skills", "allowed_tools_json",
-                 "allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
-    EnsureColumn(db, "skills_factory_skills", "output_contract",
-                 "output_contract TEXT NOT NULL DEFAULT ''");
-    EnsureColumn(db, "skills_factory_skills", "skill_execution_mode",
-                 "skill_execution_mode TEXT NOT NULL DEFAULT ''");
-    EnsureColumn(db, "skills_factory_skills", "routing_contract_json",
-                 "routing_contract_json TEXT NOT NULL DEFAULT '{}'");
-  }
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS host_session_nonces("

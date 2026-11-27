@@ -219,7 +219,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.captures, [])
 
     def payload(self):
-        return {"context_mode": "provided_only", "store": False, "auto_skills": False,
+        return {"context_mode": "provided_only", "store": False,
                 "web_lookup_disabled": True,
                 "messages": [{"role": "user", "content": PRIVATE + " Příliš 日本語 🧭 \u0000"}],
                 "model": "admitted-model", "temperature": .17, "max_tokens": 731,
@@ -284,7 +284,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_body_model_flags_and_messages_are_preconnect_denied(self):
         mutations = [("source_url", "https://unrelated.invalid/" + PRIVATE),
-                     ("model", "other-model"), ("store", True), ("auto_skills", True),
+                     ("model", "other-model"), ("store", True), ("auto_skills", False),
                      ("context_mode", "ordinary"), ("web_lookup_disabled", False),
                      ("messages", [{"role": "tool", "content": PRIVATE}])]
         for name, value in mutations:
@@ -483,40 +483,16 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 403)
         self.assertEqual(self.captures, [])
 
-    async def test_skill_sync_keeps_current_create_payload_and_delete(self):
-        payload = {"name": "Synthetic method", "description": "Read local evidence",
-                   "content": "Choose the needed tool from the current task.",
-                   "match_terms": [], "match_patterns": [], "tool_groups": ["workspace"],
-                   "allowed_tools": ["read_file"], "output_contract": None,
-                   "execution_mode": None, "enabled": True, "session_ids": [],
-                   "naim_links": [], "routing_contract": {"version": 1},
-                   "id": "local-skill_1", "created_at": "2026-10-28T00:00:00Z",
-                   "updated_at": "2026-10-28T00:00:00Z"}
+    async def test_skill_writes_are_denied_before_contact(self):
         headers = {"Authorization": "Bearer " + HEAD}
-        async with self.client.post(self.gateway.make_url(PREFIX + "/skills"),
-                                    headers=headers, json=payload) as response:
-            self.assertEqual(response.status, 200)
-        self.assertEqual(json.loads(self.captures[-1][2]), payload)
-        self.assertEqual(self.captures[-1][1]["Authorization"], "Bearer " + CONTROL)
-        async with self.client.delete(self.gateway.make_url(PREFIX + "/skills/skill-1"),
-                                      headers=headers) as response:
-            self.assertEqual(response.status, 200)
-        self.assertEqual(self.captures[-1][2], b"")
-
-    async def test_skill_sync_rejects_untyped_fields_targets_and_methods_before_contact(self):
-        payload = {"name": "Method", "description": "Description", "content": "Instructions"}
-        for name, value in (("url", "https://unrelated.invalid/" + PRIVATE),
-                            ("controller", "http://127.0.0.1:1"), ("plane_name", "foreign"),
-                            ("scopes", ["planes:write"]), ("enabled", "true"),
-                            ("allowed_tools", [123]), ("routing_contract", [])):
-            async with await self.send({**payload, name: value}, path=PREFIX + "/skills") as response:
-                self.assertEqual(response.status, 403)
-        headers = {"Authorization": "Bearer " + HEAD}
-        for method, path in (("PUT", PREFIX + "/skills/skill-1"),
+        for method, path in (("POST", PREFIX + "/skills"),
+                             ("PUT", PREFIX + "/skills/skill-1"),
+                             ("PATCH", PREFIX + "/skills/skill-1"),
                              ("POST", PREFIX + "/skills/skill-1/attach"),
-                             ("DELETE", PREFIX + "/skills/skill-1?plane=foreign"),
+                             ("DELETE", PREFIX + "/skills/skill-1"),
                              ("DELETE", "/api/v1/planes/foreign/skills/skill-1")):
-            async with self.client.request(method, self.gateway.make_url(path), headers=headers) as response:
+            async with self.client.request(method, self.gateway.make_url(path), headers=headers,
+                                           json={"name": "Method"}) as response:
                 self.assertEqual(response.status, 403)
         self.assertEqual(self.captures, [])
 

@@ -1,0 +1,44 @@
+{
+  "name": "read_bytes_part",
+  "chain": [
+    {
+      "skillId": "probe",
+      "version": 1,
+      "entrypoint": "skill:Probe",
+      "effects": [
+        "read"
+      ],
+      "ctxGroups": [
+        "files"
+      ],
+      "files": {
+        "skill.py": "from naim_skill import Skill\n\n\nclass Probe(Skill):\n    skill_id = \"probe\"\n    effects = frozenset(['read'])\n\n    def execute(self, args, ctx):\n        data = ctx.files.read_bytes(\"g\", \"a.txt\", offset=4, length=3)\n        return {\"text\": data.decode()}\n"
+      }
+    }
+  ],
+  "journal": [
+    {
+      "seq": 0,
+      "op": "files.read_bytes",
+      "args": {
+        "grantId": "g",
+        "path": "a.txt",
+        "offset": 4,
+        "length": 3
+      },
+      "ok": true,
+      "value": "YWJj",
+      "error": "",
+      "receipt": null
+    }
+  ],
+  "expect": {
+    "status": "completed",
+    "result": {
+      "status": "ok",
+      "data": {
+        "text": "abc"
+      }
+    }
+  }
+}

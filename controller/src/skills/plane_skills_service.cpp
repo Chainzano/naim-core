@@ -3,7 +3,6 @@
 #include <set>
 #include <stdexcept>
 
-#include "skills/plane_skill_contextual_resolver_service.h"
 #include "skills/plane_skills_target_resolver.h"
 
 namespace naim::controller {
@@ -82,33 +81,11 @@ std::optional<std::vector<std::string>> PlaneSkillsService::ParseSkillIds(const 
   return result;
 }
 
-bool PlaneSkillsService::ParseAutoSkills(const json& payload) {
-  if (!payload.contains("auto_skills") || payload.at("auto_skills").is_null()) {
-    return true;
-  }
-  if (!payload.at("auto_skills").is_boolean()) {
-    throw std::runtime_error("auto_skills must be a boolean");
-  }
-  return payload.at("auto_skills").get<bool>();
-}
-
-bool PlaneSkillsService::ParseSkillsRequired(const json& payload) {
-  if (!payload.contains("skills_required") || payload.at("skills_required").is_null()) {
-    return false;
-  }
-  if (!payload.at("skills_required").is_boolean()) {
-    throw std::runtime_error("skills_required must be a boolean");
-  }
-  return payload.at("skills_required").get<bool>();
-}
-
 PlaneSkillsService::ParsedInteractionSkillRequest
 PlaneSkillsService::ParseInteractionSkillRequest(const json& payload) {
   ParsedInteractionSkillRequest request;
   request.session_id = ParseSessionId(payload);
   request.skill_ids = ParseSkillIds(payload);
-  request.auto_skills = ParseAutoSkills(payload);
-  request.skills_required = ParseSkillsRequired(payload);
   return request;
 }
 
@@ -117,28 +94,23 @@ void PlaneSkillsService::SetNoResolvedSkills(InteractionRequestContext* context)
     return;
   }
   context->payload[kAppliedSkillsPayloadKey] = json::array();
-  context->payload[kAutoAppliedSkillsPayloadKey] = json::array();
   context->payload[kSkillResolutionModePayloadKey] = "none";
 }
 
 json PlaneSkillsService::BuildResolveRequestPayload(
-    const ParsedInteractionSkillRequest& request,
-    const ContextualSkillSelection& contextual_selection) {
+    const ParsedInteractionSkillRequest& request) {
   json request_payload = json::object();
   if (request.session_id.has_value()) {
     request_payload["session_id"] = *request.session_id;
   }
   if (request.HasExplicitSkillIds()) {
     request_payload["skill_ids"] = *request.skill_ids;
-  } else if (!contextual_selection.selected_skill_ids.empty()) {
-    request_payload["skill_ids"] = contextual_selection.selected_skill_ids;
   }
   return request_payload;
 }
 
 void PlaneSkillsService::ApplyResolvedSkillMetadata(
     const ParsedInteractionSkillRequest& request,
-    const ContextualSkillSelection& contextual_selection,
     const nlohmann::json& resolved_skills,
     const nlohmann::json& response_payload,
     InteractionRequestContext* context) {
@@ -148,7 +120,7 @@ void PlaneSkillsService::ApplyResolvedSkillMetadata(
 
   json applied_skills = json::array();
   for (const auto& skill : resolved_skills) {
-    if (!skill.is_object()) {
+    if (!IsInjectableSkill(skill)) {
       continue;
     }
     applied_skills.push_back(
@@ -156,15 +128,12 @@ void PlaneSkillsService::ApplyResolvedSkillMetadata(
              {"name", skill.value("name", std::string{})},
              {"source", skill.value("source", std::string{})}});
   }
-  if (!resolved_skills.empty()) {
+  if (!applied_skills.empty()) {
     context->payload[kSystemInstructionPayloadKey] =
         BuildSystemInstruction(resolved_skills);
   }
   context->payload[kAppliedSkillsPayloadKey] = applied_skills;
-  context->payload[kAutoAppliedSkillsPayloadKey] =
-      contextual_selection.mode == "contextual" ? applied_skills : json::array();
-  context->payload[kSkillResolutionModePayloadKey] =
-      contextual_selection.mode == "contextual" ? "contextual" : "explicit";
+  context->payload[kSkillResolutionModePayloadKey] = "explicit";
   if (response_payload.contains("skills_session_id") &&
       !response_payload.at("skills_session_id").is_null()) {
     context->payload[kSkillsSessionIdPayloadKey] =
@@ -177,19 +146,18 @@ void PlaneSkillsService::ApplyResolvedSkillMetadata(
 std::string PlaneSkillsService::BuildSystemInstruction(const json& skills) {
   std::string instruction = "Skills currently applied for this request:";
   for (const auto& skill : skills) {
-    const std::string name = skill.value("name", std::string{});
-    const std::string description = skill.value("description", std::string{});
-    const std::string content = skill.value("content", std::string{});
-    if (content.empty()) {
+    if (!IsInjectableSkill(skill)) {
       continue;
     }
-    instruction += "\n\nSkill: " + name;
-    if (!description.empty()) {
-      instruction += "\nDescription: " + description;
-    }
-    instruction += "\n\nInstructions:\n" + content;
+    instruction += "\n\nSkill: " + skill.value("name", std::string{}) +
+                   "\nInstructions:\n" + skill.value("usage", std::string{});
   }
   return instruction;
+}
+
+bool PlaneSkillsService::IsInjectableSkill(const json& skill) {
+  return skill.is_object() && skill.value("kind", std::string{}) == "instructions" &&
+         !skill.value("usage", std::string{}).empty();
 }
 
 std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteractionSkills(
@@ -213,28 +181,9 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
 
   const auto& interaction = resolution.desired_state.interaction;
   const bool public_response = interaction && interaction->response_protocol == "public-v1";
-  ContextualSkillSelection contextual_selection;
-  if (!request.HasExplicitSelection() &&
-      request.auto_skills &&
-      !resolution.db_path.empty()) {
-    try {
-      contextual_selection = PlaneSkillContextualResolverService().Resolve(
-          resolution.db_path, resolution, context->payload);
-    } catch (const std::exception& error) {
-      if (request.skills_required) {
-        return InteractionValidationError{
-            "skills_not_ready",
-            error.what(),
-            true,
-            json::object(),
-        };
-      }
-      SetNoResolvedSkills(context);
-      return std::nullopt;
-    }
-  }
-
-  if (!request.HasExplicitSelection() && contextual_selection.mode == "none" && !public_response) {
+  // Without skill_ids the model selects skills from the plane skill index
+  // (plane tools); only the public-v1 response skill is resolved here.
+  if (!request.HasExplicitSelection() && !public_response) {
     SetNoResolvedSkills(context);
     return std::nullopt;
   }
@@ -252,7 +201,7 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
     };
   }
 
-  json request_payload = BuildResolveRequestPayload(request, contextual_selection);
+  json request_payload = BuildResolveRequestPayload(request);
   if (public_response) {
     auto ids = request_payload.value("skill_ids", json::array());
     if (std::find(ids.begin(), ids.end(), interaction->response_skill_id) == ids.end())
@@ -311,10 +260,9 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
     }
     if (public_response && std::none_of(resolved_skills.begin(), resolved_skills.end(),
         [&](const json& skill) { return skill.value("id", "") == interaction->response_skill_id &&
-                                      !skill.value("content", "").empty(); }))
+                                      IsInjectableSkill(skill); }))
       return InteractionValidationError{"response_skill_unresolved", "The plane response Skill was not resolved"};
-    ApplyResolvedSkillMetadata(
-        request, contextual_selection, resolved_skills, response_payload, context);
+    ApplyResolvedSkillMetadata(request, resolved_skills, response_payload, context);
   } catch (const std::exception&) {
     return InteractionValidationError{
         "skills_not_ready",
@@ -325,62 +273,6 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
   }
 
   return std::nullopt;
-}
-
-nlohmann::json PlaneSkillsService::BuildContextResolutionPayload(
-    const std::string& db_path,
-    const PlaneInteractionResolution& resolution,
-    const nlohmann::json& payload) const {
-  return PlaneSkillContextualResolverService().BuildDebugPayload(
-      db_path, resolution, payload);
-}
-
-std::optional<HttpResponse> PlaneSkillsService::ProxyPlaneSkillsRequest(
-    const PlaneInteractionResolution& resolution,
-    const std::string& method,
-    const std::string& path_suffix,
-    const std::string& body,
-    std::string* error_code,
-    std::string* error_message) const {
-  if (!IsEnabled(resolution.desired_state)) {
-    if (error_code != nullptr) {
-      *error_code = "skills_disabled";
-    }
-    if (error_message != nullptr) {
-      *error_message = "skills are not enabled for this plane";
-    }
-    return std::nullopt;
-  }
-
-  const auto target = ResolveTarget(resolution.desired_state);
-  if (!target.has_value()) {
-    if (error_code != nullptr) {
-      *error_code = "skills_not_ready";
-    }
-    if (error_message != nullptr) {
-      *error_message = "skills service is not ready for this plane";
-    }
-    return std::nullopt;
-  }
-
-  try {
-    return PlaneSkillsTargetResolver::SendPlaneLocalRequest(
-        resolution.db_path,
-        resolution.desired_state.plane_name,
-        *target,
-        method,
-        PlaneSkillsTargetResolver::NormalizeSkillPathSuffix(path_suffix),
-        body,
-        PlaneSkillsTargetResolver::DefaultJsonHeaders());
-  } catch (const std::exception&) {
-    if (error_code != nullptr) {
-      *error_code = "skills_not_ready";
-    }
-    if (error_message != nullptr) {
-      *error_message = "skills service is not ready for this plane";
-    }
-    return std::nullopt;
-  }
 }
 
 }  // namespace naim::controller

@@ -18,6 +18,7 @@ naim-node/
 │   ├── browsing/           naim-webgatewayd — CEF browser (core + thin main.cpp)
 │   ├── knowledge/          naim-knowledged — knowledge base (RocksDB)
 │   ├── skills/             naim-skillsd — skills factory
+│   ├── skill-runner/       naim_skill_runner — program skill executor (Python, bubblewrap)
 │   ├── interaction/        naim-interactiond — interaction service
 │   ├── infer/              naim-inferctl — llama.cpp inference
 │   ├── worker/             naim-workerd — worker on llama.cpp

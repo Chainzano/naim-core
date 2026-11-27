@@ -19,7 +19,7 @@ import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MOD
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
 import { buildPeerLinksFromHostRegistry, hostRegistryNodeName, peerLinkState, splitPeerLinksByRegisteredHosts, summarizePeerLinks, uniquePeerLinks } from "./nodesView.js";
-import { buildChatEnrichmentMeta, buildEmptySkillForm, buildOperationProgressModel, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
+import { buildChatEnrichmentMeta, buildEmptySkillBindingForm, buildOperationProgressModel, normalizeAllowedEffects, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
 import { MODELS_TABS, nodeNameFromPath, pageKeyFromPath, pagePath, planeEditorPath, planeNameFromPath, planePagePath, settingsSectionFromPath } from "./routes.js";
 import { useFeedback } from "./feedback.jsx";
 import { appendMetricHistory, buildPlaneMetricSamples, buildServerMetricSamples, summarizeGlobalObservations } from "./telemetry.js";
@@ -183,10 +183,6 @@ export function useOperatorState() {
     graph: { nodes: [], edges: [], warnings: [] },
     busy: false,
     error: "",
-    resolverPrompt: "",
-    resolverResult: null,
-    resolverBusy: false,
-    resolverError: "",
   });
   const [modelLibrary, setModelLibrary] = useState({ items: [], roots: [], jobs: [], nodes: [] });
   const [skillsFactory, setSkillsFactory] = useState({
@@ -194,8 +190,6 @@ export function useOperatorState() {
     groups: [],
     busy: false,
     error: "",
-    mode: "create",
-    form: buildEmptySkillForm(),
     search: "",
     sort: "name",
     selectedGroupPath: "",
@@ -267,8 +261,8 @@ export function useOperatorState() {
     open: false,
     planeName: "",
     items: [],
-    mode: "create",
-    form: buildEmptySkillForm(),
+    mode: "",
+    form: buildEmptySkillBindingForm(),
     busy: false,
     error: "",
   });
@@ -316,10 +310,6 @@ export function useOperatorState() {
       graph: { nodes: [], edges: [], warnings: [] },
       busy: false,
       error: "",
-      resolverPrompt: "",
-      resolverResult: null,
-      resolverBusy: false,
-      resolverError: "",
     });
     setModelLibrary({ items: [], roots: [], jobs: [], nodes: [] });
     setHuggingFaceAuth({ connected: false, username: "" });
@@ -332,8 +322,6 @@ export function useOperatorState() {
       groups: [],
       busy: false,
       error: "",
-      mode: "create",
-      form: buildEmptySkillForm(),
       search: "",
       sort: "name",
       selectedGroupPath: "",
@@ -355,8 +343,8 @@ export function useOperatorState() {
       open: false,
       planeName: "",
       items: [],
-      mode: "create",
-      form: buildEmptySkillForm(),
+      mode: "",
+      form: buildEmptySkillBindingForm(),
       busy: false,
       error: "",
     });
@@ -613,49 +601,6 @@ export function useOperatorState() {
         graph: { nodes: [], edges: [], warnings: [] },
         busy: false,
         error: error.message || String(error),
-      }));
-    }
-  }
-  async function resolvePlaneEnrichment() {
-    if (!selectedPlane || !planeKnowledge.resolverPrompt.trim()) {
-      return;
-    }
-    setPlaneKnowledge((current) => ({
-      ...current,
-      resolverBusy: true,
-      resolverError: "",
-      resolverResult: null,
-    }));
-    try {
-      const payload = await fetchJson(skillsPath(selectedPlane, "resolve-context"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messages: [
-            {
-              role: "user",
-              content: planeKnowledge.resolverPrompt.trim(),
-            },
-          ],
-        }),
-      });
-      setPlaneKnowledge((current) => ({
-        ...current,
-        resolverBusy: false,
-        resolverResult: payload,
-        resolverError: "",
-      }));
-    } catch (error) {
-      if (error?.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      setPlaneKnowledge((current) => ({
-        ...current,
-        resolverBusy: false,
-        resolverError: error.message || String(error),
       }));
     }
   }
@@ -2262,8 +2207,6 @@ export function useOperatorState() {
       results: [],
       graph: { nodes: [], edges: [], warnings: [] },
       error: "",
-      resolverResult: null,
-      resolverError: "",
     }));
     if (chatAbortRef.current) {
       chatAbortRef.current.abort();
@@ -2640,20 +2583,12 @@ export function useOperatorState() {
       open: true,
       planeName,
       items: [],
-      mode: "create",
-      form: buildEmptySkillForm(),
+      mode: "",
+      form: buildEmptySkillBindingForm(),
       busy: true,
       error: "",
     });
     await refreshSkillsDialog(planeName);
-  }
-  function startCreateSkill() {
-    setSkillsDialog((current) => ({
-      ...current,
-      mode: "create",
-      form: buildEmptySkillForm(),
-      error: "",
-    }));
   }
   function startEditSkill(skill) {
     setSkillsDialog((current) => ({
@@ -2661,13 +2596,19 @@ export function useOperatorState() {
       mode: "edit",
       form: {
         id: skill.id || "",
-        name: skill.name || "",
-        description: skill.description || "",
-        content: skill.content || "",
         enabled: skill.enabled !== false,
         sessionIdsText: renderLineSeparatedValues(skill.session_ids),
         naimLinksText: renderLineSeparatedValues(skill.naim_links),
+        allowedEffects: normalizeAllowedEffects(skill.allowed_effects),
       },
+      error: "",
+    }));
+  }
+  function cancelEditSkill() {
+    setSkillsDialog((current) => ({
+      ...current,
+      mode: "",
+      form: buildEmptySkillBindingForm(),
       error: "",
     }));
   }
@@ -2675,105 +2616,24 @@ export function useOperatorState() {
     setSkillsDialog((current) => ({
       ...current,
       form: {
-        ...(current.form || buildEmptySkillForm()),
+        ...(current.form || buildEmptySkillBindingForm()),
         [key]: value,
       },
     }));
   }
-  async function saveSkillForm() {
+  // Runs one change of the plane skill bindings, then loads the plane skills again.
+  async function changePlaneSkills(request, { resetForm = false } = {}) {
     const planeName = skillsDialog.planeName || selectedPlane;
     if (!planeName) {
       return;
     }
-    const payload = {
-      name: String(skillsDialog.form?.name || "").trim(),
-      description: String(skillsDialog.form?.description || "").trim(),
-      content: String(skillsDialog.form?.content || "").trim(),
-      enabled: Boolean(skillsDialog.form?.enabled),
-      session_ids: parseLineSeparatedValues(skillsDialog.form?.sessionIdsText),
-      naim_links: parseLineSeparatedValues(skillsDialog.form?.naimLinksText),
-    };
-    if (!payload.name || !payload.description || !payload.content) {
-      setSkillsDialog((current) => ({
-        ...current,
-        error: "Name, description, and content are required.",
-      }));
-      return;
-    }
     setSkillsDialog((current) => ({ ...current, busy: true, error: "" }));
     try {
-      const editing = skillsDialog.mode === "edit" && skillsDialog.form?.id;
-      await fetchJson(
-        editing ? skillsPath(planeName, encodeURIComponent(skillsDialog.form.id)) : skillsPath(planeName),
-        {
-          method: editing ? "PUT" : "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
-        },
-      );
+      await request(planeName);
       await refreshSkillsDialog(planeName);
       await refreshSkillsFactory();
-      setSkillsDialog((current) => ({
-        ...current,
-        mode: "create",
-        form: buildEmptySkillForm(),
-      }));
-    } catch (error) {
-      setSkillsDialog((current) => ({
-        ...current,
-        busy: false,
-        error: error.message || String(error),
-      }));
-    }
-  }
-  async function toggleSkill(skill) {
-    const planeName = skillsDialog.planeName || selectedPlane;
-    if (!planeName || !skill?.id) {
-      return;
-    }
-    setSkillsDialog((current) => ({ ...current, busy: true, error: "" }));
-    try {
-      await fetchJson(skillsPath(planeName, encodeURIComponent(skill.id)), {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ enabled: !skill.enabled }),
-      });
-      await refreshSkillsDialog(planeName);
-      await refreshSkillsFactory();
-    } catch (error) {
-      setSkillsDialog((current) => ({
-        ...current,
-        busy: false,
-        error: error.message || String(error),
-      }));
-    }
-  }
-  async function deleteSkill(skill) {
-    const planeName = skillsDialog.planeName || selectedPlane;
-    if (!planeName || !skill?.id) {
-      return;
-    }
-    const confirmed = await confirm(`Delete skill ${skill.name || skill.id}?`);
-    if (!confirmed) {
-      return;
-    }
-    setSkillsDialog((current) => ({ ...current, busy: true, error: "" }));
-    try {
-      await fetchJson(skillsPath(planeName, encodeURIComponent(skill.id)), {
-        method: "DELETE",
-      });
-      await refreshSkillsDialog(planeName);
-      await refreshSkillsFactory();
-      if (skillsDialog.form?.id === skill.id) {
-        setSkillsDialog((current) => ({
-          ...current,
-          mode: "create",
-          form: buildEmptySkillForm(),
-        }));
+      if (resetForm) {
+        cancelEditSkill();
       }
     } catch (error) {
       setSkillsDialog((current) => ({
@@ -2783,48 +2643,62 @@ export function useOperatorState() {
       }));
     }
   }
-  function startCreateFactorySkill() {
-    setSkillsFactory((current) => ({
-      ...current,
-      mode: "create",
-      form: {
-        ...buildEmptySkillForm(),
-        groupPath:
-          current.selectedGroupPath && !isBuiltinSkillsFactoryGroupPath(current.selectedGroupPath)
-            ? current.selectedGroupPath
-            : "",
-      },
-      error: "",
-    }));
+  function patchPlaneSkill(planeName, skillId, body) {
+    return fetchJson(skillsPath(planeName, encodeURIComponent(skillId)), {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
   }
-  function startEditFactorySkill(skill) {
-    setSkillsFactory((current) => ({
-      ...current,
-      mode: "edit",
-      form: {
-        id: skill.id || "",
-        name: skill.name || "",
-        groupPath: skill.group_path || "",
-        description: skill.description || "",
-        content: skill.content || "",
-        matchTermsText: renderLineSeparatedValues(skill.match_terms),
-        internal: skill.internal === true,
-        enabled: true,
-        sessionIdsText: "",
-        naimLinksText: "",
-      },
-      selectedGroupPath: skill.group_path || current.selectedGroupPath,
-      error: "",
-    }));
+  async function attachSkill(skillId) {
+    if (!skillId) {
+      return;
+    }
+    await changePlaneSkills((planeName) =>
+      fetchJson(skillsPath(planeName, `${encodeURIComponent(skillId)}/attach`), { method: "POST" }),
+    );
   }
-  function updateFactorySkillFormField(key, value) {
-    setSkillsFactory((current) => ({
-      ...current,
-      form: {
-        ...(current.form || buildEmptySkillForm()),
-        [key]: value,
-      },
-    }));
+  async function saveSkillForm() {
+    const skillId = skillsDialog.form?.id;
+    if (!skillId) {
+      return;
+    }
+    await changePlaneSkills(
+      (planeName) =>
+        patchPlaneSkill(planeName, skillId, {
+          enabled: Boolean(skillsDialog.form?.enabled),
+          session_ids: parseLineSeparatedValues(skillsDialog.form?.sessionIdsText),
+          naim_links: parseLineSeparatedValues(skillsDialog.form?.naimLinksText),
+          allowed_effects: normalizeAllowedEffects(skillsDialog.form?.allowedEffects),
+        }),
+      { resetForm: true },
+    );
+  }
+  async function toggleSkill(skill) {
+    if (!skill?.id) {
+      return;
+    }
+    await changePlaneSkills((planeName) =>
+      patchPlaneSkill(planeName, skill.id, { enabled: !skill.enabled }),
+    );
+  }
+  async function detachSkill(skill) {
+    if (!skill?.id) {
+      return;
+    }
+    const planeName = skillsDialog.planeName || selectedPlane;
+    const confirmed = await confirm({
+      title: "Detach skill",
+      message: `Detach ${skill.name || skill.id} from plane ${planeName}? The skill stays in the Skills Factory.`,
+      confirmLabel: "Detach",
+      danger: true,
+    });
+    if (!confirmed) {
+      return;
+    }
+    await changePlaneSkills(
+      (name) => fetchJson(skillsPath(name, encodeURIComponent(skill.id)), { method: "DELETE" }),
+      { resetForm: skillsDialog.form?.id === skill.id },
+    );
   }
   async function createFactoryGroup() {
     const seed =
@@ -2924,64 +2798,19 @@ export function useOperatorState() {
       }));
     }
   }
-  async function saveFactorySkillForm() {
-    const payload = {
-      name: String(skillsFactory.form?.name || "").trim(),
-      group_path: String(skillsFactory.form?.groupPath || "").trim(),
-      description: String(skillsFactory.form?.description || "").trim(),
-      content: String(skillsFactory.form?.content || "").trim(),
-      match_terms: parseLineSeparatedValues(skillsFactory.form?.matchTermsText),
-      internal: Boolean(skillsFactory.form?.internal),
-    };
-    if (!payload.name || !payload.description || !payload.content) {
-      setSkillsFactory((current) => ({
-        ...current,
-        error: "Name, description, and content are required.",
-      }));
-      return;
-    }
-    setSkillsFactory((current) => ({ ...current, busy: true, error: "" }));
-    try {
-      const editing = skillsFactory.mode === "edit" && skillsFactory.form?.id;
-      await fetchJson(
-        editing
-          ? skillsFactoryPath(encodeURIComponent(skillsFactory.form.id))
-          : skillsFactoryPath(),
-        {
-          method: editing ? "PUT" : "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
-        },
-      );
-      await refreshSkillsFactory();
-      setSkillsFactory((current) => ({
-        ...current,
-        busy: false,
-        mode: "create",
-        form: buildEmptySkillForm(),
-      }));
-      if (selectedPlane) {
-        await refreshAll(selectedPlane);
-      }
-    } catch (error) {
-      setSkillsFactory((current) => ({
-        ...current,
-        busy: false,
-        error: error.message || String(error),
-      }));
-    }
-  }
+  // Deletes a skill from the Skills Factory. Returns true when the skill is deleted.
   async function deleteFactorySkill(skill) {
     if (!skill?.id) {
-      return;
+      return false;
     }
-    const confirmed = await confirm(
-      `Delete factory skill ${skill.name || skill.id}? This detaches it from every plane.`,
-    );
+    const confirmed = await confirm({
+      title: "Delete skill",
+      message: `Delete skill ${skill.name || skill.id} and all of its versions? This detaches it from every plane.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
     if (!confirmed) {
-      return;
+      return false;
     }
     setSkillsFactory((current) => ({ ...current, busy: true, error: "" }));
     try {
@@ -2995,18 +2824,15 @@ export function useOperatorState() {
       if (selectedPlane) {
         await refreshAll(selectedPlane);
       }
-      setSkillsFactory((current) => ({
-        ...current,
-        busy: false,
-        mode: current.form?.id === skill.id ? "create" : current.mode,
-        form: current.form?.id === skill.id ? buildEmptySkillForm() : current.form,
-      }));
+      setSkillsFactory((current) => ({ ...current, busy: false }));
+      return true;
     } catch (error) {
       setSkillsFactory((current) => ({
         ...current,
         busy: false,
         error: error.message || String(error),
       }));
+      return false;
     }
   }
   useEffect(() => {
@@ -3301,10 +3127,12 @@ export function useOperatorState() {
     delegationEnabled,
     delegationTasks,
     deleteFactoryGroup,
+    attachSkill,
+    cancelEditSkill,
     deleteFactorySkill,
+    detachSkill,
     deleteModelLibraryEntry,
     deleteModelLibraryJob,
-    deleteSkill,
     desiredState,
     diskItems,
     displayedInstanceCount,
@@ -3429,14 +3257,12 @@ export function useOperatorState() {
     refreshSkillsFactory,
     refreshTrainingJobs,
     renameFactoryGroup,
-    resolvePlaneEnrichment,
     resolvedTelemetryChartData,
     resumeModelLibraryJob,
     rolePillClass,
     rolloutItems,
     runningPlaneCount,
     runtimeSummary,
-    saveFactorySkillForm,
     saveHuggingFaceAuth,
     savePlaneDialog,
     saveSkillForm,
@@ -3487,9 +3313,6 @@ export function useOperatorState() {
     skillsFactory,
     sshKeyForm,
     sshKeys,
-    startCreateFactorySkill,
-    startCreateSkill,
-    startEditFactorySkill,
     startEditSkill,
     stopChatStream,
     stopModelLibraryJob,
@@ -3500,7 +3323,6 @@ export function useOperatorState() {
     telemetryHealthy,
     toggleSkill,
     trainingJobs,
-    updateFactorySkillFormField,
     updateSkillFormField,
     userStorage,
     userStorageForm,

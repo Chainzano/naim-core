@@ -245,6 +245,16 @@ std::string ComputeSha256Hex(const std::string& value) {
   return ToHex(digest.data(), digest.size());
 }
 
+std::string ComputeHmacSha256Hex(const std::string& key, const std::string& message) {
+  EnsureCrypto();
+  crypto_auth_hmacsha256_state state;
+  std::array<unsigned char, crypto_auth_hmacsha256_BYTES> digest{};
+  crypto_auth_hmacsha256_init(&state, DataOrNull(key), key.size());
+  crypto_auth_hmacsha256_update(&state, DataOrNull(message), message.size());
+  crypto_auth_hmacsha256_final(&state, digest.data());
+  return ToHex(digest.data(), digest.size());
+}
+
 std::string ComputeFileSha256Hex(
     const std::string& path,
     const std::function<void(std::uintmax_t)>& progress) {

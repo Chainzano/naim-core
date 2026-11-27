@@ -40,7 +40,7 @@ int main() {
         "NAIM_INTERACTION_UPSTREAM_BASE",
         "http://127.0.0.1:8000/v1");
     config.webgateway_base_url = GetEnvOr("NAIM_WEBGATEWAY_BASE_URL", "");
-    config.direct_proxy_token = GetEnvOr("NAIM_INTERACTION_DIRECT_PROXY_TOKEN", "");
+    config.direct_proxy_token = GetEnvOr("NAIM_PLANE_RUNTIME_TOKEN", "");
     if (GetEnvOr("NAIM_INTERACTION_REQUIRE_TOKEN", "0") == "1" &&
         config.direct_proxy_token.empty()) {
       throw std::runtime_error("The private model edge requires an Interaction service token");

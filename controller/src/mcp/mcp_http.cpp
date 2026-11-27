@@ -406,8 +406,10 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                      "phase", "bytes_done", "bytes_total", "error_message",
                      "can_stop", "can_resume", "can_delete", "can_hide"});
         if (name == "skills.list")
-          summarize("skills", {"id", "name", "group_path", "description",
-                               "internal", "plane_count"});
+          summarize("skills", {"id", "name", "group_path", "kind",
+                               "usage_summary", "current_version",
+                               "blocked_reason", "review_status", "internal",
+                               "plane_names"});
       }
 
       if ((name == "training.resources" || name == "storage.resources") &&

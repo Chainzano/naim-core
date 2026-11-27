@@ -10,7 +10,7 @@
 
 #include "app/hostd_reporting_support.h"
 #include "naim/runtime/runtime_status.h"
-#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/state_json.h"
 
 namespace {
@@ -227,9 +227,14 @@ int hostd_reporting_support_tests() {
     interaction.role = naim::InstanceRole::Interaction;
     interaction.plane_name = local_state.plane_name;
     interaction.node_name = node.name;
-    interaction.environment["NAIM_INTERACTION_DIRECT_PROXY_TOKEN"] =
+    interaction.environment["NAIM_PLANE_RUNTIME_TOKEN"] =
         "runtime-only-secret";
     local_state.instances.push_back(interaction);
+    naim::InstanceSpec runner = interaction;
+    runner.name = "skill-runner-secret-plane";
+    runner.role = naim::InstanceRole::SkillRunner;
+    runner.environment = {{"NAIM_SKILL_RUNNER_TOKEN", "runtime-only-secret"}};
+    local_state.instances.push_back(runner);
     const naim::hostd::HostdLocalStatePathSupport path_support;
     const naim::hostd::HostdLocalStateRepository local_state_repository(
         path_support);
@@ -253,8 +258,12 @@ int hostd_reporting_support_tests() {
     const auto reported_state =
       naim::DeserializeDesiredStateJson(observation.observed_state_json);
     Expect(
-      !naim::FindInteractionDirectProxyToken(reported_state).has_value(),
-      "observation must not report the interaction proxy secret");
+      !naim::FindPlaneRuntimeToken(reported_state).has_value(),
+      "observation must not report the plane runtime token");
+    for (const auto& instance : reported_state.instances) {
+      Expect(instance.environment.count("NAIM_SKILL_RUNNER_TOKEN") == 0,
+             "observation must not report the skill runner token");
+    }
     Expect(
       !observation.disk_telemetry_json.empty(),
       "observation should include disk telemetry payload");

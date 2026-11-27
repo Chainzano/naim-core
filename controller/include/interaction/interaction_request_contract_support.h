@@ -23,9 +23,6 @@ class InteractionRequestContractSupport final {
   nlohmann::json RequestAppliedSkills(
       const InteractionRequestContext& request_context) const;
 
-  nlohmann::json RequestAutoAppliedSkills(
-      const InteractionRequestContext& request_context) const;
-
   std::optional<std::string> RequestSkillsSessionId(
       const InteractionRequestContext& request_context) const;
 

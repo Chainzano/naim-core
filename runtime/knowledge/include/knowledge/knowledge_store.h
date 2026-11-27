@@ -41,6 +41,22 @@ public:
   nlohmann::json ReadBlockForUsing(const std::string& block_id);
 
   nlohmann::json ResolveHead(const std::string& knowledge_id) const;
+  // The by-id reads of a request: a block with a protected scope exists only
+  // for a request that the controller admitted for that scope.
+  nlohmann::json ReadBlock(const std::string& block_id,
+                           const std::vector<std::string>& admitted_scopes) const;
+  nlohmann::json ResolveHead(const std::string& knowledge_id,
+                             const std::vector<std::string>& admitted_scopes) const;
+
+  // The field of a request payload with the protected scopes that the
+  // controller admitted (header naim::knowledge::kProtectedScopesHeader).
+  static constexpr const char* kAdmittedScopesField = "_admitted_protected_scopes";
+  static std::vector<std::string> AdmittedScopes(const nlohmann::json& payload);
+  // Removes the protected scopes that the controller did not admit from
+  // `scope_ids`, `scope_id` and `owner_scope` of a read request.
+  static void RestrictProtectedScopes(nlohmann::json& payload);
+  // The read access of the admitted scopes, for Neighbors.
+  static nlohmann::json AdmittedAccess(const std::vector<std::string>& admitted_scopes);
   nlohmann::json UpdateHead(const std::string& knowledge_id,
                             const nlohmann::json& payload,
                             bool force_update_usage_time = false);
@@ -175,9 +191,14 @@ private:
     const nlohmann::json& payload,
     bool update_latest_sequence = true);
   void PersistReviewItem(const naim::knowledge::ReviewItem& item);
+  // The scope rule of naim::knowledge::KnowledgeScopeAllowed. `owner_scope`
+  // is the `owner_scope` field of a request.
   bool ScopeAllowed(
     const nlohmann::json& record_scope_ids,
-    const std::vector<std::string>& requested_scope_ids) const;
+    const std::vector<std::string>& requested_scope_ids,
+    const std::string& owner_scope = {}) const;
+  // The `owner:` scope that a request names in its field `owner_scope`.
+  static std::string RequestOwnerScope(const nlohmann::json& payload);
   static std::vector<std::string> JsonStringArray(const nlohmann::json& value);
   static std::string JsonText(const nlohmann::json& value);
   static std::string NormalizeTerm(const std::string& value);

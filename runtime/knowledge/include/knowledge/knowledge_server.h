@@ -3,6 +3,7 @@
 #include <atomic>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
@@ -37,6 +38,11 @@ class KnowledgeServer final {
   int Run();
   void RequestStop();
 
+  // The protected scopes that the controller admitted for a request, from
+  // the header naim::knowledge::kProtectedScopesHeader. Throws for an
+  // invalid header.
+  static std::vector<std::string> AdmittedScopes(const HttpRequest& request);
+
  private:
   class ApiError final : public std::runtime_error {
    public:
@@ -58,6 +64,8 @@ class KnowledgeServer final {
   HttpResponse HandleDelete(const HttpRequest& request);
   std::vector<std::string> SplitPath(const std::string& path) const;
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
+  // The body of a read route: only admitted protected scopes stay.
+  static nlohmann::json ParseReadBody(const HttpRequest& request);
   HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload) const;
   void WriteRuntimeStatus(const std::string& phase, bool ready) const;
   void SetReadyFile(bool ready) const;

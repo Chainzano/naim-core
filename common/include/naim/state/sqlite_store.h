@@ -440,22 +440,65 @@ struct ModelTrainingJobRecord {
   std::string updated_at;
 };
 
+// The permanent record of a skill. The content of a skill is in its versions.
 struct SkillsFactorySkillRecord {
   std::string id;
   std::string name;
   std::string group_path;
-  std::string description;
-  std::string content;
-  std::vector<std::string> match_terms;
   bool internal = false;
+  // The approved version that runs. 0: the skill has no approved version.
+  int current_version = 0;
+  // Not empty: the current version may not run, for example after the
+  // revocation of a parent version.
+  std::string blocked_reason;
   std::string created_at;
   std::string updated_at;
-  std::vector<std::string> match_patterns;
-  std::vector<std::string> tool_groups;
-  std::vector<std::string> allowed_tools;
-  std::string output_contract;
-  std::string execution_mode;
-  std::string routing_contract_json = "{}";
+};
+
+struct SkillVersionRef {
+  std::string skill_id;
+  int version = 0;
+};
+
+struct SkillPackageFileRecord {
+  std::string path;
+  std::string sha256;
+  std::int64_t size = 0;
+};
+
+// One version of a skill. Only the review fields change after creation.
+struct SkillVersionRecord {
+  std::string skill_id;
+  int version = 0;
+  std::string kind;  // "program" or "instructions"
+  std::string usage;
+  std::optional<SkillVersionRef> extends;
+  std::string entrypoint;
+  std::string runtime_json = "{}";
+  std::string input_schema_json = "{}";
+  std::string output_schema_json = "{}";
+  std::vector<std::string> effects;
+  // Program only: the ctx groups that the code uses (files, devices, ui,
+  // knowledge, http). The controller places a call by them. A version that
+  // has no groups (stored before the field) is not admitted.
+  std::optional<std::vector<std::string>> ctx_groups;
+  std::string limits_json = "{}";
+  std::vector<SkillPackageFileRecord> package_files;
+  std::string package_sha256;
+  std::string tests_json = "{}";
+  std::string author_json = "{}";
+  std::string review_status;  // draft, approved, rejected or revoked
+  std::vector<std::string> review_checks;
+  std::string review_reason;
+  std::string review_problems_json = "[]";
+  std::string created_at;
+  std::string reviewed_at;
+};
+
+// A package blob: canonical JSON {"files":[{"path","contentBase64"}]}.
+struct SkillPackageBlob {
+  std::string sha256;
+  std::string content;
 };
 
 struct SkillsFactoryGroupRecord {
@@ -472,10 +515,89 @@ struct PlaneSkillBindingRecord {
   std::vector<std::string> naim_links;
   std::string created_at;
   std::string updated_at;
+  // The program effects that the plane allows: read, write, network, device.
+  std::vector<std::string> allowed_effects{"read"};
+};
+
+// One call of a program skill through the plane tool skill_run. The journal
+// holds the context operations of the call; the client cannot change it.
+struct SkillCallRecord {
+  std::string id;
+  std::string plane_name;
+  // The owner of the request that started the call. A resume must match it.
+  std::string owner_kind;
+  std::optional<int> owner_user_id;
+  // The continued conversation session of that request; empty without one.
+  std::string session_id;
+  // The Knowledge Vault scope of the call: {"scopeId","selectedKnowledgeIds"}.
+  std::string knowledge_json = "{}";
+  std::string tool_call_id;
+  std::string skill_id;
+  int version = 0;
+  std::string package_sha256;
+  std::string arguments_json = "{}";
+  std::string journal_json = "[]";
+  std::string pending_json = "null";
+  std::string status = "running";  // running, suspended, completed or failed
+  std::string result_json = "null";
+  int duration_ms = 0;
+  // "plane": the plane skill runner runs the program; "device": the client
+  // executor runs it and answers naim_skill_exec.
+  std::string placement = "plane";
+  // The journal that the client executor reported: entries with hashes,
+  // not values. journal_json keeps the entries that the ctx route served.
+  std::string client_journal_json = "[]";
+  // Grows by one with each update; an update of an older copy fails.
+  int revision = 0;
+  std::string created_at;
+  std::string updated_at;
+  // Empty on insert: 24 hours after the insert. A completed or failed call
+  // expires 30 days after it finished.
+  std::string expires_at;
+};
+
+// One key of the data that program skills keep in the plane Knowledge Vault.
+// A namespace is (plane, owner, root skill). The row counts the key for the
+// quota and lets the controller delete expired blocks.
+struct SkillDataKeyRecord {
+  std::string plane_name;
+  std::string owner_key;
+  std::string root_skill_id;
+  std::string key_sha256;
+  std::string block_id;
+  std::int64_t bytes = 0;
+  // Epoch milliseconds; 0: the key does not expire.
+  std::int64_t expires_at = 0;
+  std::string updated_at;
+};
+
+// A background job in which the model creates a program skill for a plane.
+// It is bound to the plane, the owner and the session of the request that
+// started it.
+struct SkillAuthoringJobRecord {
+  std::string id;
+  std::string plane_name;
+  std::string owner_kind;
+  std::optional<int> owner_user_id;
+  std::string session_id;
+  std::string task;
+  // The skill to change (a new version), or empty for a new skill.
+  std::string skill_id;
+  // {"skillId","version"?} of the parent skill, or null.
+  std::string extends_json = "null";
+  // queued, running, approved, rejected, failed or cancelled.
+  std::string status = "queued";
+  int attempts = 0;
+  std::string result_json = "{}";
+  // The next response of the session has reported the finished job.
+  bool notified = false;
+  std::string created_at;
+  std::string updated_at;
 };
 
 struct PlaneSkillCatalogRecord {
   SkillsFactorySkillRecord skill;
+  std::optional<SkillVersionRecord> current;
   std::optional<PlaneSkillBindingRecord> binding;
 };
 
@@ -551,6 +673,8 @@ struct PlaneKnowledgeRef {
 struct PlaneMigrationBundle {
   PlaneRecord plane;
   std::vector<SkillsFactorySkillRecord> skills;
+  // The current versions of `skills`. Package blobs are not exported.
+  std::vector<SkillVersionRecord> skill_versions;
   std::optional<UserRecord> owner_user;
   // --- Delegation-only additive fields (send-side export, do not change v1/v2 codecs). ---
   // Sanitized full v2 desired state payload (string produced by SerializeDesiredStateV2Json).
@@ -749,12 +873,20 @@ public:
   LoadModelTrainingJob(const std::string &job_id) const;
   std::vector<ModelTrainingJobRecord> LoadModelTrainingJobs(
       const std::optional<std::string> &status = std::nullopt) const;
-  void UpsertSkillsFactorySkill(const SkillsFactorySkillRecord &skill);
+  // Writes a skill record, changed versions and new package blobs together.
+  void SaveSkillsFactorySkill(const SkillsFactorySkillRecord &skill,
+                              const std::vector<SkillVersionRecord> &versions = {},
+                              const std::vector<SkillPackageBlob> &packages = {});
   std::optional<SkillsFactorySkillRecord>
   LoadSkillsFactorySkill(const std::string &skill_id) const;
   std::vector<SkillsFactorySkillRecord> LoadSkillsFactorySkills() const;
-  std::vector<SkillsFactorySkillRecord> UpsertAndLoadSkillsFactorySkills(
-      const std::vector<SkillsFactorySkillRecord>& seed_skills);
+  std::optional<SkillVersionRecord>
+  LoadSkillVersion(const std::string &skill_id, int version) const;
+  std::vector<SkillVersionRecord>
+  LoadSkillVersions(const std::string &skill_id) const;
+  std::vector<SkillVersionRecord> LoadAllSkillVersions() const;
+  std::optional<SkillPackageBlob>
+  LoadSkillPackage(const std::string &sha256) const;
   std::vector<PlaneSkillCatalogRecord> LoadPlaneSkillCatalog(
       const std::string& plane_name, const std::vector<std::string>& skill_ids) const;
   bool DeleteSkillsFactorySkill(const std::string &skill_id);
@@ -771,6 +903,71 @@ public:
   bool DeletePlaneSkillBinding(const std::string &plane_name,
                                const std::string &skill_id);
   int DeletePlaneSkillBindingsForSkill(const std::string &skill_id);
+  // Inserts a skill call. Expired calls are deleted first.
+  void InsertSkillCall(const SkillCallRecord &call);
+  // A call that has not expired.
+  std::optional<SkillCallRecord> LoadSkillCall(const std::string &id) const;
+  // Writes the call when its stored status is `expected_status` and its
+  // stored revision is `call.revision`; then `call.revision` grows by one.
+  // Returns false when another request changed the call first. A completed
+  // or failed call drops its journal and is kept for 30 days. An open device
+  // call keeps the expiry of its insert (24 hours after its start).
+  bool UpdateSkillCall(SkillCallRecord &call,
+                       const std::string &expected_status);
+  // The row of one skill data key, also an expired one.
+  std::optional<SkillDataKeyRecord> LoadSkillDataKey(
+      const std::string &plane_name, const std::string &owner_key,
+      const std::string &root_skill_id, const std::string &key_sha256) const;
+  // Writes the row of a key in one transaction. A key without a live row
+  // (a new or an expired key) is written only while its namespace has fewer
+  // than `max_live_keys` live rows; returns false then. A row is live when
+  // it does not expire or expires after `now_ms`.
+  bool UpsertSkillDataKey(const SkillDataKeyRecord &row, std::int64_t now_ms,
+                          int max_live_keys);
+  // At most `limit` rows of a namespace that expired at or before `now_ms`.
+  std::vector<SkillDataKeyRecord> LoadExpiredSkillDataKeys(
+      const std::string &plane_name, const std::string &owner_key,
+      const std::string &root_skill_id, std::int64_t now_ms, int limit) const;
+  bool DeleteSkillDataKey(const std::string &plane_name,
+                          const std::string &owner_key,
+                          const std::string &root_skill_id,
+                          const std::string &key_sha256);
+  // Inserts a queued job in one transaction while the owner has fewer than
+  // `max_open_per_owner` and the plane fewer than `max_open_per_plane` open
+  // (queued or running) jobs. Returns "owner_limit" or "plane_limit" when a
+  // limit stops the insert, else an empty text.
+  std::string InsertSkillAuthoringJob(const SkillAuthoringJobRecord &job,
+                                      int max_open_per_owner,
+                                      int max_open_per_plane);
+  std::optional<SkillAuthoringJobRecord>
+  LoadSkillAuthoringJob(const std::string &id) const;
+  // The newest jobs of a plane; with `owner_kind`, only the jobs of that
+  // owner.
+  std::vector<SkillAuthoringJobRecord> LoadSkillAuthoringJobs(
+      const std::string &plane_name,
+      const std::optional<std::string> &owner_kind,
+      const std::optional<int> &owner_user_id, int limit) const;
+  // Moves the oldest queued job to running and returns it.
+  std::optional<SkillAuthoringJobRecord> ClaimQueuedSkillAuthoringJob();
+  // Writes status, attempts and result when the stored status is
+  // `expected_status`. Returns false when it is not.
+  bool UpdateSkillAuthoringJob(const SkillAuthoringJobRecord &job,
+                               const std::string &expected_status);
+  // Sets updated_at of a running job. Returns false when the job is no
+  // longer running (cancelled, finished or deleted).
+  bool TouchSkillAuthoringJob(const std::string &id);
+  // Cancels a queued or running job with `result_json`. Returns false when
+  // the job is finished or absent.
+  bool CancelSkillAuthoringJob(const std::string &id, const std::string &result_json);
+  // Marks failed with `result_json` every running job whose updated_at is
+  // older than `max_age_seconds`. Returns the count.
+  int FailStaleSkillAuthoringJobs(int max_age_seconds, const std::string &result_json);
+  // The finished jobs of the owner and session that no response has
+  // reported yet, oldest first.
+  std::vector<SkillAuthoringJobRecord> LoadSkillAuthoringNotices(
+      const std::string &plane_name, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id, const std::string &session_id) const;
+  void MarkSkillAuthoringJobsNotified(const std::vector<std::string> &ids);
   void UpsertInteractionSession(const InteractionSessionRecord &session);
   bool
   UpdateInteractionSessionVersioned(const InteractionSessionRecord &session,
@@ -827,10 +1024,16 @@ public:
   void UpsertControllerSetting(const std::string &setting_key,
                                const std::string &setting_value);
   bool DeleteControllerSetting(const std::string &setting_key);
-  std::string LoadOrCreateInteractionDirectProxyToken(
-      const std::string &plane_name);
-  std::string RotateInteractionDirectProxyToken(
-      const std::string &plane_name);
+  // The plane runtime token (see plane_runtime_token.h).
+  std::optional<std::string>
+  LoadPlaneRuntimeToken(const std::string &plane_name) const;
+  std::string LoadOrCreatePlaneRuntimeToken(const std::string &plane_name);
+  std::string RotatePlaneRuntimeToken(const std::string &plane_name);
+  // The controller secret of the private Knowledge Vault data of request
+  // owners (owner scopes and skill data block ids). It stays in the
+  // controller: never in desired state, assignments or responses.
+  std::optional<std::string> LoadKnowledgeOwnerSecret() const;
+  std::string LoadOrCreateKnowledgeOwnerSecret();
   bool DeleteModelLibraryDownloadJob(const std::string &job_id);
   bool DeleteModelTrainingJob(const std::string &job_id);
   bool UpdatePlaneState(const std::string &plane_name,
@@ -918,8 +1121,6 @@ public:
                                   HostAssignmentStatus status,
                                   const std::string &status_message = "");
 
-  std::vector<SkillsFactorySkillRecord> LoadPlaneSkills(
-    const std::string &plane_name) const;
   std::optional<UserRecord> LoadPlaneOwnerUser(
     const std::string &plane_name) const;
   std::vector<ServiceAccountRecord> LoadServiceAccountsForPlane(

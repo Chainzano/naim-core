@@ -41,7 +41,6 @@ int interaction_conversation_service_tests() {
     auto provided = Request(false);
     provided.payload["messages"] = provided.client_messages;
     provided.payload["context_mode"] = "provided_only";
-    provided.payload["auto_skills"] = false;
     provided.payload["web_lookup_disabled"] = true;
     const auto supplied = provided.payload;
     Expect(!service.PrepareRequest(root.string(), resolution, principal,

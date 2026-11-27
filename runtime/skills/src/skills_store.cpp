@@ -1,14 +1,11 @@
 #include "skills/skills_store.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cctype>
-#include <cstdint>
 #include <ctime>
 #include <filesystem>
-#include <random>
-#include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #include "naim/state/sqlite_statement.h"
 
@@ -17,6 +14,21 @@ namespace naim::skills {
 namespace {
 
 using nlohmann::json;
+using naim::SqliteStatement;
+
+// Format of the replica tables. An older replica is dropped: the next
+// controller sync fills the new tables.
+constexpr int kSchemaVersion = 3;
+
+// The skill row with its current version. Columns:
+// 0 id, 1 name, 2 group_path, 3 internal, 4 enabled, 5 current_version,
+// 6 blocked_reason, 7 chain_json, 8 created_at, 9 updated_at, 10 kind,
+// 11 usage.
+constexpr const char* kSkillSelect =
+    "SELECT s.id, s.name, s.group_path, s.internal, s.enabled, s.current_version, "
+    "s.blocked_reason, s.chain_json, s.created_at, s.updated_at, v.kind, v.usage "
+    "FROM skills s "
+    "LEFT JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.current_version";
 
 std::string ToColumnText(sqlite3_stmt* statement, int column_index) {
   const unsigned char* text = sqlite3_column_text(statement, column_index);
@@ -36,40 +48,43 @@ void Exec(sqlite3* db, const std::string& sql) {
   }
 }
 
-std::string FormatHex(std::uint64_t value, int width) {
-  std::ostringstream out;
-  out << std::hex;
-  out.width(width);
-  static_cast<void>(out.fill('0'));
-  out << value;
-  return out.str();
-}
-
-json ParseStringArray(const std::string& raw) {
-  const auto parsed = json::parse(raw.empty() ? "[]" : raw, nullptr, false);
-  if (!parsed.is_array()) {
-    return json::array();
+json ParseJsonText(const std::string& raw, json fallback) {
+  auto parsed = json::parse(raw.empty() ? fallback.dump() : raw, nullptr, false);
+  if (parsed.is_discarded() || parsed.type() != fallback.type()) {
+    return fallback;
   }
   return parsed;
 }
 
-void EnsureColumn(sqlite3* db, const std::string& table, const std::string& column_definition) {
-  const std::string sql =
-      "ALTER TABLE " + table + " ADD COLUMN " + column_definition;
-  char* error_message = nullptr;
-  const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error_message);
-  if (rc == SQLITE_OK) {
-    return;
+std::string Trim(std::string value) {
+  value.erase(value.begin(), std::find_if(value.begin(), value.end(), [](unsigned char ch) {
+                return !std::isspace(ch);
+              }));
+  value.erase(std::find_if(value.rbegin(), value.rend(),
+                           [](unsigned char ch) { return !std::isspace(ch); })
+                  .base(),
+              value.end());
+  return value;
+}
+
+std::string TextField(const json& object, const char* key) {
+  if (!object.contains(key) || !object.at(key).is_string()) {
+    return {};
   }
-  const std::string message =
-      error_message == nullptr ? "unknown sqlite alter error" : error_message;
-  if (error_message != nullptr) {
-    sqlite3_free(error_message);
+  return object.at(key).get<std::string>();
+}
+
+int IntField(const json& object, const char* key) {
+  if (!object.contains(key) || !object.at(key).is_number_integer()) {
+    return 0;
   }
-  if (message.find("duplicate column name") != std::string::npos) {
-    return;
-  }
-  throw std::runtime_error(message);
+  return object.at(key).get<int>();
+}
+
+bool IsAvailableInstructions(const json& skill) {
+  return skill.value("enabled", false) && skill.value("version", 0) > 0 &&
+         skill.value("kind", std::string{}) == "instructions" &&
+         skill.value("blocked_reason", std::string{}).empty();
 }
 
 }  // namespace
@@ -116,19 +131,50 @@ SkillsStore::~SkillsStore() {
 }
 
 void SkillsStore::InitializeSchema() {
+  int schema_version = 0;
+  {
+    SqliteStatement statement(db_, "PRAGMA user_version");
+    if (statement.StepRow()) {
+      schema_version = sqlite3_column_int(statement.raw(), 0);
+    }
+  }
+  if (schema_version < kSchemaVersion) {
+    Exec(db_,
+         "DROP TABLE IF EXISTS skill_links;"
+         "DROP TABLE IF EXISTS skill_session_bindings;"
+         "DROP TABLE IF EXISTS skill_packages;"
+         "DROP TABLE IF EXISTS skill_versions;"
+         "DROP TABLE IF EXISTS skills;");
+  }
   Exec(
       db_,
       R"SQL(
         CREATE TABLE IF NOT EXISTS skills (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
-          description TEXT NOT NULL,
-          content TEXT NOT NULL,
-          match_terms_json TEXT NOT NULL DEFAULT '[]',
+          group_path TEXT NOT NULL DEFAULT '',
           internal INTEGER NOT NULL DEFAULT 0,
           enabled INTEGER NOT NULL DEFAULT 1,
+          current_version INTEGER NOT NULL DEFAULT 0,
+          blocked_reason TEXT NOT NULL DEFAULT '',
+          chain_json TEXT NOT NULL DEFAULT '[]',
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS skill_versions (
+          skill_id TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          usage TEXT NOT NULL,
+          package_sha256 TEXT NOT NULL DEFAULT '',
+          version_json TEXT NOT NULL,
+          PRIMARY KEY (skill_id, version)
+        );
+
+        CREATE TABLE IF NOT EXISTS skill_packages (
+          sha256 TEXT PRIMARY KEY,
+          content TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS skill_session_bindings (
@@ -145,8 +191,7 @@ void SkillsStore::InitializeSchema() {
           FOREIGN KEY (skill_id) REFERENCES skills(id) ON DELETE CASCADE
         );
       )SQL");
-  EnsureColumn(db_, "skills", "match_terms_json TEXT NOT NULL DEFAULT '[]'");
-  EnsureColumn(db_, "skills", "internal INTEGER NOT NULL DEFAULT 0");
+  Exec(db_, "PRAGMA user_version = " + std::to_string(kSchemaVersion));
 }
 
 std::string SkillsStore::UtcNow() {
@@ -162,30 +207,9 @@ std::string SkillsStore::UtcNow() {
   return buffer;
 }
 
-std::string SkillsStore::GenerateUuid7Like() {
-  static std::mt19937_64 rng(std::random_device{}());
-  const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(
-      std::chrono::system_clock::now());
-  const std::uint64_t ts_ms =
-      static_cast<std::uint64_t>(now.time_since_epoch().count()) & ((1ULL << 48) - 1);
-  const std::uint16_t rand_a = static_cast<std::uint16_t>(rng() & 0x0fffU);
-  const std::uint64_t rand_b = rng() & ((1ULL << 62) - 1);
-
-  const std::uint32_t part1 = static_cast<std::uint32_t>((ts_ms >> 16) & 0xffffffffULL);
-  const std::uint16_t part2 = static_cast<std::uint16_t>(ts_ms & 0xffffULL);
-  const std::uint16_t part3 = static_cast<std::uint16_t>(0x7000U | rand_a);
-  const std::uint16_t part4 =
-      static_cast<std::uint16_t>(0x8000U | static_cast<std::uint16_t>((rand_b >> 48) & 0x3fffU));
-  const std::uint64_t part5 = rand_b & 0xffffffffffffULL;
-
-  return FormatHex(part1, 8) + "-" + FormatHex(part2, 4) + "-" + FormatHex(part3, 4) + "-" +
-         FormatHex(part4, 4) + "-" + FormatHex(part5, 12);
-}
-
 std::vector<std::string> SkillsStore::NormalizeStringList(
     const json& value,
-    const std::string& field_name,
-    bool allow_empty) {
+    const std::string& field_name) {
   if (value.is_null()) {
     return {};
   }
@@ -197,21 +221,8 @@ std::vector<std::string> SkillsStore::NormalizeStringList(
     if (!item.is_string()) {
       throw ApiError(400, "invalid_request", field_name + " items must be strings");
     }
-    std::string normalized = item.get<std::string>();
-    normalized.erase(
-        normalized.begin(),
-        std::find_if(normalized.begin(), normalized.end(), [](unsigned char ch) {
-          return !std::isspace(ch);
-        }));
-    normalized.erase(
-        std::find_if(normalized.rbegin(), normalized.rend(), [](unsigned char ch) {
-          return !std::isspace(ch);
-        }).base(),
-        normalized.end());
+    std::string normalized = Trim(item.get<std::string>());
     if (normalized.empty()) {
-      if (allow_empty) {
-        continue;
-      }
       throw ApiError(400, "invalid_request", field_name + " items must not be empty");
     }
     if (std::find(result.begin(), result.end(), normalized) == result.end()) {
@@ -221,122 +232,183 @@ std::vector<std::string> SkillsStore::NormalizeStringList(
   return result;
 }
 
-json SkillsStore::NormalizeSkillPayload(const json& payload, bool partial) {
-  if (!payload.is_object()) {
-    throw ApiError(400, "invalid_request", "request body must be a JSON object");
-  }
-  json normalized = json::object();
-  if (!partial) {
-    for (const auto* key : {"name", "description", "content"}) {
-      if (!payload.contains(key)) {
-        throw ApiError(400, "invalid_request", std::string(key) + " is required");
-      }
-    }
-  }
-
-  for (const auto* key : {"name", "description", "content"}) {
-    if (payload.contains(key)) {
-      if (!payload.at(key).is_string()) {
-        throw ApiError(400, "invalid_request", std::string(key) + " must be a non-empty string");
-      }
-      std::string value = payload.at(key).get<std::string>();
-      value.erase(
-          value.begin(),
-          std::find_if(value.begin(), value.end(), [](unsigned char ch) { return !std::isspace(ch); }));
-      value.erase(
-          std::find_if(value.rbegin(), value.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(),
-          value.end());
-      if (value.empty()) {
-        throw ApiError(400, "invalid_request", std::string(key) + " must be a non-empty string");
-      }
-      normalized[key] = value;
-    }
-  }
-
-  if (payload.contains("enabled")) {
-    if (!payload.at("enabled").is_boolean()) {
-      throw ApiError(400, "invalid_request", "enabled must be a boolean");
-    }
-    normalized["enabled"] = payload.at("enabled").get<bool>();
-  } else if (!partial) {
-    normalized["enabled"] = true;
-  }
-
-  if (payload.contains("internal")) {
-    if (!payload.at("internal").is_boolean()) {
-      throw ApiError(400, "invalid_request", "internal must be a boolean");
-    }
-    normalized["internal"] = payload.at("internal").get<bool>();
-  } else if (!partial) {
-    normalized["internal"] = false;
-  }
-
-  if (payload.contains("session_ids")) {
-    normalized["session_ids"] = NormalizeStringList(payload.at("session_ids"), "session_ids");
-  } else if (!partial) {
-    normalized["session_ids"] = json::array();
-  }
-
-  if (payload.contains("naim_links")) {
-    normalized["naim_links"] = NormalizeStringList(payload.at("naim_links"), "naim_links");
-  } else if (!partial) {
-    normalized["naim_links"] = json::array();
-  }
-
-  if (payload.contains("match_terms")) {
-    normalized["match_terms"] = NormalizeStringList(payload.at("match_terms"), "match_terms");
-  } else if (!partial) {
-    normalized["match_terms"] = json::array();
-  }
-
-  return normalized;
-}
-
-SkillsStore::SkillArrays SkillsStore::LoadSkillArraysLocked(const std::string& skill_id) {
-  SkillArrays arrays;
-  {
-    SqliteStatement statement(
-        db_,
-        "SELECT session_id FROM skill_session_bindings WHERE skill_id = ? ORDER BY session_id");
-    statement.BindText(1, skill_id);
-    while (statement.StepRow()) {
-      arrays.session_ids.push_back(ToColumnText(statement.raw(), 0));
-    }
-  }
-  {
-    SqliteStatement statement(
-        db_,
-        "SELECT link FROM skill_links WHERE skill_id = ? ORDER BY link");
-    statement.BindText(1, skill_id);
-    while (statement.StepRow()) {
-      arrays.naim_links.push_back(ToColumnText(statement.raw(), 0));
-    }
-  }
-  return arrays;
-}
-
 json SkillsStore::SkillFromStatementLocked(sqlite3_stmt* statement) {
   const std::string skill_id = ToColumnText(statement, 0);
-  const SkillArrays arrays = LoadSkillArraysLocked(skill_id);
+  json session_ids = json::array();
+  {
+    SqliteStatement select(
+        db_,
+        "SELECT session_id FROM skill_session_bindings WHERE skill_id = ? ORDER BY session_id");
+    select.BindText(1, skill_id);
+    while (select.StepRow()) {
+      session_ids.push_back(ToColumnText(select.raw(), 0));
+    }
+  }
+  json naim_links = json::array();
+  {
+    SqliteStatement select(db_, "SELECT link FROM skill_links WHERE skill_id = ? ORDER BY link");
+    select.BindText(1, skill_id);
+    while (select.StepRow()) {
+      naim_links.push_back(ToColumnText(select.raw(), 0));
+    }
+  }
+  const std::string kind = ToColumnText(statement, 10);
   return json{
       {"id", skill_id},
       {"name", ToColumnText(statement, 1)},
-      {"description", ToColumnText(statement, 2)},
-      {"content", ToColumnText(statement, 3)},
-      {"match_terms", ParseStringArray(ToColumnText(statement, 4))},
-      {"internal", sqlite3_column_int(statement, 5) != 0},
-      {"enabled", sqlite3_column_int(statement, 6) != 0},
-      {"session_ids", arrays.session_ids},
-      {"naim_links", arrays.naim_links},
-      {"created_at", ToColumnText(statement, 7)},
-      {"updated_at", ToColumnText(statement, 8)},
+      {"group_path", ToColumnText(statement, 2)},
+      {"internal", sqlite3_column_int(statement, 3) != 0},
+      {"enabled", sqlite3_column_int(statement, 4) != 0},
+      {"version", kind.empty() ? 0 : sqlite3_column_int(statement, 5)},
+      {"blocked_reason", ToColumnText(statement, 6)},
+      {"kind", kind},
+      {"usage", ToColumnText(statement, 11)},
+      {"session_ids", std::move(session_ids)},
+      {"naim_links", std::move(naim_links)},
+      {"created_at", ToColumnText(statement, 8)},
+      {"updated_at", ToColumnText(statement, 9)},
   };
 }
 
-void SkillsStore::ReplaceArraysLocked(
-    const std::string& skill_id,
-    const std::vector<std::string>& session_ids,
-    const std::vector<std::string>& naim_links) {
+std::optional<json> SkillsStore::FindSkillLocked(const std::string& skill_id) {
+  SqliteStatement statement(db_, std::string(kSkillSelect) + " WHERE s.id = ?");
+  statement.BindText(1, skill_id);
+  if (!statement.StepRow()) {
+    return std::nullopt;
+  }
+  return SkillFromStatementLocked(statement.raw());
+}
+
+std::optional<json> SkillsStore::FindVersionLocked(const std::string& skill_id, int version) {
+  SqliteStatement statement(
+      db_, "SELECT version_json FROM skill_versions WHERE skill_id = ? AND version = ?");
+  statement.BindText(1, skill_id);
+  statement.BindInt(2, version);
+  if (!statement.StepRow()) {
+    return std::nullopt;
+  }
+  return ParseJsonText(ToColumnText(statement.raw(), 0), json::object());
+}
+
+nlohmann::json SkillsStore::ListSkills() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  json items = json::array();
+  SqliteStatement statement(db_, std::string(kSkillSelect) + " ORDER BY s.updated_at DESC, s.name ASC");
+  while (statement.StepRow()) {
+    items.push_back(SkillFromStatementLocked(statement.raw()));
+  }
+  return items;
+}
+
+nlohmann::json SkillsStore::GetSkill(const std::string& skill_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto skill = FindSkillLocked(skill_id);
+  if (!skill.has_value()) {
+    throw ApiError(404, "skill_not_found", "skill '" + skill_id + "' not found");
+  }
+  const int version = skill->at("version").get<int>();
+  const auto current = version > 0 ? FindVersionLocked(skill_id, version) : std::nullopt;
+  (*skill)["current"] = current.has_value() ? *current : json(nullptr);
+  json chain = json::array();
+  std::string chain_text;
+  {
+    SqliteStatement statement(db_, "SELECT chain_json FROM skills WHERE id = ?");
+    statement.BindText(1, skill_id);
+    if (statement.StepRow()) {
+      chain_text = ToColumnText(statement.raw(), 0);
+    }
+  }
+  for (const auto& ref : ParseJsonText(chain_text, json::array())) {
+    if (!ref.is_object()) {
+      continue;
+    }
+    const auto ancestor = FindVersionLocked(TextField(ref, "skillId"), IntField(ref, "version"));
+    if (ancestor.has_value()) {
+      chain.push_back(*ancestor);
+    }
+  }
+  (*skill)["chain"] = std::move(chain);
+  return *skill;
+}
+
+bool SkillsStore::HasPackage(const std::string& sha256) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  SqliteStatement statement(db_, "SELECT 1 FROM skill_packages WHERE sha256 = ?");
+  statement.BindText(1, sha256);
+  return statement.StepRow();
+}
+
+void SkillsStore::SaveVersionLocked(const json& version) {
+  if (!version.is_object()) {
+    throw std::runtime_error("skill version must be an object");
+  }
+  const std::string skill_id = TextField(version, "skillId");
+  const int number = IntField(version, "version");
+  const std::string kind = TextField(version, "kind");
+  if (skill_id.empty() || number <= 0 || kind.empty()) {
+    throw std::runtime_error("skill version needs skillId, version and kind");
+  }
+  std::string package_sha256;
+  if (version.contains("package") && version.at("package").is_object()) {
+    package_sha256 = TextField(version.at("package"), "sha256");
+  }
+  SqliteStatement statement(
+      db_,
+      "INSERT OR REPLACE INTO skill_versions(skill_id, version, kind, usage, "
+      "package_sha256, version_json) VALUES (?, ?, ?, ?, ?, ?)");
+  statement.BindText(1, skill_id);
+  statement.BindInt(2, number);
+  statement.BindText(3, kind);
+  statement.BindText(4, TextField(version, "usage"));
+  statement.BindText(5, package_sha256);
+  statement.BindText(6, version.dump());
+  statement.StepDone();
+}
+
+void SkillsStore::SaveSkillLocked(const json& item) {
+  const std::string skill_id = TextField(item, "id");
+  if (skill_id.empty()) {
+    throw std::runtime_error("skill item needs an id");
+  }
+  int current_version = 0;
+  json chain_refs = json::array();
+  if (item.contains("current") && item.at("current").is_object()) {
+    SaveVersionLocked(item.at("current"));
+    current_version = IntField(item.at("current"), "version");
+    if (item.contains("chain") && item.at("chain").is_array()) {
+      for (const auto& ancestor : item.at("chain")) {
+        SaveVersionLocked(ancestor);
+        chain_refs.push_back(json{{"skillId", TextField(ancestor, "skillId")},
+                                  {"version", IntField(ancestor, "version")}});
+      }
+    }
+  }
+  const std::string now = UtcNow();
+  const std::string created_at = TextField(item, "created_at");
+  const std::string updated_at = TextField(item, "updated_at");
+  {
+    SqliteStatement statement(
+        db_,
+        "INSERT INTO skills(id, name, group_path, internal, enabled, current_version, "
+        "blocked_reason, chain_json, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, group_path = excluded.group_path, "
+        "internal = excluded.internal, enabled = excluded.enabled, "
+        "current_version = excluded.current_version, blocked_reason = excluded.blocked_reason, "
+        "chain_json = excluded.chain_json, created_at = excluded.created_at, "
+        "updated_at = excluded.updated_at");
+    statement.BindText(1, skill_id);
+    statement.BindText(2, TextField(item, "name"));
+    statement.BindText(3, TextField(item, "group_path"));
+    statement.BindInt(4, item.value("internal", false) ? 1 : 0);
+    statement.BindInt(5, item.value("enabled", true) ? 1 : 0);
+    statement.BindInt(6, current_version);
+    statement.BindText(7, TextField(item, "blocked_reason"));
+    statement.BindText(8, chain_refs.dump());
+    statement.BindText(9, created_at.empty() ? now : created_at);
+    statement.BindText(10, updated_at.empty() ? now : updated_at);
+    statement.StepDone();
+  }
   {
     SqliteStatement clear_sessions(db_, "DELETE FROM skill_session_bindings WHERE skill_id = ?");
     clear_sessions.BindText(1, skill_id);
@@ -347,13 +419,16 @@ void SkillsStore::ReplaceArraysLocked(
     clear_links.BindText(1, skill_id);
     clear_links.StepDone();
   }
-  for (const auto& session_id : session_ids) {
-    SqliteStatement insert(db_, "INSERT INTO skill_session_bindings(skill_id, session_id) VALUES (?, ?)");
+  for (const auto& session_id :
+       NormalizeStringList(item.value("session_ids", json::array()), "session_ids")) {
+    SqliteStatement insert(
+        db_, "INSERT INTO skill_session_bindings(skill_id, session_id) VALUES (?, ?)");
     insert.BindText(1, skill_id);
     insert.BindText(2, session_id);
     insert.StepDone();
   }
-  for (const auto& link : naim_links) {
+  for (const auto& link :
+       NormalizeStringList(item.value("naim_links", json::array()), "naim_links")) {
     SqliteStatement insert(db_, "INSERT INTO skill_links(skill_id, link) VALUES (?, ?)");
     insert.BindText(1, skill_id);
     insert.BindText(2, link);
@@ -361,159 +436,77 @@ void SkillsStore::ReplaceArraysLocked(
   }
 }
 
-std::optional<json> SkillsStore::FindSkillLocked(const std::string& skill_id, bool enabled_only) {
-  std::string sql = "SELECT id, name, description, content, match_terms_json, internal, enabled, created_at, updated_at "
-                    "FROM skills WHERE id = ?";
-  if (enabled_only) {
-    sql += " AND enabled = 1";
-  }
-  SqliteStatement statement(db_, sql);
-  statement.BindText(1, skill_id);
-  if (!statement.StepRow()) {
-    return std::nullopt;
-  }
-  return SkillFromStatementLocked(statement.raw());
-}
-
-nlohmann::json SkillsStore::ListSkills() {
+void SkillsStore::ReplaceCatalog(const std::vector<json>& items,
+                                 const std::map<std::string, std::string>& packages,
+                                 const std::set<std::string>& keep_ids) {
   std::lock_guard<std::mutex> lock(mutex_);
-  json items = json::array();
-  SqliteStatement statement(
-      db_,
-      "SELECT id, name, description, content, match_terms_json, internal, enabled, created_at, updated_at "
-      "FROM skills ORDER BY updated_at DESC, name ASC");
-  while (statement.StepRow()) {
-    items.push_back(SkillFromStatementLocked(statement.raw()));
-  }
-  return items;
-}
-
-nlohmann::json SkillsStore::GetSkill(const std::string& skill_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  const auto skill = FindSkillLocked(skill_id, false);
-  if (!skill.has_value()) {
-    throw ApiError(404, "skill_not_found", "skill '" + skill_id + "' not found");
-  }
-  return *skill;
-}
-
-nlohmann::json SkillsStore::CreateSkill(const json& payload) {
-  const json normalized = NormalizeSkillPayload(payload, false);
-  std::string skill_id;
-  if (payload.contains("id")) {
-    if (!payload.at("id").is_string()) {
-      throw ApiError(400, "invalid_request", "id must be a non-empty string");
-    }
-    skill_id = payload.at("id").get<std::string>();
-    if (skill_id.empty()) {
-      throw ApiError(400, "invalid_request", "id must be a non-empty string");
-    }
-  } else {
-    skill_id = GenerateUuid7Like();
-  }
-
-  const std::string now = UtcNow();
-  json created;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Exec(db_, "BEGIN IMMEDIATE TRANSACTION");
-    try {
+  Exec(db_, "BEGIN IMMEDIATE TRANSACTION");
+  try {
+    for (const auto& [sha256, content] : packages) {
       SqliteStatement insert(
-          db_,
-          "INSERT INTO skills(id, name, description, content, match_terms_json, internal, enabled, created_at, updated_at) "
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-      insert.BindText(1, skill_id);
-      insert.BindText(2, normalized.at("name").get<std::string>());
-      insert.BindText(3, normalized.at("description").get<std::string>());
-      insert.BindText(4, normalized.at("content").get<std::string>());
-      insert.BindText(5, normalized.at("match_terms").dump());
-      insert.BindInt(6, normalized.at("internal").get<bool>() ? 1 : 0);
-      insert.BindInt(7, normalized.at("enabled").get<bool>() ? 1 : 0);
-      insert.BindText(8, now);
-      insert.BindText(9, now);
+          db_, "INSERT OR IGNORE INTO skill_packages(sha256, content) VALUES (?, ?)");
+      insert.BindText(1, sha256);
+      insert.BindText(2, content);
       insert.StepDone();
-      ReplaceArraysLocked(
-          skill_id,
-          normalized.at("session_ids").get<std::vector<std::string>>(),
-          normalized.at("naim_links").get<std::vector<std::string>>());
-      created = *FindSkillLocked(skill_id, false);
-      Exec(db_, "COMMIT");
-    } catch (...) {
-      Exec(db_, "ROLLBACK");
-      throw;
     }
-  }
-  return created;
-}
 
-nlohmann::json SkillsStore::ReplaceSkill(
-    const std::string& skill_id,
-    const json& payload,
-    bool partial) {
-  const json update = NormalizeSkillPayload(payload, partial);
-  json existing;
-  bool found = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto found_skill = FindSkillLocked(skill_id, false);
-    if (found_skill.has_value()) {
-      existing = *found_skill;
-      found = true;
+    std::set<std::string> retained = keep_ids;
+    for (const auto& item : items) {
+      SaveSkillLocked(item);
+      retained.insert(TextField(item, "id"));
     }
-  }
-  if (!found) {
-    if (partial) {
-      throw ApiError(404, "skill_not_found", "skill '" + skill_id + "' not found");
+
+    // Skills that are no longer attached to the plane.
+    std::vector<std::string> removed;
+    std::set<std::pair<std::string, int>> referenced;
+    {
+      SqliteStatement select(db_, "SELECT id, current_version, chain_json FROM skills");
+      while (select.StepRow()) {
+        const std::string skill_id = ToColumnText(select.raw(), 0);
+        if (retained.count(skill_id) == 0) {
+          removed.push_back(skill_id);
+          continue;
+        }
+        referenced.insert({skill_id, sqlite3_column_int(select.raw(), 1)});
+        for (const auto& ref : ParseJsonText(ToColumnText(select.raw(), 2), json::array())) {
+          if (ref.is_object()) {
+            referenced.insert({TextField(ref, "skillId"), IntField(ref, "version")});
+          }
+        }
+      }
     }
-    json created_payload = payload;
-    created_payload["id"] = skill_id;
-    return CreateSkill(created_payload);
-  }
-
-  json merged = existing;
-  for (auto it = update.begin(); it != update.end(); ++it) {
-    merged[it.key()] = it.value();
-  }
-  merged["updated_at"] = UtcNow();
-
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Exec(db_, "BEGIN IMMEDIATE TRANSACTION");
-    try {
-      SqliteStatement statement(
-          db_,
-          "UPDATE skills SET name = ?, description = ?, content = ?, match_terms_json = ?, internal = ?, enabled = ?, updated_at = ? "
-          "WHERE id = ?");
-      statement.BindText(1, merged.at("name").get<std::string>());
-      statement.BindText(2, merged.at("description").get<std::string>());
-      statement.BindText(3, merged.at("content").get<std::string>());
-      statement.BindText(4, merged.at("match_terms").dump());
-      statement.BindInt(5, merged.at("internal").get<bool>() ? 1 : 0);
-      statement.BindInt(6, merged.at("enabled").get<bool>() ? 1 : 0);
-      statement.BindText(7, merged.at("updated_at").get<std::string>());
-      statement.BindText(8, skill_id);
-      statement.StepDone();
-      ReplaceArraysLocked(
-          skill_id,
-          merged.at("session_ids").get<std::vector<std::string>>(),
-          merged.at("naim_links").get<std::vector<std::string>>());
-      Exec(db_, "COMMIT");
-    } catch (...) {
-      Exec(db_, "ROLLBACK");
-      throw;
+    for (const auto& skill_id : removed) {
+      SqliteStatement remove(db_, "DELETE FROM skills WHERE id = ?");
+      remove.BindText(1, skill_id);
+      remove.StepDone();
     }
-  }
-  return GetSkill(skill_id);
-}
 
-void SkillsStore::DeleteSkill(const std::string& skill_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!FindSkillLocked(skill_id, false).has_value()) {
-    throw ApiError(404, "skill_not_found", "skill '" + skill_id + "' not found");
+    // Versions and packages that no retained skill uses.
+    std::vector<std::pair<std::string, int>> unused_versions;
+    {
+      SqliteStatement select(db_, "SELECT skill_id, version FROM skill_versions");
+      while (select.StepRow()) {
+        std::pair<std::string, int> key{ToColumnText(select.raw(), 0),
+                                        sqlite3_column_int(select.raw(), 1)};
+        if (referenced.count(key) == 0) {
+          unused_versions.push_back(std::move(key));
+        }
+      }
+    }
+    for (const auto& [skill_id, version] : unused_versions) {
+      SqliteStatement remove(db_, "DELETE FROM skill_versions WHERE skill_id = ? AND version = ?");
+      remove.BindText(1, skill_id);
+      remove.BindInt(2, version);
+      remove.StepDone();
+    }
+    Exec(db_,
+         "DELETE FROM skill_packages WHERE sha256 NOT IN "
+         "(SELECT package_sha256 FROM skill_versions WHERE package_sha256 <> '')");
+    Exec(db_, "COMMIT");
+  } catch (...) {
+    Exec(db_, "ROLLBACK");
+    throw;
   }
-  SqliteStatement statement(db_, "DELETE FROM skills WHERE id = ?");
-  statement.BindText(1, skill_id);
-  statement.StepDone();
 }
 
 nlohmann::json SkillsStore::ResolveSkills(const json& payload) {
@@ -534,54 +527,51 @@ nlohmann::json SkillsStore::ResolveSkills(const json& payload) {
   const std::vector<std::string> skill_ids =
       NormalizeStringList(payload.value("skill_ids", json::array()), "skill_ids");
 
-  json explicit_skills = json::array();
-  json session_skills = json::array();
-  std::vector<std::string> seen;
+  json resolved = json::array();
+  std::set<std::string> seen;
   std::lock_guard<std::mutex> lock(mutex_);
   for (const auto& skill_id : skill_ids) {
-    const auto skill = FindSkillLocked(skill_id, true);
-    if (!skill.has_value()) {
+    const auto skill = FindSkillLocked(skill_id);
+    if (!skill.has_value() || !skill->value("enabled", false)) {
       throw ApiError(
           400,
           "invalid_skill_reference",
           "skill '" + skill_id + "' does not exist or is disabled");
     }
+    seen.insert(skill_id);
+    // Program skills and unavailable versions are not prompt text.
+    if (!IsAvailableInstructions(*skill)) {
+      continue;
+    }
     json item = *skill;
     item["source"] = "explicit";
-    explicit_skills.push_back(std::move(item));
-    seen.push_back(skill_id);
+    resolved.push_back(std::move(item));
   }
 
   if (session_id.has_value()) {
     SqliteStatement statement(
         db_,
-        "SELECT s.id, s.name, s.description, s.content, s.match_terms_json, s.internal, s.enabled, s.created_at, s.updated_at "
-        "FROM skills s "
-        "JOIN skill_session_bindings ss ON ss.skill_id = s.id "
-        "WHERE ss.session_id = ? AND s.enabled = 1 "
-        "ORDER BY s.updated_at DESC, s.name ASC");
+        std::string(kSkillSelect) +
+            " JOIN skill_session_bindings ss ON ss.skill_id = s.id "
+            "WHERE ss.session_id = ? AND s.enabled = 1 "
+            "ORDER BY s.updated_at DESC, s.name ASC");
     statement.BindText(1, *session_id);
     while (statement.StepRow()) {
       const std::string found_id = ToColumnText(statement.raw(), 0);
-      if (std::find(seen.begin(), seen.end(), found_id) != seen.end()) {
+      if (!seen.insert(found_id).second) {
         continue;
       }
       json item = SkillFromStatementLocked(statement.raw());
+      if (!IsAvailableInstructions(item)) {
+        continue;
+      }
       item["source"] = "session";
-      session_skills.push_back(std::move(item));
-      seen.push_back(found_id);
+      resolved.push_back(std::move(item));
     }
   }
 
-  json resolved = json::array();
-  for (const auto& item : explicit_skills) {
-    resolved.push_back(item);
-  }
-  for (const auto& item : session_skills) {
-    resolved.push_back(item);
-  }
   return json{
-      {"skills", resolved},
+      {"skills", std::move(resolved)},
       {"skills_session_id", session_id.has_value() ? json(*session_id) : json(nullptr)},
   };
 }

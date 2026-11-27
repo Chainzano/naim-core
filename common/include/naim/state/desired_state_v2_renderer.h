@@ -29,6 +29,7 @@ class DesiredStateV2Renderer final {
   void RenderWorkerInstances();
   void RenderAppInstance();
   void RenderSkillsInstance();
+  void RenderSkillRunnerInstance();
   void RenderWebGatewayInstance();
   void RenderInteractionInstance();
   void RenderVoiceModuleInstance();
@@ -68,6 +69,7 @@ class DesiredStateV2Renderer final {
   std::string BuildAppInstanceName() const;
   std::string BuildAppInstanceName(const std::string& app_name, bool primary) const;
   std::string BuildSkillsInstanceName() const;
+  std::string BuildSkillRunnerInstanceName() const;
   std::string BuildWebGatewayInstanceName() const;
   std::string BuildInteractionInstanceName() const;
   std::string BuildVoiceModuleInstanceName() const;
@@ -76,6 +78,7 @@ class DesiredStateV2Renderer final {
   int BuildInferGatewayPort(int infer_index) const;
   int BuildInferLlamaPort(int infer_index) const;
   int BuildSkillsHostPort() const;
+  int BuildSkillRunnerHostPort() const;
   int BuildWebGatewayHostPort() const;
   int BuildInteractionHostPort() const;
   int BuildVoiceModuleHostPort() const;

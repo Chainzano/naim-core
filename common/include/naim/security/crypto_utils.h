@@ -34,6 +34,8 @@ std::string RandomTokenBase64(int byte_count = 32);
 std::string EncodeBytesBase64(const std::vector<unsigned char>& bytes);
 std::vector<unsigned char> DecodeBytesBase64(const std::string& text);
 std::string ComputeSha256Hex(const std::string& value);
+// HMAC-SHA256 of `message` with `key`, as lowercase hex.
+std::string ComputeHmacSha256Hex(const std::string& key, const std::string& message);
 std::string ComputeFileSha256Hex(
     const std::string& path,
     const std::function<void(std::uintmax_t)>& progress = {});

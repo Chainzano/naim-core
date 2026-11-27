@@ -84,7 +84,7 @@ def main():
         "NAIM_INTERACTION_LISTEN_HOST": "127.0.0.1",
         "NAIM_INTERACTION_PORT": str(args.port),
         "NAIM_INTERACTION_UPSTREAM_BASE": args.upstream,
-        "NAIM_INTERACTION_DIRECT_PROXY_TOKEN": token,
+        "NAIM_PLANE_RUNTIME_TOKEN": token,
         "NAIM_CONTROLLER_URL": "",
     }
     for key, value in environment.items():
@@ -118,7 +118,7 @@ def main():
         else:
             raise RuntimeError("The isolated runtime did not become ready")
         payload = {"context_mode": "provided_only", "store": False,
-                   "auto_skills": False, "web_lookup_disabled": True,
+                   "web_lookup_disabled": True,
                    "stream": True, "max_tokens": 128, "messages": [
                        {"role": "system", "content": "Answer the supplied user request."},
                        {"role": "user", "content": "Calculate 7+5. Return only the number."}]}

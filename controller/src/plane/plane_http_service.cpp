@@ -291,7 +291,8 @@ PlaneHttpService::HandleRequest(const std::string &db_path,
   }
   if (StartsWithPathPrefix(request.path, "/api/v1/planes/")) {
     if (request.path.find("/interaction/") != std::string::npos ||
-        request.path.find("/subjects/") != std::string::npos) {
+        request.path.find("/subjects/") != std::string::npos ||
+        request.path.find("/skill-authoring/") != std::string::npos) {
       return std::nullopt;
     }
     return HandlePlanePath(db_path, default_artifacts_root, request);
@@ -454,33 +455,6 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
       const std::string path_suffix =
           remainder.substr(skills_pos + std::string("/skills").size());
       try {
-        if (path_suffix == "/resolve-context") {
-          if (request.method != "POST") {
-            return support_.build_json_response(
-                405, json{{"status", "method_not_allowed"}}, {});
-          }
-          naim::ControllerStore store(db_path);
-          store.Initialize();
-          const auto desired_state = store.LoadDesiredState(plane_name);
-          if (!desired_state.has_value()) {
-            return support_.build_json_response(
-                404,
-                json{{"status", "not_found"},
-                     {"message", "plane '" + plane_name + "' not found"},
-                     {"path", request.path}},
-                {});
-          }
-          naim::controller::PlaneInteractionResolution resolution;
-          resolution.db_path = db_path;
-          resolution.desired_state = *desired_state;
-          return support_.build_json_response(
-              200,
-              naim::controller::PlaneSkillsService()
-                  .BuildContextResolutionPayload(
-                      db_path, resolution,
-                      support_.parse_json_request_body(request)),
-              {});
-        }
         if (path_suffix.empty() || path_suffix == "/") {
           if (request.method == "GET") {
             return support_.build_json_response(
@@ -489,18 +463,25 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                                                               plane_name),
                 {});
           }
-          if (request.method == "POST") {
-            return support_.build_json_response(
-                200,
-                plane_skill_catalog_service_.CreateSkill(
-                    db_path, plane_name,
-                    support_.parse_json_request_body(request),
-                    default_artifacts_root),
-                {});
-          }
         } else {
           const std::string normalized_suffix =
               path_suffix.front() == '/' ? path_suffix.substr(1) : path_suffix;
+          constexpr std::string_view kPackagesPrefix = "packages/";
+          if (normalized_suffix.starts_with(kPackagesPrefix)) {
+            const std::string sha256 =
+                normalized_suffix.substr(kPackagesPrefix.size());
+            if (request.method != "GET") {
+              return support_.build_json_response(
+                  405, json{{"status", "method_not_allowed"}}, {});
+            }
+            HttpResponse response;
+            response.status_code = 200;
+            response.content_type = "application/json";
+            response.body = plane_skill_catalog_service_.LoadPackageBlob(
+                db_path, plane_name, sha256);
+            response.headers["Cache-Control"] = "no-store";
+            return response;
+          }
           constexpr std::string_view kAttachSuffix = "/attach";
           if (normalized_suffix.ends_with(kAttachSuffix)) {
             const std::string skill_id = normalized_suffix.substr(
@@ -509,7 +490,7 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                 request.method == "POST") {
               return support_.build_json_response(
                   200,
-                  plane_skill_catalog_service_.AttachCanonicalSkill(
+                  plane_skill_catalog_service_.AttachSkill(
                       db_path, plane_name, skill_id, default_artifacts_root),
                   {});
             }
@@ -523,28 +504,19 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                       db_path, plane_name, skill_id),
                   {});
             }
-            if (request.method == "PUT") {
-              return support_.build_json_response(
-                  200,
-                  plane_skill_catalog_service_.UpdateSkill(
-                      db_path, plane_name, skill_id,
-                      support_.parse_json_request_body(request), false,
-                      default_artifacts_root),
-                  {});
-            }
             if (request.method == "PATCH") {
               return support_.build_json_response(
                   200,
-                  plane_skill_catalog_service_.UpdateSkill(
+                  plane_skill_catalog_service_.UpdateBinding(
                       db_path, plane_name, skill_id,
-                      support_.parse_json_request_body(request), true,
+                      support_.parse_json_request_body(request),
                       default_artifacts_root),
                   {});
             }
             if (request.method == "DELETE") {
               return support_.build_json_response(
                   200,
-                  plane_skill_catalog_service_.DeleteSkill(
+                  plane_skill_catalog_service_.DetachSkill(
                       db_path, plane_name, skill_id, default_artifacts_root),
                   {});
             }
@@ -558,16 +530,19 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                                                  {"message", error.what()},
                                                  {"path", request.path}},
                                             {});
+      } catch (const naim::controller::PlaneSkillCatalogService::NotFound &error) {
+        // No such plane, skill or package, or a skill that is not attached.
+        return support_.build_json_response(404,
+                                            json{{"status", "not_found"},
+                                                 {"message", error.what()},
+                                                 {"path", request.path}},
+                                            {});
       } catch (const std::runtime_error &error) {
-        const std::string message = error.what();
-        const int status =
-            message.find("not found") != std::string::npos ? 404 : 409;
-        return support_.build_json_response(
-            status,
-            json{{"status", status == 404 ? "not_found" : "conflict"},
-                 {"message", message},
-                 {"path", request.path}},
-            {});
+        return support_.build_json_response(409,
+                                            json{{"status", "conflict"},
+                                                 {"message", error.what()},
+                                                 {"path", request.path}},
+                                            {});
       } catch (const std::exception &error) {
         return support_.build_json_response(500,
                                             json{{"status", "internal_error"},

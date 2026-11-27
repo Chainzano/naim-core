@@ -1793,6 +1793,48 @@ void DesiredStateV2Validator::ValidateSkills() const {
     throw std::runtime_error(
         "desired-state v2 skills.factory_skill_ids require skills.enabled=true");
   }
+  if (skills.contains("programs")) {
+    const auto& programs = skills.at("programs");
+    const auto invalid_programs = [] {
+      throw std::runtime_error(
+          "desired-state v2 skills.programs must be an object {\"enabled\": bool, "
+          "\"model_authoring\": {\"enabled\": bool, \"allowed_effects\": [...]}}");
+    };
+    if (!programs.is_object()) invalid_programs();
+    for (const auto& [key, item] : programs.items()) {
+      if (key == "enabled") {
+        if (!item.is_boolean()) invalid_programs();
+      } else if (key == "model_authoring") {
+        if (!item.is_object()) invalid_programs();
+        for (const auto& [field, field_value] : item.items()) {
+          if (field == "enabled") {
+            if (!field_value.is_boolean()) invalid_programs();
+          } else if (field == "allowed_effects") {
+            if (!field_value.is_array()) invalid_programs();
+            std::set<std::string> effects;
+            for (const auto& effect : field_value) {
+              if (!effect.is_string() ||
+                  (effect != "read" && effect != "write" && effect != "network" &&
+                   effect != "device") ||
+                  !effects.insert(effect.get<std::string>()).second) {
+                throw std::runtime_error(
+                    "desired-state v2 skills.programs.model_authoring.allowed_effects items "
+                    "must be unique values of read, write, network and device");
+              }
+            }
+          } else {
+            invalid_programs();
+          }
+        }
+      } else {
+        invalid_programs();
+      }
+    }
+    if (programs.value("enabled", false) && !skills_enabled) {
+      throw std::runtime_error(
+          "desired-state v2 skills.programs.enabled requires skills.enabled=true");
+    }
+  }
   if (!skills_enabled) {
     return;
   }

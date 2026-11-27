@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -57,11 +58,28 @@ class KnowledgeVaultService final {
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext& access) const;
 
+  // A request of a controller path that checked the owner of these
+  // protected scopes: the runtime shows their private blocks to it. Only
+  // this typed parameter sets naim::knowledge::kProtectedScopesHeader.
+  HttpResponse ProxyOwnerRequest(
+      const std::string& db_path, const HttpRequest& request,
+      const std::string& upstream_path, int timeout_ms,
+      const std::vector<std::string>& protected_scopes) const;
+
   HttpResponse ProxyRetrievalRequest(const std::string& db_path, const HttpRequest& request,
       const std::string& upstream_path, int timeout_ms,
-      const naim::knowledge::KnowledgeRetrievalTrace& trace) const;
+      const naim::knowledge::KnowledgeRetrievalTrace& trace,
+      const std::vector<std::string>& protected_scopes = {}) const;
 
   static HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload);
+
+  // The headers of a runtime request: the content type of `request` and the
+  // typed controller contexts. No other header of `request` is forwarded.
+  static std::map<std::string, std::string> RuntimeHeaders(
+      const HttpRequest& request, const std::string& upstream_path,
+      const naim::knowledge::ClientSyncAccessContext* access,
+      const naim::knowledge::KnowledgeRetrievalTrace* trace,
+      const std::vector<std::string>* protected_scopes);
 
 
   HttpResponse RecalculationUsageIndexs(
@@ -75,7 +93,8 @@ class KnowledgeVaultService final {
       const std::string& db_path, const HttpRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext* access,
-      const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr) const;
+      const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr,
+      const std::vector<std::string>* protected_scopes = nullptr) const;
   HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static std::string DefaultKnowledgeImage();

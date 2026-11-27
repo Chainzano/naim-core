@@ -18,6 +18,14 @@ class InteractionConversationRecordBuilder final {
       const nlohmann::json& usage,
       const std::string& created_at) const;
 
+  // Appends the messages with their own roles. The last record gets the
+  // usage. Used for the hidden plane tool rounds of a response.
+  std::vector<naim::InteractionMessageRecord> AppendMessageRecords(
+      std::vector<naim::InteractionMessageRecord> existing,
+      const nlohmann::json& messages,
+      const nlohmann::json& usage,
+      const std::string& created_at) const;
+
   std::vector<naim::InteractionMessageRecord> AssignSessionId(
       std::vector<naim::InteractionMessageRecord> records,
       const std::string& session_id) const;

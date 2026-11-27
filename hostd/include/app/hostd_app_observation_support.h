@@ -45,6 +45,8 @@ class HostdAppObservationSupport final : public IHostdObservationSupport {
       const std::optional<int>& assignment_id,
       const std::optional<int>& rollout_action_id,
       const std::string& severity) const override;
+  std::vector<std::string> SuperviseSkillRunnerCgroups(
+      const std::string& node_name, const std::string& state_root) const override;
 
  private:
   HostdDesiredStatePathSupport path_support_;

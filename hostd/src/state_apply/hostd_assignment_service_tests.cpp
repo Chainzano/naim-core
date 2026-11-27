@@ -327,7 +327,7 @@ public:
         "Unexpected support operation: StopKnowledgeVaultService");
   }
   void ExecuteRuntimeHttpProxy(const nlohmann::json &, const std::string &,
-                               HostdBackend *,
+                               const std::string &, HostdBackend *,
                                const std::optional<int> &) const override {
     throw std::runtime_error(
         "Unexpected support operation: ExecuteRuntimeHttpProxy");

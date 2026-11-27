@@ -97,6 +97,15 @@ target_include_directories(naim_execution_runtime PUBLIC
 target_link_libraries(naim_execution_runtime PUBLIC nlohmann_json::nlohmann_json
   PRIVATE Threads::Threads OpenSSL::Crypto SQLite3::SQLite3 ZLIB::ZLIB naim_execution_vterm)
 
+# The start helper of skill programs: an AppContainer and a job for each call.
+if(WIN32)
+  add_executable(naim-skill-sandbox skill_sandbox_main.cpp)
+  add_executable(NaimExecution::SkillSandbox ALIAS naim-skill-sandbox)
+  target_link_libraries(naim-skill-sandbox PRIVATE NaimExecution::Runtime userenv advapi32)
+  install(TARGETS naim-skill-sandbox
+    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution COMPONENT NaimExecution)
+endif()
+
 if(NAIM_EXECUTION_BUILD_HANDS)
   find_package(Boost 1.83 CONFIG REQUIRED)
   add_library(naim_execution_hands STATIC ${NAIM_EXECUTION_HANDS_SOURCES})

@@ -33,6 +33,13 @@ constexpr int kDefaultVoiceModulePrivateDiskSizeGb = 1;
 constexpr int kSkillsContainerPort = 18120;
 constexpr int kSkillsPublishedPortBase = 24000;
 constexpr int kSkillsPublishedPortSpan = 10000;
+constexpr int kSkillRunnerContainerPort = 18140;
+// Below the ranges of the other plane services, so a runner port cannot take
+// the port of another service on the same node.
+constexpr int kSkillRunnerPublishedPortBase = 23000;
+constexpr int kSkillRunnerPublishedPortSpan = 1000;
+constexpr int kSkillRunnerMemoryLimitMb = 2048;
+constexpr int kSkillRunnerJobs = 2;
 constexpr int kWebGatewayContainerPort = 18130;
 constexpr int kWebGatewayPublishedPortBase = 34000;
 constexpr int kWebGatewayPublishedPortSpan = 10000;
@@ -287,6 +294,7 @@ DesiredState DesiredStateV2Renderer::RenderState() {
   RenderWorkerInstances();
   RenderAppInstance();
   RenderSkillsInstance();
+  RenderSkillRunnerInstance();
   RenderWebGatewayInstance();
   RenderInteractionInstance();
   RenderVoiceModuleInstance();
@@ -302,16 +310,9 @@ void DesiredStateV2Renderer::RenderIdentity() {
   state_.plane_mode = ParsePlaneMode(value_.value("plane_mode", std::string("llm")));
   state_.protected_plane = value_.value("protected", false);
   if (skills_json_.value("enabled", false)) {
-    SkillsSettings skills_settings;
+    // The validator has checked the fields; the state JSON codec reads them.
+    SkillsSettings skills_settings = StateJsonSettingsCodecs::SkillsSettingsFromJson(skills_json_);
     skills_settings.enabled = true;
-    if (skills_json_.contains("factory_skill_ids") &&
-        skills_json_.at("factory_skill_ids").is_array()) {
-      for (const auto& item : skills_json_.at("factory_skill_ids")) {
-        if (item.is_string()) {
-          skills_settings.factory_skill_ids.push_back(item.get<std::string>());
-        }
-      }
-    }
     state_.skills = std::move(skills_settings);
   }
   if (browsing_json_.value("enabled", false)) {
@@ -1406,6 +1407,49 @@ void DesiredStateV2Renderer::RenderSkillsInstance() {
   state_.disks.push_back(std::move(skills_private_disk));
 }
 
+// The program skill executor of the plane. It runs next to skills-<plane>,
+// has no disks and gets the plane runtime token from the controller in the
+// host assignment, not from the desired state.
+void DesiredStateV2Renderer::RenderSkillRunnerInstance() {
+  if (!state_.skills.has_value() || !state_.skills->programs_enabled) {
+    return;
+  }
+  const auto skills = std::find_if(
+      state_.instances.begin(), state_.instances.end(),
+      [](const InstanceSpec& instance) { return instance.role == InstanceRole::Skills; });
+  if (skills == state_.instances.end()) {
+    throw std::runtime_error("skills.programs requires the skills service");
+  }
+  InstanceSpec runner;
+  runner.name = BuildSkillRunnerInstanceName();
+  runner.role = InstanceRole::SkillRunner;
+  runner.plane_name = state_.plane_name;
+  runner.node_name = skills->node_name;
+  runner.image = "naim/skill-runner:dev";
+  runner.command = "python3 -m naim_skill_runner serve --host 0.0.0.0 --port " +
+                   std::to_string(kSkillRunnerContainerPort);
+  runner.memory_limit_mb = kSkillRunnerMemoryLimitMb;
+  runner.environment = {
+      {"NAIM_PLANE_NAME", state_.plane_name},
+      {"NAIM_INSTANCE_NAME", runner.name},
+      {"NAIM_INSTANCE_ROLE", "skill-runner"},
+      {"NAIM_NODE_NAME", runner.node_name},
+      {"NAIM_SKILL_RUNNER_REQUIRE_CGROUP", "1"},
+      {"NAIM_SKILL_RUNNER_JOBS", std::to_string(kSkillRunnerJobs)},
+  };
+  runner.labels = {
+      {"naim.plane", state_.plane_name},
+      {"naim.role", "skill-runner"},
+      {"naim.node", runner.node_name},
+  };
+  runner.published_ports.push_back(PublishedPort{
+      "127.0.0.1",
+      BuildSkillRunnerHostPort(),
+      kSkillRunnerContainerPort,
+  });
+  state_.instances.push_back(std::move(runner));
+}
+
 void DesiredStateV2Renderer::RenderWebGatewayInstance() {
   if (!browsing_json_.value("enabled", false)) {
     return;
@@ -2168,6 +2212,10 @@ std::string DesiredStateV2Renderer::BuildSkillsInstanceName() const {
   return "skills-" + state_.plane_name;
 }
 
+std::string DesiredStateV2Renderer::BuildSkillRunnerInstanceName() const {
+  return "skill-runner-" + state_.plane_name;
+}
+
 std::string DesiredStateV2Renderer::BuildWebGatewayInstanceName() const {
   return "webgateway-" + state_.plane_name;
 }
@@ -2283,6 +2331,13 @@ int DesiredStateV2Renderer::BuildSkillsHostPort() const {
   const uint32_t offset =
       StablePortHash(state_.plane_name + ":" + BuildSkillsInstanceName()) % kSkillsPublishedPortSpan;
   return kSkillsPublishedPortBase + static_cast<int>(offset);
+}
+
+int DesiredStateV2Renderer::BuildSkillRunnerHostPort() const {
+  const uint32_t offset =
+      StablePortHash(state_.plane_name + ":" + BuildSkillRunnerInstanceName()) %
+      kSkillRunnerPublishedPortSpan;
+  return kSkillRunnerPublishedPortBase + static_cast<int>(offset);
 }
 
 int DesiredStateV2Renderer::BuildWebGatewayHostPort() const {

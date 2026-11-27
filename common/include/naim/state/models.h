@@ -17,6 +17,7 @@ enum class InstanceRole {
   Interaction,
   VoiceModule,
   VoiceMaker,
+  SkillRunner,
 };
 
 enum class DiskKind {
@@ -363,6 +364,14 @@ struct InteractionSettings {
 struct SkillsSettings {
   bool enabled = false;
   std::vector<std::string> factory_skill_ids;
+  // skills.programs.enabled: the plane runs program skills in its
+  // skill-runner service.
+  bool programs_enabled = false;
+  // skills.programs.model_authoring: the model may create program skills in
+  // this plane. A model-created skill gets the plane binding effects that it
+  // declares and that allowed_effects contains.
+  bool model_authoring_enabled = true;
+  std::vector<std::string> model_authoring_allowed_effects{"device", "read"};
 };
 
 struct BrowsingPolicySettings {
@@ -512,6 +521,15 @@ struct ComposeService {
   std::vector<std::string> extra_hosts;
   std::vector<std::string> network_aliases;
   std::vector<std::string> security_opts;
+  // Container hardening of a normal (not model boundary) service.
+  std::optional<std::string> user;
+  bool read_only_root = false;
+  std::vector<std::string> tmpfs;
+  std::vector<std::string> cap_drop;
+  // Internal planner output for the skill-runner service, never read from
+  // instance labels or environment. Only this service may use
+  // `systempaths=unconfined`: bubblewrap mounts a new /proc for each program.
+  bool program_sandbox = false;
   VoiceMakerComponent voice_maker_component = VoiceMakerComponent::None;
   InferenceComponent inference_component = InferenceComponent::None;
   bool privileged = false;

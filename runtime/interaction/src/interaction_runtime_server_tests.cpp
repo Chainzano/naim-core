@@ -27,6 +27,9 @@
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
 #include "interaction/tool_disclosure_service.h"
+#include "interaction/interaction_service.h"
+#include "skills/plane_skills_service.h"
+#include "skills/plane_tools_service.h"
 #include "naim/state/state_json.h"
 
 namespace {
@@ -590,10 +593,11 @@ class SkillsRuntimeMockServer final {
                    {nlohmann::json{
                        {"id", "reminder-complex-action"},
                        {"name", "Reminder ComplexAction"},
-                       {"description", "Use for reminders and delayed scheduled actions."},
-                       {"content", "Convert reminder requests into ComplexAction plans."},
-                       {"match_terms",
-                        nlohmann::json::array({"напомни", "remind", "через"})},
+                       {"kind", "instructions"},
+                       {"version", 1},
+                       {"usage",
+                        "Use for reminders and delayed scheduled actions.\n\n"
+                        "Convert reminder requests into ComplexAction plans."},
                        {"enabled", true},
                        {"internal", false},
                    }})}});
@@ -607,8 +611,11 @@ class SkillsRuntimeMockServer final {
                    {nlohmann::json{
                        {"id", "reminder-complex-action"},
                        {"name", "Reminder ComplexAction"},
-                       {"description", "Use for reminders and delayed scheduled actions."},
-                       {"content", "Convert reminder requests into ComplexAction plans."},
+                       {"kind", "instructions"},
+                       {"version", 1},
+                       {"usage",
+                        "Use for reminders and delayed scheduled actions.\n\n"
+                        "Convert reminder requests into ComplexAction plans."},
                        {"source", "contextual"},
                    }})},
               {"skills_session_id", nullptr}});
@@ -698,18 +705,18 @@ void TestRawRequestUsesLocalSnapshot() {
   WriteSnapshot(temp.path(), BuildDesiredState());
   auto server = BuildServer(temp.path());
   const HttpRequest request = RawChatRequest(
-      R"({"messages":[{"role":"user","content":"Answer OK"}],"auto_skills":false})");
+      R"({"messages":[{"role":"user","content":"Answer OK"}]})");
 
   Expect(!server.ShouldProxyRawRequestThroughController(request),
          "raw request with local snapshot should not proxy through controller");
   const auto execution = server.BuildDirectRuntimeExecution(request);
   Expect(execution.local_raw_execution, "direct execution should mark local raw path");
   Expect(execution.skills_resolve_ms == 0,
-         "disabled auto_skills without skill_ids should not resolve skills");
+         "a request without skill_ids should not resolve skills");
   Expect(
       execution.request_context.payload.value(
           "_naim_skill_resolution_mode", std::string{}) == "none",
-      "disabled auto_skills should be marked as no resolved skills");
+      "a request without skill_ids should be marked as no resolved skills");
 }
 
 void TestRuntimePreservesPlaneThinking() {
@@ -726,7 +733,6 @@ void TestRuntimePreservesPlaneThinking() {
     auto server = BuildServer(temp.path());
     const nlohmann::json payload = {
         {"messages", nlohmann::json::array({{{"role", "user"}, {"content", "Hello"}}})},
-        {"auto_skills", false},
         {"chat_template_kwargs", {{"enable_thinking", !thinking_enabled}}},
     };
     naim::controller::InteractionRuntimeExecutionRequest wrapped;
@@ -753,7 +759,6 @@ void TestRuntimePreservesPlaneThinking() {
 nlohmann::json ProvidedPayload() {
   return {{"context_mode", "provided_only"},
           {"store", false},
-          {"auto_skills", false},
           {"web_lookup_disabled", true},
           {"response_format", {{"type", "json_object"}}},
           {"messages",
@@ -1352,40 +1357,6 @@ void TestStructuredOutputBrowsingReviewIsMetadataOnly() {
          "structured response should expose metadata-only review mode");
 }
 
-void TestRawRequestAutoSkillsUsesContextualResolver() {
-  TempDir temp;
-  SkillsRuntimeMockServer skills_runtime;
-  auto state = BuildDesiredState();
-  state.instances.front().name = "127.0.0.1";
-  state.instances.front().environment["NAIM_SKILLS_PORT"] =
-      std::to_string(skills_runtime.port());
-  state.instances.front().published_ports.clear();
-  WriteSnapshot(temp.path(), state);
-  auto server = BuildServer(temp.path());
-  const HttpRequest request = RawChatRequest(
-      R"({"messages":[{"role":"user","content":"Через 10 минут напомни мне проверить статус."}],"auto_skills":true})");
-
-  const auto execution = server.BuildDirectRuntimeExecution(request);
-  skills_runtime.Wait();
-  Expect(execution.skills_resolve_ms >= 0,
-         "contextual auto skills should complete resolution");
-  Expect(
-      execution.request_context.payload.value(
-          "_naim_skill_resolution_mode", std::string{}) == "contextual",
-      "direct auto_skills should use contextual resolution");
-  const auto applied =
-      execution.request_context.payload.at("_naim_applied_skills");
-  Expect(applied.is_array() && applied.size() == 1,
-         "contextual auto skills should apply the selected skill");
-  Expect(
-      applied.at(0).value("id", std::string{}) == "reminder-complex-action",
-      "contextual auto skills should resolve reminder skill");
-  const auto auto_applied =
-      execution.request_context.payload.at("_naim_auto_applied_skills");
-  Expect(auto_applied.is_array() && auto_applied.size() == 1,
-         "contextual selection should be reported as auto-applied");
-}
-
 void TestRawRequestFallsBackWithoutSnapshot() {
   TempDir temp;
   auto server = BuildServer(temp.path());
@@ -1393,6 +1364,52 @@ void TestRawRequestFallsBackWithoutSnapshot() {
       R"({"messages":[{"role":"user","content":"Answer OK"}]})");
   Expect(server.ShouldProxyRawRequestThroughController(request),
          "raw request without local snapshot should fall back to controller");
+}
+
+void TestRawRequestOfPlaneWithSkillsUsesController() {
+  TempDir temp;
+  auto state = BuildDesiredState();
+  state.skills->enabled = true;
+  state.skills->factory_skill_ids = {"test-skill"};
+  WriteSnapshot(temp.path(), state);
+  naim::interaction_runtime::InteractionRuntimeConfig config;
+  config.plane_name = "test-plane";
+  config.instance_name = "interaction-test-plane";
+  config.node_name = "buildhost";
+  config.control_root = temp.path().string();
+  config.controller_url = "http://controller.internal:18080";
+  config.upstream_base = "http://infer-test-plane:18084/v1";
+  config.direct_proxy_token = "plane-runtime-token";
+  naim::interaction_runtime::InteractionRuntimeServer server(std::move(config));
+  const HttpRequest request = RawChatRequest(
+      R"({"messages":[{"role":"user","content":"Answer OK"}]})");
+  Expect(server.ShouldProxyRawRequestThroughController(request),
+         "a direct request of a plane with skills must get the controller skill index");
+  Expect(!server.ShouldProxyRawRequestThroughController(
+             RawChatRequest(ProvidedPayload().dump())),
+         "a provided-only request of a plane with skills stays in the runtime");
+
+  std::vector<std::pair<std::string, std::string>> headers;
+  server.AddControllerProxyCredentials(request, &headers);
+  const auto header = [&](const std::string& name) {
+    for (const auto& [key, value] : headers) {
+      if (key == name) return value;
+    }
+    return std::string{};
+  };
+  Expect(header("Authorization") == "Bearer plane-runtime-token" &&
+             header("X-Naim-Plane-Runtime-Role") == "interaction" &&
+             header("X-Naim-Plane-Runtime-Plane") == "test-plane" &&
+             header("X-Naim-Plane-Runtime-Instance") == "interaction-test-plane" &&
+             header("X-Naim-Plane-Runtime-Node") == "buildhost",
+         "the runtime forwards a direct request with the plane runtime credential");
+
+  HttpRequest with_session = request;
+  with_session.headers["x-naim-session-token"] = "client-session";
+  headers.clear();
+  server.AddControllerProxyCredentials(with_session, &headers);
+  Expect(headers.size() == 1 && header("X-Naim-Session-Token") == "client-session",
+         "the runtime forwards the session of the client and adds no plane credential");
 }
 
 void TestWrappedRequestNeverUsesRawProxy() {
@@ -1602,7 +1619,6 @@ void TestProvidedRuntimePreservesPayloadAndAcknowledges() {
         {"content", "Exact result"}}});
   const json payload{{"context_mode", "provided_only"},
                      {"store", false},
-                     {"auto_skills", false},
                      {"web_lookup_disabled", true},
                      {"stream", true},
                      {"messages", messages}};
@@ -1774,9 +1790,87 @@ void TestQuietStreamCancellation() {
 
 }  // namespace
 
+// A provided-only request with skill_ids and naim_ctx: the controller checks
+// the client fields, adds its resolution keys, and sends the envelope; the
+// runtime prepares and runs it. A client cannot send the controller keys.
+void TestProvidedOnlyProgramSkillsEnvelope() {
+#ifndef _WIN32
+  using nlohmann::json;
+  auto state = BuildDesiredState();
+  state.interaction->max_prompt_tokens = 1024;
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = state;
+  resolution.status_payload = {{"plane_name", "test-plane"}};
+  const naim::controller::InteractionRequestValidator validator;
+  auto forged = ProvidedPayload();
+  forged[naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey] = json::array();
+  naim::controller::InteractionRequestContext refused;
+  const auto forged_error = validator.ValidateAndNormalizeRequest(resolution, forged, &refused);
+  Expect(forged_error.has_value() && forged_error->code == "invalid_context_mode",
+         "a client cannot send the controller key _naim_applied_skills");
+
+  auto client = ProvidedPayload();
+  client["skill_ids"] = json::array({"notes"});
+  client["naim_ctx"] = {{"capabilities", {"files"}}};
+  naim::controller::InteractionRequestContext context;
+  Expect(!validator.ValidateAndNormalizeRequest(resolution, client, &context),
+         "the controller admits skill_ids and naim_ctx in a provided-only request");
+  // The keys of the skills and plane tools resolution (PlaneSkillsService,
+  // ResolveRequestPlaneTools), as the live failure showed them.
+  using Skills = naim::controller::PlaneSkillsService;
+  context.payload[Skills::kAppliedSkillsPayloadKey] = json::array();
+  context.payload[Skills::kSkillResolutionModePayloadKey] = "explicit";
+  context.payload[naim::controller::PlaneSkillsService::kSystemInstructionPayloadKey] =
+      "Skills currently applied for this request:\n\nSkill: Notes\nInstructions:\nBe short.";
+  context.payload[naim::controller::kPlaneToolsSystemInstructionPayloadKey] =
+      "Program skills of this plane.";
+  const auto expect_context = [&](const json& actual, const char* stage) {
+    const auto& messages = actual.at("messages");
+    const auto text = messages.at(0).value("content", std::string{});
+    Expect(messages.size() == client.at("messages").size() + 1 &&
+               messages.at(0).at("role") == "system" &&
+               text.find("Skill: Notes") != std::string::npos &&
+               text.find("Program skills of this plane.") != std::string::npos &&
+               json(std::vector<json>(messages.begin() + 1, messages.end())) ==
+                   client.at("messages") &&
+               actual.dump().find("_naim_applied_skills") == std::string::npos &&
+               actual.dump().find("_naim_skill_resolution_mode") == std::string::npos,
+           std::string(stage) + ": the explicit skills and the skill index come first, the "
+                                "client messages stay, and no controller key reaches the model");
+  };
+  for (const bool preparation : {true, false}) {
+    // The chat fixture answers one request: no tokenizer call before it.
+    state.interaction->max_prompt_tokens = preparation ? 1024 : 0;
+    naim::controller::InteractionRuntimeExecutionRequest envelope;
+    envelope.desired_state = state;
+    envelope.payload = context.payload;
+    envelope.structured_output_json = true;
+    envelope.resolved_policy = naim::controller::InteractionCompletionPolicySupport{}
+                                   .ResolvePolicy(state, context.payload);
+    const auto body = naim::controller::InteractionRuntimeRequestCodec{}.Serialize(envelope);
+    TempDir temp;
+    WriteSnapshot(temp.path(), state);
+    ProvidedPayloadCaptureServer upstream(preparation ? -1 : 0);
+    auto runtime = BuildServer(temp.path());
+    runtime.config_.upstream_base =
+        "http://127.0.0.1:" + std::to_string(upstream.port()) + "/v1";
+    auto request = RawChatRequest(body);
+    if (preparation) request.path = "/v1/chat/completions/prepare";
+    const auto response = runtime.HandlePost(request);
+    upstream.Wait();
+    Expect(response.status_code == 200 &&
+               response.headers.at("x-naim-context-mode") == "provided_only",
+           preparation ? "the prepare of the envelope succeeds"
+                       : "the chat of the envelope succeeds");
+    expect_context(json::parse(upstream.request_body()), preparation ? "prepare" : "chat");
+  }
+#endif
+}
+
 int interaction_runtime_server_tests() {
   TestProvidedRuntimePreservesPayloadAndAcknowledges();
   TestProvidedPreparationUsesOnlyActualTokenizer();
+  TestProvidedOnlyProgramSkillsEnvelope();
   TestProvidedPreparationRejectsGenerationOptions();
   TestQuietStreamCancellation();
   TestRawRequestUsesLocalSnapshot();
@@ -1790,8 +1884,8 @@ int interaction_runtime_server_tests() {
 #endif
   TestRawStructuredOutputsUsesMachineContract();
   TestStructuredOutputBrowsingReviewIsMetadataOnly();
-  TestRawRequestAutoSkillsUsesContextualResolver();
   TestRawRequestFallsBackWithoutSnapshot();
+  TestRawRequestOfPlaneWithSkillsUsesController();
   TestWrappedRequestNeverUsesRawProxy();
   TestPlaneNetworkSkillsTargetUsesContainerPort();
   TestPlaneNetworkWebGatewayTargetUsesPlaneDns();

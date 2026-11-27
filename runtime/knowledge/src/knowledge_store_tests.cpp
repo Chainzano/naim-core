@@ -1823,6 +1823,293 @@ void SubjectMemoryVersionTest() {
   Expect(search.at("results").empty(), "expired subject memory must not appear in search");
 }
 
+void OwnerScopeIsolationTest() {
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const std::string owner_a = "owner:" + std::string(64, 'a');
+  const std::string owner_b = "owner:" + std::string(64, 'b');
+  // More blocks of another owner than the per-term candidate limit.
+  for (int i = 0; i < 160; ++i) {
+    const auto id = "a-owner-b-" + std::to_string(i);
+    store.WriteBlock(nlohmann::json{{"block_id", id}, {"knowledge_id", id},
+                                    {"plane_id", "plane-test"}, {"body", "amber heron note"},
+                                    {"scope_ids", nlohmann::json::array({owner_b})}});
+  }
+  store.WriteBlock(nlohmann::json{{"block_id", "z-owner-a"}, {"knowledge_id", "z-owner-a"},
+                                  {"plane_id", "plane-test"}, {"type", "skill_data"},
+                                  {"title", "heron key"}, {"body", "amber heron note"},
+                                  {"scope_ids", nlohmann::json::array({owner_a})}});
+  store.WriteBlock(nlohmann::json{{"block_id", "company-block"}, {"knowledge_id", "company-block"},
+                                  {"plane_id", "plane-test"}, {"body", "amber heron company"},
+                                  {"scope_ids", nlohmann::json::array({"company-a"})}});
+  const auto ids = [](const nlohmann::json& results) {
+    std::set<std::string> found;
+    for (const auto& item : results) {
+      if (item.value("mode", std::string{}) != "redacted") {
+        found.insert(item.value("block_id", std::string{}));
+      }
+    }
+    return found;
+  };
+  const nlohmann::json query{{"plane_id", "plane-test"}, {"query", "amber heron"}, {"limit", 5}};
+  auto owned = query;
+  owned["owner_scope"] = owner_a;
+  const auto owner_results = ids(store.Search(owned).at("results"));
+  Expect(owner_results.contains("z-owner-a") && owner_results.contains("company-block") &&
+             owner_results.size() == 2,
+         "the owner search sees the owner data and the unprotected plane data");
+  Expect(!ids(store.Search(query).at("results")).contains("z-owner-a"),
+         "a request without an owner scope must not see owner data");
+  auto other = query;
+  other["owner_scope"] = owner_b;
+  Expect(!ids(store.Search(other).at("results")).contains("z-owner-a"),
+         "another owner must not see the owner data");
+  auto subject_named = query;
+  subject_named["owner_scope"] = "external_subject:service:hash";
+  Expect(ids(store.Search(subject_named).at("results")) ==
+             std::set<std::string>{"company-block"},
+         "an owner scope that is not an owner: scope is ignored");
+
+  auto company = owned;
+  company["scope_id"] = "company-a";
+  const auto company_results = ids(store.Search(company).at("results"));
+  Expect(company_results.contains("z-owner-a") && company_results.contains("company-block"),
+         "a company-scoped request of the owner sees the owner data and the company data");
+  company["scope_id"] = "company-b";
+  Expect(ids(store.Search(company).at("results")) == std::set<std::string>{"z-owner-a"},
+         "the owner scope does not open another company scope");
+  auto company_only = query;
+  company_only["scope_id"] = "company-a";
+  Expect(ids(store.Search(company_only).at("results")) ==
+             std::set<std::string>{"company-block"},
+         "a company scope alone does not open owner data");
+
+  auto owner_context = owned;
+  owner_context["include_graph"] = false;
+  const auto context = store.Context(owner_context).at("context");
+  Expect(std::any_of(context.begin(), context.end(),
+                     [](const nlohmann::json& item) {
+                       return item.value("block_id", std::string{}) == "z-owner-a";
+                     }),
+         "the owner model context includes the owner data");
+  auto foreign_context = owner_context;
+  foreign_context["owner_scope"] = owner_b;
+  const auto foreign = store.Context(foreign_context).at("context");
+  Expect(std::none_of(foreign.begin(), foreign.end(),
+                      [](const nlohmann::json& item) {
+                        return item.value("block_id", std::string{}) == "z-owner-a";
+                      }),
+         "another owner model context excludes the owner data");
+  auto anonymous_context = owner_context;
+  anonymous_context.erase("owner_scope");
+  const auto anonymous = store.Context(anonymous_context).at("context");
+  Expect(std::none_of(anonymous.begin(), anonymous.end(),
+                      [](const nlohmann::json& item) {
+                        return item.value("block_id", std::string{}) == "z-owner-a";
+                      }),
+         "a model context without an owner excludes the owner data");
+  auto graph = nlohmann::json{{"center_id", "z-owner-a"}, {"plane_id", "plane-test"}};
+  Expect(store.GraphNeighborhood(graph).value("nodes", nlohmann::json::array()).empty(),
+         "a graph read without the owner scope does not show the owner data");
+
+  // A deleted block is absent: an identical write or a create-only write
+  // makes it current again.
+  const nlohmann::json value{{"block_id", "z-owner-a"}, {"knowledge_id", "z-owner-a"},
+                             {"plane_id", "plane-test"}, {"type", "skill_data"},
+                             {"title", "heron key"}, {"body", "amber heron note"},
+                             {"scope_ids", nlohmann::json::array({owner_a})}};
+  store.DeleteBlock("z-owner-a", nlohmann::json{{"reason", "test"}});
+  const auto rewritten = store.WriteBlock(value);
+  Expect(!rewritten.value("idempotent", false) &&
+             !store.ReadBlock("z-owner-a").contains("status") &&
+             ids(store.Search(owned).at("results")).contains("z-owner-a"),
+         "an identical write after a delete makes the block current again");
+  store.DeleteBlock("z-owner-a", nlohmann::json{{"reason", "test"}});
+  auto create = value;
+  create["expected_version_id"] = "";
+  Expect(store.WriteBlock(create).value("status", std::string{}) != "version_conflict" &&
+             !store.ReadBlock("z-owner-a").contains("status"),
+         "a create-only write after a delete is not a version conflict");
+  Expect(store.WriteBlock(create).value("status", std::string{}) == "version_conflict",
+         "a create-only write of a current block is a version conflict");
+  std::cout << "ok: knowledge-store-owner-scope-isolation\n";
+}
+
+void ProtectedReadRoutesTest() {
+  const TempStoreDirectory temp_store;
+  const auto path = temp_store.StorePath();
+  const std::string owner = "owner:" + std::string(64, 'c');
+  const std::string subject = "external_subject:service:alice";
+  const auto ids = [](const nlohmann::json& results) {
+    std::set<std::string> found;
+    for (const auto& item : results) found.insert(item.value("block_id", std::string{}));
+    return found;
+  };
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    store.WriteBlock(nlohmann::json{{"block_id", "owned"}, {"knowledge_id", "owned"},
+                                    {"plane_id", "plane-p"}, {"title", "owned"},
+                                    {"body", "garnet lynx private"},
+                                    {"scope_ids", nlohmann::json::array({owner})}});
+    store.WriteBlock(nlohmann::json{{"block_id", "public"}, {"knowledge_id", "public"},
+                                    {"plane_id", "plane-p"}, {"title", "public"},
+                                    {"body", "garnet lynx public"}});
+    store.WriteBlock(nlohmann::json{{"block_id", "subject-note"}, {"knowledge_id", "subject-note"},
+                                    {"plane_id", "plane-p"}, {"body", "garnet subject note"},
+                                    {"scope_ids", nlohmann::json::array({subject})}});
+    store.WriteRelation(nlohmann::json{{"relation_id", "owned-edge"}, {"from_block_id", "owned"},
+                                       {"to_block_id", "public"}, {"type", "related"},
+                                       {"scope_ids", nlohmann::json::array({owner})}});
+  }
+  {
+    // An old plane-wide index entry of the owner block.
+    naim::knowledge_runtime::RocksDbJsonRepository repository(path);
+    repository.Open();
+    rocksdb::WriteBatch batch;
+    repository.PutRetrieval(batch,
+                            "p:" + naim::ComputeSha256Hex("plane-p") + ":t:" +
+                                naim::ComputeSha256Hex("garnet") + ":owned",
+                            nlohmann::json{{"block_id", "owned"}}.dump());
+    repository.Write(batch, "simulate an old plane index entry");
+  }
+  naim::knowledge_runtime::KnowledgeStore store(path);
+  store.Open();
+  const nlohmann::json query{{"plane_id", "plane-p"}, {"query", "garnet"}, {"limit", 10}};
+  Expect(ids(store.Search(query).at("results")) == std::set<std::string>{"public"},
+         "an indexed owner block is not visible to a request without the owner");
+  auto owned = query;
+  owned["owner_scope"] = owner;
+  Expect(ids(store.Search(owned).at("results")) == std::set<std::string>{"owned", "public"},
+         "the owner finds its block");
+  auto listing = nlohmann::json{{"plane_id", "plane-p"}, {"list_all", true}, {"limit", 10}};
+  Expect(ids(store.Search(listing).at("results")) == std::set<std::string>{"public"},
+         "a listing without the owner omits the owner block");
+  listing["owner_scope"] = owner;
+  Expect(ids(store.Search(listing).at("results")) == std::set<std::string>{"owned", "public"},
+         "the owner listing has the owner block");
+  const auto planeless =
+      store.Search(nlohmann::json{{"list_all", true}, {"limit", 10}}).at("results").dump();
+  Expect(planeless.find("\"owned\"") == std::string::npos &&
+             planeless.find("subject-note") == std::string::npos,
+         "a search without a plane does not show private blocks, also not as ids");
+  auto selected = query;
+  selected["selected_knowledge_ids"] = nlohmann::json::array({"owned"});
+  Expect(!ids(store.Search(selected).at("results")).contains("owned"),
+         "a selected owner block is not visible without the owner");
+  selected["owner_scope"] = owner;
+  Expect(ids(store.Search(selected).at("results")).contains("owned"),
+         "a selected owner block is visible to the owner");
+
+  // Graph reads and the context with the graph.
+  const auto edges = [&](const nlohmann::json& access) {
+    return store.Neighbors("owned", access).value("neighbors", nlohmann::json::array()).size();
+  };
+  Expect(edges(nlohmann::json::object()) == 0 &&
+             edges(nlohmann::json{{"owner_scope", owner}}) == 1,
+         "only the owner reads the neighbors of its block");
+  Expect(store.GraphNeighborhood({{"center_id", "owned"}, {"plane_id", "plane-p"}})
+                 .value("nodes", nlohmann::json::array())
+                 .empty() &&
+             !store.GraphNeighborhood({{"center_id", "owned"}, {"plane_id", "plane-p"},
+                                       {"owner_scope", owner}})
+                  .value("nodes", nlohmann::json::array())
+                  .empty(),
+         "only the owner reads the graph of its block");
+  auto graph_context = owned;
+  graph_context["include_graph"] = true;
+  graph_context["max_graph_depth"] = 1;
+  const auto context = store.Context(graph_context).at("context");
+  Expect(ids(context).contains("owned") && ids(context).contains("public"),
+         "the owner context with the graph includes the owner block");
+
+  // By-id and listing routes: only admitted protected scopes.
+  Expect(store.ReadBlock("owned", {}).contains("error") &&
+             store.ReadBlock("subject-note", {owner}).contains("error") &&
+             store.ReadBlock("owned", {owner}).contains("block") &&
+             store.ReadBlock("public", {}).contains("block"),
+         "a by-id read of a private block needs its admitted scope");
+  Expect(store.ResolveHead("owned", {}).at("head").is_null() &&
+             store.ResolveHead("owned", {owner}).at("head").is_object(),
+         "a head read of a private block needs its admitted scope");
+  Expect(store.Neighbors("owned", naim::knowledge_runtime::KnowledgeStore::AdmittedAccess({}))
+                 .at("neighbors")
+                 .empty() &&
+             !store.Neighbors("owned",
+                              naim::knowledge_runtime::KnowledgeStore::AdmittedAccess({owner}))
+                  .at("neighbors")
+                  .empty(),
+         "a neighbors read of a private block needs its admitted scope");
+  nlohmann::json untrusted{{"scope_ids", nlohmann::json::array({owner, "company", subject})},
+                           {"scope_id", subject},
+                           {"owner_scope", owner}};
+  naim::knowledge_runtime::KnowledgeStore::RestrictProtectedScopes(untrusted);
+  Expect(untrusted == nlohmann::json{{"scope_ids", nlohmann::json::array({"company"})}},
+         "a read request keeps no protected scope that the controller did not admit");
+  nlohmann::json trusted{{"scope_ids", nlohmann::json::array({subject})},
+                         {"owner_scope", owner},
+                         {naim::knowledge_runtime::KnowledgeStore::kAdmittedScopesField,
+                          nlohmann::json::array({owner, subject})}};
+  const auto before = trusted;
+  naim::knowledge_runtime::KnowledgeStore::RestrictProtectedScopes(trusted);
+  Expect(trusted == before, "admitted protected scopes stay");
+  const auto exported = [&](const nlohmann::json& payload) {
+    return store.MarkdownExport(payload).dump();
+  };
+  Expect(exported(nlohmann::json::object()).find("garnet lynx private") == std::string::npos &&
+             exported({{"scope_ids", nlohmann::json::array({owner})}}).find(
+                 "garnet lynx private") != std::string::npos,
+         "a markdown export has a private block only for its scope");
+  Expect(store.ClientSyncExport(nlohmann::json::object()).dump().find("garnet lynx private") ==
+             std::string::npos,
+         "an operator client sync export without the scope omits private blocks");
+  store.CatalogUpsert({{"object_id", "owned"}, {"hints", nlohmann::json::array({"garnetcat"})},
+                       {"scope_ids", nlohmann::json::array({owner})}});
+  Expect(store.CatalogQuery({{"term", "garnetcat"}, {"plane_id", "plane-p"}})
+                 .at("candidates")
+                 .empty() &&
+             !store.CatalogQuery({{"term", "garnetcat"}, {"plane_id", "plane-p"},
+                                  {"scope_ids", nlohmann::json::array({owner})}})
+                  .at("candidates")
+                  .empty(),
+         "a catalog read of a private object needs its scope");
+  std::cout << "ok: knowledge-store-protected-read-routes\n";
+}
+
+void OwnerCandidateBudgetTest() {
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const std::string owner = "owner:" + std::string(64, 'd');
+  std::string query;
+  // 16 terms with 40 distinct owner keys each: more than the shared limit.
+  for (int term = 0; term < 16; ++term) {
+    const auto word = "longownerterm" + std::string(1, static_cast<char>('a' + term));
+    query += word + " ";
+    for (int key = 0; key < 40; ++key) {
+      const auto id = "owner-" + std::to_string(term) + "-" + std::to_string(key);
+      store.WriteBlock(nlohmann::json{{"block_id", id}, {"knowledge_id", id},
+                                      {"plane_id", "plane-b"}, {"body", word},
+                                      {"scope_ids", nlohmann::json::array({owner})}});
+    }
+  }
+  store.WriteBlock(nlohmann::json{{"block_id", "a-plane"}, {"knowledge_id", "a-plane"},
+                                  {"plane_id", "plane-b"},
+                                  {"body", "zebrafact longownertermp"}});
+  const auto results = store.Search(nlohmann::json{{"plane_id", "plane-b"},
+                                                   {"query", query + "zebrafact"},
+                                                   {"owner_scope", owner},
+                                                   {"limit", 100}})
+                           .at("results");
+  Expect(std::any_of(results.begin(), results.end(),
+                     [](const nlohmann::json& item) {
+                       return item.value("block_id", std::string{}) == "a-plane";
+                     }),
+         "many owner keys do not take the candidates of the plane knowledge");
+  std::cout << "ok: knowledge-store-owner-candidate-budget\n";
+}
+
 void ReadOnlyArchiveTest() {
   const TempStoreDirectory temp_store;
   const auto path = temp_store.StorePath();
@@ -2492,6 +2779,9 @@ int knowledge_store_tests() {
   SourceIndexMaintenanceTest();
   TermRangeRebuildTest();
   SubjectMemoryVersionTest();
+  OwnerScopeIsolationTest();
+  ProtectedReadRoutesTest();
+  OwnerCandidateBudgetTest();
   ReadOnlyArchiveTest();
 
   return 0;

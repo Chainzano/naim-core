@@ -102,11 +102,16 @@ const InstanceSpec* PlaneSkillsTargetResolver::FindSkillsInstance(
 
 std::optional<ControllerEndpointTarget>
 PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
-    const DesiredState& desired_state) {
-  const auto* skills = FindSkillsInstance(desired_state);
-  if (skills == nullptr) {
+    const DesiredState& desired_state,
+    InstanceRole role) {
+  const auto instance = std::find_if(
+      desired_state.instances.begin(),
+      desired_state.instances.end(),
+      [&](const InstanceSpec& candidate) { return candidate.role == role; });
+  if (instance == desired_state.instances.end()) {
     return std::nullopt;
   }
+  const auto* skills = &*instance;
   const auto published = std::find_if(
       skills->published_ports.begin(),
       skills->published_ports.end(),
@@ -134,7 +139,8 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
     const std::string& path,
     const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& headers,
-    int timeout_ms) {
+    int timeout_ms,
+    const std::string& policy) {
   if (!target.route_via_hostd_proxy) {
     return SendControllerHttpRequest(target, method, path, body, headers,
                                      timeout_ms);
@@ -155,10 +161,10 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
   ControllerStore store(db_path);
   store.Initialize();
   const std::string request_id =
-      "skills-" + plane_name + "-" +
+      policy + "-" + plane_name + "-" +
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
   const std::string proxy_plane_name =
-      "runtime-http-proxy:skills:" + plane_name + ":" + request_id;
+      "runtime-http-proxy:" + policy + ":" + plane_name + ":" + request_id;
 
   HostAssignment assignment;
   assignment.node_name = target.node_name;
@@ -175,7 +181,8 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
           {"body", body},
           {"headers", BuildHeaderArray(headers)},
           {"request_id", request_id},
-          {"policy", "skills"},
+          {"policy", policy},
+          {"plane_name", plane_name},
       }
           .dump();
   assignment.artifacts_root = "";
@@ -226,17 +233,6 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
       504,
       "skills_runtime_proxy_timeout",
       "timed out waiting for hostd skills runtime proxy response");
-}
-
-std::string PlaneSkillsTargetResolver::NormalizeSkillPathSuffix(
-    const std::string& path_suffix) {
-  if (path_suffix.empty() || path_suffix == "/") {
-    return "/v1/skills";
-  }
-  if (path_suffix.front() == '/') {
-    return "/v1/skills" + path_suffix;
-  }
-  return "/v1/skills/" + path_suffix;
 }
 
 }  // namespace naim::controller

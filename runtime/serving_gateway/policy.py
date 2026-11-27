@@ -18,7 +18,7 @@ class Denied(ValueError):
 PROVIDED_FIELDS = frozenset("""
 context_mode messages model temperature top_p max_tokens max_completion_tokens
 response_format chat_template_kwargs reasoning_effort presence_penalty frequency_penalty
-seed stop top_k min_p repetition_penalty stream stream_options store auto_skills
+seed stop top_k min_p repetition_penalty stream stream_options store
 web_lookup_disabled tools tool_choice parallel_tool_calls include_reasoning
 """.split())
 SPEECH_FIELDS = frozenset("""
@@ -81,38 +81,6 @@ def validate_asr_multipart(body, content_type):
             raise Denied("One transcription audio file is required")
     except (ValueError, UnicodeError, TypeError) as error:
         raise Denied("Invalid transcription multipart body") from error
-
-
-SKILL_STRING_FIELDS = {"name": 160, "description": 4096, "content": 65536,
-                       "output_contract": 8192, "execution_mode": 128,
-                       "id": 256, "remote_id": 256, "created_at": 128, "updated_at": 128}
-SKILL_ARRAY_FIELDS = {"match_terms": (128, 256), "match_patterns": (32, 256),
-                      "tool_groups": (32, 128), "allowed_tools": (128, 128),
-                      "session_ids": (64, 256), "naim_links": (64, 1024)}
-
-
-def validate_skill(data):
-    allowed = set(SKILL_STRING_FIELDS) | set(SKILL_ARRAY_FIELDS) | {"enabled", "routing_contract"}
-    if set(data) - allowed:
-        raise Denied("Unsupported skill fields")
-    for name in ("name", "description", "content"):
-        if not isinstance(data.get(name), str) or not data[name]:
-            raise Denied("Skill name, description and content are required")
-    for name, limit in SKILL_STRING_FIELDS.items():
-        if name not in data or (name in ("output_contract", "execution_mode") and data[name] is None):
-            continue
-        if not isinstance(data[name], str) or len(data[name].encode("utf-8")) > limit:
-            raise Denied("Invalid skill text")
-    for name, (count, limit) in SKILL_ARRAY_FIELDS.items():
-        if name in data and (not isinstance(data[name], list) or len(data[name]) > count or
-                any(not isinstance(item, str) or not item or len(item.encode("utf-8")) > limit
-                    for item in data[name])):
-            raise Denied("Invalid skill list")
-    if "enabled" in data and type(data["enabled"]) is not bool:
-        raise Denied("Invalid skill enabled flag")
-    if "routing_contract" in data and (not isinstance(data["routing_contract"], dict) or
-            len(json.dumps(data["routing_contract"], ensure_ascii=False).encode("utf-8")) > 65536):
-        raise Denied("Invalid skill routing contract")
 
 
 def unique_object(pairs):
@@ -387,13 +355,6 @@ class Policy:
                             not isinstance(write.get("payload", {}), dict)):
                         raise Denied("Invalid knowledge write")
             return Route("knowledge_sync", path, subject_required=True)
-        skills = self.prefix + "/skills"
-        if method == "POST" and path == skills and not query and content_type == "application/json":
-            validate_skill(parse_object(body))
-            return Route("skill_sync_write", path)
-        if (method == "DELETE" and not query and not body and path.startswith(skills + "/") and
-                re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", path[len(skills) + 1:])):
-            return Route("skill_sync_delete", path)
         if method == "POST" and path in (self.prefix + "/interaction/chat/completions",
                                           self.prefix + "/interaction/chat/completions/stream",
                                           self.prefix + "/interaction/chat/completions/prepare") and not query:
@@ -401,7 +362,7 @@ class Policy:
                 raise Denied("Interaction requires JSON")
             data = parse_object(body)
             if (set(data) - PROVIDED_FIELDS or data.get("context_mode") != "provided_only"
-                    or data.get("store") is not False or data.get("auto_skills") is not False
+                    or data.get("store") is not False
                     or data.get("web_lookup_disabled") is not True):
                 raise Denied("Provided context is required")
             if "model" in data and (not isinstance(data["model"], str) or data["model"] not in self.models):

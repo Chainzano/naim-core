@@ -86,6 +86,18 @@ export function skillsFactoryPath(suffix = "") {
   return publicPath(suffix ? `/api/v1/skills-factory/${suffix}` : "/api/v1/skills-factory");
 }
 
+// Path of one skill, or of one version of the skill, in the Skills Factory.
+export function skillsFactorySkillPath(skillId, version = 0, suffix = "") {
+  const parts = [encodeURIComponent(skillId)];
+  if (version > 0) {
+    parts.push("versions", String(version));
+  }
+  if (suffix) {
+    parts.push(suffix);
+  }
+  return skillsFactoryPath(parts.join("/"));
+}
+
 export function userStoragePath(suffix = "") {
   return publicPath(suffix ? `/api/v1/user-storage/${suffix}` : "/api/v1/user-storage");
 }

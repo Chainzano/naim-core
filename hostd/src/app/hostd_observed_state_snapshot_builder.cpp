@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/state_json.h"
 
 namespace naim::hostd {
@@ -88,7 +88,7 @@ naim::HostObservation HostdObservedStateSnapshotBuilder::BuildObservedStateSnaps
   if (local_state.has_value()) {
     observation.plane_name = local_state->plane_name;
     auto reported_state = *local_state;
-    naim::RemoveInteractionDirectProxyToken(&reported_state);
+    naim::RemovePlaneRuntimeToken(&reported_state);
     observation.observed_state_json =
         naim::SerializeDesiredStateJson(reported_state);
   }

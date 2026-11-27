@@ -5,18 +5,29 @@
 thread_local naim::platform::SocketHandle
     ScopedInteractionClientCancellation::current_client_ =
         naim::platform::kInvalidSocket;
+thread_local const std::function<bool()>
+    *ScopedInteractionClientCancellation::current_stop_ = nullptr;
 
 ScopedInteractionClientCancellation::ScopedInteractionClientCancellation(
     naim::platform::SocketHandle fd)
-    : previous_(current_client_) {
+    : previous_(current_client_), previous_stop_(current_stop_) {
   current_client_ = fd;
+}
+
+ScopedInteractionClientCancellation::ScopedInteractionClientCancellation(
+    const std::function<bool()> &stop)
+    : previous_(current_client_), previous_stop_(current_stop_) {
+  current_stop_ = &stop;
 }
 
 ScopedInteractionClientCancellation::~ScopedInteractionClientCancellation() {
   current_client_ = previous_;
+  current_stop_ = previous_stop_;
 }
 
 bool ScopedInteractionClientCancellation::Disconnected() {
+  if (current_stop_ != nullptr && *current_stop_ && (*current_stop_)())
+    return true;
   if (!naim::platform::IsSocketValid(current_client_))
     return false;
   naim::platform::PollFd p{};
@@ -38,13 +49,15 @@ bool ScopedInteractionClientCancellation::Disconnected() {
 }
 
 void ScopedInteractionClientCancellation::Check() {
+  if (current_stop_ != nullptr && *current_stop_ && (*current_stop_)())
+    throw std::runtime_error("Interaction stopped");
   if (Disconnected())
     throw std::runtime_error("Interaction client disconnected");
 }
 
 void ScopedInteractionClientCancellation::WaitForRead(
     naim::platform::SocketHandle fd) {
-  if (!naim::platform::IsSocketValid(current_client_))
+  if (!Active())
     return;
   for (;;) {
     Check();

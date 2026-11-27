@@ -87,6 +87,9 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                    "/api/v1/planes/<plane>/subjects/memory/search",
                    "/api/v1/planes/<plane>/interaction/chat/completions",
                    "/api/v1/planes/<plane>/interaction/chat/completions/stream",
+                   "/api/v1/planes/<plane>/interaction/skill-runs",
+                   "/api/v1/planes/<plane>/interaction/skill-calls/<id>/ctx",
+                   "/api/v1/planes/<plane>/interaction/skill-calls/<id>/packages/<sha256>",
                });
   if (webgateway_routes_enabled) {
     AppendRoutes(routes,
@@ -100,6 +103,7 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
   AppendRoutes(
       routes, {
                   "/api/v1/planes/<plane>/skills",
+                  "/api/v1/planes/<plane>/skills/packages/<sha256>",
                   "/api/v1/planes/<plane>/knowledge-vault/blocks",
                   "/api/v1/planes/<plane>/knowledge-vault/blocks/purge-batch",
                   "/api/v1/planes/<plane>/knowledge-vault/blocks/purge-prefix",
@@ -110,6 +114,8 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                   "/api/v1/planes/<plane>/knowledge-vault/jobs/<job_id>/events",
                   "/api/v1/skills-factory",
                   "/api/v1/skills-factory/<skill>",
+                  "/api/v1/skills-factory/<skill>/versions",
+                  "/api/v1/skills-factory/<skill>/versions/<version>",
                   "/api/v1/auth/service-accounts",
                   "/api/v1/auth/service-accounts/<id>/rotate",
                   "/api/v1/auth/service-accounts/<id>[DELETE]",
@@ -176,6 +182,8 @@ ControllerRouteSummaryBuilder::BuildSkillsFactoryRoutesSummary() const {
                            "/api/v1/health",
                            "/api/v1/skills-factory",
                            "/api/v1/skills-factory/<skill>",
+                           "/api/v1/skills-factory/<skill>/versions",
+                           "/api/v1/skills-factory/<skill>/versions/<version>",
                        });
   return JoinRoutes(routes);
 }

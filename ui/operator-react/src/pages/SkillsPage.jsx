@@ -1,25 +1,148 @@
-import { useEffect } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { fetchJson, skillsFactoryPath } from "../app/api.js";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath } from "../app/routes.js";
 import { PlaneSkillsPanel } from "../components/PlaneSkillsPanel.jsx";
-import { buildEmptySkillForm } from "../app/planeView.js";
 import { EmptyState } from "../components/common.jsx";
-import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, filterSkillsFactoryItems, formatSkillGroupPath, isBuiltinSkillsFactoryGroupPath, sortSkillsFactoryItems } from "../skillsFactory.js";
+import { buildCreateFactorySkillPayload, buildEmptyFactorySkillForm, buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, filterSkillsFactoryItems, formatSkillGroupPath, isBuiltinSkillsFactoryGroupPath, reviewStatusClass, skillAvailability, skillPlaneNames, sortSkillsFactoryItems } from "../skillsFactory.js";
+import { SkillDetailPanel } from "./skills/SkillDetailPanel.jsx";
+
+function skillDetailPath(skillId) {
+  return `${pagePath("skills")}?skill=${encodeURIComponent(skillId)}`;
+}
+
+function selectedGroupForForm(groupPath) {
+  return groupPath && !isBuiltinSkillsFactoryGroupPath(groupPath) ? groupPath : "";
+}
+
+// Form that creates a skill record. Versions are added on the skill detail.
+function CreateSkillForm({ selectedGroupPath }) {
+  const navigate = useNavigate();
+  const { refreshSkillsFactory } = useOperator();
+  const [form, setForm] = useState(() => buildEmptyFactorySkillForm(selectedGroupForForm(selectedGroupPath)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  function update(key, value) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function create() {
+    const { payload, error: formError } = buildCreateFactorySkillPayload(form);
+    if (formError) {
+      setError(formError);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const created = await fetchJson(skillsFactoryPath(), { method: "POST", body: JSON.stringify(payload) });
+      await refreshSkillsFactory();
+      setForm(buildEmptyFactorySkillForm(selectedGroupForForm(selectedGroupPath)));
+      navigate(skillDetailPath(created.id || payload.id));
+    } catch (requestError) {
+      setError(requestError.message || String(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="subpanel skills-factory-editor-panel" aria-labelledby="skill-create-title">
+      <div className="subpanel-header">
+        <h3 id="skill-create-title">Create skill</h3>
+      </div>
+      {error ? <div className="error-banner" role="alert">{error}</div> : null}
+      <div className="plane-form-grid">
+        <label className="field-label">
+          <span className="field-label-title">Name</span>
+          <input className="text-input" value={form.name} onChange={(event) => update("name", event.target.value)} />
+        </label>
+        <label className="field-label">
+          <span className="field-label-title">Id (optional)</span>
+          <input
+            className="text-input"
+            value={form.id}
+            onChange={(event) => update("id", event.target.value)}
+            placeholder="csv-report"
+            spellCheck="false"
+          />
+        </label>
+        <label className="field-label">
+          <span className="field-label-title">Group path</span>
+          <input
+            className="text-input"
+            value={form.groupPath}
+            onChange={(event) => update("groupPath", event.target.value)}
+            placeholder="code-agent/debugging"
+          />
+        </label>
+      </div>
+      <div className="plane-form-section-meta">
+        Without an id the controller makes one from the name. The id does not change later. A new skill has no
+        version: add an instructions version on the skill page, or let a model create a program version.
+      </div>
+      <label className="field-label plane-checkbox">
+        <input type="checkbox" checked={form.internal} onChange={(event) => update("internal", event.target.checked)} />
+        <span>Internal support-layer skill</span>
+      </label>
+      <div className="toolbar">
+        <button className="ghost-button" type="button" disabled={busy} onClick={create}>
+          Create skill
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function SkillCatalogCard({ item }) {
+  const availability = skillAvailability(item);
+  const planeNames = skillPlaneNames(item);
+  return (
+    <article className={`list-card ${item.blocked_reason ? "is-warning" : ""}`}>
+      <div className="card-row">
+        <div className="skills-factory-item-head">
+          <strong>{item.name || item.id}</strong>
+          <span className="skills-factory-item-group">{formatSkillGroupPath(item.group_path)}</span>
+        </div>
+        <div className="toolbar">
+          <span className="tag">{planeNames.length} plane(s)</span>
+        </div>
+      </div>
+      <div className="skill-tag-row">
+        {item.kind ? <span className="tag">{item.kind}</span> : null}
+        <span className={`tag ${availability.className}`}>{availability.label}</span>
+        {item.review_status ? (
+          <span className={`tag ${reviewStatusClass(item.review_status)}`}>{item.review_status}</span>
+        ) : null}
+        {item.internal ? <span className="tag is-warning">internal</span> : null}
+      </div>
+      {item.blocked_reason ? (
+        <div className="warning-banner skill-blocked-reason">Blocked: {item.blocked_reason}</div>
+      ) : null}
+      <div className="list-detail">
+        <div className="factory-skill-table-id">{item.id}</div>
+        {item.usage_summary ? <div>{item.usage_summary}</div> : null}
+        <div>{planeNames.length > 0 ? planeNames.join(", ") : "not attached to any plane"}</div>
+      </div>
+      <div className="toolbar skills-factory-card-actions">
+        <Link className="ghost-button" to={skillDetailPath(item.id)} aria-label={`Open skill ${item.name || item.id}`}>
+          Open
+        </Link>
+      </div>
+    </article>
+  );
+}
 
 function SkillsFactoryPanel({ tabs }) {
   const {
     createFactoryGroup,
     deleteFactoryGroup,
-    deleteFactorySkill,
     refreshSkillsFactory,
     renameFactoryGroup,
-    saveFactorySkillForm,
     setSkillsFactory,
     skillsFactory,
-    startCreateFactorySkill,
-    startEditFactorySkill,
-    updateFactorySkillFormField,
   } = useOperator();
   const groupTree = buildSkillsFactoryGroupTree(skillsFactory.items || [], skillsFactory.groups || []);
   const availableTreePaths = collectSkillsFactoryTreePaths(groupTree);
@@ -103,15 +226,13 @@ function SkillsFactoryPanel({ tabs }) {
     ),
     skillsFactory.sort,
   );
-  const editing = skillsFactory.mode === "edit";
-  const form = skillsFactory.form || buildEmptySkillForm();
-  const totalItems = Array.isArray(skillsFactory.items) ? skillsFactory.items.length : 0;
+  const allItems = Array.isArray(skillsFactory.items) ? skillsFactory.items : [];
   const selectedBuiltinGroup = isBuiltinSkillsFactoryGroupPath(skillsFactory.selectedGroupPath);
-  const attachedPlaneCount = new Set(
-    (skillsFactory.items || []).flatMap((item) =>
-      Array.isArray(item.plane_names) ? item.plane_names : [],
-    ),
-  ).size;
+  const attachedPlaneCount = new Set(allItems.flatMap(skillPlaneNames)).size;
+  const availabilityCounts = { available: 0, blocked: 0, unavailable: 0 };
+  for (const item of allItems) {
+    availabilityCounts[skillAvailability(item).state] += 1;
+  }
   return (
     <section className="panel page-panel models-page-panel">
       <div className="panel-header">
@@ -128,34 +249,25 @@ function SkillsFactoryPanel({ tabs }) {
           >
             Refresh factory
           </button>
-          <button
-            className="ghost-button"
-            type="button"
-            disabled={skillsFactory.busy}
-            onClick={startCreateFactorySkill}
-          >
-            New skill
-          </button>
         </div>
       </div>
       {tabs}
       <div className="page-copy">
-        Canonical skill content lives here and can be attached to multiple planes.
+        Each skill has versions. Only an approved version runs; a plane uses the current approved version of
+        each attached skill.
       </div>
       {skillsFactory.error ? <div className="error-banner">{skillsFactory.error}</div> : null}
       <div className="skills-factory-overview-grid">
         <article className="summary-card skills-factory-overview-card">
           <span className="summary-label">Catalog size</span>
-          <strong className="summary-value">{totalItems}</strong>
-          <span className="summary-meta">Canonical skills in the factory</span>
+          <strong className="summary-value">{allItems.length}</strong>
+          <span className="summary-meta">Skills in the factory</span>
         </article>
         <article className="summary-card skills-factory-overview-card">
-          <span className="summary-label">Visible now</span>
-          <strong className="summary-value">{filteredItems.length}</strong>
+          <span className="summary-label">Available</span>
+          <strong className="summary-value">{availabilityCounts.available}</strong>
           <span className="summary-meta">
-            {skillsFactory.selectedGroupPath
-              ? formatSkillGroupPath(skillsFactory.selectedGroupPath)
-              : "All groups"}
+            {availabilityCounts.blocked} blocked, {availabilityCounts.unavailable} without an approved version
           </span>
         </article>
         <article className="summary-card skills-factory-overview-card">
@@ -227,97 +339,7 @@ function SkillsFactoryPanel({ tabs }) {
               {renderGroupNode(groupTree)}
             </div>
           </section>
-          <section className="subpanel skills-factory-editor-panel">
-            <div className="subpanel-header">
-              <h3>{editing ? "Edit / rename factory skill" : "Create factory skill"}</h3>
-            </div>
-            <div className="plane-form-grid">
-              <label className="field-label">
-                <span className="field-label-title">Name</span>
-                <input
-                  className="text-input"
-                  value={form.name}
-                  onChange={(event) => updateFactorySkillFormField("name", event.target.value)}
-                />
-              </label>
-              <label className="field-label">
-                <span className="field-label-title">Id</span>
-                <input className="text-input" value={form.id} readOnly />
-              </label>
-              <label className="field-label">
-                <span className="field-label-title">Group path</span>
-                <input
-                  className="text-input"
-                  value={form.groupPath}
-                  onChange={(event) => updateFactorySkillFormField("groupPath", event.target.value)}
-                  placeholder="code-agent/debugging"
-                />
-              </label>
-            </div>
-            <div className="plane-form-section-meta">
-              Use slash-separated groups. Skill ids stay stable; rename and regroup through this
-              form.
-            </div>
-            <label className="field-label plane-checkbox">
-              <input
-                type="checkbox"
-                checked={Boolean(form.internal)}
-                onChange={(event) => updateFactorySkillFormField("internal", event.target.checked)}
-              />
-              <span>
-                Mark as internal support-layer skill
-              </span>
-            </label>
-            <label className="field-label">
-              <span className="field-label-title">Description</span>
-              <textarea
-                className="editor-textarea"
-                rows={4}
-                value={form.description}
-                onChange={(event) => updateFactorySkillFormField("description", event.target.value)}
-              />
-            </label>
-            <label className="field-label">
-              <span className="field-label-title">Content</span>
-              <textarea
-                className="editor-textarea"
-                rows={12}
-                value={form.content}
-                onChange={(event) => updateFactorySkillFormField("content", event.target.value)}
-              />
-            </label>
-            <label className="field-label">
-              <span className="field-label-title">Match terms</span>
-              <textarea
-                className="editor-textarea plane-form-textarea match-terms-textarea"
-                rows={6}
-                value={form.matchTermsText}
-                onChange={(event) => updateFactorySkillFormField("matchTermsText", event.target.value)}
-                placeholder={"One term per line\nlogin\nlogout\naccess cookie"}
-              />
-            </label>
-            <div className="plane-form-section-meta">
-              These terms drive contextual skill matching. One term per line.
-            </div>
-            <div className="toolbar">
-              <button
-                className="ghost-button"
-                type="button"
-                disabled={skillsFactory.busy}
-                onClick={saveFactorySkillForm}
-              >
-                {editing ? "Save skill" : "Create skill"}
-              </button>
-              <button
-                className="ghost-button"
-                type="button"
-                disabled={skillsFactory.busy}
-                onClick={startCreateFactorySkill}
-              >
-                {editing ? "Cancel edit" : "Reset form"}
-              </button>
-            </div>
-          </section>
+          <CreateSkillForm selectedGroupPath={skillsFactory.selectedGroupPath} />
         </div>
         <section className="subpanel">
           <div className="subpanel-header">
@@ -336,7 +358,7 @@ function SkillsFactoryPanel({ tabs }) {
                 onChange={(event) =>
                   setSkillsFactory((current) => ({ ...current, search: event.target.value }))
                 }
-                placeholder="Filter by id, name, description, content, or plane usage"
+                placeholder="Filter by id, name, kind, status, usage, or plane"
               />
             </label>
             <label className="field-label">
@@ -364,57 +386,11 @@ function SkillsFactoryPanel({ tabs }) {
           <div className="list-column model-library-list model-library-list-expanded">
             {filteredItems.length === 0 ? (
               <EmptyState
-                title="No factory skills"
-                detail="Create the first canonical skill or adjust the current filter."
+                title="No skills"
+                detail="Create the first skill or change the filter."
               />
             ) : (
-              filteredItems.map((item) => (
-                <article className="list-card" key={item.id}>
-                  <div className="card-row">
-                    <div className="skills-factory-item-head">
-                      <strong>{item.name || item.id}</strong>
-                      <span className="skills-factory-item-group">
-                        {formatSkillGroupPath(item.group_path)}
-                      </span>
-                    </div>
-                    <div className="toolbar">
-                      {item.internal ? <span className="tag is-warning">Internal</span> : null}
-                      <span className="tag">{item.plane_count || 0} plane(s)</span>
-                    </div>
-                  </div>
-                  <div className="list-detail">
-                    <div className="factory-skill-table-id">{item.id}</div>
-                    <div>{item.description || "No description"}</div>
-                    <div className="skills-factory-match-terms">
-                      <span className="skills-factory-match-terms-label">Match terms</span>
-                      <span>
-                        {Array.isArray(item.match_terms) && item.match_terms.length > 0
-                          ? item.match_terms.join(", ")
-                          : "none"}
-                      </span>
-                    </div>
-                    <div>{Array.isArray(item.plane_names) && item.plane_names.length > 0 ? item.plane_names.join(", ") : "not attached to any plane"}</div>
-                  </div>
-                  <div className="toolbar">
-                    <button
-                      className="ghost-button"
-                      type="button"
-                      disabled={skillsFactory.busy}
-                      onClick={() => startEditFactorySkill(item)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      className="ghost-button danger-button"
-                      type="button"
-                      disabled={skillsFactory.busy}
-                      onClick={() => deleteFactorySkill(item)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </article>
-              ))
+              filteredItems.map((item) => <SkillCatalogCard key={item.id} item={item} />)
             )}
           </div>
         </section>
@@ -440,13 +416,15 @@ function SkillsTabs({ view }) {
 function PlaneSkillsSection({ tabs }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
-    deleteSkill,
+    attachSkill,
+    cancelEditSkill,
+    detachSkill,
     openSkillsDialog,
     planes,
     refreshSkillsDialog,
     saveSkillForm,
     skillsDialog,
-    startCreateSkill,
+    skillsFactory,
     startEditSkill,
     toggleSkill,
     updateSkillFormField,
@@ -468,7 +446,7 @@ function PlaneSkillsSection({ tabs }) {
       </div>
       {tabs}
       <div className="page-copy">
-        Select a plane to manage the skills of its skills service. Enable Skills in the plane editor first.
+        Select a plane to attach Skills Factory skills and to edit their bindings. Enable Skills in the plane editor first.
       </div>
       <label className="field-label plane-skills-select">
         <span>Plane</span>
@@ -486,13 +464,15 @@ function PlaneSkillsSection({ tabs }) {
       {planeName && skillsDialog.planeName === planeName ? (
         <PlaneSkillsPanel
           dialog={skillsDialog}
+          factoryItems={skillsFactory.items}
           onRefresh={() => refreshSkillsDialog(planeName)}
-          onStartCreate={startCreateSkill}
+          onAttach={attachSkill}
           onEdit={startEditSkill}
+          onCancelEdit={cancelEditSkill}
           onFormChange={updateSkillFormField}
           onSave={saveSkillForm}
           onToggle={toggleSkill}
-          onDelete={deleteSkill}
+          onDetach={detachSkill}
         />
       ) : (
         <EmptyState title="No plane selected" detail="Select a plane with Skills enabled." />
@@ -504,6 +484,19 @@ function PlaneSkillsSection({ tabs }) {
 export function SkillsPage() {
   const [searchParams] = useSearchParams();
   const view = searchParams.get("view") === "plane" || searchParams.has("plane") ? "plane" : "factory";
+  const skillId = searchParams.get("skill") || "";
   const tabs = <SkillsTabs view={view} />;
-  return view === "plane" ? <PlaneSkillsSection tabs={tabs} /> : <SkillsFactoryPanel tabs={tabs} />;
+  if (view === "plane") {
+    return <PlaneSkillsSection tabs={tabs} />;
+  }
+  if (skillId) {
+    return (
+      <SkillDetailPanel
+        tabs={tabs}
+        skillId={skillId}
+        versionNumber={Number.parseInt(searchParams.get("version") || "0", 10) || 0}
+      />
+    );
+  }
+  return <SkillsFactoryPanel tabs={tabs} />;
 }

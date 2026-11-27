@@ -20,7 +20,10 @@ using Denied = naim::knowledge::ClientSyncAccessDenied;
 }  // namespace
 
 bool KnowledgeStore::ClientSyncBlockOwned(const json& block, const Access& access) const {
-  return block.is_object() && block.value("owner_plane_id", std::string{}) == access.plane_id &&
+  // The data of program skills stays in the plane: client sync never copies
+  // or changes it.
+  return block.is_object() && block.value("type", std::string{}) != "skill_data" &&
+         block.value("owner_plane_id", std::string{}) == access.plane_id &&
          block.value("scope_ids", json::array()) == json::array({access.owner_scope});
 }
 
@@ -333,7 +336,9 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
       const auto current = repository_->GetJson("blocks:" + id);
       if (current.has_value() && !ClientSyncBlockOwned(*current, access)) throw Denied();
       if (operation == "upsert") {
-        if (incoming.value("block_id", id) != id) throw Denied();
+        if (incoming.value("block_id", id) != id || incoming.value("type", json()) == "skill_data") {
+          throw Denied();
+        }
         const auto knowledge_id = incoming.value("knowledge_id", id);
         const auto owner = repository_->GetJson("client-sync-knowledge-ownership:" + knowledge_id);
         if (owner.has_value() && (owner->value("plane_id", std::string{}) != access.plane_id ||

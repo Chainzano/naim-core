@@ -3,7 +3,10 @@
 #include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
+
+#include "naim/state/models.h"
 
 namespace naim::hostd {
 
@@ -15,6 +18,7 @@ enum class HostdRuntimeProxyPolicy {
   Voice,
   VoiceMaker,
   App,
+  SkillRunner,
 };
 
 struct HostdRuntimeHttpResponse {
@@ -28,6 +32,12 @@ class HostdRuntimeHttpProxy final {
  public:
   std::map<std::string, std::string> ParseProxyHeaders(
       const nlohmann::json& headers_json) const;
+  // The skill runner token never travels in the controller assignment: hostd
+  // drops any Authorization header of the request and adds the token of the
+  // skill-runner instance from the locally applied plane state.
+  static std::map<std::string, std::string> WithSkillRunnerToken(
+      std::map<std::string, std::string> headers,
+      const std::optional<naim::DesiredState>& local_state);
   HostdRuntimeHttpResponse Send(
       const std::string& host, int port, const std::string& method,
       const std::string& path, const std::string& body,

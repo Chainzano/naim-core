@@ -73,6 +73,9 @@ InstanceRole StateJsonRuntimeCodecs::ParseInstanceRole(
   if (value == "voice-maker") {
     return InstanceRole::VoiceMaker;
   }
+  if (value == "skill-runner") {
+    return InstanceRole::SkillRunner;
+  }
   throw std::runtime_error("unknown instance role '" + value + "'");
 }
 

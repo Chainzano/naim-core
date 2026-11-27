@@ -11,11 +11,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/planning/compose_renderer.h"
 #include "naim/planning/planner.h"
 #include "naim/planning/scheduling_policy.h"
 #include "naim/planning/execution_plan.h"
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/state_json.h"
+#include "naim/state/state_json_runtime_codecs.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -1006,7 +1008,7 @@ int desired_state_v2_validator_tests() {
                  interaction->published_ports.front().host_ip == "0.0.0.0" &&
                  interaction->published_ports.front().container_port == 18110,
              "llm-backend-only: interaction should publish a node-reachable guarded port");
-      Expect(interaction->environment.count("NAIM_INTERACTION_DIRECT_PROXY_TOKEN") == 0,
+      Expect(interaction->environment.count("NAIM_PLANE_RUNTIME_TOKEN") == 0,
              "llm-backend-only: declarative state must not contain a runtime secret");
       std::cout << "ok: llm-backend-only" << '\n';
     }
@@ -1901,6 +1903,198 @@ int desired_state_v2_validator_tests() {
               [](const naim::ComposeVolume& volume) { return volume.target == "/naim/shared"; }),
           "llm-with-skills: skills service should mount shared disk by default");
       std::cout << "ok: llm-with-skills" << '\n';
+    }
+
+    {
+      json with_programs{
+          {"version", 2},
+          {"plane_name", "programs"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+               {"served_model_name", "qwen-programs"},
+           }},
+          {"runtime",
+           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+          {"infer", {{"replicas", 1}}},
+          {"skills", {{"enabled", true}, {"programs", {{"enabled", true}}}}},
+          {"app", {{"enabled", false}}},
+      };
+      const auto state = RenderValid(with_programs, "skills-programs");
+      Expect(state.skills.has_value() && state.skills->programs_enabled,
+             "skills-programs: programs should be enabled");
+      const auto& runner = FindInstance(state, "skill-runner-programs");
+      const auto& skills = FindInstance(state, "skills-programs");
+      Expect(runner.role == naim::InstanceRole::SkillRunner &&
+                 runner.node_name == skills.node_name,
+             "skills-programs: the runner must run next to the skills service");
+      Expect(runner.image == "naim/skill-runner:dev" &&
+                 runner.command ==
+                     "python3 -m naim_skill_runner serve --host 0.0.0.0 --port 18140" &&
+                 runner.memory_limit_mb == 2048,
+             "skills-programs: runner image, command or memory limit mismatch");
+      Expect(runner.environment.at("NAIM_SKILL_RUNNER_REQUIRE_CGROUP") == "1" &&
+                 runner.environment.at("NAIM_SKILL_RUNNER_JOBS") == "2" &&
+                 runner.environment.count("NAIM_SKILL_RUNNER_TOKEN") == 0,
+             "skills-programs: runner environment mismatch");
+      Expect(runner.labels.at("naim.role") == "skill-runner" &&
+                 runner.labels.at("naim.plane") == "programs",
+             "skills-programs: runner labels mismatch");
+      Expect(runner.published_ports.size() == 1 &&
+                 runner.published_ports.front().host_ip == "127.0.0.1" &&
+                 runner.published_ports.front().host_port >= 23000 &&
+                 runner.published_ports.front().host_port < 24000 &&
+                 runner.published_ports.front().container_port == 18140,
+             "skills-programs: runner port mismatch");
+      Expect(runner.private_disk_name.empty() && runner.shared_disk_name.empty(),
+             "skills-programs: the runner must have no disks");
+      Expect(naim::StateJsonRuntimeCodecs::ParseInstanceRole("skill-runner") ==
+                     naim::InstanceRole::SkillRunner &&
+                 naim::ToString(naim::InstanceRole::SkillRunner) == "skill-runner",
+             "skills-programs: role codec mismatch");
+      const auto restored = naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(state));
+      Expect(restored.skills->programs_enabled &&
+                 FindInstance(restored, "skill-runner-programs").role ==
+                     naim::InstanceRole::SkillRunner,
+             "skills-programs: state JSON must keep the runner");
+      const auto projected = naim::DesiredStateV2Projector::Project(state);
+      Expect(projected.at("skills").at("programs") == json({{"enabled", true}}),
+             "skills-programs: projector must keep skills.programs");
+
+      const auto plans = naim::BuildNodeComposePlans(state);
+      const auto service = std::find_if(
+          plans.front().services.begin(), plans.front().services.end(),
+          [](const naim::ComposeService& item) { return item.name == "skill-runner-programs"; });
+      Expect(service != plans.front().services.end(),
+             "skills-programs: runner service missing from compose plan");
+      Expect(service->program_sandbox && service->user == "18170:18170" &&
+                 service->read_only_root &&
+                 service->tmpfs == std::vector<std::string>{"/tmp:rw,nosuid,nodev"} &&
+                 service->cap_drop == std::vector<std::string>{"ALL"} &&
+                 service->extra_hosts.empty() && service->volumes.empty() &&
+                 service->healthcheck == "CMD-SHELL test -f /tmp/naim-ready",
+             "skills-programs: runner hardening mismatch");
+      Expect(service->security_opts ==
+                 std::vector<std::string>{
+                     "no-new-privileges:true",
+                     "seccomp=/etc/naim/security/naim-skill-runner.seccomp.json",
+                     "apparmor=naim-skill-runner", "systempaths=unconfined"},
+             "skills-programs: runner security options mismatch");
+      const auto yaml = naim::RenderComposeYaml(plans.front());
+      for (const auto* line :
+           {"    user: \"18170:18170\"\n", "    read_only: true\n",
+            "    tmpfs:\n      - \"/tmp:rw,nosuid,nodev\"\n", "    cap_drop:\n      - ALL\n",
+            "      - apparmor=naim-skill-runner\n", "      - systempaths=unconfined\n",
+            "    mem_limit: 2048m\n"}) {
+        Expect(yaml.find(line) != std::string::npos,
+               std::string("skills-programs: compose YAML misses ") + line);
+      }
+      const auto skills_service = std::find_if(
+          plans.front().services.begin(), plans.front().services.end(),
+          [](const naim::ComposeService& item) { return item.name == "skills-programs"; });
+      Expect(!skills_service->program_sandbox && !skills_service->read_only_root &&
+                 std::find(skills_service->security_opts.begin(),
+                           skills_service->security_opts.end(),
+                           "apparmor=naim-container-runtime") !=
+                     skills_service->security_opts.end(),
+             "skills-programs: other services keep their profile");
+
+      for (const std::string option :
+           {"seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"}) {
+        auto plan = plans.front();
+        for (auto& item : plan.services) {
+          if (item.name == "skills-programs") item.security_opts.push_back(option);
+        }
+        bool refused = false;
+        try {
+          naim::RenderComposeYaml(plan);
+        } catch (const std::invalid_argument&) {
+          refused = true;
+        }
+        Expect(refused, "skills-programs: a normal service cannot use " + option);
+      }
+      auto unconfined_runner = plans.front();
+      for (auto& item : unconfined_runner.services) {
+        if (item.program_sandbox) item.security_opts.push_back("seccomp=unconfined");
+      }
+      bool refused = false;
+      try {
+        naim::RenderComposeYaml(unconfined_runner);
+      } catch (const std::invalid_argument&) {
+        refused = true;
+      }
+      Expect(refused, "skills-programs: the runner cannot turn its seccomp profile off");
+
+      auto disabled = with_programs;
+      disabled["skills"]["programs"]["enabled"] = false;
+      const auto without_runner = RenderValid(disabled, "skills-programs-disabled");
+      Expect(std::none_of(without_runner.instances.begin(), without_runner.instances.end(),
+                          [](const naim::InstanceSpec& instance) {
+                            return instance.role == naim::InstanceRole::SkillRunner;
+                          }),
+             "skills-programs: no runner without programs");
+      auto no_skills = with_programs;
+      no_skills["skills"]["enabled"] = false;
+      ExpectInvalid(no_skills, "skills-programs-without-skills");
+      auto invalid = with_programs;
+      invalid["skills"]["programs"] = true;
+      ExpectInvalid(invalid, "skills-programs-not-object");
+      invalid["skills"]["programs"] = {{"enabled", "yes"}};
+      ExpectInvalid(invalid, "skills-programs-enabled-not-bool");
+      invalid["skills"]["programs"] = {{"enabled", true}, {"jobs", 4}};
+      ExpectInvalid(invalid, "skills-programs-unknown-field");
+
+      // Model authoring: on with read and device by default.
+      Expect(state.skills->model_authoring_enabled &&
+                 state.skills->model_authoring_allowed_effects ==
+                     std::vector<std::string>{"device", "read"},
+             "skills-programs: model authoring is on with read and device by default");
+      Expect(!projected.at("skills").at("programs").contains("model_authoring"),
+             "skills-programs: the projector omits the default model authoring");
+      auto authoring = with_programs;
+      authoring["skills"]["programs"]["model_authoring"] = {
+          {"enabled", false}, {"allowed_effects", {"write", "read"}}};
+      const auto authoring_state = RenderValid(authoring, "skills-programs-authoring");
+      Expect(!authoring_state.skills->model_authoring_enabled &&
+                 authoring_state.skills->model_authoring_allowed_effects ==
+                     std::vector<std::string>{"read", "write"},
+             "skills-programs: the renderer reads model_authoring");
+      const auto authoring_restored =
+          naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(authoring_state));
+      Expect(!authoring_restored.skills->model_authoring_enabled &&
+                 authoring_restored.skills->model_authoring_allowed_effects ==
+                     std::vector<std::string>{"read", "write"},
+             "skills-programs: state JSON keeps model_authoring");
+      Expect(naim::DesiredStateV2Projector::Project(authoring_state)
+                     .at("skills")
+                     .at("programs")
+                     .at("model_authoring") ==
+                 json({{"enabled", false}, {"allowed_effects", {"read", "write"}}}),
+             "skills-programs: the projector keeps a changed model_authoring");
+      // Program skills off keep a changed model authoring.
+      auto authoring_off = with_programs;
+      authoring_off["skills"]["programs"] = {{"enabled", false},
+                                             {"model_authoring", {{"enabled", false}}}};
+      const auto off_state = RenderValid(authoring_off, "skills-programs-off-authoring");
+      Expect(!off_state.skills->programs_enabled && !off_state.skills->model_authoring_enabled &&
+                 naim::DesiredStateV2Projector::Project(off_state).at("skills").at("programs") ==
+                     json({{"enabled", false},
+                           {"model_authoring",
+                            {{"enabled", false}, {"allowed_effects", {"device", "read"}}}}}) &&
+                 !naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(off_state))
+                      .skills->model_authoring_enabled,
+             "skills-programs: a changed model authoring stays while programs are off");
+      for (const auto& bad : {json(true), json{{"enabled", "no"}},
+                              json{{"allowed_effects", {"disk"}}},
+                              json{{"allowed_effects", {"read", "read"}}},
+                              json{{"allowed_effects", "read"}}, json{{"limit", 5}}}) {
+        auto rejected = with_programs;
+        rejected["skills"]["programs"]["model_authoring"] = bad;
+        ExpectInvalid(rejected, "skills-programs-authoring-invalid");
+      }
+      std::cout << "ok: skills-programs" << '\n';
     }
 
     {

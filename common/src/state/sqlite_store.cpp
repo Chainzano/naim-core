@@ -7,7 +7,7 @@
 #include "naim/state/desired_state_sqlite_codec.h"
 #include "naim/state/disk_runtime_repository.h"
 #include "naim/state/event_repository.h"
-#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/interaction_repository.h"
 #include "naim/state/model_library_repository.h"
 #include "naim/state/model_training_repository.h"
@@ -391,22 +391,10 @@ CREATE TABLE IF NOT EXISTS model_training_jobs (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- The skill records are in the canonical skills RocksDB store. This table is
+-- only the ID index for the foreign keys of plane_skill_bindings.
 CREATE TABLE IF NOT EXISTS skills_factory_skills (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    group_path TEXT NOT NULL DEFAULT '',
-    description TEXT NOT NULL,
-    content TEXT NOT NULL,
-    match_terms_json TEXT NOT NULL DEFAULT '[]',
-    internal INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    match_patterns_json TEXT NOT NULL DEFAULT '[]',
-    tool_groups_json TEXT NOT NULL DEFAULT '[]',
-    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
-    output_contract TEXT NOT NULL DEFAULT '',
-    skill_execution_mode TEXT NOT NULL DEFAULT '',
-    routing_contract_json TEXT NOT NULL DEFAULT '{}'
+    id TEXT PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS skills_factory_groups (
@@ -421,12 +409,83 @@ CREATE TABLE IF NOT EXISTS plane_skill_bindings (
     enabled INTEGER NOT NULL DEFAULT 1,
     session_ids_json TEXT NOT NULL DEFAULT '[]',
     naim_links_json TEXT NOT NULL DEFAULT '[]',
+    allowed_effects_json TEXT NOT NULL DEFAULT '["read"]',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (plane_name, skill_id),
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE,
     FOREIGN KEY (skill_id) REFERENCES skills_factory_skills(id) ON DELETE CASCADE
 );
+
+-- Calls of program skills through the plane tool skill_run. An open call
+-- expires 24 hours after its last change, a finished call 30 days after it
+-- finished.
+CREATE TABLE IF NOT EXISTS skill_calls (
+    id TEXT PRIMARY KEY,
+    plane_name TEXT NOT NULL,
+    owner_kind TEXT NOT NULL DEFAULT '',
+    owner_user_id INTEGER,
+    session_id TEXT NOT NULL DEFAULT '',
+    knowledge_json TEXT NOT NULL DEFAULT '{}',
+    tool_call_id TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    package_sha256 TEXT NOT NULL DEFAULT '',
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    journal_json TEXT NOT NULL DEFAULT '[]',
+    pending_json TEXT NOT NULL DEFAULT 'null',
+    status TEXT NOT NULL,
+    result_json TEXT NOT NULL DEFAULT 'null',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    placement TEXT NOT NULL DEFAULT 'plane',
+    client_journal_json TEXT NOT NULL DEFAULT '[]',
+    revision INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
+-- Keys of the data that program skills keep in the plane Knowledge Vault:
+-- one row per key of a namespace (plane, owner, root skill). expires_at is
+-- in epoch milliseconds, 0 when the key does not expire.
+CREATE TABLE IF NOT EXISTS skill_data_keys (
+    plane_name TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    root_skill_id TEXT NOT NULL,
+    key_sha256 TEXT NOT NULL,
+    block_id TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (plane_name, owner_key, root_skill_id, key_sha256),
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
+-- Background jobs in which the model creates a program skill.
+CREATE TABLE IF NOT EXISTS skill_authoring_jobs (
+    id TEXT PRIMARY KEY,
+    plane_name TEXT NOT NULL,
+    owner_kind TEXT NOT NULL DEFAULT '',
+    owner_user_id INTEGER,
+    session_id TEXT NOT NULL DEFAULT '',
+    task TEXT NOT NULL,
+    skill_id TEXT NOT NULL DEFAULT '',
+    extends_json TEXT NOT NULL DEFAULT 'null',
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    notified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_authoring_jobs_status
+    ON skill_authoring_jobs(status, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_skill_authoring_jobs_session
+    ON skill_authoring_jobs(plane_name, session_id);
 
 CREATE TABLE IF NOT EXISTS interaction_sessions (
     session_id TEXT PRIMARY KEY,
@@ -786,21 +845,39 @@ CREATE TABLE IF NOT EXISTS scheduler_node_runtime (
 );
 )SQL";
 
-std::string InteractionDirectProxyTokenSettingKey(
-    const std::string &plane_name) {
-  return "interaction_direct_proxy_token:" + plane_name;
+constexpr const char *kKnowledgeOwnerSecretKey = "knowledge_owner_secret";
+
+std::string PlaneRuntimeTokenSettingKey(const std::string &plane_name) {
+  return "plane_runtime_token:" + plane_name;
 }
 
-std::string NewInteractionDirectProxyToken() {
+// The plane runtime token replaced the interaction direct proxy token. Its old
+// setting moves to the new key when the new key is empty, so running planes
+// keep their token.
+void MigrateLegacyPlaneRuntimeTokens(sqlite3 *db) {
+  Exec(db, R"SQL(
+INSERT INTO controller_settings(setting_key, setting_value, updated_at)
+SELECT 'plane_runtime_token:' || substr(setting_key, 32), setting_value, updated_at
+FROM controller_settings
+WHERE substr(setting_key, 1, 31) = 'interaction_direct_proxy_token:' AND setting_value <> ''
+ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value,
+                                       updated_at = excluded.updated_at
+WHERE controller_settings.setting_value = '';
+DELETE FROM controller_settings
+WHERE substr(setting_key, 1, 31) = 'interaction_direct_proxy_token:';
+)SQL");
+}
+
+std::string NewPlaneRuntimeToken() {
   return ComputeSha256Hex(RandomTokenBase64(48));
 }
 
-DesiredState WithoutInteractionDirectProxyToken(DesiredState state) {
-  RemoveInteractionDirectProxyToken(&state);
+DesiredState WithoutPlaneRuntimeToken(DesiredState state) {
+  RemovePlaneRuntimeToken(&state);
   return state;
 }
 
-std::vector<HostAssignment> WithInteractionDirectProxyTokens(
+std::vector<HostAssignment> WithPlaneRuntimeTokens(
     ControllerStore *store,
     const std::vector<HostAssignment> &assignments) {
   std::vector<HostAssignment> result = assignments;
@@ -817,20 +894,18 @@ std::vector<HostAssignment> WithInteractionDirectProxyTokens(
     }
     DesiredState state =
         DeserializeDesiredStateJson(assignment.desired_state_json);
-    const bool has_interaction = std::any_of(
+    const bool uses_token = std::any_of(
         state.instances.begin(),
         state.instances.end(),
         [](const InstanceSpec &instance) {
-          return instance.role == InstanceRole::Interaction;
+          return UsesPlaneRuntimeToken(instance.role);
         });
-    if (!has_interaction) {
+    if (!uses_token) {
       continue;
     }
-    const std::string token =
-        store->LoadOrCreateInteractionDirectProxyToken(
-            state.plane_name.empty() ? assignment.plane_name
-                                     : state.plane_name);
-    if (SetInteractionDirectProxyToken(&state, token)) {
+    const std::string token = store->LoadOrCreatePlaneRuntimeToken(
+        state.plane_name.empty() ? assignment.plane_name : state.plane_name);
+    if (SetPlaneRuntimeToken(&state, token)) {
       assignment.desired_state_json = SerializeDesiredStateJson(state);
     }
   }
@@ -894,6 +969,7 @@ void ControllerStore::Initialize() {
         AsSqlite(db_), kBootstrapSql, [&](const std::string &plane_name) {
           return LoadDesiredState(plane_name);
         });
+    MigrateLegacyPlaneRuntimeTokens(AsSqlite(db_));
   });
 }
 
@@ -905,7 +981,7 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state,
 void ControllerStore::ReplaceDesiredState(const DesiredState &state,
                                           int generation,
                                           int rebalance_iteration) {
-  const DesiredState stored_state = WithoutInteractionDirectProxyToken(state);
+  const DesiredState stored_state = WithoutPlaneRuntimeToken(state);
   DesiredStateRepository(AsSqlite(db_))
       .ReplaceDesiredState(stored_state, generation, rebalance_iteration);
 }
@@ -917,7 +993,7 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state) {
 std::optional<DesiredState> ControllerStore::LoadDesiredState() const {
   auto state = DesiredStateRepository(AsSqlite(db_)).LoadDesiredState();
   if (state.has_value()) {
-    RemoveInteractionDirectProxyToken(&*state);
+    RemovePlaneRuntimeToken(&*state);
   }
   return state;
 }
@@ -927,7 +1003,7 @@ ControllerStore::LoadDesiredState(const std::string &plane_name) const {
   auto state =
       DesiredStateRepository(AsSqlite(db_)).LoadDesiredState(plane_name);
   if (state.has_value()) {
-    RemoveInteractionDirectProxyToken(&*state);
+    RemovePlaneRuntimeToken(&*state);
   }
   return state;
 }
@@ -935,7 +1011,7 @@ ControllerStore::LoadDesiredState(const std::string &plane_name) const {
 std::vector<DesiredState> ControllerStore::LoadDesiredStates() const {
   auto states = DesiredStateRepository(AsSqlite(db_)).LoadDesiredStates();
   for (auto &state : states) {
-    RemoveInteractionDirectProxyToken(&state);
+    RemovePlaneRuntimeToken(&state);
   }
   return states;
 }
@@ -1631,24 +1707,40 @@ std::vector<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJobs(
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJobs(status);
 }
 
-void ControllerStore::UpsertSkillsFactorySkill(
-    const SkillsFactorySkillRecord &skill) {
-  skills_factory_repository_->UpsertSkillsFactorySkill(skill);
+void ControllerStore::SaveSkillsFactorySkill(
+    const SkillsFactorySkillRecord &skill,
+    const std::vector<SkillVersionRecord> &versions,
+    const std::vector<SkillPackageBlob> &packages) {
+  skills_factory_repository_->SaveSkill(skill, versions, packages);
 }
 
 std::optional<SkillsFactorySkillRecord>
 ControllerStore::LoadSkillsFactorySkill(const std::string &skill_id) const {
-  return skills_factory_repository_->LoadSkillsFactorySkill(skill_id);
+  return skills_factory_repository_->LoadSkill(skill_id);
 }
 
 std::vector<SkillsFactorySkillRecord>
 ControllerStore::LoadSkillsFactorySkills() const {
-  return skills_factory_repository_->LoadSkillsFactorySkills();
+  return skills_factory_repository_->LoadSkills();
 }
 
-std::vector<SkillsFactorySkillRecord> ControllerStore::UpsertAndLoadSkillsFactorySkills(
-    const std::vector<SkillsFactorySkillRecord>& seed_skills) {
-  return skills_factory_repository_->UpsertAndLoadSkillsFactorySkills(seed_skills);
+std::optional<SkillVersionRecord>
+ControllerStore::LoadSkillVersion(const std::string &skill_id, int version) const {
+  return skills_factory_repository_->LoadVersion(skill_id, version);
+}
+
+std::vector<SkillVersionRecord>
+ControllerStore::LoadSkillVersions(const std::string &skill_id) const {
+  return skills_factory_repository_->LoadVersions(skill_id);
+}
+
+std::vector<SkillVersionRecord> ControllerStore::LoadAllSkillVersions() const {
+  return skills_factory_repository_->LoadAllVersions();
+}
+
+std::optional<SkillPackageBlob>
+ControllerStore::LoadSkillPackage(const std::string &sha256) const {
+  return skills_factory_repository_->LoadPackage(sha256);
 }
 
 std::vector<PlaneSkillCatalogRecord> ControllerStore::LoadPlaneSkillCatalog(
@@ -1657,7 +1749,7 @@ std::vector<PlaneSkillCatalogRecord> ControllerStore::LoadPlaneSkillCatalog(
 }
 
 bool ControllerStore::DeleteSkillsFactorySkill(const std::string &skill_id) {
-  return skills_factory_repository_->DeleteSkillsFactorySkill(skill_id);
+  return skills_factory_repository_->DeleteSkill(skill_id);
 }
 
 void ControllerStore::UpsertSkillsFactoryGroup(
@@ -1838,19 +1930,28 @@ bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {
   return ControllerSettingsRepository(AsSqlite(db_)).DeleteSetting(setting_key);
 }
 
-std::string ControllerStore::LoadOrCreateInteractionDirectProxyToken(
+std::optional<std::string>
+ControllerStore::LoadPlaneRuntimeToken(const std::string &plane_name) const {
+  auto token = ControllerSettingsRepository(AsSqlite(db_))
+                   .LoadSetting(PlaneRuntimeTokenSettingKey(plane_name));
+  if (!token.has_value() || token->empty()) {
+    return std::nullopt;
+  }
+  return token;
+}
+
+std::string ControllerStore::LoadOrCreatePlaneRuntimeToken(
     const std::string &plane_name) {
   if (plane_name.empty()) {
-    throw std::invalid_argument("interaction proxy token requires a plane name");
+    throw std::invalid_argument("plane runtime token requires a plane name");
   }
-  const std::string setting_key =
-      InteractionDirectProxyTokenSettingKey(plane_name);
+  const std::string setting_key = PlaneRuntimeTokenSettingKey(plane_name);
   Exec(AsSqlite(db_), "BEGIN IMMEDIATE TRANSACTION;");
   try {
     auto token = ControllerSettingsRepository(AsSqlite(db_))
                      .LoadSetting(setting_key);
     if (!token.has_value() || token->empty()) {
-      token = NewInteractionDirectProxyToken();
+      token = NewPlaneRuntimeToken();
       ControllerSettingsRepository(AsSqlite(db_))
           .UpsertSetting(setting_key, *token);
     }
@@ -1862,14 +1963,36 @@ std::string ControllerStore::LoadOrCreateInteractionDirectProxyToken(
   }
 }
 
-std::string ControllerStore::RotateInteractionDirectProxyToken(
+std::optional<std::string> ControllerStore::LoadKnowledgeOwnerSecret() const {
+  auto secret = ControllerSettingsRepository(AsSqlite(db_)).LoadSetting(kKnowledgeOwnerSecretKey);
+  if (!secret.has_value() || secret->empty()) return std::nullopt;
+  return secret;
+}
+
+std::string ControllerStore::LoadOrCreateKnowledgeOwnerSecret() {
+  Exec(AsSqlite(db_), "BEGIN IMMEDIATE TRANSACTION;");
+  try {
+    auto secret =
+        ControllerSettingsRepository(AsSqlite(db_)).LoadSetting(kKnowledgeOwnerSecretKey);
+    if (!secret.has_value() || secret->empty()) {
+      secret = ComputeSha256Hex(RandomTokenBase64(48));
+      ControllerSettingsRepository(AsSqlite(db_)).UpsertSetting(kKnowledgeOwnerSecretKey, *secret);
+    }
+    Exec(AsSqlite(db_), "COMMIT;");
+    return *secret;
+  } catch (...) {
+    Exec(AsSqlite(db_), "ROLLBACK;");
+    throw;
+  }
+}
+
+std::string ControllerStore::RotatePlaneRuntimeToken(
     const std::string &plane_name) {
   if (plane_name.empty()) {
-    throw std::invalid_argument("interaction proxy token requires a plane name");
+    throw std::invalid_argument("plane runtime token requires a plane name");
   }
-  const std::string token = NewInteractionDirectProxyToken();
-  UpsertControllerSetting(
-      InteractionDirectProxyTokenSettingKey(plane_name), token);
+  const std::string token = NewPlaneRuntimeToken();
+  UpsertControllerSetting(PlaneRuntimeTokenSettingKey(plane_name), token);
   return token;
 }
 
@@ -1901,7 +2024,7 @@ bool ControllerStore::UpdatePlaneArtifactsRoot(
 
 void ControllerStore::DeletePlane(const std::string &plane_name) {
   PlaneRepository(AsSqlite(db_)).DeletePlane(plane_name);
-  DeleteControllerSetting(InteractionDirectProxyTokenSettingKey(plane_name));
+  DeleteControllerSetting(PlaneRuntimeTokenSettingKey(plane_name));
 }
 
 int ControllerStore::SupersedeHostAssignmentsForPlane(
@@ -2058,7 +2181,7 @@ std::vector<SchedulerNodeRuntime> ControllerStore::LoadSchedulerNodeRuntimes(
 void ControllerStore::ReplaceHostAssignments(
     const std::vector<HostAssignment> &assignments) {
   AssignmentRepository(AsSqlite(db_)).ReplaceHostAssignments(
-      WithInteractionDirectProxyTokens(this, assignments));
+      WithPlaneRuntimeTokens(this, assignments));
 }
 
 int ControllerStore::EnsureHostAssignment(const HostAssignment& assignment) {
@@ -2070,7 +2193,7 @@ void ControllerStore::EnqueueHostAssignments(
     const std::string &supersede_reason) {
   AssignmentRepository(AsSqlite(db_))
       .EnqueueHostAssignments(
-          WithInteractionDirectProxyTokens(this, assignments),
+          WithPlaneRuntimeTokens(this, assignments),
           supersede_reason);
 }
 
@@ -2134,21 +2257,6 @@ void ControllerStore::UpdateHostAssignmentStatus(
       .UpdateHostAssignmentStatus(assignment_id, status, status_message);
 }
 
-std::vector<SkillsFactorySkillRecord> ControllerStore::LoadPlaneSkills(
-  const std::string &plane_name) const {
-  // Fetch all skill bindings associated with the given plane
-  const auto bindings = LoadPlaneSkillBindings(plane_name, std::nullopt);
-  std::vector<SkillsFactorySkillRecord> skills;
-  skills.reserve(bindings.size());
-
-  for (const auto &binding : bindings) {
-    auto skill = LoadSkillsFactorySkill(binding.skill_id);
-    if (skill.has_value()) {
-      skills.push_back(std::move(*skill));
-    }
-  }
-  return skills;
-}
 
 std::optional<UserRecord> ControllerStore::LoadPlaneOwnerUser(
   const std::string &plane_name) const {

@@ -276,6 +276,7 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
         compose_runtime_support_.EnsureComposeImagesAvailable(compose_plan, compose_mode);
         compose_runtime_support_.EnsureComposeMeshNetworkAvailable(compose_plan, compose_mode);
         compose_runtime_support_.RunComposeCommand(operation.target, "up -d", compose_mode);
+        compose_runtime_support_.DelegateSkillRunnerCgroups(compose_plan, compose_mode);
         PrintOperationApplied(
             operation,
             compose_mode == ComposeMode::Exec ? "applied" : "skipped");

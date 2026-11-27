@@ -15,8 +15,13 @@ class PlaneSkillsTargetResolver final {
  public:
   static std::vector<std::pair<std::string, std::string>> DefaultJsonHeaders();
   static const InstanceSpec* FindSkillsInstance(const DesiredState& desired_state);
+  // The published port of the first instance of `role` (skills or
+  // skill-runner). A loopback port on another node goes through the hostd
+  // runtime proxy of that node.
   static std::optional<ControllerEndpointTarget> ResolvePlaneLocalTarget(
-      const DesiredState& desired_state);
+      const DesiredState& desired_state,
+      InstanceRole role = InstanceRole::Skills);
+  // `policy` is the hostd runtime proxy policy: "skills" or "skill-runner".
   static ::HttpResponse SendPlaneLocalRequest(
       const std::string& db_path,
       const std::string& plane_name,
@@ -25,8 +30,8 @@ class PlaneSkillsTargetResolver final {
       const std::string& path,
       const std::string& body,
       const std::vector<std::pair<std::string, std::string>>& headers,
-      int timeout_ms = 95000);
-  static std::string NormalizeSkillPathSuffix(const std::string& path_suffix);
+      int timeout_ms = 95000,
+      const std::string& policy = "skills");
 };
 
 }  // namespace naim::controller

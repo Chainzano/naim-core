@@ -797,6 +797,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       support_.ExecuteRuntimeHttpProxy(
           nlohmann::json::parse(assignment->desired_state_json),
           node_name,
+          state_root,
           backend.get(),
           assignment->id);
       backend->TransitionClaimedHostAssignment(

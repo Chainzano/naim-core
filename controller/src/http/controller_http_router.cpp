@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdint>
 #include <ctime>
+#include <iostream>
 #include <limits>
 #include <string_view>
 
@@ -29,6 +30,9 @@
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/plane_runtime_token.h"
+#include "skills/plane_skill_call_http_service.h"
+#include "skills/skill_authoring_service.h"
 
 using nlohmann::json;
 
@@ -110,7 +114,8 @@ ExtractPlaneFeatureRequestName(const std::string &path,
 bool IsPlaneInteractionRequest(const std::string &path) {
   return StartsWithPlanesApiPath(path) &&
          (path.find("/interaction/") != std::string::npos ||
-          path.find("/subjects/") != std::string::npos);
+          path.find("/subjects/") != std::string::npos ||
+          path.find("/skill-authoring/") != std::string::npos);
 }
 
 bool IsPlaneSkillsRequest(const std::string &path) {
@@ -137,18 +142,44 @@ bool IsMaglevMeshRequest(const std::string &path) {
   return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/maglev/");
 }
 
-bool IsPlaneSkillsRootRequest(const std::string &path,
+// The plane skill catalog and the package blobs of its skills: the reads of
+// the skills runtime replica.
+bool IsPlaneSkillsSyncRequest(const std::string &path,
                               const std::string &plane_name) {
   const std::string root = "/api/v1/planes/" + plane_name + "/skills";
-  return path == root || path == root + "/";
+  if (path == root || path == root + "/") {
+    return true;
+  }
+  const std::string packages = root + "/packages/";
+  if (!path.starts_with(packages)) {
+    return false;
+  }
+  const std::string sha256 = path.substr(packages.size());
+  return sha256.size() == 64 &&
+         std::all_of(sha256.begin(), sha256.end(), [](char ch) {
+           return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+         });
 }
 
+// The skills replica of the plane proves itself with the plane runtime token.
+// The X-Naim-Plane-Runtime-* headers only name the replica.
 bool IsTrustedPlaneRuntimeSkillsSyncRequest(
     const HttpRequest &request, const std::string &plane_name,
-    const naim::DesiredState &desired_state) {
+    const naim::DesiredState &desired_state,
+    const std::optional<std::string> &plane_runtime_token) {
   if (request.method != "GET" ||
-      !IsPlaneSkillsRootRequest(request.path, plane_name) ||
-      !desired_state.skills.has_value() || !desired_state.skills->enabled) {
+      !IsPlaneSkillsSyncRequest(request.path, plane_name) ||
+      !desired_state.skills.has_value() || !desired_state.skills->enabled ||
+      !plane_runtime_token.has_value()) {
+    return false;
+  }
+  const auto authorization = ControllerHttpServerSupport::FindHeaderString(
+      request, "authorization");
+  const std::string_view bearer = "Bearer ";
+  if (!authorization.has_value() || !authorization->starts_with(bearer) ||
+      !naim::PlaneRuntimeTokenMatches(
+          std::string_view(*authorization).substr(bearer.size()),
+          *plane_runtime_token)) {
     return false;
   }
 
@@ -451,8 +482,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                              {"scope_ids", json::array({principal->owner_kind})},
                              {"start_after", "blocks:" + (cursor.empty() ? id_prefix : cursor)},
                              {"limit", limit}}.dump();
-        auto response = KnowledgeVaultService{}.ProxyServiceRequest(
-            db_path_, upstream, "/v1/search", 10000);
+        auto response = KnowledgeVaultService{}.ProxyOwnerRequest(
+            db_path_, upstream, "/v1/search", 10000, {principal->owner_kind});
         if (response.status_code != 200) return response;
         const auto result = json::parse(response.body, nullptr, false);
         if (!result.is_object() || !result.value("results", json::array()).is_array()) {
@@ -549,8 +580,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         upstream_path = "/v1/blocks/" + block_id;
         if (deleting) upstream.body = json{{"reason", "subject_memory_deleted"}}.dump();
       }
-      auto response = KnowledgeVaultService{}.ProxyServiceRequest(
-          db_path_, upstream, upstream_path, 10000);
+      auto response = KnowledgeVaultService{}.ProxyOwnerRequest(
+          db_path_, upstream, upstream_path, 10000, {principal->owner_kind});
       if (searching && response.status_code == 200) {
         auto result = json::parse(response.body, nullptr, false);
         if (!result.is_object() || !result.contains("results") ||
@@ -655,6 +686,155 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       return build_error(500, "subject_bind_unavailable", "subject binding unavailable");
     }
   }
+  // The routes of client program executors: packages and ctx operations of
+  // device calls, and skill runs without a model turn.
+  for (const std::string_view marker : {"/interaction/skill-calls/", "/interaction/skill-runs"}) {
+    const auto marker_pos = remainder.find(marker);
+    if (marker_pos == std::string::npos || marker_pos == 0) continue;
+    const std::string plane_name = remainder.substr(0, marker_pos);
+    const std::string route = remainder.substr(marker_pos + std::string("/interaction/").size());
+    const auto respond_error = [&](int status_code, const std::string &code,
+                                   const std::string &message) {
+      return deps_.build_json_response(status_code, json{{"error", code}, {"message", message}},
+                                       {});
+    };
+    try {
+      naim::ControllerStore store(db_path_);
+      store.Initialize();
+      if (!store.LoadPlane(plane_name).has_value()) {
+        return respond_error(404, "plane_not_found", "plane '" + plane_name + "' not found");
+      }
+      const auto authenticated =
+          auth_support_.AuthenticatePlaneRequest(store, request, plane_name);
+      if (!authenticated.has_value()) {
+        return respond_error(401, "unauthorized", kPlaneCredentialMessage);
+      }
+      const auto principal = ResolveInteractionRequestPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value()) {
+        return respond_error(403, "subject_scope_forbidden",
+                             "external subject requires a scoped service account");
+      }
+      const PlaneSkillCallHttpService skill_calls(
+          [this](const std::string &plane, const InteractionRequestContext &context,
+                 std::optional<InteractionValidationError> *error) {
+            return PlaneTools::Prepare(interaction_service_.ResolvePlane(db_path_, plane), context,
+                                       interaction_service_.MakePlaneToolsBackends(), error);
+          });
+      if (auto response = skill_calls.Handle(plane_name, route, request, principal->owner_kind,
+                                             principal->owner_user_id)) {
+        return *response;
+      }
+      return respond_error(404, "not_found", "unknown route");
+    } catch (const std::exception &error) {
+      // The cause goes to the log, not to the caller.
+      std::cerr << "[naim-controller] skill call route: " << error.what() << "\n";
+      return respond_error(500, "internal_error", "the skill call route failed");
+    }
+  }
+  // Background skill creation jobs: the owner reads and cancels its jobs; an
+  // administrator reads and cancels all jobs of the plane.
+  constexpr std::string_view kAuthoringJobs = "/skill-authoring/jobs";
+  const auto authoring_jobs_pos = remainder.find(kAuthoringJobs);
+  if (authoring_jobs_pos != std::string::npos && authoring_jobs_pos > 0) {
+    const std::string request_id = request_identity_support.GenerateRequestId();
+    const std::string plane_name = remainder.substr(0, authoring_jobs_pos);
+    const std::string rest = remainder.substr(authoring_jobs_pos + kAuthoringJobs.size());
+    const auto respond = [&](int status_code, const json &payload) {
+      return deps_.build_json_response(
+          status_code, payload,
+          request_contract_support.BuildInteractionResponseHeaders(request_id));
+    };
+    const auto build_error = [&](int status_code, const std::string &code,
+                                 const std::string &message) {
+      return respond(status_code, interaction_responder.BuildStandaloneErrorPayload(
+                                      request_id, code, message, false, plane_name));
+    };
+    std::string job_id;
+    bool cancel = false;
+    if (!rest.empty()) {
+      if (rest.front() != '/') return build_error(404, "not_found", "unknown route");
+      job_id = rest.substr(1);
+      if (job_id.size() > 7 && job_id.ends_with("/cancel")) {
+        job_id.resize(job_id.size() - 7);
+        cancel = true;
+      }
+      if (job_id.empty() || job_id.find('/') != std::string::npos) {
+        return build_error(404, "not_found", "unknown route");
+      }
+    }
+    if (request.method != (cancel ? "POST" : "GET")) {
+      return build_error(405, "method_not_allowed",
+                         cancel ? "job cancel accepts POST only" : "jobs accept GET only");
+    }
+    try {
+      naim::ControllerStore store(db_path_);
+      store.Initialize();
+      if (!store.LoadPlane(plane_name).has_value()) {
+        return build_error(404, "plane_not_found", "plane '" + plane_name + "' not found");
+      }
+      const auto authenticated =
+          auth_support_.AuthenticatePlaneRequest(store, request, plane_name);
+      if (!authenticated.has_value()) {
+        return build_error(401, "unauthorized", kPlaneCredentialMessage);
+      }
+      const bool administrator = authenticated->second.session_kind != "service" &&
+                                 authenticated->first.role == "admin";
+      const auto principal = ResolveInteractionRequestPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value()) {
+        return build_error(403, "subject_scope_forbidden",
+                           "external subject requires a scoped service account");
+      }
+      // Anonymous callers share one owner and have no jobs.
+      if (!administrator && principal->owner_kind == "anonymous") {
+        return build_error(403, "owner_required", "skill creation jobs need an owner");
+      }
+      const auto owns = [&](const naim::SkillAuthoringJobRecord &job) {
+        return job.owner_kind == principal->owner_kind &&
+               job.owner_user_id == principal->owner_user_id;
+      };
+      if (job_id.empty()) {
+        int limit = 20;
+        if (const auto value = request.query_params.find("limit");
+            value != request.query_params.end()) {
+          limit = std::atoi(value->second.c_str());
+          if (limit < 1 || limit > 100) {
+            return build_error(400, "invalid_limit", "limit must be 1 to 100");
+          }
+        }
+        json jobs = json::array();
+        for (const auto &job : store.LoadSkillAuthoringJobs(
+                 plane_name,
+                 administrator ? std::nullopt : std::optional<std::string>(principal->owner_kind),
+                 principal->owner_user_id, limit)) {
+          jobs.push_back(SkillAuthoringJobJson(job));
+        }
+        return respond(200, json{{"request_id", request_id}, {"plane", plane_name},
+                                 {"jobs", std::move(jobs)}});
+      }
+      const auto job = store.LoadSkillAuthoringJob(job_id);
+      if (!job.has_value() || job->plane_name != plane_name ||
+          (!administrator && !owns(*job))) {
+        return build_error(404, "job_not_found", "skill creation job was not found");
+      }
+      if (cancel) {
+        if (!CancelSkillAuthoringJob(store, job_id)) {
+          return build_error(409, "job_finished", "the job has already finished");
+        }
+      }
+      const auto current = store.LoadSkillAuthoringJob(job_id);
+      if (!current.has_value()) {
+        return build_error(404, "job_not_found", "skill creation job was not found");
+      }
+      auto payload = SkillAuthoringJobJson(*current);
+      payload["request_id"] = request_id;
+      return respond(200, payload);
+    } catch (const std::exception &error) {
+      return build_error(500, "internal_error", error.what());
+    }
+  }
+
   const auto interaction_sessions_pos = remainder.find("/interaction/sessions");
   if (interaction_sessions_pos != std::string::npos &&
       interaction_sessions_pos + std::string("/interaction/sessions").size() ==
@@ -1150,6 +1330,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       !ControllerHttpServerSupport::StartsWithPath(request.path,
                                                    "/api/v1/hostd/")) {
     if (IsKnowledgeVaultRequest(request.path)) {
+      bool operator_caller = false;
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -1209,6 +1390,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                    {"message", "knowledge vault authentication required"}},
               {});
         }
+        // An administrator (not a service account of one).
+        operator_caller = authenticated->second.session_kind != "service" &&
+                          authenticated->first.role == "admin";
         if (archive_request) {
           if (!KnowledgeVaultHttpService::IsReadOnlyRequest(request)) {
             return deps_.build_json_response(
@@ -1332,9 +1516,17 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                  {"message", "knowledge vault authentication failed"}},
             {});
       }
+      // Private owner data is open only through the owner routes; an
+      // administrator keeps the raw routes.
+      HttpRequest guarded = request;
+      if (!operator_caller) {
+        if (auto refused = KnowledgeVaultHttpService::GuardProtectedKnowledge(&guarded)) {
+          return *refused;
+        }
+      }
       for (const auto &handler : post_auth_handlers_) {
         if (const auto response =
-                handler->TryHandle(db_path_, default_artifacts_root_, request);
+                handler->TryHandle(db_path_, default_artifacts_root_, guarded);
             response.has_value()) {
           return *response;
         }
@@ -1433,8 +1625,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           const auto desired_state = store.LoadDesiredState(*plane_name);
           const bool trusted_runtime_sync =
               desired_state.has_value() &&
-              IsTrustedPlaneRuntimeSkillsSyncRequest(request, *plane_name,
-                                                     *desired_state);
+              IsTrustedPlaneRuntimeSkillsSyncRequest(
+                  request, *plane_name, *desired_state,
+                  store.LoadPlaneRuntimeToken(*plane_name));
           if (!trusted_runtime_sync &&
               !auth_support_.AuthenticatePlaneRequest(store, request,
                                                       *plane_name)

@@ -1,0 +1,74 @@
+#include <tunables/global>
+
+# Profile of the skill-runner plane service. It is naim-container-runtime
+# with the namespace and mount rules that bubblewrap and the call cgroups need:
+# the service makes a user, mount and cgroup namespace and mounts a cgroup2
+# file system at /run/naim-cgroup; bubblewrap makes the program namespaces and
+# its root with bind, tmpfs, proc and devpts mounts. The container has no
+# capabilities in the host user namespace, so these mounts are possible only
+# inside its own user namespaces. The seccomp filter of the program denies
+# mount and namespace calls again. The profile uses the AppArmor 4 rules: an
+# explicit `userns` rule and `unix` sockets, which the generic `network` rule of
+# this ABI does not include.
+abi <abi/4.0>,
+
+profile naim-skill-runner flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  userns,
+  unix,
+  network,
+  # Bubblewrap sets up the loopback device of the program network namespace
+  # through a raw NETLINK_ROUTE socket, so only raw IP sockets are denied.
+  deny network inet raw,
+  deny network inet6 raw,
+  deny network packet,
+  deny network alg,
+  capability,
+  file,
+  umount,
+  pivot_root,
+
+  # unshare(1) of the service entrypoint and its cgroup2 mount.
+  mount options=(rw, rprivate) -> /,
+  mount fstype=cgroup2 -> /run/naim-cgroup/,
+  # Bubblewrap.
+  mount fstype=tmpfs,
+  mount fstype=proc,
+  mount fstype=devpts,
+  mount options=(rw, silent, rslave) -> /,
+  mount options=(rw, silent, rprivate),
+  mount options=(rw, silent, bind),
+  mount options=(rw, silent, rbind),
+  remount,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (receive) peer=dockerd,
+  signal (send,receive) peer=naim-skill-runner,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  # Bubblewrap writes the user namespace limit of the program namespace
+  # (--disable-userns). The files of /proc/sys/user are limits of the user
+  # namespace of the writer, so they are not denied.
+  deny @{PROC}/sys/[^ku]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  # systempaths=unconfined removes the Docker masks of these kernel files, so
+  # the profile denies them.
+  deny @{PROC}/{keys,timer_list,interrupts,latency_stats,sched_debug} rwklx,
+  deny @{PROC}/{acpi,scsi,asound}/{,**} rwklx,
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  ptrace (trace,tracedby,read,readby) peer=naim-skill-runner,
+}

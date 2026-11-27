@@ -1,6 +1,7 @@
 #include <chrono>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -81,6 +82,17 @@ void TestSkillsPolicyAllowsSyncRoute() {
           "POST",
           "/v1/sync"),
       "skills proxy should allow explicit sync route");
+  const auto allowed = [](const char* method, const char* path) {
+    return naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+        naim::hostd::HostdRuntimeProxyPolicy::Skills, method, path);
+  };
+  Expect(allowed("GET", "/v1/skills") && allowed("GET", "/v1/skills/csv-report") &&
+             allowed("POST", "/v1/skills/resolve"),
+         "skills proxy should allow reads and resolve");
+  Expect(!allowed("POST", "/v1/skills") && !allowed("PUT", "/v1/skills/csv-report") &&
+             !allowed("PATCH", "/v1/skills/csv-report") &&
+             !allowed("DELETE", "/v1/skills/csv-report"),
+         "skills proxy should refuse writes; the replica changes only by sync");
 }
 
 void TestVoicePolicyAllowsTranscriptionRoutes() {
@@ -236,6 +248,100 @@ void TestRuntimeProxyDrainPolicy() {
       "state-changing assignment should stop the runtime proxy drain");
 }
 
+void TestSkillRunnerPolicyUsesTheAppliedToken() {
+  using naim::hostd::HostdRuntimeHttpProxy;
+  using naim::hostd::HostdRuntimeProxyPolicy;
+  const auto allowed = [](const std::string& method, const std::string& path) {
+    return HostdRuntimeHttpProxy::IsAllowedProxyPath(
+        HostdRuntimeProxyPolicy::SkillRunner, method, path);
+  };
+  Expect(allowed("GET", "/v1/health") && allowed("POST", "/v1/run"),
+         "skill-runner policy must allow health and run");
+  Expect(!allowed("POST", "/v1/check") && !allowed("POST", "/v1/test") &&
+             !allowed("GET", "/v1/run") && !allowed("POST", "/v1/health"),
+         "skill-runner policy must allow only health and run");
+  bool rejected = false;
+  try {
+    HostdRuntimeHttpProxy().Send("127.0.0.1", 1, "POST", "/v1/run",
+                                 std::string(8 * 1024 * 1024 + 1, 'x'), {},
+                                 HostdRuntimeProxyPolicy::SkillRunner);
+  } catch (const std::runtime_error& error) {
+    rejected = std::string(error.what()).find("byte limit") != std::string::npos;
+  }
+  Expect(rejected, "skill-runner policy must refuse a body over 8 MiB");
+
+  naim::DesiredState applied;
+  applied.plane_name = "alpha";
+  naim::InstanceSpec runner;
+  runner.name = "skill-runner-alpha";
+  runner.role = naim::InstanceRole::SkillRunner;
+  runner.environment["NAIM_SKILL_RUNNER_TOKEN"] = "synthetic-plane-runtime-token";
+  applied.instances.push_back(runner);
+  const auto headers = HostdRuntimeHttpProxy::WithSkillRunnerToken(
+      {{"authorization", "Bearer caller-token"}, {"Content-Type", "application/json"}},
+      applied);
+  Expect(headers.size() == 2 &&
+             headers.at("Authorization") == "Bearer synthetic-plane-runtime-token" &&
+             headers.count("authorization") == 0,
+         "hostd must replace the caller Authorization with the applied runner token");
+  for (const auto& local_state :
+       {std::optional<naim::DesiredState>(), std::optional<naim::DesiredState>(naim::DesiredState{})}) {
+    bool refused = false;
+    try {
+      HostdRuntimeHttpProxy::WithSkillRunnerToken({}, local_state);
+    } catch (const std::runtime_error&) {
+      refused = true;
+    }
+    Expect(refused, "hostd must refuse a skill-runner request without an applied token");
+  }
+
+  naim::platform::EnsureSocketsInitialized();
+  const auto listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  Expect(naim::platform::IsSocketValid(listener), "skill-runner listener failed");
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  Expect(bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0,
+         "skill-runner listener bind failed");
+#if defined(_WIN32)
+  int length = sizeof(address);
+#else
+  socklen_t length = sizeof(address);
+#endif
+  Expect(getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length) == 0,
+         "skill-runner listener port missing");
+  Expect(listen(listener, 1) == 0, "skill-runner listener start failed");
+  std::string received;
+  std::thread server([listener, &received]() {
+    const auto client = accept(listener, nullptr, nullptr);
+    if (naim::platform::IsSocketValid(client)) {
+      char request[4096]{};
+      const auto count = recv(client, request, sizeof(request), 0);
+      if (count > 0) received.assign(request, static_cast<std::size_t>(count));
+      const std::string response =
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+          "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+      send(client, response.data(), response.size(), 0);
+      naim::platform::CloseSocket(client);
+    }
+    naim::platform::CloseSocket(listener);
+  });
+  std::exception_ptr failure;
+  try {
+    const auto response = HostdRuntimeHttpProxy().Send(
+        "127.0.0.1", ntohs(address.sin_port), "GET", "/v1/health", "", headers,
+        HostdRuntimeProxyPolicy::SkillRunner);
+    Expect(response.status_code == 200, "skill-runner response was not forwarded");
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  server.join();
+  if (failure) std::rethrow_exception(failure);
+  Expect(received.find("Authorization: Bearer synthetic-plane-runtime-token\r\n") !=
+             std::string::npos,
+         "skill-runner policy must send the applied runner token");
+}
+
 void TestWebGatewayWaitsBeyondThirtySeconds() {
   naim::platform::EnsureSocketsInitialized();
   const auto listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -338,6 +444,7 @@ int hostd_runtime_http_proxy_tests() {
   TestFailedSynchronousProxyIsNotRetried();
   TestRuntimeProxyDrainPolicy();
   TestWebGatewayWaitsBeyondThirtySeconds();
+  TestSkillRunnerPolicyUsesTheAppliedToken();
   TestRuntimeFailureEventHasRequestScope();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
   return 0;

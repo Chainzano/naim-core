@@ -17,6 +17,7 @@
 #include "interaction/interaction_utf8_payload_sanitizer.h"
 #include "naim/runtime/model_adapter.h"
 #include "skills/plane_skills_service.h"
+#include "skills/plane_tools_service.h"
 
 namespace naim::controller {
 
@@ -26,6 +27,58 @@ constexpr const char* kKnowledgeSystemInstructionPayloadKey =
     "__naim_knowledge_system_instruction";
 constexpr const char* kKnowledgeContextPayloadKey = "__naim_knowledge_context";
 constexpr const char* kKnowledgeWarningPayloadKey = "__naim_knowledge_warning";
+
+// One leading system message: the instruction parts of the plane, then the
+// system messages of the client.
+void MergeSystemInstruction(nlohmann::json* payload,
+                            const std::vector<std::string>& system_instruction_parts) {
+  nlohmann::json merged_messages = nlohmann::json::array();
+  std::string combined_system_instruction;
+  for (const auto &part : system_instruction_parts) {
+    if (part.empty()) {
+      continue;
+    }
+    if (!combined_system_instruction.empty()) {
+      combined_system_instruction += "\n\n";
+    }
+    combined_system_instruction += part;
+  }
+
+  for (const auto &message : payload->at("messages")) {
+    if (!message.is_object() ||
+        message.value("role", std::string{}) != "system") {
+      continue;
+    }
+    std::string system_content;
+    if (message.contains("content")) {
+      if (message.at("content").is_string()) {
+        system_content = message.at("content").get<std::string>();
+      } else {
+        system_content = message.at("content").dump();
+      }
+    }
+    if (system_content.empty()) {
+      continue;
+    }
+    if (!combined_system_instruction.empty()) {
+      combined_system_instruction += "\n\n";
+    }
+    combined_system_instruction += system_content;
+  }
+
+  if (!combined_system_instruction.empty()) {
+    merged_messages.push_back(nlohmann::json{
+        {"role", "system"}, {"content", combined_system_instruction}});
+  }
+  for (const auto &message : payload->at("messages")) {
+    if (message.is_object() &&
+        message.value("role", std::string{}) == "system") {
+      continue;
+    }
+    merged_messages.push_back(message);
+  }
+  (*payload)["messages"] = merged_messages;
+}
 
 }  // namespace
 
@@ -39,8 +92,27 @@ std::string BuildInteractionUpstreamBodyPayload(
   const bool thinking_enabled =
       InteractionThinkingEnabled(resolution.desired_state);
   const bool provided_only = ProvidedContextPolicy{}.IsProvidedOnly(payload);
-  if (provided_only)
-    ProvidedContextPolicy{}.Validate(payload);
+  if (provided_only) {
+    ProvidedContextPolicy{}.ValidateControllerPayload(payload);
+    // The client gives the whole context. The plane adds only the explicit
+    // skill_ids instructions and the program skill index of its plane tools.
+    // They come in one system message before the messages of the client,
+    // which stay unchanged and in their order.
+    std::string plane_text;
+    for (const auto* key : {PlaneSkillsService::kSystemInstructionPayloadKey,
+                            kPlaneToolsSystemInstructionPayloadKey}) {
+      if (payload.contains(key) && payload.at(key).is_string() &&
+          !payload.at(key).get_ref<const std::string&>().empty()) {
+        plane_text += (plane_text.empty() ? "" : "\n\n") + payload.at(key).get<std::string>();
+      }
+    }
+    if (!plane_text.empty() && payload.contains("messages") && payload.at("messages").is_array()) {
+      auto& messages = payload["messages"];
+      messages.insert(messages.begin(),
+                      nlohmann::json{{"role", "system"}, {"content", plane_text}});
+    }
+    payload.erase(PlaneSkillsService::kSkillResolutionModePayloadKey);
+  }
   if (!provided_only) {
     if (!payload.contains("messages") || !payload.at("messages").is_array()) {
       payload["messages"] = nlohmann::json::array();
@@ -65,6 +137,14 @@ std::string BuildInteractionUpstreamBodyPayload(
               .get<std::string>();
       if (!skills_instruction.empty()) {
         system_instruction_parts.push_back(skills_instruction);
+      }
+    }
+    if (payload.contains(kPlaneToolsSystemInstructionPayloadKey) &&
+        payload.at(kPlaneToolsSystemInstructionPayloadKey).is_string()) {
+      const std::string plane_tools_instruction =
+          payload.at(kPlaneToolsSystemInstructionPayloadKey).get<std::string>();
+      if (!plane_tools_instruction.empty()) {
+        system_instruction_parts.push_back(plane_tools_instruction);
       }
     }
     if (payload.contains(
@@ -109,52 +189,7 @@ std::string BuildInteractionUpstreamBodyPayload(
           "Do not add commentary before or after the JSON object.");
     }
 
-    nlohmann::json merged_messages = nlohmann::json::array();
-    std::string combined_system_instruction;
-    for (const auto &part : system_instruction_parts) {
-      if (part.empty()) {
-        continue;
-      }
-      if (!combined_system_instruction.empty()) {
-        combined_system_instruction += "\n\n";
-      }
-      combined_system_instruction += part;
-    }
-
-    for (const auto &message : payload.at("messages")) {
-      if (!message.is_object() ||
-          message.value("role", std::string{}) != "system") {
-        continue;
-      }
-      std::string system_content;
-      if (message.contains("content")) {
-        if (message.at("content").is_string()) {
-          system_content = message.at("content").get<std::string>();
-        } else {
-          system_content = message.at("content").dump();
-        }
-      }
-      if (system_content.empty()) {
-        continue;
-      }
-      if (!combined_system_instruction.empty()) {
-        combined_system_instruction += "\n\n";
-      }
-      combined_system_instruction += system_content;
-    }
-
-    if (!combined_system_instruction.empty()) {
-      merged_messages.push_back(nlohmann::json{
-          {"role", "system"}, {"content", combined_system_instruction}});
-    }
-    for (const auto &message : payload.at("messages")) {
-      if (message.is_object() &&
-          message.value("role", std::string{}) == "system") {
-        continue;
-      }
-      merged_messages.push_back(message);
-    }
-    payload["messages"] = merged_messages;
+    MergeSystemInstruction(&payload, system_instruction_parts);
 
     if (preferred_language.has_value()) {
       payload["preferred_language"] = *preferred_language;
@@ -162,7 +197,6 @@ std::string BuildInteractionUpstreamBodyPayload(
   }
   payload.erase("context_mode");
   payload.erase("store");
-  payload.erase("auto_skills");
   payload.erase("web_lookup_disabled");
   payload.erase("max_completion_tokens");
   payload.erase("target_completion_tokens");
@@ -204,6 +238,7 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");
   payload.erase(PlaneSkillsService::kSystemInstructionPayloadKey);
+  payload.erase(kPlaneToolsSystemInstructionPayloadKey);
   payload.erase(PlaneSkillsService::kAppliedSkillsPayloadKey);
   payload.erase(PlaneSkillsService::kSkillsSessionIdPayloadKey);
   payload.erase(InteractionBrowsingService::kSystemInstructionPayloadKey);
