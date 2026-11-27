@@ -320,7 +320,7 @@ test.describe("Skills Factory v2", () => {
     await capture(page, `${testInfo.project.name}-${width}-approve-rejected`);
   });
 
-  test("create a skill and an instructions version", async ({ page }) => {
+  test("create a skill and an instructions version", async ({ page }, testInfo) => {
     const state = buildState();
     await mockSkillsApi(page, state);
     await page.goto("/skills");
@@ -340,12 +340,18 @@ test.describe("Skills Factory v2", () => {
     });
 
     await expect(page.getByRole("heading", { name: "New instructions version" })).toBeVisible();
+    const width = page.viewportSize().width;
+    await expect(page.getByLabel("Match terms")).toHaveCount(0);
     await page.getByLabel("Usage (Markdown)").fill("Explain the refund rules in two sentences.");
+    await page.getByRole("heading", { name: "New instructions version" }).scrollIntoViewIfNeeded();
+    await capture(page, `${testInfo.project.name}-${width}-instructions-form`);
     await page.getByRole("button", { name: "Create draft version" }).click();
     await expect(page.getByRole("heading", { name: "Version 1" })).toBeVisible();
     await page.getByRole("button", { name: "Approve" }).click();
     await page.getByRole("dialog", { name: "Approve version 1" }).getByRole("button", { name: "Approve" }).click();
     await expect(page.getByText("Version 1 passed the review and is the current version.")).toBeVisible();
+    await page.locator(".skill-version-panel").scrollIntoViewIfNeeded();
+    await capture(page, `${testInfo.project.name}-${width}-instructions-version`);
     await expect(page.getByRole("heading", { name: "New instructions version" })).toBeVisible();
     expect(state.requests).toContainEqual({
       method: "POST",

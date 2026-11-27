@@ -131,8 +131,9 @@ function InstructionsVersionForm({ form, setForm, busy, canCopy, onCopy, onCreat
         <h3 id="skill-new-version-title">New instructions version</h3>
       </div>
       <div className="plane-form-section-meta">
-        The plane adds the usage text of an instructions skill to the system prompt. The new version is a draft
-        until you approve it. All later versions keep the kind of the first version.
+        The model sees the first line of the usage in the plane skill index and reads the whole usage when the
+        skill applies. A request that names the skill in skill_ids gets the usage in the system prompt. The new
+        version is a draft until you approve it. All later versions keep the kind of the first version.
       </div>
       <label className="field-label">
         <span className="field-label-title">Usage (Markdown)</span>
@@ -143,9 +144,6 @@ function InstructionsVersionForm({ form, setForm, busy, canCopy, onCopy, onCreat
           onChange={(event) => update("usage", event.target.value)}
         />
       </label>
-      <div className="plane-form-section-meta">
-        The model reads the first line of the usage in the plane skill index and opens the whole usage when the skill applies.
-      </div>
       <div className="toolbar">
         <button className="ghost-button" type="button" disabled={busy} onClick={onCreate}>
           Create draft version
