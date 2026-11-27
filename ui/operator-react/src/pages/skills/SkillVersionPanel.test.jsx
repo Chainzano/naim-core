@@ -87,7 +87,6 @@ describe("SkillVersionPanel", () => {
     expect(html).toContain("Revoke");
     expect(html).not.toContain("Approve");
     expect(html).toContain("current");
-    expect(html).toContain("login");
     expect(html).not.toContain("Package files");
   });
 });

@@ -15,8 +15,6 @@ inline BuiltInInstructionsSkill McpCommonSkill() {
           R"NAIM_MCP(@NAIM_MCP_SKILL_CONTENT@
 
 @NAIM_MCP_TRAINING_CONTENT@)NAIM_MCP"),
-      {"NAIM MCP", "manage models", "training graph", "управление моделями",
-       "граф обучения"},
   };
 }
 
