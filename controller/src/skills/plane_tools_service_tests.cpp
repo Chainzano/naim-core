@@ -86,6 +86,20 @@ void TestAvailability() {
   Expect(std::find(run_ids.begin(), run_ids.end(), "notes") == run_ids.end(),
          "skill_run offers only program skills");
 
+  // A client that turns tools off or names one function gets no plane tools.
+  for (const auto& choice :
+       {json("none"), json{{"type", "function"}, {"function", {{"name", "client_tool"}}}}}) {
+    InteractionRequestContext limited;
+    limited.payload = UserPayload("hi");
+    limited.payload["tool_choice"] = choice;
+    Expect(world.Prepare(&limited, &error) == nullptr && !error,
+           "tool_choice none or a named function gets no plane tools");
+  }
+  InteractionRequestContext automatic;
+  automatic.payload = UserPayload("hi");
+  automatic.payload["tool_choice"] = "auto";
+  Expect(world.Prepare(&automatic, &error) != nullptr, "tool_choice auto gets the plane tools");
+
   // A disabled binding and a blocked skill are not available.
   naim::ControllerStore store(world.db_path);
   store.Initialize();

@@ -532,6 +532,13 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
     tools->resumes_.push_back(Resume{call_id, item.seq, *item.content, false});
   }
   if (tools->skills_.empty() && !tools->has_naim_ctx_ && !tools->authoring_) return nullptr;
+  // A client that turns tools off (tool_choice "none") or names one function
+  // gets no plane tools and no skill index: the model cannot call skill_read
+  // and would write the call as text into the answer.
+  const auto choice = context.payload.value("tool_choice", json());
+  if (!tools->has_naim_ctx_ && ((choice.is_string() && choice == "none") || choice.is_object())) {
+    return nullptr;
+  }
   return tools;
 }
 
