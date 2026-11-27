@@ -408,6 +408,63 @@ void TestPlaneApiAlwaysNeedsCredential() {
   std::cout << "ok: plane-api-always-needs-credential" << '\n';
 }
 
+void TestInteractionRuntimeForwardsWithPlaneToken() {
+  TempDir temp("naim-plane-runtime-chat");
+  const auto db_path = (temp.path / "controller.sqlite").string();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const std::string plane = "skills-plane";
+  store.ReplaceDesiredState(BuildPlaneDesiredState(plane), 1);
+  const auto desired = store.LoadDesiredState(plane);
+  const auto interaction = std::find_if(
+      desired->instances.begin(), desired->instances.end(),
+      [](const naim::InstanceSpec &instance) {
+        return instance.role == naim::InstanceRole::Interaction;
+      });
+  Expect(interaction != desired->instances.end(),
+         "the test plane has an interaction instance");
+  const auto token = store.LoadOrCreatePlaneRuntimeToken(plane);
+  const std::string route = "/api/v1/planes/" + plane + "/interaction/chat/completions";
+  const auto runtime_request = [&](const std::string &method, const std::string &path) {
+    auto request = Request(method, path, "", "{}");
+    request.headers["authorization"] = "Bearer " + token;
+    request.headers["x-naim-plane-runtime-role"] = "interaction";
+    request.headers["x-naim-plane-runtime-plane"] = plane;
+    request.headers["x-naim-plane-runtime-instance"] = interaction->name;
+    request.headers["x-naim-plane-runtime-node"] = interaction->node_name;
+    return request;
+  };
+  AuthSupportService auth;
+  for (const auto &path : {route, route + "/stream", route + "/prepare"}) {
+    const auto principal =
+        auth.AuthenticatePlaneRequest(store, runtime_request("POST", path), plane);
+    Expect(principal.has_value() && principal->second.plane_name == plane &&
+               principal->second.principal_id == "plane-runtime:" + plane,
+           "the interaction runtime forwards " + path + " with the plane token");
+  }
+  Expect(!auth.AuthenticatePlaneRequest(store, runtime_request("GET", route), plane)
+              .has_value(),
+         "the plane runtime token allows only POST on the chat routes");
+  Expect(!auth.AuthenticatePlaneRequest(
+              store, runtime_request("POST", "/api/v1/planes/" + plane + "/skills"), plane)
+              .has_value(),
+         "the plane runtime token of the interaction role allows only the chat routes");
+  auto wrong_role = runtime_request("POST", route);
+  wrong_role.headers["x-naim-plane-runtime-role"] = "skills";
+  Expect(!auth.AuthenticatePlaneRequest(store, wrong_role, plane).has_value(),
+         "only the interaction role forwards chat requests");
+  auto unknown_instance = runtime_request("POST", route);
+  unknown_instance.headers["x-naim-plane-runtime-instance"] = "missing-instance";
+  Expect(!auth.AuthenticatePlaneRequest(store, unknown_instance, plane).has_value(),
+         "an unknown interaction instance is not a credential");
+  auto wrong_token = runtime_request("POST", route);
+  wrong_token.headers["authorization"] =
+      "Bearer " + store.LoadOrCreatePlaneRuntimeToken("other-plane");
+  Expect(!auth.AuthenticatePlaneRequest(store, wrong_token, plane).has_value(),
+         "the runtime token of another plane is not a credential");
+  std::cout << "ok: interaction-runtime-forwards-with-plane-token" << '\n';
+}
+
 void TestControllerRouteScopeMatrix() {
   using naim::controller::RequiredControllerServiceScope;
   Expect(RequiredControllerServiceScope("GET", "/api/v1/planes") == "controller:read" &&
@@ -500,6 +557,7 @@ int access_model_tests() {
   TestStoredTokensAreHashedInPlace();
   TestUserAdministrationApi();
   TestPlaneApiAlwaysNeedsCredential();
+  TestInteractionRuntimeForwardsWithPlaneToken();
   TestControllerRouteScopeMatrix();
   std::cout << "access_model_tests passed" << '\n';
   return 0;

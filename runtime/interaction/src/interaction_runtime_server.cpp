@@ -994,10 +994,52 @@ bool InteractionRuntimeServer::ShouldProxyRawRequestThroughController(
   if (TryBuildWrappedRuntimeExecution(request.body).has_value()) {
     return false;
   }
-  if (HasLocalPlaneStateSnapshot()) {
+  if (config_.controller_url.empty()) {
     return false;
   }
-  return !config_.controller_url.empty();
+  if (!HasLocalPlaneStateSnapshot()) {
+    return true;
+  }
+  // The client of a provided-only request supplies all of the context, so the
+  // runtime runs it locally. The controller adds the plane skill index and
+  // runs the plane tools, so other direct requests of a plane with skills go
+  // through it.
+  const auto payload = nlohmann::json::parse(request.body, nullptr, false);
+  if (payload.is_object() &&
+      naim::controller::ProvidedContextPolicy{}.IsProvidedOnly(payload)) {
+    return false;
+  }
+  return PlaneHasSkills();
+}
+
+bool InteractionRuntimeServer::PlaneHasSkills() const {
+  try {
+    const auto snapshot = LoadPlaneStatePayloadFromSnapshot();
+    const auto& skills = snapshot.at("desired_state").at("skills");
+    return skills.value("enabled", false) &&
+           !skills.value("factory_skill_ids", nlohmann::json::array()).empty();
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+void InteractionRuntimeServer::AddControllerProxyCredentials(
+    const HttpRequest& request,
+    std::vector<std::pair<std::string, std::string>>* headers) const {
+  if (const auto token = FindRequestHeader(request, "x-naim-session-token");
+      token.has_value()) {
+    headers->emplace_back("X-Naim-Session-Token", *token);
+    return;
+  }
+  // A client of the direct runtime route proved itself with the plane token.
+  if (config_.direct_proxy_token.empty()) {
+    return;
+  }
+  headers->emplace_back("Authorization", "Bearer " + config_.direct_proxy_token);
+  headers->emplace_back("X-Naim-Plane-Runtime-Role", "interaction");
+  headers->emplace_back("X-Naim-Plane-Runtime-Plane", config_.plane_name);
+  headers->emplace_back("X-Naim-Plane-Runtime-Instance", config_.instance_name);
+  headers->emplace_back("X-Naim-Plane-Runtime-Node", config_.node_name);
 }
 
 bool InteractionRuntimeServer::HasLocalPlaneStateSnapshot() const {
@@ -1018,10 +1060,7 @@ HttpResponse InteractionRuntimeServer::ProxyRawRequestThroughController(
       {"Accept", "application/json"},
       {"Content-Type", "application/json"},
   };
-  if (const auto token = FindRequestHeader(request, "x-naim-session-token");
-      token.has_value()) {
-    headers.emplace_back("X-Naim-Session-Token", *token);
-  }
+  AddControllerProxyCredentials(request, &headers);
   if (const auto request_id = FindRequestHeader(request, "x-naim-request-id");
       request_id.has_value()) {
     headers.emplace_back("X-Naim-Request-Id", *request_id);
@@ -1051,10 +1090,7 @@ void InteractionRuntimeServer::ProxyRawStreamThroughController(
   };
   const std::string request_id =
       FindRequestHeader(request, "x-naim-request-id").value_or("interaction-runtime");
-  if (const auto token = FindRequestHeader(request, "x-naim-session-token");
-      token.has_value()) {
-    headers.emplace_back("X-Naim-Session-Token", *token);
-  }
+  AddControllerProxyCredentials(request, &headers);
   auto upstream = OpenInteractionStreamRequest(
       ParseControllerEndpointTarget(config_.controller_url),
       request_id,

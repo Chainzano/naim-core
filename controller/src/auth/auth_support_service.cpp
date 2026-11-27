@@ -18,6 +18,7 @@
 #include "auth/service_account_scopes.h"
 #include "auth/webauthn_service.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/plane_runtime_token.h"
 
 using nlohmann::json;
 
@@ -143,6 +144,58 @@ std::optional<std::string> FindBearerToken(const HttpRequest &request) {
     return std::nullopt;
   }
   return TrimCopy(authorization->substr(7));
+}
+
+// The interaction runtime of a plane forwards a direct client request to the
+// controller with the plane runtime token, so the request gets the plane skill
+// index and plane tools. The token is accepted only on the interaction chat
+// routes of its plane and only for an interaction instance of that plane.
+std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
+                                 const HttpRequest &request,
+                                 const std::string &plane_name) {
+  const std::string route = "/api/v1/planes/" + plane_name + "/interaction/chat/completions";
+  if (request.method != "POST" ||
+      (request.path != route && request.path != route + "/stream" &&
+       request.path != route + "/prepare")) {
+    return std::nullopt;
+  }
+  const auto bearer = FindBearerToken(request);
+  const auto role = FindHeaderString(request, "x-naim-plane-runtime-role");
+  const auto header_plane = FindHeaderString(request, "x-naim-plane-runtime-plane");
+  const auto instance_name = FindHeaderString(request, "x-naim-plane-runtime-instance");
+  const auto node_name = FindHeaderString(request, "x-naim-plane-runtime-node");
+  if (!bearer.has_value() || !role.has_value() || *role != "interaction" ||
+      !header_plane.has_value() || *header_plane != plane_name ||
+      !instance_name.has_value() || !node_name.has_value()) {
+    return std::nullopt;
+  }
+  const auto expected = store.LoadPlaneRuntimeToken(plane_name);
+  if (!expected.has_value() || !naim::PlaneRuntimeTokenMatches(*bearer, *expected)) {
+    return std::nullopt;
+  }
+  const auto state = store.LoadDesiredState(plane_name);
+  if (!state.has_value() ||
+      std::none_of(state->instances.begin(), state->instances.end(),
+                   [&](const naim::InstanceSpec &instance) {
+                     return instance.role == naim::InstanceRole::Interaction &&
+                            instance.plane_name == plane_name &&
+                            instance.name == *instance_name &&
+                            instance.node_name == *node_name;
+                   })) {
+    return std::nullopt;
+  }
+  naim::UserRecord user;
+  user.id = 0;
+  user.username = "plane-runtime:" + plane_name;
+  user.role = "service";
+  naim::AuthSessionRecord session;
+  session.token_hash = naim::ComputeSha256Hex(*bearer);
+  session.user_id = 0;
+  session.session_kind = "service";
+  session.plane_name = plane_name;
+  session.principal_id = "plane-runtime:" + plane_name;
+  return std::make_pair(std::move(user), std::move(session));
 }
 
 std::optional<std::string>
@@ -717,6 +770,10 @@ std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneRequest(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::string &plane_name) const {
+  if (auto runtime = PlaneRuntimeInteractionPrincipal(store, request, plane_name);
+      runtime.has_value()) {
+    return runtime;
+  }
   if (const auto web_session = AuthenticateControllerUserSession(
           store, request, std::optional<std::string>("web"));
       web_session.has_value()) {

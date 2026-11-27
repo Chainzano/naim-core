@@ -1366,6 +1366,52 @@ void TestRawRequestFallsBackWithoutSnapshot() {
          "raw request without local snapshot should fall back to controller");
 }
 
+void TestRawRequestOfPlaneWithSkillsUsesController() {
+  TempDir temp;
+  auto state = BuildDesiredState();
+  state.skills->enabled = true;
+  state.skills->factory_skill_ids = {"test-skill"};
+  WriteSnapshot(temp.path(), state);
+  naim::interaction_runtime::InteractionRuntimeConfig config;
+  config.plane_name = "test-plane";
+  config.instance_name = "interaction-test-plane";
+  config.node_name = "buildhost";
+  config.control_root = temp.path().string();
+  config.controller_url = "http://controller.internal:18080";
+  config.upstream_base = "http://infer-test-plane:18084/v1";
+  config.direct_proxy_token = "plane-runtime-token";
+  naim::interaction_runtime::InteractionRuntimeServer server(std::move(config));
+  const HttpRequest request = RawChatRequest(
+      R"({"messages":[{"role":"user","content":"Answer OK"}]})");
+  Expect(server.ShouldProxyRawRequestThroughController(request),
+         "a direct request of a plane with skills must get the controller skill index");
+  Expect(!server.ShouldProxyRawRequestThroughController(
+             RawChatRequest(ProvidedPayload().dump())),
+         "a provided-only request of a plane with skills stays in the runtime");
+
+  std::vector<std::pair<std::string, std::string>> headers;
+  server.AddControllerProxyCredentials(request, &headers);
+  const auto header = [&](const std::string& name) {
+    for (const auto& [key, value] : headers) {
+      if (key == name) return value;
+    }
+    return std::string{};
+  };
+  Expect(header("Authorization") == "Bearer plane-runtime-token" &&
+             header("X-Naim-Plane-Runtime-Role") == "interaction" &&
+             header("X-Naim-Plane-Runtime-Plane") == "test-plane" &&
+             header("X-Naim-Plane-Runtime-Instance") == "interaction-test-plane" &&
+             header("X-Naim-Plane-Runtime-Node") == "buildhost",
+         "the runtime forwards a direct request with the plane runtime credential");
+
+  HttpRequest with_session = request;
+  with_session.headers["x-naim-session-token"] = "client-session";
+  headers.clear();
+  server.AddControllerProxyCredentials(with_session, &headers);
+  Expect(headers.size() == 1 && header("X-Naim-Session-Token") == "client-session",
+         "the runtime forwards the session of the client and adds no plane credential");
+}
+
 void TestWrappedRequestNeverUsesRawProxy() {
   auto state = BuildDesiredState();
   naim::controller::InteractionRuntimeExecutionRequest wrapped;
@@ -1839,6 +1885,7 @@ int interaction_runtime_server_tests() {
   TestRawStructuredOutputsUsesMachineContract();
   TestStructuredOutputBrowsingReviewIsMetadataOnly();
   TestRawRequestFallsBackWithoutSnapshot();
+  TestRawRequestOfPlaneWithSkillsUsesController();
   TestWrappedRequestNeverUsesRawProxy();
   TestPlaneNetworkSkillsTargetUsesContainerPort();
   TestPlaneNetworkWebGatewayTargetUsesPlaneDns();
