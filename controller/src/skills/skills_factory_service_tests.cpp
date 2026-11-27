@@ -206,7 +206,7 @@ void TestBuiltInSkills() {
              store.LoadSkillVersions(id).size() == 2,
          "the seed keeps an operator version while the built-in text is unchanged");
   // A changed built-in text adds a seed version.
-  naim::controller::EnsureBuiltInInstructionsSkills(store, {{id, "name", "", "new text", {}}});
+  naim::controller::EnsureBuiltInInstructionsSkills(store, {{id, "name", "", "new text"}});
   const auto changed = store.LoadSkillsFactorySkill(id);
   Expect(changed->current_version == 3 && store.LoadSkillVersion(id, 3)->usage == "new text",
          "a changed built-in text adds an approved seed version");
