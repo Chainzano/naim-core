@@ -1121,7 +1121,10 @@ InteractionRuntimeServer::TryBuildWrappedRuntimeExecution(
   // back to a different execution path.
   const auto request =
       naim::controller::InteractionRuntimeRequestCodec{}.Deserialize(body);
-  naim::controller::ProvidedContextPolicy{}.Validate(request.payload);
+  // The envelope comes from the controller (the runtime token): its payload
+  // carries the internal keys of the controller resolution. A raw client
+  // request goes through BuildDirectRuntimeExecution and its client check.
+  naim::controller::ProvidedContextPolicy{}.ValidateControllerPayload(request.payload);
   RuntimeExecution execution;
   execution.resolution.desired_state = request.desired_state;
   execution.resolution.status_payload = request.status_payload;

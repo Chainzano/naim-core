@@ -91,7 +91,11 @@ instructions skills (the same `Skill:` / `Instructions:` block and the same rule
 requests: an attached, enabled skill with an approved current instructions version), and its
 plane tools with the program skill index and their rules. These texts come in one system
 message before the messages of the client, which stay unchanged and in their order. No other context is added (no plane system
-prompt, knowledge, browsing or language text), and no internal key reaches the model.
+prompt, knowledge, browsing or language text), and no internal key reaches the model. The
+client fields are checked before the controller adds its internal keys (`_naim*`); a client
+request that sends such a key itself gets `400 invalid_context_mode`. The trusted envelope from
+the controller to the interaction runtime carries these keys, and the runtime checks only the
+client fields of it; a raw request to the runtime keeps the client check.
 
 `naim_ctx` declares the context operations of program skills that the client does itself and
 its program executor:

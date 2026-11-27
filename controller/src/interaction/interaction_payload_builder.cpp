@@ -93,16 +93,7 @@ std::string BuildInteractionUpstreamBodyPayload(
       InteractionThinkingEnabled(resolution.desired_state);
   const bool provided_only = ProvidedContextPolicy{}.IsProvidedOnly(payload);
   if (provided_only) {
-    // The client fields follow the provided-only rules; the internal keys of
-    // the controller are not client fields.
-    auto client_fields = payload;
-    for (const auto& item : payload.items()) {
-      if (item.key().starts_with("_naim") || item.key().starts_with("__naim") ||
-          item.key() == "skills_required") {
-        client_fields.erase(item.key());
-      }
-    }
-    ProvidedContextPolicy{}.Validate(client_fields);
+    ProvidedContextPolicy{}.ValidateControllerPayload(payload);
     // The client gives the whole context. The plane adds only the explicit
     // skill_ids instructions and the program skill index of its plane tools.
     // They come in one system message before the messages of the client,

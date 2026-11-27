@@ -157,6 +157,20 @@ void ValidateTools(const json &payload) {
 }
 } // namespace
 
+void ProvidedContextPolicy::ValidateControllerPayload(const json &payload) const {
+  if (!payload.is_object()) {
+    Validate(payload);
+    return;
+  }
+  auto client_fields = payload;
+  for (const auto &item : payload.items()) {
+    const auto &key = item.key();
+    if (key.starts_with("_naim") || key.starts_with("__naim"))
+      client_fields.erase(key);
+  }
+  Validate(client_fields);
+}
+
 bool ProvidedContextPolicy::IsProvidedOnly(const json &payload) const {
   return payload.is_object() &&
          payload.value("context_mode", json{}) == "provided_only";
