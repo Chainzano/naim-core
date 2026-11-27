@@ -47,6 +47,21 @@ constexpr char kKeySeparator = '\x1f';
 // connections in this process; one mutex avoids an unbounded registry of paths.
 std::timed_mutex repository_mutex;
 
+// Every controller store of a path runs Initialize, and each HTTP request
+// and worker tick opens a store. Opening RocksDB there each time recovered
+// its log and wrote a new manifest about 44 times a second on main. The
+// canonical store is opened once per path in a process; each store
+// operation still opens it and recovers the SQL index.
+std::mutex initialized_mutex;
+std::set<std::string>& InitializedStores() {
+  static std::set<std::string> paths;
+  return paths;
+}
+void RememberInitialized(const std::filesystem::path& path) {
+  std::lock_guard guard(initialized_mutex);
+  InitializedStores().insert(path.string());
+}
+
 class StoreLock final {
  public:
   explicit StoreLock(const std::filesystem::path& path)
@@ -427,6 +442,13 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
         "canonical skills are still in SQLite; move them to RocksDB with a release from "
         "before 2026-11 first");
   }
+  // A removed store still fails closed: without CURRENT the full open runs.
+  if (std::filesystem::exists(store_path_ / "CURRENT")) {
+    std::lock_guard guard(initialized_mutex);
+    if (InitializedStores().contains(store_path_.string())) {
+      return;
+    }
+  }
   auto rocks = OpenStore(store_path_, true);
   const auto version = Get(*rocks, kVersionKey);
   if (!version) {
@@ -444,6 +466,7 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
     throw std::runtime_error("unsupported canonical skills store version");
   }
   RecoverIndex(db_, *rocks);
+  RememberInitialized(store_path_);
 }
 
 void SkillsFactoryRepository::SaveSkill(const SkillsFactorySkillRecord& skill,

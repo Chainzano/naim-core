@@ -329,6 +329,32 @@ void TestRefusedStores(const fs::path& root) {
   ExpectFailure([&] { unmarked.Initialize(); }, "a store with records and no marker is refused");
 }
 
+// A second controller store of the same path does not open RocksDB again:
+// its manifest stays the same.
+void TestInitializeOpensOnce(const fs::path& root) {
+  const auto path = root / "initialize-once.sqlite";
+  {
+    ControllerStore store(path.string());
+    store.Initialize();
+  }
+  const auto manifest = [&] {
+    std::ifstream current(RocksPath(path) / "CURRENT");
+    std::string name;
+    std::getline(current, name);
+    return name;
+  };
+  const auto first = manifest();
+  for (int i = 0; i < 5; ++i) {
+    ControllerStore store(path.string());
+    store.Initialize();
+  }
+  Expect(!first.empty() && manifest() == first,
+         "store initialization opened RocksDB again");
+  ControllerStore reader(path.string());
+  reader.Initialize();
+  reader.SaveSkillsFactorySkill(Skill("once"), {}, {});
+  EqualSkill(*reader.LoadSkillsFactorySkill("once"), Skill("once"));
+}
 void TestRecovery(const fs::path& root) {
   const auto path = root / "recovery.sqlite";
   {
@@ -529,6 +555,7 @@ int main(int argc, char** argv) {
     TestFormat1Migration(temp.path);
     TestRefusedStores(temp.path);
     TestRecovery(temp.path);
+    TestInitializeOpensOnce(temp.path);
     TestMemory();
     TestThreads(temp.path);
     TestProcesses(temp.path, fs::canonical(argv[0]).string());
