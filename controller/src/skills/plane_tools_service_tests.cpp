@@ -51,24 +51,40 @@ void TestAvailability() {
     InteractionRequestContext context;
     context.payload = UserPayload("hi");
     std::optional<InteractionValidationError> error;
-    Expect(world.Prepare(&context, &error) == nullptr && !error,
-           "plane tools need skills.programs.enabled");
+    const auto off = world.Prepare(&context, &error);
+    // Without programs the index has only the instructions skills: the model
+    // reads them, nothing runs.
+    Expect(off != nullptr && !error && off->skills().size() == 1 &&
+               off->FindSkill("notes") != nullptr && off->FindSkill("notes")->kind == "instructions",
+           "without skills.programs.enabled the index has only instructions skills");
+    const auto off_definitions = off->Definitions();
+    Expect(off_definitions.size() == 1 &&
+               off_definitions.at(0).at("function").at("name") == "skill_read",
+           "without program skills the plane offers only skill_read");
   }
   World world("on");
   InteractionRequestContext context;
   context.payload = UserPayload("hi");
   std::optional<InteractionValidationError> error;
   auto tools = world.Prepare(&context, &error);
-  Expect(tools != nullptr && tools->skills().size() == 10,
-         "every available program skill is a plane tool skill");
-  Expect(tools->FindSkill("notes") == nullptr, "instructions skills are not program skills");
+  Expect(tools != nullptr && tools->skills().size() == 11,
+         "every available program skill and instructions skill is in the skill index");
+  Expect(tools->FindSkill("notes") != nullptr && tools->FindSkill("notes")->kind == "instructions" &&
+             tools->FindSkill("kv-count")->kind == "program",
+         "the index keeps the kind of each skill");
   const auto definitions = tools->Definitions();
   Expect(definitions.size() == 2 && definitions.at(0).at("function").at("name") == "skill_read" &&
              definitions.at(1).at("function").at("name") == "skill_run",
          "the plane offers skill_read and skill_run");
-  Expect(tools->SystemInstruction().find("\n- kv-count — kv-count name — Считает данные по "
-                                         "запросу.") != std::string::npos,
-         "the skill index has one line per skill with the first usage line");
+  Expect(tools->SystemInstruction().find("\n- kv-count (program) — kv-count name — Считает данные "
+                                         "по запросу.") != std::string::npos &&
+             tools->SystemInstruction().find("\n- notes (instructions) — notes — Notes.") !=
+                 std::string::npos,
+         "the skill index has one line per skill with its kind and the first usage line");
+  const auto run_ids = definitions.at(1).at("function").at("parameters").at("properties")
+                           .at("skillId").at("enum");
+  Expect(std::find(run_ids.begin(), run_ids.end(), "notes") == run_ids.end(),
+         "skill_run offers only program skills");
 
   // A disabled binding and a blocked skill are not available.
   naim::ControllerStore store(world.db_path);
@@ -81,16 +97,22 @@ void TestAvailability() {
   store.SaveSkillsFactorySkill(skill);
   tools = world.Prepare(&context, &error);
   Expect(tools->FindSkill("kv-count") == nullptr && tools->FindSkill("web-get") == nullptr &&
-             tools->skills().size() == 8,
+             tools->skills().size() == 9,
          "disabled and blocked skills are not offered");
 
-  // Without available program skills there are no plane tools.
+  // Without available program skills only the instructions skills stay.
   for (const auto& id : {"pdf-words", "bad-skill", "ui-skill", "writer", "rogue", "garbage", "mixed", "busy-skill"}) {
     auto other = *store.LoadPlaneSkillBinding("tools-plane", id);
     other.enabled = false;
     store.UpsertPlaneSkillBinding(other);
   }
-  Expect(world.Prepare(&context, &error) == nullptr, "no available program skill: no plane tools");
+  tools = world.Prepare(&context, &error);
+  Expect(tools != nullptr && tools->skills().size() == 1 && tools->Definitions().size() == 1,
+         "no available program skill: the index has only the instructions skill");
+  auto notes_binding = *store.LoadPlaneSkillBinding("tools-plane", "notes");
+  notes_binding.enabled = false;
+  store.UpsertPlaneSkillBinding(notes_binding);
+  Expect(world.Prepare(&context, &error) == nullptr, "no available skill: no plane tools");
   std::cout << "ok: plane-tools-availability" << '\n';
 }
 
