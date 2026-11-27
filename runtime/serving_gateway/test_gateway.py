@@ -219,7 +219,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.captures, [])
 
     def payload(self):
-        return {"context_mode": "provided_only", "store": False, "auto_skills": False,
+        return {"context_mode": "provided_only", "store": False,
                 "web_lookup_disabled": True,
                 "messages": [{"role": "user", "content": PRIVATE + " Příliš 日本語 🧭 \u0000"}],
                 "model": "admitted-model", "temperature": .17, "max_tokens": 731,
@@ -284,7 +284,7 @@ class ServingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_body_model_flags_and_messages_are_preconnect_denied(self):
         mutations = [("source_url", "https://unrelated.invalid/" + PRIVATE),
-                     ("model", "other-model"), ("store", True), ("auto_skills", True),
+                     ("model", "other-model"), ("store", True), ("auto_skills", False),
                      ("context_mode", "ordinary"), ("web_lookup_disabled", False),
                      ("messages", [{"role": "tool", "content": PRIVATE}])]
         for name, value in mutations:

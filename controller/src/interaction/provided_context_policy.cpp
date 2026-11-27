@@ -200,7 +200,6 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             "stream",
                                             "stream_options",
                                             "store",
-                                            "auto_skills",
                                             "web_lookup_disabled",
                                             "tools",
                                             "tool_choice",
@@ -217,10 +216,9 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
             "unsupported field in provided-only context");
   Require(
       payload.value("store", json{}) == false &&
-          payload.value("auto_skills", json{}) == false &&
           payload.value("web_lookup_disabled", json{}) == true,
       "context_mode",
-      "require store=false, auto_skills=false and web_lookup_disabled=true");
+      "require store=false and web_lookup_disabled=true");
   if (payload.contains("stream"))
     Require(payload.at("stream").is_boolean(), "stream", "expected a boolean");
   // skill_ids names attached instructions skills; it is not a private

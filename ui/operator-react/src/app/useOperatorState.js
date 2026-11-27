@@ -183,10 +183,6 @@ export function useOperatorState() {
     graph: { nodes: [], edges: [], warnings: [] },
     busy: false,
     error: "",
-    resolverPrompt: "",
-    resolverResult: null,
-    resolverBusy: false,
-    resolverError: "",
   });
   const [modelLibrary, setModelLibrary] = useState({ items: [], roots: [], jobs: [], nodes: [] });
   const [skillsFactory, setSkillsFactory] = useState({
@@ -314,10 +310,6 @@ export function useOperatorState() {
       graph: { nodes: [], edges: [], warnings: [] },
       busy: false,
       error: "",
-      resolverPrompt: "",
-      resolverResult: null,
-      resolverBusy: false,
-      resolverError: "",
     });
     setModelLibrary({ items: [], roots: [], jobs: [], nodes: [] });
     setHuggingFaceAuth({ connected: false, username: "" });
@@ -609,49 +601,6 @@ export function useOperatorState() {
         graph: { nodes: [], edges: [], warnings: [] },
         busy: false,
         error: error.message || String(error),
-      }));
-    }
-  }
-  async function resolvePlaneEnrichment() {
-    if (!selectedPlane || !planeKnowledge.resolverPrompt.trim()) {
-      return;
-    }
-    setPlaneKnowledge((current) => ({
-      ...current,
-      resolverBusy: true,
-      resolverError: "",
-      resolverResult: null,
-    }));
-    try {
-      const payload = await fetchJson(skillsPath(selectedPlane, "resolve-context"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messages: [
-            {
-              role: "user",
-              content: planeKnowledge.resolverPrompt.trim(),
-            },
-          ],
-        }),
-      });
-      setPlaneKnowledge((current) => ({
-        ...current,
-        resolverBusy: false,
-        resolverResult: payload,
-        resolverError: "",
-      }));
-    } catch (error) {
-      if (error?.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      setPlaneKnowledge((current) => ({
-        ...current,
-        resolverBusy: false,
-        resolverError: error.message || String(error),
       }));
     }
   }
@@ -2258,8 +2207,6 @@ export function useOperatorState() {
       results: [],
       graph: { nodes: [], edges: [], warnings: [] },
       error: "",
-      resolverResult: null,
-      resolverError: "",
     }));
     if (chatAbortRef.current) {
       chatAbortRef.current.abort();
@@ -3310,7 +3257,6 @@ export function useOperatorState() {
     refreshSkillsFactory,
     refreshTrainingJobs,
     renameFactoryGroup,
-    resolvePlaneEnrichment,
     resolvedTelemetryChartData,
     resumeModelLibraryJob,
     rolePillClass,

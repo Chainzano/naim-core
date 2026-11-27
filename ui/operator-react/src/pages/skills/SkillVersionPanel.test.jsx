@@ -81,7 +81,6 @@ describe("SkillVersionPanel", () => {
         version: 2,
         kind: "instructions",
         usage: "Answer briefly.",
-        matchTerms: ["login"],
         review: { status: "approved", checks: ["usage"] },
       }),
     );

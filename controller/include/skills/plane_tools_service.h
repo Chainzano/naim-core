@@ -192,6 +192,9 @@ class PlaneTools final {
     // The first text line of the usage of the current version.
     std::string summary;
     std::vector<std::string> allowed_effects;
+    // "program" or "instructions". The model reads an instructions skill
+    // with skill_read and follows its usage; only a program skill runs.
+    std::string kind = "program";
   };
   // A suspended call that the client answered in this request: a naim_ctx
   // operation of a plane call, or the naim_skill_exec result of a device call.
@@ -203,7 +206,7 @@ class PlaneTools final {
   };
 
   // Returns nullptr when the request needs no plane tools: the plane has no
-  // available program skill and the history has no naim_ctx call. Sets
+  // available skill and the history has no naim_ctx call. Sets
   // `error` and returns nullptr for an invalid naim_ctx answer. A running call
   // older than its time limit and 30 seconds is marked failed.
   // When the plane lets the model create skills, the tools get `authoring`
@@ -247,8 +250,9 @@ class PlaneTools final {
   // The skill index and the rules of skill creation for the system prompt.
   // Empty when no skill is available and the model cannot create skills.
   std::string SystemInstruction() const;
-  // The tool definitions for the next model call: skill_read and skill_run
-  // for the available skills, and the tools of skill creation.
+  // The tool definitions for the next model call: skill_read for the
+  // available skills, skill_run for the program skills, and the tools of
+  // skill creation.
   nlohmann::json Definitions() const;
 
  private:

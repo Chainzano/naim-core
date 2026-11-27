@@ -189,8 +189,6 @@ export function compactSkillList(items) {
 
 export function buildChatEnrichmentMeta(payload = {}, session = {}, previous = null) {
   const appliedSkills = payload.applied_skills || session.applied_skills || previous?.appliedSkills || [];
-  const autoAppliedSkills =
-    payload.auto_applied_skills || session.auto_applied_skills || previous?.autoAppliedSkills || [];
   const knowledge =
     payload.knowledge ||
     payload.knowledge_context ||
@@ -207,13 +205,11 @@ export function buildChatEnrichmentMeta(payload = {}, session = {}, previous = n
     null;
   const hasPayload =
     (Array.isArray(appliedSkills) && appliedSkills.length > 0) ||
-    (Array.isArray(autoAppliedSkills) && autoAppliedSkills.length > 0) ||
     Boolean(knowledge) ||
     Boolean(compression);
   return hasPayload
     ? {
         appliedSkills,
-        autoAppliedSkills,
         knowledge,
         compression,
       }

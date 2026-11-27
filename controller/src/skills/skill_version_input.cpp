@@ -19,8 +19,6 @@ using nlohmann::json;
 
 constexpr std::size_t kSchemaLimit = 65536;
 constexpr std::size_t kAuthorFieldLimit = 256;
-constexpr std::size_t kMatchTermLimit = 128;
-constexpr std::size_t kMatchTermBytes = 256;
 
 const std::set<std::string>& Effects() {
   static const std::set<std::string> effects{"none", "read", "write", "network", "device"};
@@ -94,24 +92,6 @@ std::string Utf8Prefix(const std::string& text, std::size_t limit) {
   auto size = limit;
   while (size > 0 && (static_cast<unsigned char>(text[size]) & 0xC0) == 0x80) --size;
   return text.substr(0, size);
-}
-
-std::vector<std::string> MatchTerms(const json& payload) {
-  if (!payload.contains("matchTerms") || payload.at("matchTerms").is_null()) return {};
-  const auto& items = payload.at("matchTerms");
-  if (!items.is_array() || items.size() > kMatchTermLimit) {
-    Invalid("matchTerms must be an array of at most 128 terms");
-  }
-  std::vector<std::string> terms;
-  std::set<std::string> seen;
-  for (const auto& item : items) {
-    if (!item.is_string() || item.get_ref<const std::string&>().empty() ||
-        item.get_ref<const std::string&>().size() > kMatchTermBytes) {
-      Invalid("matchTerms items must be non-empty strings of at most 256 bytes");
-    }
-    if (seen.insert(item.get<std::string>()).second) terms.push_back(item.get<std::string>());
-  }
-  return terms;
 }
 
 std::string SchemaText(const json& payload, const char* key) {
@@ -312,7 +292,7 @@ ParsedSkillVersion ParseSkillVersionInput(const json& payload, const std::string
   record.author_json = AuthorText(payload);
   record.review_status = "draft";
   record.created_at = created_at;
-  static const std::set<std::string> instructions_fields{"kind", "usage", "matchTerms", "author"};
+  static const std::set<std::string> instructions_fields{"kind", "usage", "author"};
   static const std::set<std::string> program_fields{
       "kind",   "usage",     "extends", "entrypoint", "inputSchema", "outputSchema",
       "effects", "ctxGroups", "limits", "package",   "author"};
@@ -321,7 +301,6 @@ ParsedSkillVersion ParseSkillVersionInput(const json& payload, const std::string
       if (!instructions_fields.contains(name)) Invalid("instructions versions have no " + name);
     }
     if (record.usage.size() > kInstructionsUsageLimit) Invalid("usage exceeds 64 KB");
-    record.match_terms = MatchTerms(payload);
     return parsed;
   }
   if (record.kind != "program") Invalid("kind must be program or instructions");
@@ -379,10 +358,7 @@ json SkillVersionJson(const naim::SkillVersionRecord& version) {
       {"createdAt", version.created_at},
       {"reviewedAt", version.reviewed_at},
   };
-  if (version.kind == "instructions") {
-    result["matchTerms"] = version.match_terms;
-    return result;
-  }
+  if (version.kind == "instructions") return result;
   result["extends"] = version.extends
                           ? json{{"skillId", version.extends->skill_id},
                                  {"version", version.extends->version}}

@@ -15,7 +15,6 @@ struct KnowledgeVaultCommonSkillDefinition {
   const char* name = nullptr;
   const char* description = nullptr;
   const char* content = nullptr;
-  std::vector<std::string> match_terms;
 };
 
 inline const std::vector<KnowledgeVaultCommonSkillDefinition>&
@@ -34,28 +33,6 @@ KnowledgeVaultCommonSkillDefinitions() {
           "writes, deletes, cleanup, or sync-push operations. "
           "If no relevant Knowledge Vault context is available, say that the current plane's "
           "Knowledge Vault does not contain enough information.",
-          {
-              "knowledge vault",
-              "vault",
-              "kb",
-              "knowledge base",
-              "docs",
-              "documentation",
-              "memory",
-              "replica",
-              "search knowledge",
-              "kv_search",
-              "kv_status",
-              "kv_graph",
-              "kv_plane_export",
-              "find in docs",
-              "найди",
-              "знания",
-              "документация",
-              "память",
-              "реплика",
-              "что известно",
-          },
       },
       {
           "knowledge-vault-replica-answer-with-citations",
@@ -68,24 +45,6 @@ KnowledgeVaultCommonSkillDefinitions() {
           "kv_search and kv_plane_export when those tool outputs are available. "
           "Separate facts found in Knowledge Vault from your own reasoning. Do not invent "
           "citations, source ids, or facts that are absent from the context.",
-          {
-              "knowledge vault",
-              "grounded answer",
-              "citation",
-              "citations",
-              "source",
-              "sources",
-              "provenance",
-              "knowledge_id",
-              "block_id",
-              "kv_plane_export",
-              "kv_search",
-              "ответь по базе",
-              "с цитатами",
-              "источник",
-              "источники",
-              "обоснованный ответ",
-          },
       },
       {
           "knowledge-vault-replica-gap-check",
@@ -97,26 +56,6 @@ KnowledgeVaultCommonSkillDefinitions() {
           "Knowledge Vault if the answer cannot be fully grounded. In Maglev, treat "
           "kv_status, kv_search, kv_graph, and kv_plane_export as read-only evidence tools "
           "for this gap check and keep all writes or reconciliation steps approval-gated.",
-          {
-              "knowledge vault",
-              "gap",
-              "missing",
-              "unknown",
-              "uncertain",
-              "not documented",
-              "kv_status",
-              "kv_search",
-              "kv_graph",
-              "kv_plane_export",
-              "is documented",
-              "is known",
-              "проверить",
-              "неизвестно",
-              "не хватает",
-              "не задокументировано",
-              "известно ли",
-              "есть ли данные",
-          },
       },
   };
   return definitions;
@@ -142,8 +81,7 @@ inline void EnsureKnowledgeVaultCommonSkillRecords(naim::ControllerStore& store)
   std::vector<BuiltInInstructionsSkill> skills;
   for (const auto& definition : KnowledgeVaultCommonSkillDefinitions()) {
     skills.push_back({definition.id, definition.name, "",
-                      BuiltInUsage(definition.description, definition.content),
-                      definition.match_terms});
+                      BuiltInUsage(definition.description, definition.content)});
   }
   EnsureBuiltInInstructionsSkills(store, skills);
 }

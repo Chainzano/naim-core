@@ -31,7 +31,6 @@
 #include "naim/security/crypto_utils.h"
 #include "plane/plane_mutation_service.h"
 #include "skills/plane_skill_catalog_service.h"
-#include "skills/plane_skill_contextual_resolver_service.h"
 #include "skills/plane_skills_service.h"
 
 namespace {
@@ -1544,7 +1543,6 @@ void SaveInstructionsSkill(
   const std::string& id,
   const std::string& name,
   const std::string& usage,
-  const std::vector<std::string>& match_terms,
   const std::string& blocked_reason = "") {
   naim::SkillsFactorySkillRecord skill;
   skill.id = id;
@@ -1556,7 +1554,6 @@ void SaveInstructionsSkill(
   version.version = 1;
   version.kind = "instructions";
   version.usage = usage;
-  version.match_terms = match_terms;
   version.author_json = R"({"createdIn":"operator"})";
   version.review_status = "approved";
   version.review_checks = {"validated"};
@@ -1707,953 +1704,6 @@ int plane_skills_service_tests() {
   }
 
   {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-root-cause-debug"},
-            {"name", "root-cause-debug"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
-              "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.")},
-            {"match_terms", json::array({"debug", "regression", "root cause"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances = BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array(
-                {json{{"role", "user"},
-                      {"content",
-                       "Please debug this regression and find the root cause."}}})}});
-    Expect(
-      selection.mode == "contextual",
-      "resolver should select a contextual skill for a matching prompt");
-    Expect(
-      selection.candidate_count == 1,
-      "resolver should count enabled plane-local candidates");
-    Expect(
-      selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() ==
-          "code-agent-root-cause-debug",
-      "resolver should return the matching plane-local skill id");
-    std::cout << "ok: contextual-resolver-selects-plane-local-skill" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-safe-change"},
-            {"name", "safe-change"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Limit changes to the smallest safe patch.",
-              "Keep the patch minimal and avoid unrelated edits.")},
-            {"match_terms", json::array({"safe patch", "minimal change"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances = BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array(
-                {json{{"role", "user"},
-                      {"content",
-                       "Summarize the recent rollout status for this plane."}}})}});
-    Expect(
-      selection.mode == "none" && selection.candidate_count == 1 &&
-        selection.selected_skill_ids.empty(),
-      "resolver should return none when no candidate clears the score threshold");
-    std::cout << "ok: contextual-resolver-no-match" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-repo-map"},
-            {"name", "repo-map"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Build a fast repository map before non-trivial changes.",
-              "Map the repository structure, entry points, and major dependencies before editing.")},
-            {"match_terms", json::array({"repository map", "карта репозитория"})},
-            {"enabled", true}},
-       json{{"id", "code-agent-test-first-fix"},
-            {"name", "test-first-fix"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Explain a test-first bug-fix approach without starting execution unless the user explicitly asks for it.",
-              "First define the failing regression test, then make the smallest safe patch.")},
-            {"match_terms", json::array({"test first", "failing regression test"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array({json{{"role", "user"},
-                                {"content",
-                                 "Построй карту репозитория перед тем, как вносить изменения."}}})}});
-    Expect(
-      selection.mode == "contextual",
-      "resolver should support Cyrillic prompts for contextual selection");
-    Expect(
-      selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() == "code-agent-repo-map",
-      "resolver should select repo-map instead of drifting into another skill");
-    std::cout << "ok: contextual-resolver-selects-cyrillic-repo-map" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-deploy-path-check"},
-            {"name", "deploy-path-check"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Explain the real deployment path and required live verification steps before executing them.",
-              "Describe rollout order, rebuild requirements, restarts, pull steps, and live verification.")},
-            {"match_terms", json::array({"deployment path", "live verification steps"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array({json{{"role", "user"},
-                                {"content",
-                                 "Explain the deployment path and the live verification steps before rollout."}}})}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() == "code-agent-deploy-path-check",
-      "resolver should select deploy-path-check for deployment path prompts");
-    std::cout << "ok: contextual-resolver-selects-deploy-path-check" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-state-schema-guard"},
-            {"name", "state-schema-guard"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Protect desired-state, projectors, validators, renderers, and store changes as one contract.",
-              "Review desired-state schema changes together with the projector, validator, renderer, and store.")},
-            {"match_terms",
-             json::array({"desired-state schema", "projector validator renderer store"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array({json{{"role", "user"},
-                                {"content",
-                                 "Check the desired-state schema together with the projector, validator, renderer, and store."}}})}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() == "code-agent-state-schema-guard",
-      "resolver should select state-schema-guard for schema contract prompts");
-    std::cout << "ok: contextual-resolver-selects-state-schema-guard" << '\n';
-  }
-
-  {
-    const auto desired_state = BuildDesiredState("catalog-plane", {});
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array(
-                {json{{"role", "user"},
-                      {"content",
-                       "Please map the repository before making changes."}}})}});
-    Expect(
-      selection.mode == "none" && selection.candidate_count == 0,
-      "resolver should ignore skills present only in SkillsFactory");
-    std::cout << "ok: contextual-resolver-ignores-factory-only-skills" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-root-cause-debug"},
-            {"name", "root-cause-debug"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
-              "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.")},
-            {"match_terms", json::array({"debug", "regression", "root cause"})},
-            {"enabled", false}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances = BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"messages",
-              json::array(
-                {json{{"role", "user"},
-                      {"content",
-                       "Please debug this regression and find the root cause."}}})}});
-    Expect(
-      selection.mode == "none" && selection.candidate_count == 0,
-      "resolver should exclude disabled plane-local skills");
-    std::cout << "ok: contextual-resolver-excludes-disabled-skills" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "code-agent-root-cause-debug"},
-            {"name", "root-cause-debug"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
-              "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path.")},
-            {"match_terms", json::array({"debug", "regression", "root cause"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances = BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto payload =
-      naim::controller::PlaneSkillContextualResolverService().BuildDebugPayload(
-        "",
-        resolution,
-        json{{"prompt", "Please debug this regression and find the root cause."}});
-    Expect(
-      payload.at("skill_resolution_mode").get<std::string>() == "contextual",
-      "debug payload should report contextual mode for a match");
-    Expect(
-      payload.at("candidate_count").get<int>() == 1,
-      "debug payload should include the plane-local candidate count");
-    Expect(
-      payload.at("selected_skill_ids").size() == 1 &&
-        payload.at("selected_skill_ids").front().get<std::string>() ==
-          "code-agent-root-cause-debug",
-      "debug payload should report the selected skill id");
-    std::cout << "ok: contextual-resolver-debug-payload" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-auth-session"},
-            {"name", "demoexchange-auth-session"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation.",
-              "Check whether the active DemoExchange session is valid and whether the Access cookie is required.")},
-            {"match_terms", json::array({"авторизация", "сессия", "access cookie"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-user-streams"},
-            {"name", "demoexchange-user-streams"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange Socket.IO rooms such as balances and user_orders.",
-              "Explain protected rooms, public rooms, and Socket.IO room names.")},
-            {"match_terms", json::array({"socket.io rooms", "user_orders", "balances"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-account-balances"},
-            {"name", "demoexchange-account-balances"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange balances, available balances, and totals.",
-              "Explain balance endpoints and when login is required.")},
-            {"match_terms", json::array({"balances", "балансы", "available balances"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Проверь авторизацию DemoExchange, активную сессию и Access cookie."}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-auth-session",
-      "resolver should prefer auth-session over other DemoExchange skills for session prompts");
-    std::cout << "ok: contextual-resolver-selects-demoexchange-auth-session" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "skill-alpha"},
-            {"name", "generic skill alpha"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Generic description with no domain hints.",
-              "Generic content.")},
-            {"match_terms", json::array({"logout", "session end", "выйди", "выйти"})},
-            {"enabled", true}},
-       json{{"id", "skill-beta"},
-            {"name", "generic skill beta"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Generic description with no domain hints.",
-              "Generic content.")},
-            {"match_terms", json::array({"subscribe", "follow", "подпиши"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt", "Выйди из моей текущей сессии."}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() == "skill-alpha",
-      "resolver should honor skill match_terms from runtime payload");
-    std::cout << "ok: contextual-resolver-prefers-runtime-match-terms" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "skill-internal"},
-            {"name", "technical support skill"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Internal-only orchestration helper.",
-              "Never expose this support-layer skill directly to end users.")},
-            {"match_terms", json::array({"session", "cookie", "handshake"})},
-            {"internal", true},
-            {"enabled", true}},
-       json{{"id", "skill-public"},
-            {"name", "public skill"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Normal user-facing skill.",
-              "Handle public requests.")},
-            {"match_terms", json::array({"public"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt", "Проверь сессию, куки и handshake авторизации."}});
-    Expect(
-      selection.mode == "none" &&
-        selection.candidate_count == 1 &&
-        selection.selected_skill_ids.empty(),
-      "resolver should exclude internal skills from ordinary user-triggered matching");
-    std::cout << "ok: contextual-resolver-excludes-internal-skills-by-default" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "skill-internal"},
-            {"name", "technical support skill"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Internal-only orchestration helper.",
-              "Never expose this support-layer skill directly to end users.")},
-            {"match_terms", json::array({"session", "cookie", "handshake"})},
-            {"internal", true},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt", "Проверь сессию, куки и handshake авторизации."},
-             {"include_internal", true}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.candidate_count == 1 &&
-        selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() == "skill-internal",
-      "resolver should allow internal skills only when explicitly requested by system callers");
-    std::cout << "ok: contextual-resolver-allows-internal-skills-with-opt-in" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-spot-order-clarification"},
-            {"name", "demoexchange-spot-order-clarification"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when the user wants to place, inspect, or cancel a DemoExchange spot order.",
-              "Clarify limit order parameters, pairId, side, amount, rate, and require confirmation.")},
-            {"match_terms",
-             json::array({"лимитный ордер", "покупку btc", "подтверждение"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-market-data"},
-            {"name", "demoexchange-market-data"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for public pairs, charts, trades, and order book.",
-              "Explain pairs, chart endpoints, and public market-data rooms.")},
-            {"match_terms", json::array({"pairs", "charts", "order book"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Хочу поставить лимитный ордер на покупку BTC и собрать параметры перед подтверждением."}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-spot-order-clarification",
-      "resolver should prefer the DemoExchange spot-order clarification skill for Russian order prompts");
-    std::cout << "ok: contextual-resolver-selects-demoexchange-spot-order" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-market-data"},
-            {"name", "demoexchange-market-data"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data.",
-              "Prefer this skill for public pairs, public order book, public trades, and public market streams.")},
-            {"match_terms", json::array({"публичные пары", "order book", "public trades"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-user-streams"},
-            {"name", "demoexchange-user-streams"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for authenticated DemoExchange Socket.IO user rooms such as balances, user_orders, and user_trades.",
-              "Protected rooms require the Access cookie and are for account-specific streams.")},
-            {"match_terms", json::array({"authenticated rooms", "user_orders", "balances"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-spot-order-clarification"},
-            {"name", "demoexchange-spot-order-clarification"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when the user wants to create, inspect, or cancel a DemoExchange spot order.",
-              "Collect limit-order parameters and require explicit confirmation.")},
-            {"match_terms", json::array({"spot order", "limit order", "confirmation"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Дай публичные пары и поток order book по BTC/USDT без данных моего аккаунта."}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-market-data",
-      "resolver should prefer DemoExchange market-data over user-streams for public market prompts");
-    std::cout << "ok: contextual-resolver-prefers-demoexchange-market-data" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-account-balances"},
-            {"name", "demoexchange-account-balances"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange balances, available balances, and totals.",
-              "Explain balances endpoints and whether login is required.")},
-            {"match_terms", json::array({"доступные балансы", "balances", "available balances"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-auth-session"},
-            {"name", "demoexchange-auth-session"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation.",
-              "Check whether the active DemoExchange session is valid and whether the Access cookie is required.")},
-            {"match_terms", json::array({"login", "session", "access cookie"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Покажи мои доступные балансы на DemoExchange и скажи, нужен ли логин."}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-account-balances",
-      "resolver should prefer DemoExchange account-balances over auth-session for balance prompts");
-    std::cout << "ok: contextual-resolver-prefers-demoexchange-account-balances" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-copy-trading-discovery"},
-            {"name", "demoexchange-copy-trading-discovery"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL.",
-              "Discovery is read-only and should not be confused with follow or subscribe actions.")},
-            {"match_terms", json::array({"найди", "сравни", "копитрейдинг", "roi", "drawdown"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
-            {"name", "demoexchange-copy-trading-actions"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action.",
-              "These are write actions and need explicit confirmation.")},
-            {"match_terms", json::array({"follow", "subscribe", "подпиши"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Найди и сравни сильных трейдеров для копитрейдинга по ROI и drawdown."}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-copy-trading-discovery",
-      "resolver should prefer DemoExchange copy-trading discovery over write actions for comparison prompts");
-    std::cout << "ok: contextual-resolver-prefers-demoexchange-copy-discovery" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
-            {"name", "demoexchange-copy-trading-actions"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action.",
-              "These are write actions and need explicit confirmation.")},
-            {"match_terms", json::array({"подпиши", "subscribe", "follow"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-copy-trading-discovery"},
-            {"name", "demoexchange-copy-trading-discovery"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL.",
-              "Discovery is read-only and should not be confused with follow or subscribe actions.")},
-            {"match_terms", json::array({"discover", "compare", "roi", "drawdown"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Подпиши меня на этого трейдера и сначала запроси подтверждение."}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-copy-trading-actions",
-      "resolver should prefer DemoExchange copy-trading actions for subscribe prompts");
-    std::cout << "ok: contextual-resolver-prefers-demoexchange-copy-actions" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-auth-session"},
-            {"name", "demoexchange-auth-session"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and logout confirmation.",
-              "Check the current session, explain logout, and require confirmation before state-changing session actions.")},
-            {"match_terms", json::array({"выйди", "сессии", "logout"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
-            {"name", "demoexchange-copy-trading-actions"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action.",
-              "These are write actions and need explicit confirmation.")},
-            {"match_terms", json::array({"follow", "subscribe", "подпиши"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Выйди из моей сессии DemoExchange и сначала запроси подтверждение."}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-auth-session",
-      "resolver should prefer DemoExchange auth-session for logout prompts");
-    std::cout << "ok: contextual-resolver-prefers-demoexchange-logout" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-demoexchange-user-streams"},
-            {"name", "demoexchange-user-streams"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for protected DemoExchange Socket.IO user rooms such as balances, user_orders, user_trades, and authenticated private channels.",
-              "Explain protected user rooms and the Access cookie requirement.")},
-            {"match_terms",
-             json::array({"пользовательские websocket-каналы", "приватных обновлений", "балансов", "ордеров"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-account-balances"},
-            {"name", "demoexchange-account-balances"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for DemoExchange balances, available balances, and totals.",
-              "Explain balances endpoints and whether login is required.")},
-            {"match_terms", json::array({"balances", "балансы", "available balances"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-demoexchange-market-data"},
-            {"name", "demoexchange-market-data"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data.",
-              "Prefer this skill for public market feeds.")},
-            {"match_terms", json::array({"public pairs", "order book", "market feeds"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Какие пользовательские websocket-каналы нужны для приватных обновлений балансов и ордеров?"}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-demoexchange-user-streams",
-      "resolver should prefer DemoExchange user-streams over balances and public market data for private channel prompts");
-    std::cout << "ok: contextual-resolver-prefers-demoexchange-user-streams" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-market-overview-report"},
-            {"name", "market-overview-report"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when a request asks for the current state of the broader crypto market or a market overview.",
-              "Answer with a broad market view using the supplied market package.")},
-            {"match_terms",
-             json::array({"обзор рынка", "состояние рынка", "market overview"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-market-asset-report"},
-            {"name", "asset-market-report"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when a request asks for the current state of one tracked asset such as BTC or ETH.",
-              "Answer with a single-asset report and keep broader and venue data distinct.")},
-            {"match_terms",
-             json::array({"отчет по btc", "report on btc", "state of eth"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt", "Сделай обзор рынка по основным валютам"}});
-    Expect(
-      selection.mode == "contextual" &&
-        !selection.selected_skill_ids.empty() &&
-        selection.selected_skill_ids.front() ==
-          "lt-cypher-market-overview-report",
-      "resolver should ignore stopwords and prefer the broad market overview skill");
-    Expect(
-      std::find(
-        selection.selected_skill_ids.begin(),
-        selection.selected_skill_ids.end(),
-        "lt-cypher-market-asset-report") ==
-        selection.selected_skill_ids.end(),
-      "resolver should not select a single-asset report only because of stopwords in match terms");
-    std::cout << "ok: contextual-resolver-ignores-stopword-market-overlaps" << '\n';
-  }
-
-  {
-    SkillRuntimeTestServer runtime(json::array(
-      {json{{"id", "lt-cypher-market-forecast"},
-            {"name", "asset-market-forecast"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when a request asks for a short-term forecast or directional view for BTC or ETH using CoinGecko and DemoExchange.",
-              "Give a probabilistic short-term forecast and state the main invalidation risk.")},
-            {"match_terms",
-             json::array({"прогноз", "куда дальше", "bullish or bearish"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-market-asset-report"},
-            {"name", "asset-market-report"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when a request asks for the current state of one tracked asset such as BTC or ETH.",
-              "Answer with a single-asset report and keep broader and venue data distinct.")},
-            {"match_terms",
-             json::array({"отчет по btc", "report on btc", "state of eth"})},
-            {"enabled", true}},
-       json{{"id", "lt-cypher-market-source-mix"},
-            {"name", "asset-source-mix"},
-            {"kind", "instructions"},
-            {"version", 1},
-            {"usage", UsageText(
-              "Use when a request explicitly asks to compare or mix CoinGecko and DemoExchange for the same asset.",
-              "Explain where CoinGecko and DemoExchange agree or diverge.")},
-            {"match_terms",
-             json::array({"смешай coingecko и demoexchange", "coingecko vs demoexchange"})},
-            {"enabled", true}}}));
-    auto desired_state = BuildDesiredState("catalog-plane", {});
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        "",
-        resolution,
-        json{{"prompt",
-              "Сделай прогноз по BTC и смешай CoinGecko с данными DemoExchange"}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.selected_skill_ids.size() == 1 &&
-        selection.selected_skill_ids.front() == "lt-cypher-market-forecast",
-      "resolver should keep only the dominant forecast skill when weaker market skills trail far behind");
-    std::cout << "ok: contextual-resolver-prefers-single-dominant-market-skill" << '\n';
-  }
-
-  {
-    const std::string db_path = MakeTempDbPath();
-    fs::remove(db_path);
-    naim::ControllerStore store(db_path);
-    store.Initialize();
-    const auto desired_state = BuildDesiredState(
-      "catalog-plane", {"code-agent-root-cause-debug"});
-    store.ReplaceDesiredState(desired_state, 1);
-    SaveInstructionsSkill(
-      store, "code-agent-root-cause-debug", "root-cause-debug",
-      UsageText("Debug bugs by reproducing them, isolating the invariant, and validating the root cause.",
-                "When handling a bug or regression, reproduce the issue, validate the root cause, and confirm the path."),
-      {"debug", "regression", "root cause"});
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.db_path = db_path;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        db_path,
-        resolution,
-        json{{"messages",
-              json::array(
-                {json{{"role", "user"},
-                      {"content",
-                       "Please debug this regression and find the root cause."}}})}});
-    Expect(
-      selection.mode == "none" && selection.candidate_count == 0 &&
-        selection.selected_skill_ids.empty(),
-      "resolver should use only the plane-owned skills runtime replica");
-    std::cout << "ok: contextual-resolver-does-not-fallback-to-controller-store" << '\n';
-  }
-
-  {
-    const std::string db_path = MakeTempDbPath();
-    fs::remove(db_path);
-    naim::ControllerStore store(db_path);
-    store.Initialize();
-    auto desired_state = BuildDesiredState("knowledge-plane", {});
-    naim::KnowledgeSettings knowledge;
-    knowledge.enabled = true;
-    desired_state.knowledge = knowledge;
-    naim::controller::EnsureKnowledgeVaultCommonSkills(store, &desired_state);
-    json common_skills = json::array();
-    for (const auto& definition :
-         naim::controller::KnowledgeVaultCommonSkillDefinitions()) {
-      common_skills.push_back(json{
-                                   {"id", definition.id},
-                                   {"name", definition.name},
-                                   {"kind", "instructions"},
-                                   {"version", 1},
-                                   {"usage", UsageText(
-                                     definition.description,
-                                     definition.content)},
-                                   {"match_terms", definition.match_terms},
-                                   {"enabled", true},
-                                   });
-    }
-    SkillRuntimeTestServer runtime(common_skills);
-    desired_state.instances =
-      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
-
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.db_path = db_path;
-    resolution.desired_state = desired_state;
-
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().Resolve(
-        db_path,
-        resolution,
-        json{{"messages",
-              json::array(
-                {json{{"role", "user"},
-                      {"content",
-                       "Найди в Knowledge Vault, что известно по реплике plane."}}})}});
-    Expect(
-      selection.mode == "contextual" &&
-        selection.candidate_count == 3 &&
-        std::find(
-          selection.selected_skill_ids.begin(),
-          selection.selected_skill_ids.end(),
-          "knowledge-vault-replica-search") !=
-          selection.selected_skill_ids.end(),
-      "resolver should select common Knowledge Vault search skill");
-    std::cout << "ok: contextual-resolver-selects-knowledge-vault-common-skill" << '\n';
-  }
-
-  {
     const auto payload =
       naim::controller::PlaneDashboardSkillsSummaryService::BuildPayload(
         BuildDesiredState("dashboard-plane", {"skill-alpha", "skill-beta"}, true),
@@ -2697,48 +1747,13 @@ int plane_skills_service_tests() {
     resolution.status_payload = json::object();
     const auto error = validator.ValidateAndNormalizeRequest(
       resolution,
-      json{{"messages", json::array()}},
-      &request_context);
-    Expect(!error.has_value(), "validator should accept a basic interaction request");
-    Expect(
-      request_context.payload.at("auto_skills").get<bool>(),
-      "validator should default auto_skills to true");
-    std::cout << "ok: interaction-validator-default-auto-skills" << '\n';
-  }
-
-  {
-    naim::controller::InteractionRequestValidator validator;
-    naim::controller::InteractionRequestContext request_context;
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = BuildDesiredState("interaction-plane", {});
-    resolution.status_payload = json::object();
-    const auto error = validator.ValidateAndNormalizeRequest(
-      resolution,
-      json{{"messages", json::array()},
-           {"auto_skills", "yes"}},
-      &request_context);
-    Expect(
-      error.has_value() && error->code == "malformed_request",
-      "validator should reject non-boolean auto_skills");
-    std::cout << "ok: interaction-validator-rejects-malformed-auto-skills" << '\n';
-  }
-
-  {
-    naim::controller::InteractionRequestValidator validator;
-    naim::controller::InteractionRequestContext request_context;
-    naim::controller::PlaneInteractionResolution resolution;
-    resolution.desired_state = BuildDesiredState("interaction-plane", {});
-    resolution.status_payload = json::object();
-    const auto error = validator.ValidateAndNormalizeRequest(
-      resolution,
       json{{"messages", json::array()},
            {"auto_skills", false}},
       &request_context);
-    Expect(!error.has_value(), "validator should accept auto_skills=false");
     Expect(
-      !request_context.payload.at("auto_skills").get<bool>(),
-      "validator should preserve explicit auto_skills=false");
-    std::cout << "ok: interaction-validator-preserves-auto-skills-false" << '\n';
+      error.has_value() && error->code == "malformed_request",
+      "validator should reject the removed auto_skills field");
+    std::cout << "ok: interaction-validator-rejects-auto-skills" << '\n';
   }
 
   {
@@ -2776,8 +1791,7 @@ int plane_skills_service_tests() {
     SaveInstructionsSkill(
       store, "lt-demoapp-market-asset-report", "asset-market-report",
       UsageText("Use for current state reports of one tracked asset.",
-                "Use factual market data and separate venue-specific data."),
-      {"ситуация по bnb", "текущий срез", "current asset report"});
+                "Use factual market data and separate venue-specific data."));
 
     naim::controller::PlaneSkillsService skills_service;
     naim::controller::InteractionRequestContext request_context;
@@ -2795,21 +1809,14 @@ int plane_skills_service_tests() {
       skills_service.ResolveInteractionSkills(resolution, &request_context);
     Expect(
       !error.has_value(),
-      "ordinary automatic contextual skills may degrade when the plane-local replica is unreachable");
+      "a request without skill_ids should not resolve skills");
     Expect(
       request_context.payload.at(
-        naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey).empty(),
-      "ordinary automatic contextual skills should expose an empty degraded selection");
-    std::cout << "ok: interaction-auto-skills-use-plane-owned-runtime-only" << '\n';
-
-    request_context.payload["skills_required"] = true;
-    const auto required_error =
-      skills_service.ResolveInteractionSkills(resolution, &request_context);
-    Expect(
-      required_error.has_value() && required_error->code == "skills_not_ready" &&
-        required_error->retryable,
-      "skills-required machine tasks should fail closed when the plane-local replica is unreachable");
-    std::cout << "ok: interaction-required-skills-fail-closed-on-runtime-loss" << '\n';
+        naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey).empty() &&
+        request_context.payload.at(
+          naim::controller::PlaneSkillsService::kSkillResolutionModePayloadKey) == "none",
+      "a request without skill_ids should leave skill selection to the model");
+    std::cout << "ok: interaction-without-skill-ids-resolves-no-skills" << '\n';
   }
 
   {
@@ -2824,8 +1831,7 @@ int plane_skills_service_tests() {
     SaveInstructionsSkill(
       store, "lt-demoapp-market-asset-report", "asset-market-report",
       UsageText("Use for current state reports of one tracked asset.",
-                "Use factual market data and separate venue-specific data."),
-      {"ситуация по bnb", "текущий срез", "current asset report"});
+                "Use factual market data and separate venue-specific data."));
 
     naim::controller::PlaneSkillsService skills_service;
     naim::controller::InteractionRequestContext request_context;
@@ -2861,8 +1867,7 @@ int plane_skills_service_tests() {
     SaveInstructionsSkill(
       store, "lt-demoapp-market-asset-report", "asset-market-report",
       UsageText("Use for current state reports of one tracked asset.",
-                "Use factual market data and separate venue-specific data."),
-      {"current asset report"});
+                "Use factual market data and separate venue-specific data."));
 
     naim::controller::PlaneSkillsService skills_service;
     naim::controller::InteractionRequestContext request_context;
@@ -2900,10 +1905,8 @@ int plane_skills_service_tests() {
     request_context.payload = json{
                                    {naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey,
                                     json::array({json{{"id", "skill-alpha"}, {"name", "safe-change"}}})},
-                                   {naim::controller::PlaneSkillsService::kAutoAppliedSkillsPayloadKey,
-                                    json::array({json{{"id", "skill-alpha"}, {"name", "safe-change"}}})},
                                    {naim::controller::PlaneSkillsService::kSkillResolutionModePayloadKey,
-                                    "contextual"},
+                                    "explicit"},
                                    };
     naim::controller::InteractionSessionResult result;
     result.session_id = "sess-1";
@@ -2919,11 +1922,11 @@ int plane_skills_service_tests() {
       request_context,
       result);
     Expect(
-      response.payload.at("auto_applied_skills").is_array(),
-      "interaction response should expose auto_applied_skills");
+      !response.payload.contains("auto_applied_skills"),
+      "interaction response should not have the removed auto_applied_skills");
     Expect(
       response.payload.at("skill_resolution_mode").get<std::string>() ==
-        "contextual",
+        "explicit",
       "interaction response should expose skill_resolution_mode");
     std::cout << "ok: interaction-response-includes-skill-resolution-fields" << '\n';
   }
@@ -3909,49 +2912,6 @@ int plane_skills_service_tests() {
   }
 
   {
-    const json catalog = json::array({
-      json{{"id", "refund-policy"},
-           {"name", "refund-policy"},
-           {"kind", "instructions"},
-           {"version", 2},
-           {"usage", UsageText("Answer refund questions.", "Use the refund policy rules.")},
-           {"match_terms", json::array({"refund policy"})},
-           {"enabled", true}},
-      json{{"id", "refund-report"},
-           {"name", "refund-report"},
-           {"kind", "program"},
-           {"version", 1},
-           {"usage", "## When to use\nBuild a refund report."},
-           {"match_terms", json::array({"refund policy"})},
-           {"enabled", true}},
-      json{{"id", "refund-blocked"},
-           {"name", "refund-blocked"},
-           {"kind", "instructions"},
-           {"version", 1},
-           {"blocked_reason", "parent version revoked"},
-           {"usage", "Refund policy notes."},
-           {"match_terms", json::array({"refund policy"})},
-           {"enabled", true}},
-      json{{"id", "refund-draft"},
-           {"name", "refund-draft"},
-           {"kind", "instructions"},
-           {"version", 0},
-           {"usage", "Refund policy draft."},
-           {"match_terms", json::array({"refund policy"})},
-           {"enabled", true}},
-    });
-    const auto selection =
-      naim::controller::PlaneSkillContextualResolverService().ResolveFromSkillCatalog(
-        json{{"skills", catalog}},
-        json{{"prompt", "What does the refund policy say about late returns?"}});
-    Expect(
-      selection.candidate_count == 1 && selection.mode == "contextual" &&
-        selection.selected_skill_ids == std::vector<std::string>{"refund-policy"},
-      "lexical selection should use only available instructions skills");
-    std::cout << "ok: contextual-resolver-skips-program-blocked-and-unapproved-skills" << '\n';
-  }
-
-  {
     const auto instruction = naim::controller::PlaneSkillsService::BuildSystemInstruction(
       json::array({
         json{{"id", "refund-policy"},
@@ -3978,14 +2938,12 @@ int plane_skills_service_tests() {
            {"kind", "instructions"},
            {"version", 1},
            {"usage", "Use the refund policy rules."},
-           {"match_terms", json::array()},
            {"source", "explicit"}},
       json{{"id", "refund-report"},
            {"name", "Refund report"},
            {"kind", "program"},
            {"version", 1},
            {"usage", "## When to use\nBuild a refund report."},
-           {"match_terms", json::array()},
            {"source", "explicit"}},
     }));
     const std::string db_path = MakeTempDbPath();
@@ -4144,7 +3102,7 @@ int plane_skills_service_tests() {
     store.ReplaceDesiredState(BuildStoredDesiredState("blocked-plane", {"refund-policy"}), 1);
     SaveInstructionsSkill(
       store, "refund-policy", "Refund policy", "Use the refund policy rules.",
-      {"refund policy"}, "parent version revoked");
+      "parent version revoked");
     naim::controller::PlaneSkillCatalogService catalog(
       naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
       {});
@@ -4152,7 +3110,6 @@ int plane_skills_service_tests() {
     Expect(
       item.value("blocked_reason", std::string{}) == "parent version revoked" &&
         item.at("current").value("usage", std::string{}) == "Use the refund policy rules." &&
-        item.at("current").at("matchTerms") == json::array({"refund policy"}) &&
         item.at("session_ids").empty() && item.at("chain").empty(),
       "plane catalog should show the blocked reason and the current version");
     std::cout << "ok: plane-skill-catalog-blocked-skill" << '\n';

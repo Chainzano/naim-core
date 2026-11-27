@@ -10,15 +10,11 @@ export function PlaneKnowledgeTab() {
     knowledgeEnabled,
     planeKnowledge,
     refreshPlaneKnowledge,
-    resolvePlaneEnrichment,
     selectedKnowledgeIds,
     selectedPlane,
     setPlaneKnowledge,
   } = useOperator();
   const graphSummary = summarizeKnowledgeGraph(planeKnowledge.graph);
-  const resolverSelectedSkills = Array.isArray(planeKnowledge.resolverResult?.selected_skills)
-    ? planeKnowledge.resolverResult.selected_skills
-    : [];
   return (
     <div className="dashboard-plane-detail-scroll">
       <div className="summary-grid">
@@ -114,64 +110,6 @@ export function PlaneKnowledgeTab() {
               ))
             )}
           </div>
-        </section>
-
-        <section className="subpanel">
-          <div className="subpanel-header">
-            <h3>Enrichment resolver</h3>
-            <span className="subpanel-meta">Plane-owned SkillsFactory replica</span>
-          </div>
-          <textarea
-            className="editor-textarea plane-form-textarea"
-            value={planeKnowledge.resolverPrompt}
-            onChange={(event) =>
-              setPlaneKnowledge((current) => ({
-                ...current,
-                resolverPrompt: event.target.value,
-              }))
-            }
-            placeholder="Type a prompt to see which plane skills would be selected"
-          />
-          <div className="toolbar">
-            <button
-              className="ghost-button"
-              type="button"
-              disabled={planeKnowledge.resolverBusy || !planeKnowledge.resolverPrompt.trim()}
-              onClick={resolvePlaneEnrichment}
-            >
-              Resolve enrichment
-            </button>
-          </div>
-          {planeKnowledge.resolverError ? (
-            <div className="error-banner">{planeKnowledge.resolverError}</div>
-          ) : null}
-          {planeKnowledge.resolverResult ? (
-            <div className="list-card">
-              <div className="metric-grid compact-metric-grid">
-                <div className="metric-row"><span>Mode</span><strong>{planeKnowledge.resolverResult.skill_resolution_mode || "none"}</strong></div>
-                <div className="metric-row"><span>Candidates</span><strong>{planeKnowledge.resolverResult.candidate_count ?? 0}</strong></div>
-                <div className="metric-row"><span>Selected</span><strong>{resolverSelectedSkills.length}</strong></div>
-              </div>
-              <div className="list-column">
-                {resolverSelectedSkills.length === 0 ? (
-                  <EmptyState title="No skills matched" detail="This prompt should not trigger Skills enrichment." />
-                ) : (
-                  resolverSelectedSkills.map((skill) => (
-                    <article className="list-card" key={skill.id}>
-                      <div className="card-row">
-                        <strong>{skill.name || skill.id}</strong>
-                        <span className="tag">{skill.score ?? 0}</span>
-                      </div>
-                      <div className="list-detail">
-                        <div className="factory-skill-table-id">{skill.id}</div>
-                        <div>{skill.rationale || "No rationale"}</div>
-                      </div>
-                    </article>
-                  ))
-                )}
-              </div>
-            </div>
-          ) : null}
         </section>
       </div>
     </div>

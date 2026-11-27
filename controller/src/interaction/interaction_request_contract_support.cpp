@@ -51,18 +51,6 @@ nlohmann::json InteractionRequestContractSupport::RequestAppliedSkills(
   return nlohmann::json::array();
 }
 
-nlohmann::json InteractionRequestContractSupport::RequestAutoAppliedSkills(
-    const InteractionRequestContext& request_context) const {
-  if (request_context.payload.contains(
-          PlaneSkillsService::kAutoAppliedSkillsPayloadKey) &&
-      request_context.payload.at(
-          PlaneSkillsService::kAutoAppliedSkillsPayloadKey).is_array()) {
-    return request_context.payload.at(
-        PlaneSkillsService::kAutoAppliedSkillsPayloadKey);
-  }
-  return nlohmann::json::array();
-}
-
 std::optional<std::string> InteractionRequestContractSupport::RequestSkillsSessionId(
     const InteractionRequestContext& request_context) const {
   if (request_context.payload.contains(PlaneSkillsService::kSkillsSessionIdPayloadKey) &&

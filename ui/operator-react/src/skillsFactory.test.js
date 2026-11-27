@@ -175,7 +175,8 @@ describe("skillsFactory versions", () => {
 
   it("gives safe defaults for a version summary", () => {
     const version = normalizeSkillVersion({ version: 1, kind: "instructions", review: { status: "draft" } });
-    expect(version).toMatchObject({ version: 1, status: "draft", extends: null, tests: null, matchTerms: [] });
+    expect(version).toMatchObject({ version: 1, status: "draft", extends: null, tests: null });
+    expect(version).not.toHaveProperty("matchTerms");
     expect(version.packageFiles).toEqual([]);
     expect(normalizeSkillVersion(null).version).toBe(0);
   });
@@ -259,12 +260,11 @@ describe("skillsFactory versions", () => {
 
   it("builds the instructions version payload", () => {
     expect(
-      buildInstructionsVersionPayload({ usage: " Answer in English. ", matchTermsText: "login\n\nlogin\nlogout " }),
+      buildInstructionsVersionPayload({ usage: " Answer in English. " }),
     ).toEqual({
       payload: {
         kind: "instructions",
         usage: "Answer in English.",
-        matchTerms: ["login", "logout"],
         author: { createdIn: "operator" },
       },
     });

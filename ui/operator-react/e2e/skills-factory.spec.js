@@ -117,7 +117,6 @@ function buildState() {
         version: 1,
         kind: "instructions",
         usage: "Answer in short sentences. Put the result first.",
-        matchTerms: ["style", "short answer"],
         author: { createdIn: "migration" },
         review: { status: "approved", checks: ["migrated"], reason: "", problems: [] },
         createdAt: "2026-11-26T08:00:00Z",
@@ -191,7 +190,6 @@ async function mockSkillsApi(page, state) {
           version: versions.length + 1,
           kind: body.kind,
           usage: body.usage,
-          matchTerms: body.matchTerms,
           author: { ...body.author, model: "", session: "" },
           review: { status: "draft", checks: [], reason: "", problems: [] },
           createdAt: "2026-11-26T10:00:00Z",
@@ -343,7 +341,6 @@ test.describe("Skills Factory v2", () => {
 
     await expect(page.getByRole("heading", { name: "New instructions version" })).toBeVisible();
     await page.getByLabel("Usage (Markdown)").fill("Explain the refund rules in two sentences.");
-    await page.getByLabel("Match terms").fill("refund\nreturn money");
     await page.getByRole("button", { name: "Create draft version" }).click();
     await expect(page.getByRole("heading", { name: "Version 1" })).toBeVisible();
     await page.getByRole("button", { name: "Approve" }).click();
@@ -353,7 +350,7 @@ test.describe("Skills Factory v2", () => {
     expect(state.requests).toContainEqual({
       method: "POST",
       path: "/api/v1/skills-factory/refund-policy/versions",
-      body: { kind: "instructions", usage: "Explain the refund rules in two sentences.", matchTerms: ["refund", "return money"], author: { createdIn: "operator" } },
+      body: { kind: "instructions", usage: "Explain the refund rules in two sentences.", author: { createdIn: "operator" } },
     });
   });
 

@@ -50,7 +50,7 @@ void EnsureBuiltInInstructionsSkills(naim::ControllerStore& store,
         if (WrittenBySeed(version)) seeded = &version;
       }
       if (seeded != nullptr && seeded->kind == "instructions" &&
-          seeded->usage == built_in.usage && seeded->match_terms == built_in.match_terms) {
+          seeded->usage == built_in.usage) {
         continue;
       }
       next_version = versions.empty() ? 1 : versions.back().version + 1;
@@ -69,7 +69,6 @@ void EnsureBuiltInInstructionsSkills(naim::ControllerStore& store,
     version.version = next_version;
     version.kind = "instructions";
     version.usage = built_in.usage;
-    version.match_terms = built_in.match_terms;
     version.author_json = json{{"createdIn", "seed"}}.dump();
     version.review_status = "approved";
     version.review_checks = {"seed"};

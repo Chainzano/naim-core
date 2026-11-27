@@ -245,7 +245,6 @@ PreparePublicResponse(const PlaneInteractionResolution &r,
     if (!current || current->kind != "instructions" || current->usage.empty() ||
         (binding && !binding->enabled))
       throw std::invalid_argument("response Skill unavailable");
-    c->payload["skills_required"] = true;
     for (const auto &tool : c->payload.value("tools", Json::array())) {
       const auto name = tool.at("function").at("name").get<std::string>();
       if (name == "finish_response" || name == "append_response" ||

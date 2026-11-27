@@ -1096,18 +1096,6 @@ a:any-link:focus-visible {
   font-size: 0.84rem;
 }
 
-.skills-factory-match-terms {
-  display: grid;
-  gap: 4px;
-}
-
-.skills-factory-match-terms-label {
-  color: var(--text-muted);
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06rem;
-}
-
 .skills-factory-card-actions {
   margin-top: 14px;
 }
@@ -1272,10 +1260,6 @@ a:any-link:focus-visible {
   .skill-detail-columns {
     grid-template-columns: 1fr;
   }
-}
-
-.match-terms-textarea {
-  min-height: 140px;
 }
 
 .plane-form-grid {

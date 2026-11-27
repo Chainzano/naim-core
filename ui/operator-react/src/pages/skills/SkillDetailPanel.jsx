@@ -143,17 +143,9 @@ function InstructionsVersionForm({ form, setForm, busy, canCopy, onCopy, onCreat
           onChange={(event) => update("usage", event.target.value)}
         />
       </label>
-      <label className="field-label">
-        <span className="field-label-title">Match terms</span>
-        <textarea
-          className="editor-textarea plane-form-textarea match-terms-textarea"
-          rows={5}
-          value={form.matchTermsText}
-          onChange={(event) => update("matchTermsText", event.target.value)}
-          placeholder={"One term per line\nlogin\nlogout\naccess cookie"}
-        />
-      </label>
-      <div className="plane-form-section-meta">The plane selects the skill for a request by these terms.</div>
+      <div className="plane-form-section-meta">
+        The model reads the first line of the usage in the plane skill index and opens the whole usage when the skill applies.
+      </div>
       <div className="toolbar">
         <button className="ghost-button" type="button" disabled={busy} onClick={onCreate}>
           Create draft version

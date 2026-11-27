@@ -15,7 +15,6 @@ struct BuiltInInstructionsSkill {
   std::string name;
   std::string group_path;
   std::string usage;
-  std::vector<std::string> match_terms;
 };
 
 // The usage text of a built-in skill. It is the same rule as the migration of

@@ -118,7 +118,7 @@ void TestProvidedHttpFailureBeforeAcknowledgement(int upstream_status = 422,
   setup.request_context.request_id = "provided-http-request";
   setup.request_context.persist_conversation = false;
   setup.request_context.payload = {
-      {"context_mode", "provided_only"}, {"store", false}, {"auto_skills", false},
+      {"context_mode", "provided_only"}, {"store", false},
       {"web_lookup_disabled", true},
       {"messages", json::array({{{"role", "user"}, {"content", "Synthetic task"}}})}};
   setup.request_context.original_payload = setup.request_context.payload;

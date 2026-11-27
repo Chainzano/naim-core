@@ -264,16 +264,6 @@ void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
   Check(rocks.Delete(DurableWrite(), kPendingKey));
 }
 
-std::vector<std::string> ReadArray(const json& data, const char* name) {
-  std::vector<std::string> values;
-  if (data.contains(name) && data.at(name).is_array()) {
-    for (const auto& item : data.at(name)) {
-      if (item.is_string()) values.push_back(item.get<std::string>());
-    }
-  }
-  return values;
-}
-
 // Format 1 kept one text record per skill. Each record becomes a skill with
 // one approved instructions version. Other format 1 fields have no place in
 // the new model and are dropped.
@@ -307,7 +297,6 @@ void MigrateFormat1(rocksdb::DB& rocks) {
     version.usage = description.empty() ? content
                     : content.empty()   ? description
                                         : description + "\n\n" + content;
-    version.match_terms = ReadArray(old, "match_terms");
     version.author_json = json{{"createdIn", "migration"}}.dump();
     version.review_status = "approved";
     version.review_checks = {"migrated"};

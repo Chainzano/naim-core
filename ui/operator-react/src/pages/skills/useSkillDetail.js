@@ -143,7 +143,7 @@ export function useSkillDetail(skillId, versionNumber, { onOpenVersion }) {
     if (version?.kind !== "instructions") {
       return;
     }
-    setVersionForm({ usage: version.usage, matchTermsText: version.matchTerms.join("\n") });
+    setVersionForm({ usage: version.usage });
   }
 
   async function approveVersion(target) {

@@ -287,12 +287,6 @@ export function SkillVersionPanel({
         <div className="metric-row"><span>Session</span><strong className="factory-skill-table-id">{author.session || "n/a"}</strong></div>
       </div>
       <SkillTextBlock label="Usage" text={version.usage || "No usage text."} />
-      {version.kind === "instructions" ? (
-        <div className="skill-text-field">
-          <span className="field-label-title">Match terms</span>
-          <TagList items={version.matchTerms} />
-        </div>
-      ) : null}
       {version.kind === "program" ? (
         <>
           <ProgramFields version={version} />

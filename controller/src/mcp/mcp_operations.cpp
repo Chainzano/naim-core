@@ -245,9 +245,6 @@ Json Op(const char *id, const char *module, const char *method,
       field("usage", "string",
             "Markdown. Program usage has the sections When to use, Arguments, "
             "Result and Limits.");
-      field("matchTerms", "array", "Instructions only: discovery terms.",
-            false);
-      fields["matchTerms"]["items"] = {{"type", "string"}};
       field("extends", "object",
             "Program only: approved parent {skillId, version}.", false);
       field("entrypoint", "string", "Program only: module:Class.", false);

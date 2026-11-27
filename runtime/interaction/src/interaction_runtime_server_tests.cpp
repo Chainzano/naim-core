@@ -598,8 +598,6 @@ class SkillsRuntimeMockServer final {
                        {"usage",
                         "Use for reminders and delayed scheduled actions.\n\n"
                         "Convert reminder requests into ComplexAction plans."},
-                       {"match_terms",
-                        nlohmann::json::array({"напомни", "remind", "через"})},
                        {"enabled", true},
                        {"internal", false},
                    }})}});
@@ -707,18 +705,18 @@ void TestRawRequestUsesLocalSnapshot() {
   WriteSnapshot(temp.path(), BuildDesiredState());
   auto server = BuildServer(temp.path());
   const HttpRequest request = RawChatRequest(
-      R"({"messages":[{"role":"user","content":"Answer OK"}],"auto_skills":false})");
+      R"({"messages":[{"role":"user","content":"Answer OK"}]})");
 
   Expect(!server.ShouldProxyRawRequestThroughController(request),
          "raw request with local snapshot should not proxy through controller");
   const auto execution = server.BuildDirectRuntimeExecution(request);
   Expect(execution.local_raw_execution, "direct execution should mark local raw path");
   Expect(execution.skills_resolve_ms == 0,
-         "disabled auto_skills without skill_ids should not resolve skills");
+         "a request without skill_ids should not resolve skills");
   Expect(
       execution.request_context.payload.value(
           "_naim_skill_resolution_mode", std::string{}) == "none",
-      "disabled auto_skills should be marked as no resolved skills");
+      "a request without skill_ids should be marked as no resolved skills");
 }
 
 void TestRuntimePreservesPlaneThinking() {
@@ -735,7 +733,6 @@ void TestRuntimePreservesPlaneThinking() {
     auto server = BuildServer(temp.path());
     const nlohmann::json payload = {
         {"messages", nlohmann::json::array({{{"role", "user"}, {"content", "Hello"}}})},
-        {"auto_skills", false},
         {"chat_template_kwargs", {{"enable_thinking", !thinking_enabled}}},
     };
     naim::controller::InteractionRuntimeExecutionRequest wrapped;
@@ -762,7 +759,6 @@ void TestRuntimePreservesPlaneThinking() {
 nlohmann::json ProvidedPayload() {
   return {{"context_mode", "provided_only"},
           {"store", false},
-          {"auto_skills", false},
           {"web_lookup_disabled", true},
           {"response_format", {{"type", "json_object"}}},
           {"messages",
@@ -1361,48 +1357,6 @@ void TestStructuredOutputBrowsingReviewIsMetadataOnly() {
          "structured response should expose metadata-only review mode");
 }
 
-void TestRawRequestAutoSkillsUsesContextualResolver() {
-  TempDir temp;
-  SkillsRuntimeMockServer skills_runtime;
-  auto state = BuildDesiredState();
-  state.instances.front().name = "127.0.0.1";
-  state.instances.front().environment["NAIM_SKILLS_PORT"] =
-      std::to_string(skills_runtime.port());
-  state.instances.front().published_ports.clear();
-  WriteSnapshot(temp.path(), state);
-  auto server = BuildServer(temp.path());
-  const HttpRequest request = RawChatRequest(
-      R"({"messages":[{"role":"user","content":"Через 10 минут напомни мне проверить статус."}],"auto_skills":true})");
-
-  const auto execution = server.BuildDirectRuntimeExecution(request);
-  skills_runtime.Wait();
-  Expect(execution.skills_resolve_ms >= 0,
-         "contextual auto skills should complete resolution");
-  Expect(
-      execution.request_context.payload.value(
-          "_naim_skill_resolution_mode", std::string{}) == "contextual",
-      "direct auto_skills should use contextual resolution");
-  const auto applied =
-      execution.request_context.payload.at("_naim_applied_skills");
-  Expect(applied.is_array() && applied.size() == 1,
-         "contextual auto skills should apply the selected skill");
-  Expect(
-      applied.at(0).value("id", std::string{}) == "reminder-complex-action",
-      "contextual auto skills should resolve reminder skill");
-  const auto auto_applied =
-      execution.request_context.payload.at("_naim_auto_applied_skills");
-  Expect(auto_applied.is_array() && auto_applied.size() == 1,
-         "contextual selection should be reported as auto-applied");
-  Expect(
-      execution.request_context.payload.value(
-          "_naim_skills_system_instruction", std::string{}) ==
-          "Skills currently applied for this request:\n\n"
-          "Skill: Reminder ComplexAction\nInstructions:\n"
-          "Use for reminders and delayed scheduled actions.\n\n"
-          "Convert reminder requests into ComplexAction plans.",
-      "contextual auto skills should inject the usage text");
-}
-
 void TestRawRequestFallsBackWithoutSnapshot() {
   TempDir temp;
   auto server = BuildServer(temp.path());
@@ -1619,7 +1573,6 @@ void TestProvidedRuntimePreservesPayloadAndAcknowledges() {
         {"content", "Exact result"}}});
   const json payload{{"context_mode", "provided_only"},
                      {"store", false},
-                     {"auto_skills", false},
                      {"web_lookup_disabled", true},
                      {"stream", true},
                      {"messages", messages}};
@@ -1820,7 +1773,6 @@ void TestProvidedOnlyProgramSkillsEnvelope() {
   // ResolveRequestPlaneTools), as the live failure showed them.
   using Skills = naim::controller::PlaneSkillsService;
   context.payload[Skills::kAppliedSkillsPayloadKey] = json::array();
-  context.payload[Skills::kAutoAppliedSkillsPayloadKey] = json::array();
   context.payload[Skills::kSkillResolutionModePayloadKey] = "explicit";
   context.payload[naim::controller::PlaneSkillsService::kSystemInstructionPayloadKey] =
       "Skills currently applied for this request:\n\nSkill: Notes\nInstructions:\nBe short.";
@@ -1886,7 +1838,6 @@ int interaction_runtime_server_tests() {
 #endif
   TestRawStructuredOutputsUsesMachineContract();
   TestStructuredOutputBrowsingReviewIsMetadataOnly();
-  TestRawRequestAutoSkillsUsesContextualResolver();
   TestRawRequestFallsBackWithoutSnapshot();
   TestWrappedRequestNeverUsesRawProxy();
   TestPlaneNetworkSkillsTargetUsesContainerPort();

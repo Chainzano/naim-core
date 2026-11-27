@@ -51,7 +51,6 @@ json EncodeSkillVersion(const SkillVersionRecord& version) {
               {"version", version.version},
               {"kind", version.kind},
               {"usage", version.usage},
-              {"match_terms", version.match_terms},
               {"extends", extends},
               {"entrypoint", version.entrypoint},
               {"runtime_json", version.runtime_json},
@@ -84,7 +83,6 @@ SkillVersionRecord DecodeSkillVersion(const json& data) {
   data.at("version").get_to(version.version);
   data.at("kind").get_to(version.kind);
   data.at("usage").get_to(version.usage);
-  data.at("match_terms").get_to(version.match_terms);
   if (!data.at("extends").is_null()) {
     version.extends = SkillVersionRef{data.at("extends").at("skill_id").get<std::string>(),
                                       data.at("extends").at("version").get<int>()};

@@ -118,7 +118,7 @@ def main():
         else:
             raise RuntimeError("The isolated runtime did not become ready")
         payload = {"context_mode": "provided_only", "store": False,
-                   "auto_skills": False, "web_lookup_disabled": True,
+                   "web_lookup_disabled": True,
                    "stream": True, "max_tokens": 128, "messages": [
                        {"role": "system", "content": "Answer the supplied user request."},
                        {"role": "user", "content": "Calculate 7+5. Return only the number."}]}

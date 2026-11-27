@@ -383,7 +383,7 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
   if (arguments.contains("extends") && !arguments.at("extends").is_null()) {
     const auto parent_id = arguments.at("extends").at("skillId").get<std::string>();
     const auto* parent = tools_->FindSkill(parent_id);
-    if (parent == nullptr) {
+    if (parent == nullptr || parent->kind != "program") {
       return reject(json::array({Problem(
           "hierarchy", "The parent '" + parent_id + "' is not a program skill of this plane")}));
     }
@@ -607,7 +607,8 @@ json PlaneToolsLoop::CreateInBackground(const json& arguments) const {
   }
   if (arguments.contains("extends") && !arguments.at("extends").is_null()) {
     const auto& extends = arguments.at("extends");
-    if (tools_->FindSkill(extends.at("skillId").get<std::string>()) == nullptr) {
+    const auto* parent_skill = tools_->FindSkill(extends.at("skillId").get<std::string>());
+    if (parent_skill == nullptr || parent_skill->kind != "program") {
       return ErrorContent("parent_unavailable", "The parent is not a program skill of this plane");
     }
     json parent{{"skillId", extends.at("skillId")}};

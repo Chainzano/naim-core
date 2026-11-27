@@ -704,7 +704,6 @@ void TestProvidedOnly() {
   World world("provided-only");
   json payload{{"context_mode", "provided_only"},
                {"store", false},
-               {"auto_skills", false},
                {"web_lookup_disabled", true},
                {"skill_ids", json::array({"notes"})},
                {"messages", json::array({{{"role", "user"}, {"content", "count"}}})},
@@ -731,7 +730,6 @@ void TestProvidedOnly() {
                                   {{"role", "user"}, {"content", "count"}}});
   body[PlaneSkillsService::kSystemInstructionPayloadKey] =
       "Skills currently applied for this request:\n\nSkill: Notes\nInstructions:\nBe short.";
-  body[PlaneSkillsService::kAutoAppliedSkillsPayloadKey] = json::array();
   body[PlaneSkillsService::kSkillResolutionModePayloadKey] = "explicit";
   body[kPlaneToolsSystemInstructionPayloadKey] = context.plane_tools->SystemInstruction();
   const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(

@@ -1,5 +1,3 @@
-import { parseLineSeparatedValues } from "./app/format.js";
-
 export const NO_GROUP_TREE_PATH = "__no_group__";
 
 function normalizeGroupPath(value) {
@@ -251,7 +249,6 @@ export function normalizeSkillVersion(raw) {
     version: Number(value.version || 0),
     kind: value.kind || "",
     usage: value.usage || "",
-    matchTerms: arrayOf(value.matchTerms),
     extends: value.extends?.skillId ? value.extends : null,
     entrypoint: value.entrypoint || "",
     runtime: objectOf(value.runtime),
@@ -356,7 +353,7 @@ export function buildFactorySkillMetadataForm(skill) {
 }
 
 export function buildEmptyInstructionsVersionForm() {
-  return { usage: "", matchTermsText: "" };
+  return { usage: "" };
 }
 
 export function buildCreateFactorySkillPayload(form) {
@@ -402,12 +399,10 @@ export function buildInstructionsVersionPayload(form) {
   if (new TextEncoder().encode(usage).length > INSTRUCTIONS_USAGE_MAX_BYTES) {
     return { error: "Usage must not be larger than 64 KB." };
   }
-  const matchTerms = [...new Set(parseLineSeparatedValues(form?.matchTermsText))];
   return {
     payload: {
       kind: "instructions",
       usage,
-      matchTerms,
       author: { createdIn: "operator" },
     },
   };

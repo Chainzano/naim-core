@@ -18,16 +18,15 @@ using naim::SqliteStatement;
 
 // Format of the replica tables. An older replica is dropped: the next
 // controller sync fills the new tables.
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 
 // The skill row with its current version. Columns:
 // 0 id, 1 name, 2 group_path, 3 internal, 4 enabled, 5 current_version,
 // 6 blocked_reason, 7 chain_json, 8 created_at, 9 updated_at, 10 kind,
-// 11 usage, 12 match_terms_json.
+// 11 usage.
 constexpr const char* kSkillSelect =
     "SELECT s.id, s.name, s.group_path, s.internal, s.enabled, s.current_version, "
-    "s.blocked_reason, s.chain_json, s.created_at, s.updated_at, v.kind, v.usage, "
-    "v.match_terms_json "
+    "s.blocked_reason, s.chain_json, s.created_at, s.updated_at, v.kind, v.usage "
     "FROM skills s "
     "LEFT JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.current_version";
 
@@ -168,7 +167,6 @@ void SkillsStore::InitializeSchema() {
           version INTEGER NOT NULL,
           kind TEXT NOT NULL,
           usage TEXT NOT NULL,
-          match_terms_json TEXT NOT NULL DEFAULT '[]',
           package_sha256 TEXT NOT NULL DEFAULT '',
           version_json TEXT NOT NULL,
           PRIMARY KEY (skill_id, version)
@@ -265,7 +263,6 @@ json SkillsStore::SkillFromStatementLocked(sqlite3_stmt* statement) {
       {"blocked_reason", ToColumnText(statement, 6)},
       {"kind", kind},
       {"usage", ToColumnText(statement, 11)},
-      {"match_terms", ParseJsonText(ToColumnText(statement, 12), json::array())},
       {"session_ids", std::move(session_ids)},
       {"naim_links", std::move(naim_links)},
       {"created_at", ToColumnText(statement, 8)},
@@ -355,20 +352,16 @@ void SkillsStore::SaveVersionLocked(const json& version) {
   if (version.contains("package") && version.at("package").is_object()) {
     package_sha256 = TextField(version.at("package"), "sha256");
   }
-  const json match_terms = version.contains("matchTerms")
-                               ? json(NormalizeStringList(version.at("matchTerms"), "matchTerms"))
-                               : json::array();
   SqliteStatement statement(
       db_,
-      "INSERT OR REPLACE INTO skill_versions(skill_id, version, kind, usage, match_terms_json, "
-      "package_sha256, version_json) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      "INSERT OR REPLACE INTO skill_versions(skill_id, version, kind, usage, "
+      "package_sha256, version_json) VALUES (?, ?, ?, ?, ?, ?)");
   statement.BindText(1, skill_id);
   statement.BindInt(2, number);
   statement.BindText(3, kind);
   statement.BindText(4, TextField(version, "usage"));
-  statement.BindText(5, match_terms.dump());
-  statement.BindText(6, package_sha256);
-  statement.BindText(7, version.dump());
+  statement.BindText(5, package_sha256);
+  statement.BindText(6, version.dump());
   statement.StepDone();
 }
 

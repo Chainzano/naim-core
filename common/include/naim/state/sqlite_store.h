@@ -472,8 +472,6 @@ struct SkillVersionRecord {
   int version = 0;
   std::string kind;  // "program" or "instructions"
   std::string usage;
-  // Instructions only. Lexical selection uses it until the skill index.
-  std::vector<std::string> match_terms;
   std::optional<SkillVersionRef> extends;
   std::string entrypoint;
   std::string runtime_json = "{}";

@@ -711,7 +711,6 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
   const json payload{{"context_mode", "provided_only"},
                      {"messages", messages},
                      {"store", false},
-                     {"auto_skills", false},
                      {"web_lookup_disabled", true},
                      {"tools", json::array()},
                      {"max_tokens", 2048}};
@@ -733,7 +732,6 @@ void TestProvidedTranscriptKeepsRolesAndOneInference() {
          "and inline image");
   Expect(body.dump().find("UNREQUESTED_") == std::string::npos &&
              !body.contains("context_mode") && !body.contains("store") &&
-             !body.contains("auto_skills") &&
              !body.contains("web_lookup_disabled") &&
              !body.contains("preferred_language") && body.at("stream") == true,
          "provided-only body must contain no added context or backend control "
@@ -754,7 +752,6 @@ void TestReasoningTraceUpstreamFlag() {
                          {"messages", json::array({{{"role", "user"},
                                                     {"content", "Question"}}})},
                          {"store", false},
-                         {"auto_skills", false},
                          {"web_lookup_disabled", true},
                          {"include_reasoning", request}};
       const auto policy =

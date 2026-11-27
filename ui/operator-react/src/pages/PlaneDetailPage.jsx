@@ -725,9 +725,6 @@ export function PlaneDetailPage() {
                             {compactSkillList(message.enrichment.appliedSkills) ? (
                               <span>skills {compactSkillList(message.enrichment.appliedSkills)}</span>
                             ) : null}
-                            {compactSkillList(message.enrichment.autoAppliedSkills) ? (
-                              <span>auto {compactSkillList(message.enrichment.autoAppliedSkills)}</span>
-                            ) : null}
                             {message.enrichment.knowledge ? <span>knowledge context attached</span> : null}
                             {message.enrichment.compression ? <span>compression active</span> : null}
                           </div>

@@ -152,7 +152,7 @@ json ProgramVersion(const std::string& class_name, const std::vector<std::string
 }
 
 json Instructions(const std::string& usage) {
-  return json{{"kind", "instructions"}, {"usage", usage}, {"matchTerms", {"alpha", "alpha"}}};
+  return json{{"kind", "instructions"}, {"usage", usage}};
 }
 
 struct Fixture {
@@ -233,8 +233,8 @@ void TestInstructionsVersions() {
   const auto draft =
       service.CreateVersion(fixture.db_path, "demoapp-markets", Instructions("# Markets\nUse data."));
   Expect(draft.at("version") == 1 && draft.at("review").at("status") == "draft" &&
-             draft.at("matchTerms") == json::array({"alpha"}) && !draft.contains("package"),
-         "an instructions draft keeps unique match terms and has no package");
+             !draft.contains("matchTerms") && !draft.contains("package"),
+         "an instructions draft has only its usage and no package");
   auto skill = service.BuildSkillPayload(fixture.db_path, "demoapp-markets");
   Expect(skill.at("current_version") == 0 && skill.at("versions").size() == 1,
          "a draft is not current");

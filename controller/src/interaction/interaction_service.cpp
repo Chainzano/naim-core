@@ -757,16 +757,16 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
     context->normalized_model = active_model_id;
   }
 
-  if (payload.contains("auto_skills") && !payload.at("auto_skills").is_boolean()) {
+  // The model selects skills from the plane skill index; a request names
+  // skills only in skill_ids.
+  if (payload.contains("auto_skills")) {
     return InteractionValidationError{
         "malformed_request",
-        "auto_skills must be a boolean",
+        "auto_skills was removed: the model selects skills from the plane skill index, "
+        "or the request names them in skill_ids",
         false,
         nlohmann::json{{"field", "auto_skills"}},
     };
-  }
-  if (!payload.contains("auto_skills")) {
-    payload["auto_skills"] = true;
   }
   if (payload.contains("include_reasoning") &&
       !payload.at("include_reasoning").is_boolean()) {
@@ -916,8 +916,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
   const InteractionRequestContractSupport request_contract_support;
   const auto applied_skills =
       request_contract_support.RequestAppliedSkills(request_context);
-  const auto auto_applied_skills =
-      request_contract_support.RequestAutoAppliedSkills(request_context);
   const auto skill_resolution_mode =
       request_contract_support.RequestSkillResolutionMode(request_context);
   const auto browsing_summary =
@@ -928,7 +926,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
       request_contract_support.RequestSkillsSessionId(request_context);
   nlohmann::json session_payload = BuildSessionPayload(result);
   session_payload["applied_skills"] = applied_skills;
-  session_payload["auto_applied_skills"] = auto_applied_skills;
   session_payload["skill_resolution_mode"] = skill_resolution_mode;
   session_payload["webgateway"] = browsing_summary;
   session_payload["skills_session_id"] =
@@ -1010,7 +1007,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
             {"usage", session_payload.at("usage")},
             {"session", session_payload},
             {"applied_skills", applied_skills},
-            {"auto_applied_skills", auto_applied_skills},
             {"skill_resolution_mode", skill_resolution_mode},
             {"webgateway", browsing_summary},
             {"skills_session_id",
@@ -1063,7 +1059,6 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
           {"usage", session_payload.at("usage")},
           {"session", session_payload},
           {"applied_skills", applied_skills},
-          {"auto_applied_skills", auto_applied_skills},
           {"skill_resolution_mode", skill_resolution_mode},
           {"webgateway", browsing_summary},
           {"skills_session_id",
@@ -1094,8 +1089,6 @@ nlohmann::json InteractionStreamPresenter::BuildSessionStartedEvent(
        request_contract_support.ResolveInteractionActiveModelId(resolution)},
       {"applied_skills",
        request_contract_support.RequestAppliedSkills(request_context)},
-      {"auto_applied_skills",
-       request_contract_support.RequestAutoAppliedSkills(request_context)},
       {"skill_resolution_mode",
        request_contract_support.RequestSkillResolutionMode(request_context)},
       {"webgateway",
@@ -1237,8 +1230,6 @@ nlohmann::json InteractionStreamPresenter::BuildSessionCompleteEvent(
       {"session", session_payload},
       {"applied_skills",
        request_contract_support.RequestAppliedSkills(request_context)},
-      {"auto_applied_skills",
-       request_contract_support.RequestAutoAppliedSkills(request_context)},
       {"skill_resolution_mode",
        request_contract_support.RequestSkillResolutionMode(request_context)},
       {"webgateway",
@@ -1276,8 +1267,6 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
       {"session", session_payload},
       {"applied_skills",
        request_contract_support.RequestAppliedSkills(request_context)},
-      {"auto_applied_skills",
-       request_contract_support.RequestAutoAppliedSkills(request_context)},
       {"skill_resolution_mode",
        request_contract_support.RequestSkillResolutionMode(request_context)},
       {"webgateway",
@@ -2096,8 +2085,6 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         request_contract_support.RequestSkillsSessionId(request_context);
     session_payload["applied_skills"] =
         request_contract_support.RequestAppliedSkills(request_context);
-    session_payload["auto_applied_skills"] =
-        request_contract_support.RequestAutoAppliedSkills(request_context);
     session_payload["skill_resolution_mode"] =
         request_contract_support.RequestSkillResolutionMode(request_context);
     session_payload["webgateway"] =

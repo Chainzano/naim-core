@@ -18,7 +18,7 @@ class Denied(ValueError):
 PROVIDED_FIELDS = frozenset("""
 context_mode messages model temperature top_p max_tokens max_completion_tokens
 response_format chat_template_kwargs reasoning_effort presence_penalty frequency_penalty
-seed stop top_k min_p repetition_penalty stream stream_options store auto_skills
+seed stop top_k min_p repetition_penalty stream stream_options store
 web_lookup_disabled tools tool_choice parallel_tool_calls include_reasoning
 """.split())
 SPEECH_FIELDS = frozenset("""
@@ -362,7 +362,7 @@ class Policy:
                 raise Denied("Interaction requires JSON")
             data = parse_object(body)
             if (set(data) - PROVIDED_FIELDS or data.get("context_mode") != "provided_only"
-                    or data.get("store") is not False or data.get("auto_skills") is not False
+                    or data.get("store") is not False
                     or data.get("web_lookup_disabled") is not True):
                 raise Denied("Provided context is required")
             if "model" in data and (not isinstance(data["model"], str) or data["model"] not in self.models):

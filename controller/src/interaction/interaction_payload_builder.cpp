@@ -111,7 +111,6 @@ std::string BuildInteractionUpstreamBodyPayload(
       messages.insert(messages.begin(),
                       nlohmann::json{{"role", "system"}, {"content", plane_text}});
     }
-    payload.erase(PlaneSkillsService::kAutoAppliedSkillsPayloadKey);
     payload.erase(PlaneSkillsService::kSkillResolutionModePayloadKey);
   }
   if (!provided_only) {
@@ -198,7 +197,6 @@ std::string BuildInteractionUpstreamBodyPayload(
   }
   payload.erase("context_mode");
   payload.erase("store");
-  payload.erase("auto_skills");
   payload.erase("web_lookup_disabled");
   payload.erase("max_completion_tokens");
   payload.erase("target_completion_tokens");

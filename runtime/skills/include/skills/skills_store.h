@@ -43,7 +43,7 @@ class SkillsStore final {
 
   static std::string UtcNow();
 
-  // Compact skill items: kind, usage, match_terms and version of the current
+  // Compact skill items: kind, usage and version of the current
   // version, and the binding fields.
   nlohmann::json ListSkills();
   // A skill item with `current` and `chain` (full version JSON).
