@@ -397,6 +397,9 @@ class PlaneToolsLoop final {
   std::shared_ptr<const PlaneTools> tools_;
   PlaneToolsProgressFn progress_;
   int rounds_ = 0;
+  // The skill reads of this request, so that a second read of the same skill
+  // does not use a plane round for the same text again.
+  std::set<std::string> read_skills_;
 };
 
 // The answer of a skill call route: the HTTP status and a JSON body, or the

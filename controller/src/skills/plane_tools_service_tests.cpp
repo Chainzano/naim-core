@@ -222,6 +222,12 @@ void TestRoundLimit() {
   Expect(HasTool(model.requests.at(7), "skill_read") && !HasTool(model.requests.at(8), "skill_read") &&
              HasTool(model.requests.at(8), "weather"),
          "after eight rounds the model gets no plane tools");
+  Expect(ToolResult(json::array({model.requests.at(1).at("messages").back()}), "read")
+                 .at("skillId") == "kv-count",
+         "the first skill_read returns the card");
+  Expect(ToolResult(json::array({model.requests.at(2).at("messages").back()}), "read")
+                 .at("error") == "skill_already_read",
+         "a second read of the same skill tells the model to follow its usage");
   Expect(ToolResult(json::array({model.requests.at(9).at("messages").back()}), "read")
                  .at("error") == "plane_round_limit",
          "a plane call after the limit returns plane_round_limit");

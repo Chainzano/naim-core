@@ -1504,7 +1504,22 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
       content = PlaneToolErrorContent("plane_round_limit",
                              "This request used all plane tool rounds. Answer without skills.");
     } else if (name == kSkillReadTool) {
-      content = ReadSkill(arguments);
+      // A model that cannot do what the usage asks reads the same skill again
+      // until the round limit. A second read gets a short instruction.
+      const auto skill_id = arguments.is_object() ? arguments.value("skillId", json()) : json();
+      const bool package = arguments.is_object() &&
+                           arguments.value("includePackage", json(false)) == json(true);
+      if (skill_id.is_string() &&
+          !read_skills_.insert(skill_id.get<std::string>() + (package ? "#package" : ""))
+               .second) {
+        content = PlaneToolErrorContent(
+            "skill_already_read",
+            "You already read this skill in this request. Follow its usage now: call a tool "
+            "that it names if this request offers the tool. Otherwise answer the user in text "
+            "and say what the user can do.");
+      } else {
+        content = ReadSkill(arguments);
+      }
     } else if (name == kSkillDraftTool || name == kSkillRevokeTool ||
                name == kSkillCreateBackgroundTool) {
       const bool offered = tools_->authoring() != nullptr &&
