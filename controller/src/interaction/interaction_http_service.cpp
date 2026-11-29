@@ -320,8 +320,20 @@ InteractionHttpService::ResolveRequestPlaneTools(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
   std::optional<naim::controller::InteractionValidationError> error;
+  // A model member plane runs only the model turn. The skills, their plane
+  // bindings, the skill runner and the knowledge scope belong to its parent.
+  std::optional<naim::controller::PlaneInteractionResolution> parent_tools;
+  if (!resolution.db_path.empty() && !resolution.desired_state.parent_plane.empty()) {
+    naim::ControllerStore store(resolution.db_path);
+    store.Initialize();
+    if (auto parent = store.LoadDesiredState(resolution.desired_state.parent_plane)) {
+      parent_tools = resolution;
+      parent_tools->desired_state = std::move(*parent);
+    }
+  }
   request_context->plane_tools = naim::controller::PlaneTools::Prepare(
-      resolution, *request_context, MakePlaneToolsBackends(), &error);
+      parent_tools ? *parent_tools : resolution, *request_context, MakePlaneToolsBackends(),
+      &error);
   if (error) {
     return error;
   }
