@@ -78,6 +78,9 @@ void VllmLaunchArgumentsAreUnique() {
       config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
   Expect(std::count(args.begin(), args.end(), "--enable-prefix-caching") == 1,
          "vLLM prefix caching must be enabled by default");
+  Expect(std::find(args.begin(), args.end(), "--no-enable-prefix-caching") ==
+             args.end(),
+         "vLLM enabled prefix caching must not also be disabled");
   Expect(std::count(args.begin(), args.end(), "--language-model-only") == 1,
          "vLLM launch arguments should contain language-model-only once");
   Expect(std::count(args.begin(), args.end(), "--enable-expert-parallel") == 1,
@@ -165,6 +168,10 @@ void VllmPrefixCachingCanBeDisabled() {
   Expect(std::find(args.begin(), args.end(), "--enable-prefix-caching") ==
              args.end(),
          "vLLM prefix caching flag must be omitted when disabled");
+  // vLLM enables the cache by default; only the explicit flag disables it.
+  Expect(std::count(args.begin(), args.end(), "--no-enable-prefix-caching") ==
+             1,
+         "vLLM prefix caching must be disabled explicitly");
   Expect(std::find(args.begin(), args.end(), "--prefix-match-unit") ==
              args.end(),
          "vLLM prefix match unit must be omitted by default");

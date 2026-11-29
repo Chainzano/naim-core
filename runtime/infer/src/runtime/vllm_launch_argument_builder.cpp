@@ -141,7 +141,10 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     throw std::invalid_argument("vLLM prefix match unit requires enabled "
                                 "prefix caching and a non-negative value");
   }
+  // vLLM caches prefixes by default, so a disabled cache needs the explicit
+  // flag. Managed inference requires a plane without a prefix cache.
   add_flag("--enable-prefix-caching", config.enable_prefix_caching);
+  add_flag("--no-enable-prefix-caching", !config.enable_prefix_caching);
   if (config.prefix_match_unit > 0) {
     add_option("--prefix-match-unit", std::to_string(config.prefix_match_unit));
   }
