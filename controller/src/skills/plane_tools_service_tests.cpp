@@ -1622,7 +1622,7 @@ void TestManagedProgramSkills() {
 
   FakeModel direct;
   direct.replies = {Text(R"({"hits":0})")};
-  auto direct_context = pinned({"kv-count"});
+  auto direct_context = managed(true);
   const auto direct_result = direct.Executor().Execute(world.resolution, direct_context);
   Expect(direct.requests.size() == 1 && direct_result.content == R"({"hits":0})",
          "a JSON answer without skill calls needs no schema round");
@@ -1630,7 +1630,7 @@ void TestManagedProgramSkills() {
   FakeModel looping;
   looping.replies = {
       ToolCalls(json::array({Call("read", "skill_read", {{"skillId", "kv-count"}})}))};
-  auto looping_context = pinned({"kv-count"});
+  auto looping_context = managed(true);
   const auto looping_result = looping.Executor().Execute(world.resolution, looping_context);
   Expect(looping_result.stop_reason == "plane_round_limit" &&
              !HasTool(looping.requests.at(3), "skill_read"),
