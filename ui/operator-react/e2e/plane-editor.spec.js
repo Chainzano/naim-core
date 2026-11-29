@@ -1205,8 +1205,8 @@ for (const viewport of viewports) {
     await page.goto("/planes/sampleapp-demo-shared/edit?step=model");
     await expect(page.locator(".plane-model-entry")).toHaveCount(1);
     const entry = page.locator(".plane-model-entry").first();
-    await expect(entry.getByLabel("Model name")).toHaveValue("planner");
-    await expect(entry.getByLabel("Served model name")).toHaveValue("sampleapp-planner");
+    await expect(entry.getByLabel("Model name", { exact: true })).toHaveValue("planner");
+    await expect(entry.getByLabel("Served model name", { exact: true })).toHaveValue("sampleapp-planner");
     await expect(entry.getByLabel("GPU device")).toHaveValue("0");
     await expect(page.getByLabel("Profile action")).toHaveValue("planner");
     await expect(page.getByLabel("Profile analysis")).toHaveValue("primary");
@@ -1216,10 +1216,10 @@ for (const viewport of viewports) {
 
     await page.getByRole("button", { name: "Add model", exact: true }).click();
     const added = page.locator(".plane-model-entry").nth(1);
-    await expect(added.getByLabel("Model name")).toHaveValue("model-1");
+    await expect(added.getByLabel("Model name", { exact: true })).toHaveValue("model-1");
     await expect(page.getByText('Model "model-1" needs a model from the Model Library.')).toHaveCount(0);
     await added.locator(".model-library-picker-row").first().click();
-    await added.getByLabel("Served model name").fill("sampleapp-reviewer");
+    await added.getByLabel("Served model name", { exact: true }).fill("sampleapp-reviewer");
     await page.getByLabel("Profile analysis").selectOption("model-1");
     await expectNoHorizontalOverflow(page);
     await added.scrollIntoViewIfNeeded();
