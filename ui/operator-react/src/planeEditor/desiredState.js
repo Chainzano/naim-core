@@ -683,5 +683,18 @@ export function buildDesiredStateV2FromForm(form) {
     };
   }
 
+  // Additional models and interaction profiles: the form keeps them as
+  // desired-state values, so a save does not remove them.
+  if (form.planeMode === "llm" && Array.isArray(form.models) && form.models.length > 0) {
+    desiredState.models = form.models;
+  }
+  if (
+    desiredState.interaction &&
+    form.interactionProfiles &&
+    Object.keys(form.interactionProfiles).length > 0
+  ) {
+    desiredState.interaction.profiles = form.interactionProfiles;
+  }
+
   return desiredState;
 }

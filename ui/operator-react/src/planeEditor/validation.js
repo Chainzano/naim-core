@@ -1,4 +1,5 @@
 import { parseNumber } from "./formHelpers.js";
+import { validatePlaneModels } from "./planeModels.js";
 
 export const RESPONSE_FEATURES = [
   { key: "responseStreamingEnabled", name: "response_streaming_enabled", label: "Response streaming", defaultValue: true },
@@ -345,6 +346,8 @@ export function validatePlaneV2Form(form) {
       );
     }
   }
+
+  errors.push(...validatePlaneModels(form || {}));
 
   return { errors, warnings };
 }

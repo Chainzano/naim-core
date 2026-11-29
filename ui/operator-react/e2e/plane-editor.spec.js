@@ -1137,3 +1137,99 @@ for (const viewport of [
     });
   });
 }
+
+const INKLING_PATH =
+  "/mnt/demo-volume/naim/storage/model-directory/OpenUncensored/Inkling-2-Mini-Uncensored";
+const inklingLibraryItem = {
+  name: "Inkling-2-Mini-Uncensored",
+  model_id: "OpenUncensored/Inkling-2-Mini-Uncensored",
+  node_name: "buildhost",
+  path: INKLING_PATH,
+  paths: [INKLING_PATH],
+  format: "model-directory",
+  kind: "directory",
+  quantization: "base",
+  size_bytes: 20_200_000_000,
+  status: "completed",
+};
+const inklingModel = (served) => ({
+  source: { type: "library", ref: "OpenUncensored/Inkling-2-Mini-Uncensored", path: INKLING_PATH },
+  materialization: { mode: "reference", local_path: INKLING_PATH },
+  served_model_name: served,
+});
+const profile = (model) => ({
+  ...(model ? { model } : {}),
+  max_prompt_tokens: 24576,
+  completion_policy: { max_tokens: 4096, max_total_completion_tokens: 4096, max_continuations: 0, max_elapsed_time_ms: 150000, response_mode: "normal" },
+});
+const multiModelPlane = { name: "sampleapp-demo-shared", state: "running", plane_mode: "llm", generation: 24, applied_generation: 24 };
+const multiModelDetail = {
+  name: "sampleapp-demo-shared",
+  plane_name: "sampleapp-demo-shared",
+  state: "running",
+  desired_state_v2: {
+    version: 2,
+    plane_name: "sampleapp-demo-shared",
+    plane_mode: "llm",
+    protected: true,
+    model: inklingModel("sampleapp-classifier"),
+    runtime: { engine: "vllm", distributed_backend: "mp", workers: 1, max_num_seqs: 1, gpu_memory_utilization: 0.42 },
+    worker: { assignments: [{ node: "buildhost", gpu_device: "0" }] },
+    resources: { worker: { share_mode: "shared", gpu_fraction: 0.45, memory_cap_mb: 44000 } },
+    models: [
+      {
+        name: "planner",
+        model: inklingModel("sampleapp-planner"),
+        runtime: { gpu_memory_utilization: 0.42 },
+        worker: { assignments: [{ node: "buildhost", gpu_device: "0" }] },
+        resources: { worker: { share_mode: "shared", gpu_fraction: 0.45, memory_cap_mb: 44000 } },
+      },
+    ],
+    interaction: { profiles: { action: profile("planner"), analysis: profile("") } },
+  },
+};
+
+function multiModelRoutes(route, path, json) {
+  if (path === "/api/v1/planes/sampleapp-demo-shared") return json(multiModelDetail);
+  return undefined;
+}
+
+for (const viewport of viewports) {
+  test(`plane models section at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await mockApi(page, {
+      planes: [multiModelPlane],
+      handle: multiModelRoutes,
+      modelLibrary: { items: [inklingLibraryItem], roots: [], nodes: ["buildhost"], jobs: [] },
+    });
+    await page.goto("/planes/sampleapp-demo-shared/edit?step=model");
+    await expect(page.locator(".plane-model-entry")).toHaveCount(1);
+    const entry = page.locator(".plane-model-entry").first();
+    await expect(entry.getByLabel("Model name")).toHaveValue("planner");
+    await expect(entry.getByLabel("Served model name")).toHaveValue("sampleapp-planner");
+    await expect(entry.getByLabel("GPU device")).toHaveValue("0");
+    await expect(page.getByLabel("Profile action")).toHaveValue("planner");
+    await expect(page.getByLabel("Profile analysis")).toHaveValue("primary");
+    await expectNoHorizontalOverflow(page);
+    await entry.scrollIntoViewIfNeeded();
+    await capturePrism(page, "plane-models");
+
+    await page.getByRole("button", { name: "Add model", exact: true }).click();
+    const added = page.locator(".plane-model-entry").nth(1);
+    await expect(added.getByLabel("Model name")).toHaveValue("model-1");
+    await expect(page.getByText('Model "model-1" needs a model from the Model Library.')).toHaveCount(0);
+    await added.locator(".model-library-picker-row").first().click();
+    await added.getByLabel("Served model name").fill("sampleapp-reviewer");
+    await page.getByLabel("Profile analysis").selectOption("model-1");
+    await expectNoHorizontalOverflow(page);
+    await added.scrollIntoViewIfNeeded();
+    await capturePrism(page, "plane-models-added");
+
+    await openEditorStep(page, "Advanced");
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const generated = page.locator("#plane-editor-json");
+    await expect(generated).toContainText('"name": "model-1"');
+    await expect(generated).toContainText('"served_model_name": "sampleapp-reviewer"');
+    await expect(generated).toContainText('"model": "model-1"');
+  });
+}
