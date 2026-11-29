@@ -127,6 +127,14 @@ json PlaneRegistryService::BuildPlanesPayload(const std::string& db_path) const 
              ? json(*desired_state->bootstrap_model->served_model_name)
              : json(nullptr)},
         {"model_refs", BuildModelRefs(desired_state)},
+        {"parent_plane",
+         desired_state.has_value() && !desired_state->parent_plane.empty()
+             ? json(desired_state->parent_plane)
+             : json(nullptr)},
+        {"models",
+         desired_state.has_value() && !desired_state->model_members_json.empty()
+             ? json::parse(desired_state->model_members_json)
+             : json::array()},
         {"generation", plane.generation},
         {"applied_generation", effective_applied_generation},
         {"staged_update", plane.generation > effective_applied_generation},

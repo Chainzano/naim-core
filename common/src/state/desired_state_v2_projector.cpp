@@ -85,6 +85,10 @@ void DesiredStateV2Projector::ProjectIdentity() {
       (state_.secured_connection.has_value() && state_.secured_connection->enabled)) {
     value_["protected"] = true;
   }
+  if (!state_.model_members_json.empty())
+    value_["models"] = nlohmann::json::parse(state_.model_members_json);
+  if (!state_.parent_plane.empty())
+    value_["parent_plane"] = state_.parent_plane;
 }
 
 void DesiredStateV2Projector::ProjectPlacement() {

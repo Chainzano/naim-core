@@ -407,6 +407,10 @@ json DesiredStateToJson(const DesiredState& state) {
       {"disks", json::array()},
       {"instances", json::array()},
   };
+  if (!state.model_members_json.empty())
+    result["models"] = json::parse(state.model_members_json);
+  if (!state.parent_plane.empty())
+    result["parent_plane"] = state.parent_plane;
   if (state.post_deploy_script.has_value()) {
     result["post_deploy_script"] = *state.post_deploy_script;
   }
@@ -485,6 +489,9 @@ DesiredState DesiredStateFromJson(const json& value) {
       value.value("control_root", "/naim/shared/control/" + state.plane_name);
   state.plane_mode = ParsePlaneMode(value.value("plane_mode", std::string("compute")));
   state.protected_plane = value.value("protected", state.protected_plane);
+  if (value.contains("models") && value.at("models").is_array() && !value.at("models").empty())
+    state.model_members_json = value.at("models").dump();
+  state.parent_plane = value.value("parent_plane", std::string{});
   if (value.contains("post_deploy_script") && !value.at("post_deploy_script").is_null()) {
     state.post_deploy_script = value.at("post_deploy_script").get<std::string>();
   }
@@ -952,6 +959,8 @@ DesiredState SliceDesiredStateForNode(
   result.control_root = state.control_root;
   result.plane_mode = state.plane_mode;
   result.protected_plane = state.protected_plane;
+  result.model_members_json = state.model_members_json;
+  result.parent_plane = state.parent_plane;
   result.post_deploy_script = state.post_deploy_script;
   result.placement_target = state.placement_target;
   result.bootstrap_model = state.bootstrap_model;

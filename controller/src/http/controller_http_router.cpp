@@ -29,6 +29,7 @@
 #include "knowledge/knowledge_vault_service_repository.h"
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/plane_runtime_token.h"
 #include "skills/plane_skill_call_http_service.h"
@@ -327,14 +328,50 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
+      const auto managed_inference_ready = [](const PlaneInteractionResolution &value) {
+        return value.status_payload.value("ready", false) &&
+               value.desired_state.protected_plane &&
+               value.desired_state.inference.runtime_engine == "vllm" &&
+               !value.desired_state.inference.enable_prefix_caching &&
+               value.desired_state.inference.max_num_seqs == 1 &&
+               value.status_payload.value("replica_groups_expected", 0) == 1 &&
+               value.target.has_value() && !value.target->route_via_hostd_proxy;
+      };
       json payload = resolution.status_payload;
-      payload["managed_inference_ready"] =
-          payload.value("ready", false) && resolution.desired_state.protected_plane &&
-          resolution.desired_state.inference.runtime_engine == "vllm" &&
-          !resolution.desired_state.inference.enable_prefix_caching &&
-          resolution.desired_state.inference.max_num_seqs == 1 &&
-          payload.value("replica_groups_expected", 0) == 1 &&
-          resolution.target.has_value() && !resolution.target->route_via_hostd_proxy;
+      bool all_managed_ready = managed_inference_ready(resolution);
+      if (!resolution.desired_state.model_members_json.empty()) {
+        // A multi-model plane is ready when every model is ready.
+        json models = json::array({json{
+            {"name", naim::kPrimaryPlaneModelName},
+            {"plane", plane_name},
+            {"served_model_name", payload.value("served_model_name", std::string{})},
+            {"ready", payload.value("ready", false)},
+            {"managed_inference_ready", all_managed_ready}}});
+        for (const auto &entry : json::parse(resolution.desired_state.model_members_json)) {
+          const auto member = naim::ModelMemberPlaneName(
+              plane_name, entry.at("name").get<std::string>());
+          json model{{"name", entry.at("name")}, {"plane", member}};
+          try {
+            const auto member_resolution =
+                interaction_service_.ResolvePlane(db_path_, member);
+            const bool member_ready = managed_inference_ready(member_resolution);
+            model["served_model_name"] =
+                member_resolution.status_payload.value("served_model_name", std::string{});
+            model["ready"] = member_resolution.status_payload.value("ready", false);
+            model["managed_inference_ready"] = member_ready;
+            all_managed_ready = all_managed_ready && member_ready;
+            payload["ready"] = payload.value("ready", false) && model["ready"].get<bool>();
+          } catch (const std::exception &) {
+            model["ready"] = false;
+            model["managed_inference_ready"] = false;
+            all_managed_ready = false;
+            payload["ready"] = false;
+          }
+          models.push_back(std::move(model));
+        }
+        payload["models"] = std::move(models);
+      }
+      payload["managed_inference_ready"] = all_managed_ready;
       payload["request_id"] = request_id;
       payload["naim"] =
           request_contract_support.BuildInteractionContractMetadata(resolution,
@@ -387,8 +424,32 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       const PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
-      return interaction_service_.ProxyJson(resolution, request_id, "GET",
-                                            "/v1/models");
+      auto response = interaction_service_.ProxyJson(resolution, request_id, "GET",
+                                                     "/v1/models");
+      if (resolution.desired_state.model_members_json.empty() ||
+          response.status_code != 200) {
+        return response;
+      }
+      // A multi-model plane lists the models of all its member planes.
+      auto models = json::parse(response.body, nullptr, false);
+      if (!models.is_object() || !models.contains("data") || !models.at("data").is_array()) {
+        return response;
+      }
+      for (const auto &entry : json::parse(resolution.desired_state.model_members_json)) {
+        const auto member_response = interaction_service_.ProxyJson(
+            interaction_service_.ResolvePlane(
+                db_path_, naim::ModelMemberPlaneName(plane_name,
+                                                     entry.at("name").get<std::string>())),
+            request_id, "GET", "/v1/models");
+        const auto member_models = json::parse(member_response.body, nullptr, false);
+        if (member_response.status_code == 200 && member_models.is_object() &&
+            member_models.contains("data") && member_models.at("data").is_array()) {
+          for (const auto &model : member_models.at("data"))
+            models["data"].push_back(model);
+        }
+      }
+      response.body = models.dump();
+      return response;
     } catch (const ControllerTransportError &error) {
       return build_standalone_error(503, "plane_transport_unavailable",
                                     error.what(), true);
@@ -1047,6 +1108,13 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
+      // A multi-model plane serves the request with the model of the
+      // requested profile, or with the model that the request names.
+      const auto member_plane = naim::ResolveModelMemberPlane(
+          resolution.desired_state, json::parse(request.body, nullptr, false));
+      if (!member_plane.empty()) {
+        resolution = interaction_service_.ResolvePlane(db_path_, member_plane);
+      }
       const auto build_plane_error =
           [&](int status_code, const std::string &code,
               const std::string &message, bool retryable,

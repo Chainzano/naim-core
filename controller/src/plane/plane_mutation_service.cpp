@@ -1,7 +1,10 @@
 #include "plane/plane_mutation_service.h"
 
 #include <iostream>
+#include <set>
+#include <vector>
 
+#include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
@@ -81,16 +84,69 @@ ControllerActionResult PlaneMutationService::ExecuteUpsertPlaneStateAction(
               "plane name mismatch: expected '" + *expected_plane_name +
               "' but payload contains '" + desired_state.plane_name + "'");
         }
+        if (!desired_state.parent_plane.empty()) {
+          throw std::runtime_error(
+              "plane '" + desired_state.plane_name + "' is a model of plane '" +
+              desired_state.parent_plane + "'; change the models of that plane instead");
+        }
         const int result = deps_.apply_desired_state(
             db_path,
             desired_state,
             artifacts_root,
             source_label);
-        if (result == 0 && deps_.enable_runtime_sync_after_apply) {
+        if (result != 0) {
+          return result;
+        }
+        const int members_result = ApplyModelMembers(
+            db_path,
+            desired_state_v2 ? payload
+                             : nlohmann::json::parse(naim::SerializeDesiredStateV2Json(desired_state)),
+            artifacts_root,
+            source_label);
+        if (members_result != 0) {
+          return members_result;
+        }
+        if (deps_.enable_runtime_sync_after_apply) {
           SyncSkillsRuntimeAfterDesiredStateApply(db_path, desired_state);
         }
         return result;
       });
+}
+
+int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
+                                            const nlohmann::json& parent_v2,
+                                            const std::string& artifacts_root,
+                                            const std::string& source_label) const {
+  const auto parent_name = parent_v2.at("plane_name").get<std::string>();
+  std::set<std::string> listed;
+  for (const auto& member_v2 : naim::DeriveModelMemberDesiredStatesV2(parent_v2)) {
+    const auto member = naim::DesiredStateV2Renderer::Render(member_v2);
+    listed.insert(member.plane_name);
+    const int result = deps_.apply_desired_state(db_path, member, artifacts_root, source_label);
+    if (result != 0) {
+      return result;
+    }
+  }
+  std::vector<std::string> removed;
+  {
+    ControllerStore store(db_path);
+    store.Initialize();
+    for (const auto& state : store.LoadDesiredStates()) {
+      if (state.parent_plane == parent_name && !listed.contains(state.plane_name)) {
+        removed.push_back(state.plane_name);
+      }
+    }
+  }
+  if (!removed.empty()) {
+    const PlaneService plane_service = deps_.make_plane_service(db_path);
+    for (const auto& member : removed) {
+      const int result = plane_service.DeletePlane(member);
+      if (result != 0) {
+        return result;
+      }
+    }
+  }
+  return 0;
 }
 
 ControllerActionResult PlaneMutationService::ExecuteStartPlaneAction(

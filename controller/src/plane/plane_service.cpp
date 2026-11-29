@@ -12,9 +12,68 @@
 
 #include "host/host_assignment_reconciliation_service.h"
 #include "knowledge/knowledge_vault_service.h"
+#include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/state_json.h"
 
 namespace naim::controller {
+
+namespace {
+
+// Member planes of a multi-model plane that exist in the store.
+std::vector<std::string> StoredModelMemberPlanes(naim::ControllerStore& store,
+                                                 const std::string& plane_name) {
+  std::vector<std::string> members;
+  const auto state = store.LoadDesiredState(plane_name);
+  if (!state.has_value() || state->model_members_json.empty())
+    return members;
+  for (const auto& entry : nlohmann::json::parse(state->model_members_json)) {
+    const auto member = naim::ModelMemberPlaneName(plane_name, entry.at("name").get<std::string>());
+    if (store.LoadPlane(member).has_value())
+      members.push_back(member);
+  }
+  return members;
+}
+
+}  // namespace
+
+int PlaneService::StartPlane(const std::string& plane_name) const {
+  naim::ControllerStore store(db_path_);
+  store.Initialize();
+  const auto members = StoredModelMemberPlanes(store, plane_name);
+  // The models start before the parent: managed inference reports the parent
+  // ready only when every model is ready.
+  for (const auto& member : members)
+    (void)StartSinglePlane(member);
+  return StartSinglePlane(plane_name);
+}
+
+int PlaneService::StopPlane(const std::string& plane_name) const {
+  naim::ControllerStore store(db_path_);
+  store.Initialize();
+  const auto members = StoredModelMemberPlanes(store, plane_name);
+  const int result = StopSinglePlane(plane_name);
+  for (const auto& member : members)
+    (void)StopSinglePlane(member);
+  return result;
+}
+
+int PlaneService::DeletePlane(const std::string& plane_name) const {
+  naim::ControllerStore store(db_path_);
+  store.Initialize();
+  if (const auto state = store.LoadDesiredState(plane_name);
+      state.has_value() && !state->parent_plane.empty()) {
+    const auto parent = StoredModelMemberPlanes(store, state->parent_plane);
+    if (std::find(parent.begin(), parent.end(), plane_name) != parent.end())
+      throw std::runtime_error("plane '" + plane_name + "' is a model of plane '" +
+                               state->parent_plane +
+                               "'; remove the model from that plane instead");
+  }
+  const auto members = StoredModelMemberPlanes(store, plane_name);
+  const int result = DeleteSinglePlane(plane_name);
+  for (const auto& member : members)
+    (void)DeleteSinglePlane(member);
+  return result;
+}
 
 std::set<std::string> DesiredNodeNames(const naim::DesiredState& state) {
   std::set<std::string> result;
@@ -163,7 +222,7 @@ int PlaneService::ShowPlane(const std::string& plane_name) const {
   return 0;
 }
 
-int PlaneService::StartPlane(const std::string& plane_name) const {
+int PlaneService::StartSinglePlane(const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -237,7 +296,7 @@ int PlaneService::StartPlane(const std::string& plane_name) const {
   return 0;
 }
 
-int PlaneService::StopPlane(const std::string& plane_name) const {
+int PlaneService::StopSinglePlane(const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const HostAssignmentReconciliationService reconciliation_service;
@@ -288,7 +347,7 @@ int PlaneService::StopPlane(const std::string& plane_name) const {
   return 0;
 }
 
-int PlaneService::DeletePlane(const std::string& plane_name) const {
+int PlaneService::DeleteSinglePlane(const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const HostAssignmentReconciliationService reconciliation_service;

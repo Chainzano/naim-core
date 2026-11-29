@@ -25,6 +25,9 @@ class PlaneService : public IPlaneService {
   int DeletePlane(const std::string& plane_name) const override;
 
  private:
+  int StartSinglePlane(const std::string& plane_name) const;
+  int StopSinglePlane(const std::string& plane_name) const;
+  int DeleteSinglePlane(const std::string& plane_name) const;
   bool FinalizeDeletedPlaneIfReady(
       naim::ControllerStore& store,
       const std::string& plane_name) const;
