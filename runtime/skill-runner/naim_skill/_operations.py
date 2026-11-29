@@ -16,9 +16,9 @@ EXECUTOR_GROUPS = frozenset({"clock", "random"})
 
 # Groups that a version declares in `ctxGroups`. The controller places a call
 # by them: `files`, `devices` and `ui` hold user data on the client device.
-# The executor refuses an operation of a group that the version does not
-# declare.
-CTX_GROUPS = frozenset({"files", "devices", "ui", "knowledge", "http"})
+# `service` reads the services that the operator set for the plane. The
+# executor refuses an operation of a group that the version does not declare.
+CTX_GROUPS = frozenset({"files", "devices", "ui", "knowledge", "http", "service"})
 # The largest part of a file that one files.read_bytes operation returns.
 MAX_READ_BYTES = 2 * 1024 * 1024
 
@@ -42,6 +42,7 @@ OPERATIONS: dict[str, Operation] = {
         Operation("knowledge.put", "write", "knowledge"),
         Operation("knowledge.delete", "write", "knowledge"),
         Operation("http.get", "network", "http"),
+        Operation("service.get", "read", "service"),
         Operation("devices.command", "device", "devices"),
         Operation("ui.action", "device", "ui"),
         Operation("clock.now", "none", "clock"),

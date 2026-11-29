@@ -268,7 +268,8 @@ const SkillOperation* FindSkillOperation(const std::string& name) {
 }
 
 bool IsSkillCtxGroup(const std::string& group) {
-  return IsDeviceCtxGroup(group) || group == "knowledge" || group == "http";
+  return IsDeviceCtxGroup(group) || group == "knowledge" || group == "http" ||
+         group == "service";
 }
 
 bool IsDeviceCtxGroup(const std::string& group) {

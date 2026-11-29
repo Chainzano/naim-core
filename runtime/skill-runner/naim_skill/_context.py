@@ -159,6 +159,27 @@ class Http:
         return self._channel.call("http.get", {"url": _text("url", url)})
 
 
+class Service:
+    """Read-only HTTP services that the operator set for the plane.
+
+    The controller sends the request with the credential of the service; the
+    program never sees it. The answer is the JSON body of the service.
+    """
+
+    def __init__(self, channel: Channel) -> None:
+        self._channel = channel
+
+    def get(self, name: str, path: str,
+            params: dict[str, str] | None = None) -> Any:
+        values = dict(params or {})
+        for key, value in values.items():
+            _text("params key", key)
+            _text(f"params[{key}]", value)
+        return self._channel.call("service.get", {
+            "service": _text("name", name), "path": _text("path", path),
+            "params": values})
+
+
 class Devices:
     """Commands to devices of the user."""
 
@@ -197,6 +218,7 @@ class Context:
         self.files = Files(channel)
         self.knowledge = Knowledge(channel)
         self.http = Http(channel)
+        self.service = Service(channel)
         self.devices = Devices(channel)
         self.ui = Ui(channel)
 

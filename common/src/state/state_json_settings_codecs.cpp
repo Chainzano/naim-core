@@ -193,12 +193,19 @@ json StateJsonSettingsCodecs::ToJson(const SkillsSettings& skills) {
   const bool authoring_default =
       skills.model_authoring_enabled == defaults.model_authoring_enabled &&
       skills.model_authoring_allowed_effects == defaults.model_authoring_allowed_effects;
-  if (skills.programs_enabled || !authoring_default) {
+  if (skills.programs_enabled || !authoring_default || !skills.program_services.empty()) {
     result["programs"] = json{{"enabled", skills.programs_enabled}};
     if (!authoring_default) {
       result["programs"]["model_authoring"] =
           json{{"enabled", skills.model_authoring_enabled},
                {"allowed_effects", skills.model_authoring_allowed_effects}};
+    }
+    if (!skills.program_services.empty()) {
+      json services = json::array();
+      for (const auto& service : skills.program_services) {
+        services.push_back(json{{"name", service.name}, {"url", service.url}});
+      }
+      result["programs"]["services"] = std::move(services);
     }
   }
   return result;
@@ -479,6 +486,15 @@ SkillsSettings StateJsonSettingsCodecs::SkillsSettingsFromJson(
           if (item.is_string()) effects.insert(item.get<std::string>());
         }
         skills.model_authoring_allowed_effects.assign(effects.begin(), effects.end());
+      }
+    }
+    if (programs.contains("services") && programs.at("services").is_array()) {
+      for (const auto& item : programs.at("services")) {
+        if (item.is_object() && item.value("name", json()).is_string() &&
+            item.value("url", json()).is_string()) {
+          skills.program_services.push_back(
+              {item.at("name").get<std::string>(), item.at("url").get<std::string>()});
+        }
       }
     }
   }

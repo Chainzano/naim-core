@@ -1886,7 +1886,8 @@ void DesiredStateV2Validator::ValidateSkills() const {
     const auto invalid_programs = [] {
       throw std::runtime_error(
           "desired-state v2 skills.programs must be an object {\"enabled\": bool, "
-          "\"model_authoring\": {\"enabled\": bool, \"allowed_effects\": [...]}}");
+          "\"model_authoring\": {\"enabled\": bool, \"allowed_effects\": [...]}, "
+          "\"services\": [{\"name\": string, \"url\": string}]}");
     };
     if (!programs.is_object()) invalid_programs();
     for (const auto& [key, item] : programs.items()) {
@@ -1912,6 +1913,36 @@ void DesiredStateV2Validator::ValidateSkills() const {
             }
           } else {
             invalid_programs();
+          }
+        }
+      } else if (key == "services") {
+        // At most 8 services with unique names; plain HTTP endpoints of the
+        // operator network (the controller transport has no TLS client).
+        if (!item.is_array() || item.size() > 8) invalid_programs();
+        std::set<std::string> names;
+        for (const auto& service : item) {
+          if (!service.is_object() || service.size() != 2 ||
+              !service.value("name", nlohmann::json()).is_string() ||
+              !service.value("url", nlohmann::json()).is_string()) {
+            invalid_programs();
+          }
+          const auto name = service.at("name").get<std::string>();
+          const auto url = service.at("url").get<std::string>();
+          const bool valid_name =
+              !name.empty() && name.size() <= 63 &&
+              std::all_of(name.begin(), name.end(), [](unsigned char ch) {
+                return std::islower(ch) != 0 || std::isdigit(ch) != 0 || ch == '-';
+              });
+          if (!valid_name || !names.insert(name).second) {
+            throw std::runtime_error(
+                "desired-state v2 skills.programs.services names must be unique and use "
+                "a-z, 0-9 and '-' (at most 63 characters)");
+          }
+          if (!url.starts_with("http://") || url.size() > 512 ||
+              url.find_first_of(" \t\r\n?#") != std::string::npos) {
+            throw std::runtime_error(
+                "desired-state v2 skills.programs.services url must be an http:// URL "
+                "without a query (at most 512 characters)");
           }
         }
       } else {

@@ -44,6 +44,7 @@ inline constexpr SkillOperation kSkillOperations[] = {
     {"knowledge.put", "write", "knowledge"},
     {"knowledge.delete", "write", "knowledge"},
     {"http.get", "network", "http"},
+    {"service.get", "read", "service"},
     {"devices.command", "device", "devices"},
     {"ui.action", "device", "ui"},
     {"clock.now", "none", "clock"},

@@ -376,6 +376,14 @@ struct SkillsSettings {
   // declares and that allowed_effects contains.
   bool model_authoring_enabled = true;
   std::vector<std::string> model_authoring_allowed_effects{"device", "read"};
+  // skills.programs.services: read-only HTTP services of the plane for the
+  // ctx operation service.get. The bearer token of a service is the
+  // controller setting plane_service_token:<plane>:<name>.
+  struct ProgramService {
+    std::string name;
+    std::string url;
+  };
+  std::vector<ProgramService> program_services;
 };
 
 struct BrowsingPolicySettings {

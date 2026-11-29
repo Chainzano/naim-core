@@ -40,6 +40,7 @@ class FakeChannel:
         files: Mapping[str, Mapping[str, bytes | str]] | None = None,
         knowledge: Iterable[Mapping[str, Any]] = (),
         http: Mapping[str, Mapping[str, Any]] | None = None,
+        services: Mapping[str, Callable[[str, dict[str, str]], Any]] | None = None,
         devices: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None,
         ui: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
         now: datetime | None = None,
@@ -56,6 +57,8 @@ class FakeChannel:
         self.data: dict[str, dict[str, Any]] = {}
         self._versions = 0
         self.http = dict(http or {})
+        # Service name -> handler(path, params) that returns the JSON body.
+        self.services = dict(services or {})
         self.devices = devices
         self.ui = ui
         self.now = now or datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -178,6 +181,12 @@ class FakeChannel:
         if url not in self.http:
             raise ContextError(f"No test page for {url}")
         return dict(self.http[url])
+
+    def _service_get(self, service: str, path: str,
+                     params: dict[str, str]) -> Any:
+        if service not in self.services:
+            raise ContextError(f"No test service {service}")
+        return json.loads(json.dumps(self.services[service](path, dict(params))))
 
     def _devices_command(self, deviceId: str, command: str,
                          arguments: dict[str, Any]) -> dict[str, Any]:

@@ -12,6 +12,8 @@
 
 #include "app/controller_time_support.h"
 #include "browsing/plane_browsing_service.h"
+#include "http/controller_http_server_support.h"
+#include "http/controller_http_transport.h"
 #include "interaction/interaction_request_payload_support.h"
 #include "knowledge/knowledge_owner_identity.h"
 #include "knowledge/knowledge_vault_service.h"
@@ -558,11 +560,87 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                        Receipt(op, url, "ok", response->body.size())};
 }
 
+// The JSON answer of a plane service is at most this size.
+constexpr std::size_t kMaxServiceBodyBytes = 256 * 1024;
+
+std::string ServiceTokenSetting(const std::string& plane, const std::string& service) {
+  return "plane_service_token:" + plane + ":" + service;
+}
+
+// service.get: a GET to a read-only HTTP service that the operator set for the
+// plane (skills.programs.services). The controller adds the bearer token of
+// the service; the program never sees it.
+PlaneCtxReply ServiceGet(const PlaneToolsScope& scope, const std::string& op, const json& args,
+                         int timeout_ms) {
+  const auto text = [&](const char* field) {
+    return args.value(field, json()).is_string() ? args.at(field).get<std::string>()
+                                                 : std::string{};
+  };
+  const auto name = text("service");
+  const auto path = text("path");
+  const auto target = name + path;
+  const auto params = args.value("params", json::object());
+  if (name.empty() || path.empty() || path.size() > 1024 || path.front() != '/' ||
+      path.find("..") != std::string::npos ||
+      path.find_first_of("?# \t\r\n\\") != std::string::npos || !params.is_object() ||
+      params.size() > 32) {
+    throw PlaneCtxError("invalid_arguments", Receipt(op, target, "error", 0));
+  }
+  std::string query;
+  for (const auto& [key, value] : params.items()) {
+    if (key.empty() || key.size() > 64 || !value.is_string() ||
+        value.get_ref<const std::string&>().size() > 1024) {
+      throw PlaneCtxError("invalid_arguments", Receipt(op, target, "error", 0));
+    }
+    query += (query.empty() ? "?" : "&") + ControllerHttpServerSupport::UrlEncode(key) + "=" +
+             ControllerHttpServerSupport::UrlEncode(value.get<std::string>());
+  }
+  const auto& state = scope.desired_state;
+  const naim::SkillsSettings::ProgramService* service = nullptr;
+  if (state.skills) {
+    for (const auto& item : state.skills->program_services) {
+      if (item.name == name) service = &item;
+    }
+  }
+  if (service == nullptr) throw PlaneCtxError("service_not_found", Receipt(op, target, "error", 0));
+  naim::ControllerStore store(scope.db_path);
+  store.Initialize();
+  const auto token = store.LoadControllerSetting(ServiceTokenSetting(state.plane_name, name));
+  if (!token || token->empty()) {
+    throw PlaneCtxError("service_credential_missing", Receipt(op, target, "error", 0));
+  }
+  HttpResponse response;
+  try {
+    const auto endpoint = ParseControllerEndpointTarget(service->url);
+    response = SendControllerHttpRequest(
+        endpoint, "GET", endpoint.base_path + path + query, "",
+        {{"Authorization", "Bearer " + *token}, {"Accept", "application/json"}},
+        std::max(1, timeout_ms),
+        ControllerHttpBufferPolicy{false, kMaxServiceBodyBytes + 1});
+  } catch (const std::exception&) {
+    throw PlaneCtxError("service_unavailable", Receipt(op, target, "error", 0));
+  }
+  if (response.body.size() > kMaxServiceBodyBytes) {
+    throw PlaneCtxError("service_answer_too_large",
+                        Receipt(op, target, "error", response.body.size()));
+  }
+  if (response.status_code != 200) {
+    throw PlaneCtxError("service_status_" + std::to_string(response.status_code),
+                        Receipt(op, target, "error", response.body.size()));
+  }
+  auto body = json::parse(response.body, nullptr, false);
+  if (body.is_discarded()) {
+    throw PlaneCtxError("service_invalid_json", Receipt(op, target, "error", response.body.size()));
+  }
+  return PlaneCtxReply{std::move(body), Receipt(op, target, "ok", response.body.size())};
+}
+
 PlaneCtxReply RunControllerOperation(const PlaneKnowledgeTransport& send,
                                      const PlaneToolsScope& scope, const std::string& op,
                                      const json& args, int timeout_ms) {
   if (!args.is_object()) throw PlaneCtxError("invalid_arguments", Receipt(op, "", "error", 0));
   if (op == "http.get") return HttpGet(scope, op, args, timeout_ms);
+  if (op == "service.get") return ServiceGet(scope, op, args, timeout_ms);
   const bool knowledge = scope.desired_state.knowledge && scope.desired_state.knowledge->enabled;
   if (!knowledge || !op.starts_with("knowledge.")) {
     throw PlaneCtxError("not_supported", Receipt(op, "", "error", 0));
