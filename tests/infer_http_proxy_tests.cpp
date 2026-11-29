@@ -375,6 +375,66 @@ void TestClientLeavesSilentUpstream(const std::filesystem::path& root, bool stre
   Check(elapsed < std::chrono::seconds(2), "the proxy must not wait for the upstream to finish");
 }
 
+// A readiness probe reads the complete response and closes at once, before
+// the upstream close arrives. This is a successful proxy, not an early turn
+// end. Repeat to cover the timing.
+void TestCompleteResponseThenClientClose(const std::filesystem::path& root) {
+  naim::infer::RuntimeConfig config;
+  config.control_root = root.string();
+  config.runtime_engine = "vllm";
+  for (int attempt = 0; attempt < 50; ++attempt) {
+    const Socket listener(socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Check(bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+          "mock bind failed");
+    Check(listen(listener.get(), 1) == 0, "mock listen failed");
+    socklen_t address_size = sizeof(address);
+    Check(getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
+          "mock address lookup failed");
+    const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    int pair[2];
+    Check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "downstream socketpair failed");
+    const Socket proxy_client(pair[0]);
+    const int client = pair[1];
+    std::exception_ptr server_error;
+    std::jthread mock([&] {
+      try {
+        WaitReadable(listener.get(), Clock::now() + std::chrono::seconds(2));
+        const Socket peer(accept(listener.get(), nullptr, nullptr));
+        ReadRequest(peer.get());
+        SendAll(peer.get(), response);
+        // The HTTP server closes a little after the body, so the probe can
+        // close first.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      } catch (...) {
+        server_error = std::current_exception();
+      }
+    });
+    std::jthread reader([&] {
+      std::string received;
+      std::array<char, 256> buffer{};
+      while (received.size() < response.size()) {
+        pollfd event{client, POLLIN, 0};
+        if (poll(&event, 1, 2000) <= 0) break;
+        const auto count = recv(client, buffer.data(), buffer.size(), 0);
+        if (count <= 0) break;
+        received.append(buffer.data(), static_cast<std::size_t>(count));
+      }
+      close(client);  // The probe has its complete answer.
+    });
+    const bool proxied = naim::infer::runtime_support::ProxyHttpRequest(
+        config, proxy_client.get(),
+        "GET /health HTTP/1.1\r\nHost: infer.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        naim::infer::UpstreamTarget{"127.0.0.1", ntohs(address.sin_port)});
+    reader.join();
+    mock.join();
+    if (server_error) std::rethrow_exception(server_error);
+    Check(proxied, "a complete response must not count as an early client close");
+  }
+}
+
 bool RunForkedCase(const char* name,
                    const std::function<void(const std::filesystem::path&)>& test) {
   TempDir temp;
@@ -459,6 +519,11 @@ int main() {
         RunForkedCase("client disconnect", TestClientDisconnectStopsUpstream);
     std::cout << (disconnect ? "PASS" : "FAIL") << " infer-proxy-client-disconnect" << std::endl;
     passed = disconnect && passed;
+    const bool complete =
+        RunForkedCase("complete response", TestCompleteResponseThenClientClose);
+    std::cout << (complete ? "PASS" : "FAIL") << " infer-proxy-complete-response-client-close"
+              << std::endl;
+    passed = complete && passed;
     for (const bool stream : {false, true}) {
       const bool closed = RunForkedCase(
           stream ? "silent stream upstream" : "silent upstream",
