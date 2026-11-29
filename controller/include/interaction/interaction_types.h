@@ -169,6 +169,9 @@ struct InteractionSessionResult {
   // The notices of the background skill creation jobs of the session that
   // finished before this request (naim.skill_authoring).
   nlohmann::json skill_authoring = nlohmann::json::array();
+  // The receipts of the program skill runs of the plane rounds, each with its
+  // outcome (naim.skill_calls). A managed caller checks them against its pins.
+  nlohmann::json skill_calls = nlohmann::json::array();
 };
 
 // naim_ctx.executor: the program skill executor of the client. The

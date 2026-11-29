@@ -317,6 +317,26 @@ void ApplyPlaneTools(const PlaneSession& plane, nlohmann::json* payload) {
   }
 }
 
+// Keeps the receipt of each program skill run in the tool results of a round.
+void AddSkillCalls(const nlohmann::json& results, InteractionSessionResult* result) {
+  for (const auto& message : results) {
+    if (!message.is_object() || !message.contains("content") ||
+        !message.at("content").is_string()) {
+      continue;
+    }
+    const auto content =
+        nlohmann::json::parse(message.at("content").get<std::string>(), nullptr, false);
+    if (!content.is_object() || !content.contains("receipt") ||
+        !content.at("receipt").is_object()) {
+      continue;
+    }
+    auto call = content.at("receipt");
+    call["outcome"] = content.contains("error") ? "failed" : "completed";
+    if (content.contains("error")) call["error"] = content.at("error");
+    result->skill_calls.push_back(std::move(call));
+  }
+}
+
 // Handles a model message with tool calls. Returns true when the session
 // calls the model again with the running payload.
 bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& policy,
@@ -324,6 +344,7 @@ bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& polic
   if (!plane->loop) return false;
   auto round = plane->loop->Execute(result->assistant_message);
   auto& continuation = result->continuation_messages;
+  AddSkillCalls(round.results, result);
   switch (round.step) {
     case PlaneToolsLoop::Step::kNone:
       return false;
@@ -383,14 +404,18 @@ void ClosePlaneSession(const PlaneSession& plane, InteractionSessionResult* resu
   result->continuation_messages.push_back(result->assistant_message);
 }
 
-// The plane fields of naim: the hidden rounds of an unfinished response and
-// the notices of finished background skill creation jobs.
+// The plane fields of naim: the hidden rounds of an unfinished response, the
+// notices of finished background skill creation jobs and the receipts of the
+// program skill runs.
 void AddContinuationMessages(nlohmann::json* naim, const InteractionSessionResult& result) {
   if (!result.continuation_messages.empty()) {
     (*naim)["continuation_messages"] = result.continuation_messages;
   }
   if (!result.skill_authoring.empty()) {
     (*naim)["skill_authoring"] = result.skill_authoring;
+  }
+  if (!result.skill_calls.empty()) {
+    (*naim)["skill_calls"] = result.skill_calls;
   }
 }
 

@@ -1610,6 +1610,13 @@ void TestManagedProgramSkills() {
          "the final round keeps the skill results");
   Expect(result.completion_status == "completed" && result.content == R"({"hits":2})",
          "the answer is the JSON of the final round");
+  const auto response = InteractionSessionPresenter{}.BuildResponseSpec(world.resolution, context, result);
+  const auto& calls = response.payload.at("naim").at("skill_calls");
+  Expect(calls.size() == 1 && calls.at(0).at("skillId") == "kv-count" &&
+             calls.at(0).at("version") == 1 &&
+             calls.at(0).at("packageSha256").get<std::string>().size() == 64 &&
+             calls.at(0).at("outcome") == "completed",
+         "naim.skill_calls has the receipt of each program skill run");
 
   FakeModel direct;
   direct.replies = {Text(R"({"hits":0})")};
