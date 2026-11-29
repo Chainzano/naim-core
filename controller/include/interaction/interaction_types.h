@@ -169,6 +169,9 @@ struct InteractionSessionResult {
   // The notices of the background skill creation jobs of the session that
   // finished before this request (naim.skill_authoring).
   nlohmann::json skill_authoring = nlohmann::json::array();
+  // The receipts of the program skill runs of the plane rounds, each with its
+  // outcome (naim.skill_calls). A managed caller checks them against its pins.
+  nlohmann::json skill_calls = nlohmann::json::array();
 };
 
 // naim_ctx.executor: the program skill executor of the client. The
@@ -211,6 +214,11 @@ struct InteractionRequestContext {
   // The notices of finished background skill creation jobs of the owner and
   // the session; the request reports them once.
   nlohmann::json skill_authoring_notices = nlohmann::json::array();
+  // A managed-inference request (x-naim-managed-inference: required). It gets
+  // only the program skills that its caller pinned in program_skill_ids: no
+  // skill index of the plane and no skill authoring.
+  bool managed_inference = false;
+  std::vector<std::string> program_skill_ids;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

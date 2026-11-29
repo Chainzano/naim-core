@@ -407,13 +407,16 @@ inline bool HasTool(const json& payload, const std::string& name) {
 struct FakeModel {
   std::vector<json> replies;
   std::vector<json> requests;
+  // The structured output flag of each request.
+  std::vector<bool> structured;
 
   InteractionSessionExecutor Executor() {
     const InteractionUpstreamEventParser parser;
     const InteractionTextPostProcessor text;
     return InteractionSessionExecutor(
-        [this](const auto&, json payload, bool, const auto&, bool) {
+        [this](const auto&, json payload, bool, const auto&, bool structured_output) {
           requests.push_back(payload);
+          structured.push_back(structured_output);
           return payload.dump();
         },
         [this](const auto&, const auto&, const auto&, const auto&) {

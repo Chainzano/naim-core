@@ -317,6 +317,26 @@ void ApplyPlaneTools(const PlaneSession& plane, nlohmann::json* payload) {
   }
 }
 
+// Keeps the receipt of each program skill run in the tool results of a round.
+void AddSkillCalls(const nlohmann::json& results, InteractionSessionResult* result) {
+  for (const auto& message : results) {
+    if (!message.is_object() || !message.contains("content") ||
+        !message.at("content").is_string()) {
+      continue;
+    }
+    const auto content =
+        nlohmann::json::parse(message.at("content").get<std::string>(), nullptr, false);
+    if (!content.is_object() || !content.contains("receipt") ||
+        !content.at("receipt").is_object()) {
+      continue;
+    }
+    auto call = content.at("receipt");
+    call["outcome"] = content.contains("error") ? "failed" : "completed";
+    if (content.contains("error")) call["error"] = content.at("error");
+    result->skill_calls.push_back(std::move(call));
+  }
+}
+
 // Handles a model message with tool calls. Returns true when the session
 // calls the model again with the running payload.
 bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& policy,
@@ -324,6 +344,7 @@ bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& polic
   if (!plane->loop) return false;
   auto round = plane->loop->Execute(result->assistant_message);
   auto& continuation = result->continuation_messages;
+  AddSkillCalls(round.results, result);
   switch (round.step) {
     case PlaneToolsLoop::Step::kNone:
       return false;
@@ -383,14 +404,18 @@ void ClosePlaneSession(const PlaneSession& plane, InteractionSessionResult* resu
   result->continuation_messages.push_back(result->assistant_message);
 }
 
-// The plane fields of naim: the hidden rounds of an unfinished response and
-// the notices of finished background skill creation jobs.
+// The plane fields of naim: the hidden rounds of an unfinished response, the
+// notices of finished background skill creation jobs and the receipts of the
+// program skill runs.
 void AddContinuationMessages(nlohmann::json* naim, const InteractionSessionResult& result) {
   if (!result.continuation_messages.empty()) {
     (*naim)["continuation_messages"] = result.continuation_messages;
   }
   if (!result.skill_authoring.empty()) {
     (*naim)["skill_authoring"] = result.skill_authoring;
+  }
+  if (!result.skill_calls.empty()) {
+    (*naim)["skill_calls"] = result.skill_calls;
   }
 }
 
@@ -1345,8 +1370,19 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     return result;
   }
   nlohmann::json current_payload = plane.base_payload;
+  // A managed request with program skills: constrained JSON decoding cannot
+  // emit a tool call, so the model calls the skills without the schema, and a
+  // final answer that is not a JSON object gets one constrained round without
+  // tools.
+  bool managed_schema_round = false;
   for (int segment_index = 0;; ++segment_index) {
-    ApplyPlaneTools(plane, &current_payload);
+    if (!managed_schema_round) {
+      ApplyPlaneTools(plane, &current_payload);
+    }
+    const bool tools_offered = current_payload.contains("tools") &&
+                               current_payload.at("tools").is_array() &&
+                               !current_payload.at("tools").empty();
+    const bool managed_tool_round = request_context.managed_inference && tools_offered;
     const auto segment_started_at = std::chrono::steady_clock::now();
     InteractionUpstreamResponse upstream;
     std::string upstream_body;
@@ -1355,12 +1391,17 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     constexpr int kMaxAttempts = 3;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
       const auto prompt_build_started_at = std::chrono::steady_clock::now();
+      nlohmann::json round_payload = current_payload;
+      if (managed_tool_round) {
+        // vLLM also constrains decoding by response_format.
+        round_payload.erase("response_format");
+      }
       upstream_body = build_interaction_upstream_body_(
           resolution,
-          current_payload,
+          std::move(round_payload),
           false,
           resolved_policy,
-          request_context.structured_output_json);
+          request_context.structured_output_json && !managed_tool_round);
       const auto prompt_build_finished_at = std::chrono::steady_clock::now();
       prompt_build_ms += static_cast<int>(
           std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1502,6 +1543,16 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
       break;
     }
     plane.after_round = false;
+    if (managed_tool_round && request_context.structured_output_json &&
+        !nlohmann::json::parse(clean_text, nullptr, false).is_object()) {
+      managed_schema_round = true;
+      result.content.clear();
+      current_payload = plane.base_payload;
+      current_payload.erase("tools");
+      current_payload.erase("tool_choice");
+      current_payload.erase("parallel_tool_calls");
+      continue;
+    }
 
     if (result.marker_seen &&
         session_reached_target_length_(policy, result.total_completion_tokens)) {

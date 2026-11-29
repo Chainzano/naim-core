@@ -75,6 +75,21 @@ int provided_context_policy_tests() {
   }
   skills["naim_ctx"] = "files";
   Rejected(skills);
+  // The program skills that a managed caller pinned: at most 8 short ids and
+  // only in a nonstreaming request.
+  auto programs = payload;
+  programs["program_skill_ids"] = json::array({"sampleapp-evidence-digest"});
+  naim::controller::ProvidedContextPolicy{}.Validate(programs);
+  for (const auto &bad :
+       {json::array({1}), json::array({""}), json("sampleapp-evidence-digest"),
+        json::array({std::string(129, 'a')}),
+        json::array({"a", "b", "c", "d", "e", "f", "g", "h", "i"})}) {
+    auto invalid = programs;
+    invalid["program_skill_ids"] = bad;
+    Rejected(invalid);
+  }
+  programs["stream"] = true;
+  Rejected(programs);
   auto invalid = payload;
   invalid["context_mode"] = "unknown";
   Rejected(invalid);
