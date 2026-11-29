@@ -200,3 +200,42 @@ class FakeContextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServiceContextTests(unittest.TestCase):
+    """ctx.service.get reads a JSON service of the plane (effect read)."""
+
+    def test_service_get_reaches_the_service_with_text_params(self):
+        from naim_skill import Skill
+        from naim_skill.testing import context_for
+
+        class PodsSkill(Skill):
+            skill_id = "pods"
+            effects = frozenset({"read"})
+
+            def execute(self, args, ctx):
+                return ctx.service.get("sampleapp", "/v1/skill-proxy/pods",
+                                       {"namespace": args["namespace"]})
+
+        seen = []
+        ctx = context_for(PodsSkill, services={
+            "sampleapp": lambda path, params: seen.append((path, params)) or {"items": [1, 2]}})
+        result = PodsSkill().run({"namespace": "demo"}, ctx)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.data, {"items": [1, 2]})
+        self.assertEqual(seen, [("/v1/skill-proxy/pods", {"namespace": "demo"})])
+        self.assertEqual(ctx.channel.calls[0][0], "service.get")
+
+    def test_service_get_needs_the_read_effect_and_text_params(self):
+        from naim_skill._operations import CTX_GROUPS, operation
+        from naim_skill.testing import FakeContext, UndeclaredEffectError
+
+        self.assertIn("service", CTX_GROUPS)
+        self.assertEqual((operation("service.get").effect,
+                          operation("service.get").group), ("read", "service"))
+        ctx = FakeContext(effects={"none"}, services={"sampleapp": lambda p, q: {}})
+        with self.assertRaises(UndeclaredEffectError):
+            ctx.service.get("sampleapp", "/x")
+        ctx = FakeContext(effects={"read"}, services={"sampleapp": lambda p, q: {}})
+        with self.assertRaises(TypeError):
+            ctx.service.get("sampleapp", "/x", {"limit": 5})

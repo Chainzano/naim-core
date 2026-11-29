@@ -128,6 +128,44 @@ json AccessKeyMetadata(const naim::ServiceAccountRecord &account) {
 
 ControllerApp::ControllerApp(int argc, char **argv) : cli_(argc, argv) {}
 
+// The bearer token that the controller sends to a plane service
+// (skills.programs.services, ctx operation service.get). issue writes a new
+// token only to an owner-only file and to the controller setting; the
+// service owner installs the same file. revoke deletes the setting.
+int ControllerApp::RunPlaneServiceTokenCommand() {
+  const auto action = cli_.Argument(0).value_or("");
+  const auto plane = cli_.plane();
+  const auto name = cli_.name();
+  if (!plane.has_value() || plane->empty() || !name.has_value() || name->empty())
+    throw std::runtime_error("--plane and --name are required");
+  naim::ControllerStore store(ResolveDbPath(cli_.db()));
+  store.Initialize();
+  if (!store.LoadPlane(*plane).has_value())
+    throw std::runtime_error("plane '" + *plane + "' was not found");
+  const auto key = "plane_service_token:" + *plane + ":" + *name;
+  if (action == "revoke") {
+    const bool removed = store.DeleteControllerSetting(key);
+    std::cout << json{{"plane", *plane}, {"service", *name},
+                      {"status", removed ? "revoked" : "absent"}}
+                     .dump()
+              << '\n';
+    return 0;
+  }
+  if (action != "issue")
+    throw std::runtime_error("use: plane-service-token issue|revoke --plane --name");
+  const auto secret_file = cli_.secret_file();
+  if (!secret_file.has_value())
+    throw std::runtime_error("--secret-file is required");
+  const auto token = naim::ComputeSha256Hex(naim::RandomTokenBase64(32));
+  WriteOwnerOnlyFile(*secret_file, token);
+  store.UpsertControllerSetting(key, token);
+  std::cout << json{{"plane", *plane}, {"service", *name}, {"secret_file", *secret_file},
+                    {"status", "issued"}}
+                   .dump()
+            << '\n';
+  return 0;
+}
+
 // The secret of a new key goes only to an owner-only file. The command
 // output and the database never contain it.
 int ControllerApp::RunAccessKeyCommand() {
@@ -428,6 +466,9 @@ int ControllerApp::Run() {
     }
     if (command == "access-key") {
       return RunAccessKeyCommand();
+    }
+    if (command == "plane-service-token") {
+      return RunPlaneServiceTokenCommand();
     }
     const auto controller_target =
         ResolveControllerTarget(cli_.controller(), db_arg);

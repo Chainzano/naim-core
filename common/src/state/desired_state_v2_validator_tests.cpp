@@ -2073,6 +2073,35 @@ int desired_state_v2_validator_tests() {
                      .at("model_authoring") ==
                  json({{"enabled", false}, {"allowed_effects", {"read", "write"}}}),
              "skills-programs: the projector keeps a changed model_authoring");
+      // Plane services of service.get: kept by the renderer, the state JSON
+      // and the projector; names unique, plain http URLs without a query.
+      auto services = with_programs;
+      services["skills"]["programs"]["services"] = json::array(
+          {{{"name", "sampleapp"}, {"url", "http://10.101.21.252:18170/base"}}});
+      const auto services_state = RenderValid(services, "skills-programs-services");
+      Expect(services_state.skills->program_services.size() == 1 &&
+                 services_state.skills->program_services.at(0).name == "sampleapp" &&
+                 services_state.skills->program_services.at(0).url ==
+                     "http://10.101.21.252:18170/base",
+             "skills-programs: the renderer reads the plane services");
+      Expect(naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(services_state))
+                         .skills->program_services.size() == 1 &&
+                 naim::DesiredStateV2Projector::Project(services_state)
+                         .at("skills")
+                         .at("programs")
+                         .at("services") == services["skills"]["programs"]["services"],
+             "skills-programs: state JSON and the projector keep the plane services");
+      for (const auto& bad :
+           {json::array({{{"name", "SampleApp"}, {"url", "http://h:1"}}}),
+            json::array({{{"name", "a"}, {"url", "https://h:1"}}}),
+            json::array({{{"name", "a"}, {"url", "http://h:1/?x=1"}}}),
+            json::array({{{"name", "a"}, {"url", "http://h:1"}}, {{"name", "a"}, {"url", "http://h:2"}}}),
+            json::array({{{"name", "a"}, {"url", "http://h:1"}, {"token", "x"}}}),
+            json("sampleapp")}) {
+        auto invalid_services = with_programs;
+        invalid_services["skills"]["programs"]["services"] = bad;
+        ExpectInvalid(invalid_services, "skills-programs-invalid-services");
+      }
       // Program skills off keep a changed model authoring.
       auto authoring_off = with_programs;
       authoring_off["skills"]["programs"] = {{"enabled", false},

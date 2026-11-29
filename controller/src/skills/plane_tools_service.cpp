@@ -268,11 +268,12 @@ std::string StoreTimeIso(const std::string& text) {
 }
 
 // An operation that the controller does for a device call (the ctx route):
-// the groups knowledge and http.
+// the groups knowledge, http and service.
 const SkillOperation* ControllerOperation(const std::string& op) {
   const auto* operation = FindSkillOperation(op);
   return operation != nullptr && (std::string_view(operation->group) == "knowledge" ||
-                                  std::string_view(operation->group) == "http")
+                                  std::string_view(operation->group) == "http" ||
+                                  std::string_view(operation->group) == "service")
              ? operation
              : nullptr;
 }
@@ -732,7 +733,7 @@ nlohmann::json PlaneTools::Definitions() const {
             {"ctxGroups",
              {{"type", "array"},
               {"items", {{"type", "string"},
-                         {"enum", {"files", "devices", "ui", "knowledge", "http"}}}}}},
+                         {"enum", {"files", "devices", "ui", "knowledge", "http", "service"}}}}}},
             {"limits", object},
             {"files",
              {{"type", "array"},
@@ -1105,7 +1106,7 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
         return fail("runner_protocol", "The runner returned an invalid pending operation");
       }
       const auto group = pending.value("group", std::string{});
-      if (group == "knowledge" || group == "http") {
+      if (group == "knowledge" || group == "http" || group == "service") {
         journal.push_back(BackendEntry(*tools_, scope, pending, std::max(1, remaining_ms())));
         if (remaining_ms() <= 0) return fail("timeout", "The skill call reached its time limit");
         continue;

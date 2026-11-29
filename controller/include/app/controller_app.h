@@ -19,6 +19,7 @@ class ControllerApp final {
  private:
   static std::string ResolveDbPath(const std::optional<std::string>& db_arg);
   int RunAccessKeyCommand();
+  int RunPlaneServiceTokenCommand();
 
   ControllerCommandLine cli_;
 };

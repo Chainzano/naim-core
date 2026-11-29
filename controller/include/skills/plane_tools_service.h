@@ -128,7 +128,7 @@ struct PlaneToolsBackends {
                                       const nlohmann::json& request,
                                       int timeout_ms)>
       run;
-  // Does one operation of the groups knowledge and http. Throws PlaneCtxError
+  // Does one operation of the groups knowledge, http and service. Throws PlaneCtxError
   // for a task error.
   std::function<PlaneCtxReply(const PlaneToolsScope& scope,
                               const std::string& op,
