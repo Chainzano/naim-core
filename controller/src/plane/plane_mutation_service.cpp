@@ -122,6 +122,18 @@ int PlaneMutationService::ApplyModelMembers(const std::string& db_path,
   for (const auto& member_v2 : naim::DeriveModelMemberDesiredStatesV2(parent_v2)) {
     const auto member = naim::DesiredStateV2Renderer::Render(member_v2);
     listed.insert(member.plane_name);
+    {
+      // An unchanged member keeps its generation, so a restart of the parent
+      // does not restart its models.
+      ControllerStore store(db_path);
+      store.Initialize();
+      const auto stored = store.LoadDesiredState(member.plane_name);
+      if (stored.has_value() &&
+          nlohmann::json::parse(naim::SerializeDesiredStateV2Json(*stored)) ==
+              nlohmann::json::parse(naim::SerializeDesiredStateV2Json(member))) {
+        continue;
+      }
+    }
     const int result = deps_.apply_desired_state(db_path, member, artifacts_root, source_label);
     if (result != 0) {
       return result;

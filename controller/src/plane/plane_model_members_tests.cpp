@@ -101,6 +101,19 @@ void TestMembersAreStagedWithTheirPlane() {
   const auto parent = store.LoadDesiredState("sampleapp-demo-shared");
   Expect(parent.has_value() && !parent->model_members_json.empty(),
          "the stored plane keeps its models");
+
+  staged.clear();
+  (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, Plane(true).dump(), "/tmp/artifacts",
+                                              std::nullopt, "api/v2");
+  Expect(staged == std::set<std::string>{"sampleapp-demo-shared"},
+         "an unchanged member is not staged again");
+
+  staged.clear();
+  auto changed = Plane(true);
+  changed["models"][0]["runtime"] = {{"max_model_len", 16384}};
+  (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, changed.dump(), "/tmp/artifacts",
+                                              std::nullopt, "api/v2");
+  Expect(staged.contains("sampleapp-demo-shared--planner"), "a changed member is staged again");
 }
 
 void TestRemovedModelDeletesItsMember() {
