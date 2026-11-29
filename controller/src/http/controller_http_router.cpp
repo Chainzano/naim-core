@@ -1162,6 +1162,23 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             !ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload))
           return build_plane_error(409, "managed_inference_configuration_required",
               "Managed inference requires a direct cancellable runtime, protected provided context, one vLLM replica and sequence, and explicitly disabled prefix caching", false);
+        request_context.managed_inference = true;
+      }
+      // Only managed operations pins program skills: it checked the binding
+      // and the policy of the caller before the request.
+      if (request_context.payload.contains("program_skill_ids")) {
+        if (!request_context.managed_inference)
+          return build_plane_error(400, "program_skills_require_managed_inference",
+                                   "program_skill_ids is accepted only in managed inference",
+                                   false);
+        try {
+          ProvidedContextPolicy{}.Validate(request_context.payload);
+        } catch (const std::invalid_argument &error) {
+          return build_plane_error(400, "invalid_context_mode", error.what(), false);
+        }
+        for (const auto &id : request_context.payload.at("program_skill_ids"))
+          request_context.program_skill_ids.push_back(id.get<std::string>());
+        request_context.payload.erase("program_skill_ids");
       }
       const auto principal = ResolveInteractionRequestPrincipal(
           store, authenticated, plane_name, InteractionSubjectId(request));

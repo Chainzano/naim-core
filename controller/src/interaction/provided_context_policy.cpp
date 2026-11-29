@@ -210,7 +210,10 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             // Program skills: the plane tools
                                             // of the client executor.
                                             "naim_ctx",
-                                            "skill_ids"};
+                                            "skill_ids",
+                                            // The program skills that a
+                                            // managed caller pinned.
+                                            "program_skill_ids"};
   for (const auto &item : payload.items())
     Require(fields.contains(item.key()), item.key(),
             "unsupported field in provided-only context");
@@ -230,6 +233,16 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
       valid = valid && id.is_string() && !id.get_ref<const std::string &>().empty() &&
               id.get_ref<const std::string &>().size() <= 128;
     Require(valid, "skill_ids", "expected at most 64 skill ids");
+  }
+  if (payload.contains("program_skill_ids")) {
+    const auto &ids = payload.at("program_skill_ids");
+    bool valid = ids.is_array() && ids.size() <= 8;
+    for (const auto &id : valid ? ids : json::array())
+      valid = valid && id.is_string() && !id.get_ref<const std::string &>().empty() &&
+              id.get_ref<const std::string &>().size() <= 128;
+    Require(valid, "program_skill_ids", "expected at most 8 program skill ids");
+    Require(!payload.value("stream", false), "program_skill_ids",
+            "program skills of a managed request require a nonstreaming request");
   }
   if (payload.contains("naim_ctx"))
     Require(payload.at("naim_ctx").is_object(), "naim_ctx", "expected an object");

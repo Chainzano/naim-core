@@ -401,7 +401,10 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       std::string{},
       std::string{}};
   tools->backends_ = std::move(backends);
-  if (AuthoringEnabled(state)) {
+  // A managed-inference request gets only the program skills that managed
+  // operations pinned for its binding: no skill index and no skill authoring.
+  tools->managed_ = context.managed_inference;
+  if (AuthoringEnabled(state) && !tools->managed_) {
     tools->authoring_ = authoring ? std::move(authoring) : std::make_shared<SkillAuthoring>();
   }
   tools->model_ = !context.normalized_model.empty()
@@ -422,6 +425,12 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       }
       const auto& kind = record.current->kind;
       if (kind != "instructions" && (kind != "program" || !programs)) continue;
+      if (tools->managed_ &&
+          (kind != "program" ||
+           std::find(context.program_skill_ids.begin(), context.program_skill_ids.end(),
+                     record.skill.id) == context.program_skill_ids.end())) {
+        continue;
+      }
       tools->skills_.push_back(
           Skill{record.skill.id, record.skill.name, record.skill.current_version,
                 FirstUsageLine(record.current->usage),
@@ -560,8 +569,11 @@ bool PlaneTools::background() const {
 }
 
 int PlaneTools::max_rounds() const {
+  if (managed_) return kMaxManagedPlaneToolRounds;
   return background() ? kMaxBackgroundPlaneToolRounds : kMaxPlaneToolRounds;
 }
+
+bool PlaneTools::managed() const { return managed_; }
 
 bool PlaneTools::HasCapability(const std::string& capability) const {
   return std::find(capabilities_.begin(), capabilities_.end(), capability) !=

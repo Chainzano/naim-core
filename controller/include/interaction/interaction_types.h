@@ -211,6 +211,11 @@ struct InteractionRequestContext {
   // The notices of finished background skill creation jobs of the owner and
   // the session; the request reports them once.
   nlohmann::json skill_authoring_notices = nlohmann::json::array();
+  // A managed-inference request (x-naim-managed-inference: required). It gets
+  // only the program skills that its caller pinned in program_skill_ids: no
+  // skill index of the plane and no skill authoring.
+  bool managed_inference = false;
+  std::vector<std::string> program_skill_ids;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

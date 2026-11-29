@@ -1547,6 +1547,88 @@ void TestPublicRetryAfterPlaneRound() {
   std::cout << "ok: plane-tools-public-retry" << '\n';
 }
 
+// A managed request gets only the program skills that its caller pinned: no
+// skill index, no instructions skills, no skill authoring and at most 3
+// rounds. Its tool rounds go without the response schema, and an answer that
+// is not a JSON object gets one constrained round without tools.
+void TestManagedProgramSkills() {
+  World world("managed", true, true);
+  const auto pinned = [&](std::vector<std::string> ids) {
+    InteractionRequestContext context;
+    context.request_id = "request-1";
+    context.owner_kind = "user";
+    context.payload = {
+        {"messages", json::array({{{"role", "user"}, {"content", "classify"}}})},
+        {"response_format",
+         {{"type", "json_schema"},
+          {"json_schema", {{"name", "verdict"}, {"schema", {{"type", "object"}}}}}}}};
+    context.structured_output_json = true;
+    context.managed_inference = true;
+    context.program_skill_ids = std::move(ids);
+    std::optional<InteractionValidationError> error;
+    context.plane_tools = world.Prepare(&context, &error);
+    Expect(!error, "a managed request prepares its plane tools without error");
+    return context;
+  };
+  {
+    InteractionRequestContext open;
+    open.payload = UserPayload("hi");
+    std::optional<InteractionValidationError> error;
+    const auto tools = world.Prepare(&open, &error);
+    Expect(tools && tools->Definitions().size() > 2,
+           "a request that is not managed gets the skill authoring tools");
+  }
+  auto context = pinned({"kv-count", "notes", "missing"});
+  const auto& tools = context.plane_tools;
+  Expect(tools && tools->managed() && tools->skills().size() == 1 &&
+             tools->FindSkill("kv-count") != nullptr && tools->max_rounds() == 3,
+         "a managed request gets only the pinned program skills and 3 rounds");
+  const auto definitions = tools->Definitions();
+  Expect(definitions.size() == 2 && definitions.at(0).at("function").at("name") == "skill_read" &&
+             definitions.at(1).at("function").at("name") == "skill_run",
+         "a managed request gets no skill authoring tools");
+  Expect(tools->SystemInstruction().find("notes") == std::string::npos,
+         "the skill index of a managed request has no other skills");
+  Expect(pinned({}).plane_tools == nullptr,
+         "a managed request without pinned programs gets no plane tools");
+
+  FakeModel model;
+  model.replies = {
+      ToolCalls(json::array(
+          {Call("run-1", "skill_run", {{"skillId", "kv-count"}, {"arguments", {{"query", "x"}}}})})),
+      Text("Two hits."), Text(R"({"hits":2})")};
+  const auto result = model.Executor().Execute(world.resolution, context);
+  Expect(model.requests.size() == 3, "a tool round, a text answer and a schema round");
+  for (int index : {0, 1})
+    Expect(!model.structured.at(index) && !model.requests.at(index).contains("response_format") &&
+               HasTool(model.requests.at(index), "skill_run"),
+           "a tool round has the skills and no response schema");
+  Expect(model.structured.at(2) && model.requests.at(2).contains("response_format") &&
+             !model.requests.at(2).contains("tools"),
+         "the final round has the response schema and no tools");
+  Expect(ToolResult(model.requests.at(2).at("messages"), "run-1").at("status") == "ok",
+         "the final round keeps the skill results");
+  Expect(result.completion_status == "completed" && result.content == R"({"hits":2})",
+         "the answer is the JSON of the final round");
+
+  FakeModel direct;
+  direct.replies = {Text(R"({"hits":0})")};
+  auto direct_context = pinned({"kv-count"});
+  const auto direct_result = direct.Executor().Execute(world.resolution, direct_context);
+  Expect(direct.requests.size() == 1 && direct_result.content == R"({"hits":0})",
+         "a JSON answer without skill calls needs no schema round");
+
+  FakeModel looping;
+  looping.replies = {
+      ToolCalls(json::array({Call("read", "skill_read", {{"skillId", "kv-count"}})}))};
+  auto looping_context = pinned({"kv-count"});
+  const auto looping_result = looping.Executor().Execute(world.resolution, looping_context);
+  Expect(looping_result.stop_reason == "plane_round_limit" &&
+             !HasTool(looping.requests.at(3), "skill_read"),
+         "a managed request stops after 3 plane rounds");
+  std::cout << "ok: plane-tools-managed-program-skills" << '\n';
+}
+
 int plane_tools_service_tests() {
   TestAvailability();
   TestRequestValidation();
@@ -1571,5 +1653,6 @@ int plane_tools_service_tests() {
   TestPersistOnlyUnfinished();
   TestPublicProgressScanThisTurn();
   TestPublicRetryAfterPlaneRound();
+  TestManagedProgramSkills();
   return 0;
 }

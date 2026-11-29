@@ -33,6 +33,9 @@ namespace naim::controller {
 inline constexpr int kMaxPlaneToolRounds = 8;
 // A background skill creation job has more plane rounds than a response.
 inline constexpr int kMaxBackgroundPlaneToolRounds = 24;
+// A managed-inference request has a few plane rounds: its turn has a fixed
+// time budget.
+inline constexpr int kMaxManagedPlaneToolRounds = 3;
 // Drafts of one skill in one creation (one request or one background job).
 inline constexpr int kMaxAuthoringAttempts = 5;
 // All drafts of one response, so that one response cannot load the skill
@@ -226,6 +229,8 @@ class PlaneTools final {
   // The tools are the tools of a background skill creation job.
   bool background() const;
   int max_rounds() const;
+  // True for a managed-inference request: only pinned program skills.
+  bool managed() const;
   // The served model name and the session key of background jobs: the
   // stored conversation session, empty without one.
   const std::string& model() const { return model_; }
@@ -267,6 +272,7 @@ class PlaneTools final {
   std::vector<Resume> resumes_;
   std::set<std::string> referenced_calls_;
   bool has_naim_ctx_ = false;
+  bool managed_ = false;
 };
 
 // The skill creation of one request (plane tool rounds of a response) or of
