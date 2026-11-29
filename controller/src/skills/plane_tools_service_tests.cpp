@@ -1608,6 +1608,10 @@ void TestManagedProgramSkills() {
   Expect(model.structured.at(2) && model.requests.at(2).contains("response_format") &&
              !model.requests.at(2).contains("tools"),
          "the final round has the response schema and no tools");
+  Expect(!model.requests.at(0).contains("reasoning_mode") &&
+             model.requests.at(1).value("reasoning_mode", "") == "instant" &&
+             model.requests.at(2).value("reasoning_mode", "") == "instant",
+         "the first round reasons fully; the rounds after a plane round use the instant budget");
   Expect(ToolResult(model.requests.at(2).at("messages"), "run-1").at("status") == "ok",
          "the final round keeps the skill results");
   Expect(result.completion_status == "completed" && result.content == R"({"hits":2})",

@@ -269,6 +269,9 @@ struct PlaneSession {
   // The size of the answer text at the end of the last plane round. A text
   // continuation repeats only the text after it.
   std::size_t round_text = 0;
+  // A managed request: its plane rounds do not use the completion token
+  // budget of the answer; each call has its own max_tokens.
+  bool managed = false;
 };
 
 PlaneSession StartPlaneSession(const InteractionRequestContext& context,
@@ -276,6 +279,7 @@ PlaneSession StartPlaneSession(const InteractionRequestContext& context,
   PlaneSession plane;
   plane.base_payload = context.payload;
   plane.keep_text = keep_text;
+  plane.managed = context.managed_inference;
   if (context.plane_tools) {
     plane.loop.emplace(context.plane_tools, std::move(progress));
   }
@@ -376,7 +380,8 @@ bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& polic
   // The plane calls never reach the client as the answer.
   result->assistant_message = nlohmann::json::object();
   // Token and time budgets are shared with the plane rounds.
-  const bool tokens = result->total_completion_tokens >= policy.max_total_completion_tokens;
+  const bool tokens = !plane->managed &&
+                      result->total_completion_tokens >= policy.max_total_completion_tokens;
   if (tokens || result->total_latency_ms >= policy.max_elapsed_time_ms) {
     result->assistant_message = {{"role", "assistant"}, {"content", result->content}};
     result->completion_status = "incomplete_due_to_limits";
@@ -1392,9 +1397,12 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
       const auto prompt_build_started_at = std::chrono::steady_clock::now();
       nlohmann::json round_payload = current_payload;
-      if (managed_tool_round) {
-        // vLLM also constrains decoding by response_format.
-        round_payload.erase("response_format");
+      // vLLM also constrains decoding by response_format.
+      if (managed_tool_round) round_payload.erase("response_format");
+      // A time-limited managed turn reasons fully in its first round; after a
+      // plane round, the tool rounds and the schema round use the instant budget.
+      if (request_context.managed_inference && PlaneRounds(plane) > 0) {
+        round_payload["reasoning_mode"] = "instant";
       }
       upstream_body = build_interaction_upstream_body_(
           resolution,
