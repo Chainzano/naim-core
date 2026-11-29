@@ -121,6 +121,7 @@ int node_load_tests();
 int node_freshness_tests();
 int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
+int plane_model_members_tests();
 int event_repository_tests();
 int hostd_repo_root_support_tests();
 int knowledge_contract_tests();
@@ -193,6 +194,7 @@ int main(int argc, char** argv) {
         {"desired_state_v2_validator_tests", desired_state_v2_validator_tests},
         {"desired_state_v2_projector_tests", desired_state_v2_projector_tests},
         {"desired_state_v2_model_members_tests", desired_state_v2_model_members_tests},
+        {"plane_model_members_tests", plane_model_members_tests},
         {"interaction_stream_http_request_preparation_service_tests",
          interaction_stream_http_request_preparation_service_tests},
         {"interaction_conversation_service_tests",
@@ -387,6 +389,7 @@ int main(int argc, char** argv) {
     model_adapter_tests();
     desired_state_v2_projector_tests();
     desired_state_v2_model_members_tests();
+    plane_model_members_tests();
     assignment_repository_tests();
     event_repository_tests();
 

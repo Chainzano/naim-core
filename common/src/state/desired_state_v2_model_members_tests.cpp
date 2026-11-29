@@ -64,6 +64,7 @@ json MultiModelPlane() {
       {"plane_name", "sampleapp-demo-shared"},
       {"plane_mode", "llm"},
       {"protected", true},
+      {"app", {{"enabled", false}}},
       {"model", ModelBlock("sampleapp-classifier")},
       {"runtime",
        {{"engine", "vllm"},
@@ -120,6 +121,7 @@ void TestDerivation() {
   Expect(member.at("runtime").at("reasoning_parser") == "inkling", "runtime keeps parent fields");
   Expect(member.at("protected") == true, "member keeps protection");
   Expect(!member.contains("models"), "member has no models list");
+  Expect(!member.contains("app") && !member.contains("apps"), "member runs no applications");
   Expect(member.at("interaction").at("profiles").contains("action"),
          "member keeps the interaction profiles");
   naim::DesiredStateV2Validator::ValidateOrThrow(member);

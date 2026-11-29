@@ -9,8 +9,8 @@ namespace {
 using nlohmann::json;
 
 // Blocks that a member plane does not run: they belong to the parent plane.
-constexpr std::array<const char*, 6> kParentOnlyBlocks{
-    "models", "apps", "skills", "hooks", "browsing", "parent_plane"};
+constexpr std::array<const char*, 7> kParentOnlyBlocks{
+    "models", "app", "apps", "skills", "hooks", "browsing", "parent_plane"};
 constexpr std::array<const char*, 3> kParentOnlyFeatures{
     "voice_listener", "voice_maker", "maglev_service"};
 constexpr std::array<const char*, 5> kMergedBlocks{
