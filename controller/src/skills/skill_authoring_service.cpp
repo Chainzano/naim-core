@@ -824,6 +824,9 @@ bool SkillAuthoringWorker::RunOne() {
   std::string failure;
   try {
     runner_(*job, authoring);
+  } catch (const InteractionUpstreamHttpError& error) {
+    // The code of the model error tells the owner why the job stopped.
+    failure = std::string(error.what()) + " (" + error.code() + ": " + error.user_message() + ")";
   } catch (const std::exception& error) {
     failure = error.what();
   }
