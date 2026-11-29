@@ -239,4 +239,3 @@ class ServiceContextTests(unittest.TestCase):
         ctx = FakeContext(effects={"read"}, services={"sampleapp": lambda p, q: {}})
         with self.assertRaises(TypeError):
             ctx.service.get("sampleapp", "/x", {"limit": 5})
-
