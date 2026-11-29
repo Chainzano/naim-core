@@ -978,25 +978,45 @@ bool SendAll(int fd, const std::string& payload) {
   return true;
 }
 
+// A client that closes right after a complete response (for example a
+// readiness probe) can close before the upstream end of stream arrives. The
+// upstream gets this time to send more bytes or its end of stream before the
+// close counts as an early end.
+constexpr int kClientCloseUpstreamGraceMs = 100;
+
+bool UpstreamReadableWithin(int upstream_fd, int timeout_ms) {
+  pollfd event{upstream_fd, POLLIN, 0};
+  int ready = 0;
+  do {
+    ready = poll(&event, 1, timeout_ms);
+  } while (ready < 0 && errno == EINTR);
+  return ready != 0;
+}
+
 // Waits until the upstream socket is readable. Returns false when the client
-// closed its connection first. The caller then closes the upstream socket, so
-// vLLM sees the disconnect and aborts the generation. A client that sends
-// more bytes after its complete request is not watched any more.
+// closed its connection and the upstream stayed silent for the grace time.
+// The caller then closes the upstream socket, so vLLM sees the disconnect and
+// aborts the generation. Readable upstream data or end of stream goes first:
+// a client that closes after a complete response is not an early end, and a
+// closed client of a running stream makes the next send fail. A client that
+// sends more bytes after its complete request is not watched any more.
 bool WaitForUpstreamWhileClientConnected(int upstream_fd, int* client_fd) {
   while (*client_fd >= 0) {
     std::array<pollfd, 2> events{{{upstream_fd, POLLIN, 0}, {*client_fd, POLLIN, 0}}};
     const int ready = poll(events.data(), events.size(), -1);
     if (ready < 0 && errno == EINTR) continue;
     if (ready < 0) return true;  // recv() on the upstream reports the error.
-    if ((events[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) return false;
-    if ((events[1].revents & POLLIN) != 0) {
+    if (events[0].revents != 0) return true;
+    bool client_closed = (events[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+    if (!client_closed && (events[1].revents & POLLIN) != 0) {
       char byte = 0;
       const ssize_t peeked = recv(*client_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
-      if (peeked == 0) return false;
-      if (peeked < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+      client_closed = peeked == 0 ||
+          (peeked < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
       if (peeked > 0) *client_fd = -1;
     }
-    if (events[0].revents != 0) return true;
+    if (client_closed)
+      return UpstreamReadableWithin(upstream_fd, kClientCloseUpstreamGraceMs);
   }
   return true;
 }
