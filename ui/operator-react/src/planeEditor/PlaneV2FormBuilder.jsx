@@ -16,6 +16,7 @@ import { ModelEngineSection } from "./sections/ModelEngineSection.jsx";
 import { NetworkingSection } from "./sections/NetworkingSection.jsx";
 import { OverridesSection } from "./sections/OverridesSection.jsx";
 import { PlacementSection } from "./sections/PlacementSection.jsx";
+import { PlaneModelsSection } from "./sections/PlaneModelsSection.jsx";
 import { ReasoningSection } from "./sections/ReasoningSection.jsx";
 import { RuntimeTuningSection } from "./sections/RuntimeTuningSection.jsx";
 import { SkillsSourcesSection } from "./sections/SkillsSourcesSection.jsx";
@@ -556,6 +557,7 @@ export function PlaneV2FormBuilder({
         {showStep("model") ? (
           <>
             <ModelEngineSection />
+            <PlaneModelsSection />
           </>
         ) : null}
         {showStep("features") ? (

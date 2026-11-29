@@ -315,6 +315,10 @@ struct BootstrapModelSpec {
 
 struct InteractionSettings {
   std::map<std::string, InteractionSettings> profiles;
+  // Profiles only: the name of the plane model that serves the profile. Empty
+  // or "primary" selects the primary model of the plane; another name selects
+  // an entry of the desired-state v2 `models` list.
+  std::string model;
   int max_prompt_tokens = 0;
   std::optional<int> knowledge_context_token_budget;
   // Reasoning token budgets of the request modes instant and standard (vLLM
@@ -476,6 +480,11 @@ struct DesiredState {
   std::string control_root;
   PlaneMode plane_mode = PlaneMode::Compute;
   bool protected_plane = false;
+  // Multi-model planes. A parent plane keeps the desired-state v2 `models`
+  // list as JSON text; the controller realizes each entry as a member plane
+  // named `<parent>--<model>`. A member plane names its parent.
+  std::string model_members_json;
+  std::string parent_plane;
   std::optional<std::string> post_deploy_script;
   std::optional<std::string> placement_target;
   std::optional<BootstrapModelSpec> bootstrap_model;

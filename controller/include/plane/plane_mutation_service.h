@@ -4,6 +4,8 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "infra/controller_action.h"
 #include "plane/plane_service.h"
 
@@ -53,6 +55,14 @@ class PlaneMutationService {
                          const naim::DesiredState& desired_state) const;
 
  private:
+  // Stages the member plane of each `models` entry of a multi-model plane and
+  // deletes the member planes of removed entries. The lifecycle actions start,
+  // stop and delete the members with their plane.
+  int ApplyModelMembers(const std::string& db_path,
+                        const nlohmann::json& parent_v2,
+                        const std::string& artifacts_root,
+                        const std::string& source_label) const;
+
   Deps deps_;
 };
 

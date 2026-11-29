@@ -184,6 +184,10 @@ export function buildNewPlaneFormState() {
     memoryCapMb: 24576,
     sharedDiskGb: 40,
     postDeployScript: "",
+    // Additional plane models (desired-state v2 `models`) and the interaction
+    // profiles, kept as desired-state values.
+    models: [],
+    interactionProfiles: {},
   });
 }
 
@@ -252,6 +256,13 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
   return {
     ...defaults,
     planeName,
+    models: Array.isArray(value?.models)
+      ? value.models.filter((item) => item && typeof item === "object")
+      : [],
+    interactionProfiles:
+      value?.interaction?.profiles && typeof value.interaction.profiles === "object"
+        ? value.interaction.profiles
+        : {},
     skillsEnabled: Boolean(value?.skills?.enabled),
     programsEnabled: Boolean(value?.skills?.programs?.enabled),
     modelAuthoringEnabled: value?.skills?.programs?.model_authoring?.enabled ?? true,

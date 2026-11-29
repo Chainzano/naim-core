@@ -1,5 +1,6 @@
 #include "naim/state/state_json_settings_codecs.h"
 
+#include <regex>
 #include <set>
 
 namespace naim {
@@ -132,6 +133,8 @@ json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
       {"supported_response_languages", interaction.supported_response_languages},
       {"follow_user_language", interaction.follow_user_language},
   };
+  if (!interaction.model.empty())
+    result["model"] = interaction.model;
   if (interaction.max_prompt_tokens > 0)
     result["max_prompt_tokens"] = interaction.max_prompt_tokens;
   if (interaction.knowledge_context_token_budget)
@@ -341,6 +344,13 @@ BootstrapModelSpec StateJsonSettingsCodecs::BootstrapModelSpecFromJson(
 InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
     const json& value) {
   InteractionSettings interaction;
+  if (value.contains("model")) {
+    const auto& model = value.at("model");
+    static const std::regex kModelName(R"(^[a-z0-9][a-z0-9-]{0,23}$)");
+    if (!model.is_string() || !std::regex_match(model.get<std::string>(), kModelName))
+      throw std::invalid_argument("invalid interaction profile model");
+    interaction.model = model.get<std::string>();
+  }
   interaction.max_prompt_tokens = value.value("max_prompt_tokens", 0);
   if (interaction.max_prompt_tokens < 0 ||
       interaction.max_prompt_tokens > 1048576)

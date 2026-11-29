@@ -1,0 +1,164 @@
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "naim/state/sqlite_store.h"
+#include "plane/plane_mutation_service.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+struct Fixture {
+  Fixture() {
+    root = fs::temp_directory_path() /
+           ("plane-model-members-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    db_path = (root / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+  }
+  ~Fixture() {
+    std::error_code error;
+    fs::remove_all(root, error);
+  }
+  fs::path root;
+  std::string db_path;
+};
+
+json ModelBlock(const std::string& served_name) {
+  return json{{"source", {{"type", "local"}, {"path", "/models/inkling"}}},
+              {"materialization", {{"mode", "reference"}, {"local_path", "/models/inkling"}}},
+              {"served_model_name", served_name}};
+}
+
+json Plane(bool with_member) {
+  json plane{
+      {"version", 2},
+      {"plane_name", "sampleapp-demo-shared"},
+      {"plane_mode", "llm"},
+      {"protected", true},
+      {"model", ModelBlock("sampleapp-classifier")},
+      {"runtime",
+       {{"engine", "vllm"}, {"distributed_backend", "mp"}, {"workers", 1}, {"max_num_seqs", 1}}},
+      {"resources", {{"worker", {{"share_mode", "shared"}, {"gpu_fraction", 0.45}}}}},
+  };
+  if (with_member) {
+    plane["models"] = json::array({{{"name", "planner"}, {"model", ModelBlock("sampleapp-planner")}}});
+  }
+  return plane;
+}
+
+// A mutation service that stores staged states and records member deletions.
+naim::controller::PlaneMutationService MakeService(std::set<std::string>* staged) {
+  naim::controller::PlaneMutationService::Deps deps;
+  deps.apply_desired_state = [staged](const std::string& db_path,
+                                      const naim::DesiredState& desired_state,
+                                      const std::string&, const std::string&) {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    store.ReplaceDesiredState(desired_state);
+    staged->insert(desired_state.plane_name);
+    return 0;
+  };
+  deps.make_plane_service = [](const std::string&) -> naim::controller::PlaneService {
+    throw std::runtime_error("delete member plane requested");
+  };
+  deps.enable_runtime_sync_after_apply = false;
+  return naim::controller::PlaneMutationService(std::move(deps));
+}
+
+void TestMembersAreStagedWithTheirPlane() {
+  Fixture fixture;
+  std::set<std::string> staged;
+  const auto service = MakeService(&staged);
+  const auto result = service.ExecuteUpsertPlaneStateAction(
+      fixture.db_path, Plane(true).dump(), "/tmp/artifacts", std::nullopt, "api/v2");
+  Expect(result.exit_code == 0, "the plane is staged");
+  Expect(staged == std::set<std::string>{"sampleapp-demo-shared", "sampleapp-demo-shared--planner"},
+         "the plane and its model member are staged");
+  naim::ControllerStore store(fixture.db_path);
+  store.Initialize();
+  const auto member = store.LoadDesiredState("sampleapp-demo-shared--planner");
+  Expect(member.has_value() && member->parent_plane == "sampleapp-demo-shared",
+         "the member plane names its parent");
+  Expect(member->bootstrap_model.has_value() &&
+             member->bootstrap_model->served_model_name == "sampleapp-planner",
+         "the member plane serves its model");
+  const auto parent = store.LoadDesiredState("sampleapp-demo-shared");
+  Expect(parent.has_value() && !parent->model_members_json.empty(),
+         "the stored plane keeps its models");
+
+  staged.clear();
+  (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, Plane(true).dump(), "/tmp/artifacts",
+                                              std::nullopt, "api/v2");
+  Expect(staged == std::set<std::string>{"sampleapp-demo-shared"},
+         "an unchanged member is not staged again");
+
+  staged.clear();
+  auto changed = Plane(true);
+  changed["models"][0]["runtime"] = {{"max_model_len", 16384}};
+  (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, changed.dump(), "/tmp/artifacts",
+                                              std::nullopt, "api/v2");
+  Expect(staged.contains("sampleapp-demo-shared--planner"), "a changed member is staged again");
+}
+
+void TestRemovedModelDeletesItsMember() {
+  Fixture fixture;
+  std::set<std::string> staged;
+  const auto service = MakeService(&staged);
+  (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, Plane(true).dump(),
+                                              "/tmp/artifacts", std::nullopt, "api/v2");
+  try {
+    (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, Plane(false).dump(),
+                                                "/tmp/artifacts", std::nullopt, "api/v2");
+  } catch (const std::exception& error) {
+    Expect(std::string(error.what()) == "delete member plane requested",
+           std::string("unexpected error: ") + error.what());
+    return;
+  }
+  throw std::runtime_error("a removed model must delete its member plane");
+}
+
+void TestMemberCannotChangeAlone() {
+  Fixture fixture;
+  std::set<std::string> staged;
+  const auto service = MakeService(&staged);
+  auto member = Plane(false);
+  member["plane_name"] = "sampleapp-demo-shared--planner";
+  member["parent_plane"] = "sampleapp-demo-shared";
+  try {
+    (void)service.ExecuteUpsertPlaneStateAction(fixture.db_path, member.dump(), "/tmp/artifacts",
+                                                std::nullopt, "api/v2");
+  } catch (const std::exception& error) {
+    Expect(std::string(error.what()).find("is a model of plane 'sampleapp-demo-shared'") !=
+               std::string::npos,
+           std::string("unexpected error: ") + error.what());
+    Expect(staged.empty(), "a refused member is not staged");
+    return;
+  }
+  throw std::runtime_error("a member plane must not change on its own");
+}
+
+}  // namespace
+
+int plane_model_members_tests() {
+  TestMembersAreStagedWithTheirPlane();
+  TestRemovedModelDeletesItsMember();
+  TestMemberCannotChangeAlone();
+  std::cout << "plane_model_members_tests passed\n";
+  return 0;
+}

@@ -1,0 +1,131 @@
+{
+  "version": 2,
+  "plane_name": "sampleapp-demo-shared",
+  "plane_mode": "llm",
+  "protected": true,
+  "model": {
+    "source": {
+      "type": "library",
+      "ref": "OpenUncensored/Inkling-2-Mini-Uncensored",
+      "path": "/mnt/demo-volume/naim/storage/model-directory/OpenUncensored/Inkling-2-Mini-Uncensored"
+    },
+    "materialization": {
+      "mode": "reference",
+      "local_path": "/mnt/demo-volume/naim/storage/model-directory/OpenUncensored/Inkling-2-Mini-Uncensored"
+    },
+    "served_model_name": "sampleapp-classifier"
+  },
+  "runtime": {
+    "engine": "vllm",
+    "distributed_backend": "mp",
+    "workers": 1,
+    "tensor_parallel_size": 1,
+    "pipeline_parallel_size": 1,
+    "max_model_len": 32768,
+    "max_num_seqs": 1,
+    "enable_prefix_caching": false,
+    "gpu_memory_utilization": 0.42,
+    "tokenizer_mode": "inkling",
+    "reasoning_parser": "inkling",
+    "tool_call_parser": "inkling",
+    "enable_auto_tool_choice": true,
+    "language_model_only": true
+  },
+  "topology": {
+    "nodes": [
+      {
+        "name": "buildhost",
+        "execution_mode": "mixed",
+        "platform": "linux",
+        "gpu_memory_mb": {
+          "0": 97887
+        }
+      }
+    ]
+  },
+  "worker": {
+    "assignments": [
+      {
+        "node": "buildhost",
+        "gpu_device": "0"
+      }
+    ]
+  },
+  "resources": {
+    "worker": {
+      "share_mode": "shared",
+      "gpu_fraction": 0.45,
+      "memory_cap_mb": 44000
+    }
+  },
+  "models": [
+    {
+      "name": "planner",
+      "model": {
+        "source": {
+          "type": "library",
+          "ref": "OpenUncensored/Inkling-2-Mini-Uncensored",
+          "path": "/mnt/demo-volume/naim/storage/model-directory/OpenUncensored/Inkling-2-Mini-Uncensored"
+        },
+        "materialization": {
+          "mode": "reference",
+          "local_path": "/mnt/demo-volume/naim/storage/model-directory/OpenUncensored/Inkling-2-Mini-Uncensored"
+        },
+        "served_model_name": "sampleapp-planner"
+      },
+      "worker": {
+        "assignments": [
+          {
+            "node": "buildhost",
+            "gpu_device": "0"
+          }
+        ]
+      },
+      "resources": {
+        "worker": {
+          "share_mode": "shared",
+          "gpu_fraction": 0.45,
+          "memory_cap_mb": 44000
+        }
+      }
+    }
+  ],
+  "interaction": {
+    "default_response_language": "en",
+    "follow_user_language": true,
+    "thinking_enabled": false,
+    "completion_policy": {
+      "max_continuations": 0,
+      "max_elapsed_time_ms": 150000,
+      "max_tokens": 4096,
+      "max_total_completion_tokens": 4096,
+      "response_mode": "normal"
+    },
+    "profiles": {
+      "analysis": {
+        "model": "primary",
+        "thinking_enabled": false,
+        "max_prompt_tokens": 24576,
+        "completion_policy": {
+          "max_continuations": 0,
+          "max_elapsed_time_ms": 150000,
+          "max_tokens": 4096,
+          "max_total_completion_tokens": 4096,
+          "response_mode": "normal"
+        }
+      },
+      "action": {
+        "model": "planner",
+        "thinking_enabled": true,
+        "max_prompt_tokens": 24576,
+        "completion_policy": {
+          "max_continuations": 0,
+          "max_elapsed_time_ms": 150000,
+          "max_tokens": 4096,
+          "max_total_completion_tokens": 4096,
+          "response_mode": "normal"
+        }
+      }
+    }
+  }
+}

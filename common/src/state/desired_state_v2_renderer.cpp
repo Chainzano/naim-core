@@ -309,6 +309,11 @@ void DesiredStateV2Renderer::RenderIdentity() {
   state_.control_root = "/naim/shared/control/" + state_.plane_name;
   state_.plane_mode = ParsePlaneMode(value_.value("plane_mode", std::string("llm")));
   state_.protected_plane = value_.value("protected", false);
+  // The controller realizes the `models` entries as member planes; this
+  // plane keeps the list so that the v2 projection returns it unchanged.
+  if (value_.contains("models") && !value_.at("models").empty())
+    state_.model_members_json = value_.at("models").dump();
+  state_.parent_plane = value_.value("parent_plane", std::string{});
   if (skills_json_.value("enabled", false)) {
     // The validator has checked the fields; the state JSON codec reads them.
     SkillsSettings skills_settings = StateJsonSettingsCodecs::SkillsSettingsFromJson(skills_json_);

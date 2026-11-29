@@ -1,5 +1,7 @@
 #include "naim/state/desired_state_v2_validator.h"
 
+#include "naim/state/desired_state_v2_model_members.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -339,6 +341,92 @@ void DesiredStateV2Validator::Validate() {
   ValidateInteraction();
   ValidateBrowsing();
   ValidateHooks();
+  ValidateModelMembers();
+}
+
+void DesiredStateV2Validator::ValidateModelMembers() const {
+  const auto plane_name = value_.at("plane_name").get<std::string>();
+  if (value_.contains("parent_plane")) {
+    const auto& parent = value_.at("parent_plane");
+    if (!parent.is_string() || parent.get<std::string>().empty() ||
+        plane_name.rfind(parent.get<std::string>() + kModelMemberPlaneSeparator, 0) != 0) {
+      throw std::runtime_error(
+          "desired-state v2 parent_plane must name the plane that this member plane belongs to");
+    }
+    if (value_.contains("models")) {
+      throw std::runtime_error("desired-state v2 member plane cannot list models");
+    }
+  }
+  std::set<std::string> names{kPrimaryPlaneModelName};
+  if (value_.contains("models")) {
+    const auto& models = value_.at("models");
+    if (!models.is_array() || models.empty() || models.size() > 8) {
+      throw std::runtime_error("desired-state v2 models must be an array of one to eight entries");
+    }
+    if (value_.value("plane_mode", std::string("llm")) != "llm") {
+      throw std::runtime_error("desired-state v2 models requires plane_mode=llm");
+    }
+    static const std::regex kModelName(R"(^[a-z0-9][a-z0-9-]{0,23}$)");
+    static const std::set<std::string> kEntryFields{
+        "name", "model", "runtime", "infer", "worker", "resources", "placement", "network"};
+    for (const auto& entry : models) {
+      if (!entry.is_object()) {
+        throw std::runtime_error("desired-state v2 models entries must be objects");
+      }
+      for (const auto& [key, _] : entry.items()) {
+        if (!kEntryFields.contains(key)) {
+          throw std::runtime_error("desired-state v2 models entry has unsupported field '" + key +
+                                   "'");
+        }
+      }
+      const auto name = entry.value("name", std::string{});
+      if (!std::regex_match(name, kModelName) || !names.insert(name).second) {
+        throw std::runtime_error(
+            "desired-state v2 models entry name must be unique, not 'primary', and match "
+            "[a-z0-9][a-z0-9-]{0,23}");
+      }
+      if (ModelMemberPlaneName(plane_name, name).size() > 63) {
+        throw std::runtime_error("desired-state v2 member plane name '" +
+                                 ModelMemberPlaneName(plane_name, name) +
+                                 "' is longer than 63 characters");
+      }
+      if (!entry.contains("model") || !entry.at("model").is_object()) {
+        throw std::runtime_error("desired-state v2 models entry '" + name +
+                                 "' requires a model object");
+      }
+      if (entry.contains("resources") &&
+          (!entry.at("resources").is_object() || entry.at("resources").size() != 1 ||
+           !entry.at("resources").contains("worker"))) {
+        throw std::runtime_error("desired-state v2 models entry '" + name +
+                                 "' resources may contain only worker");
+      }
+    }
+    for (const auto& member : DeriveModelMemberDesiredStatesV2(value_)) {
+      try {
+        ValidateOrThrow(member);
+      } catch (const std::exception& error) {
+        throw std::runtime_error("desired-state v2 models entry '" +
+                                 member.at("plane_name").get<std::string>() +
+                                 "': " + error.what());
+      }
+    }
+  }
+  if (value_.contains("interaction") && value_.at("interaction").contains("profiles")) {
+    for (const auto& [profile_name, profile] : value_.at("interaction").at("profiles").items()) {
+      if (profile.is_object() && profile.contains("model") && profile.at("model").is_string() &&
+          !names.contains(profile.at("model").get<std::string>()) &&
+          !value_.contains("parent_plane")) {
+        throw std::runtime_error("desired-state v2 interaction profile '" + profile_name +
+                                 "' references unknown model '" +
+                                 profile.at("model").get<std::string>() + "'");
+      }
+    }
+  }
+  if (value_.contains("interaction") && value_.at("interaction").is_object() &&
+      value_.at("interaction").contains("model")) {
+    throw std::runtime_error(
+        "desired-state v2 interaction.model is allowed only in interaction profiles");
+  }
 }
 
 void DesiredStateV2Validator::ValidateTopLevel() const {

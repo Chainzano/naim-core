@@ -27,6 +27,7 @@
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
 #include "naim/runtime/model_adapter.h"
+#include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/worker_group_topology.h"
 #include "skills/plane_skills_service.h"
 #include "skills/plane_tools_service.h"
@@ -1783,6 +1784,13 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
           };
         };
     resolution = resolve_plane_interaction_(db_path, *plane_name);
+    // A multi-model plane serves the request with the model of the requested
+    // profile, or with the model that the request names.
+    if (const auto member_plane = naim::ResolveModelMemberPlane(
+            resolution.desired_state, nlohmann::json::parse(request_body, nullptr, false));
+        !member_plane.empty()) {
+      resolution = resolve_plane_interaction_(db_path, member_plane);
+    }
     if (!resolution.status_payload.value("interaction_enabled", false)) {
       return build_plane_error(
           409,
