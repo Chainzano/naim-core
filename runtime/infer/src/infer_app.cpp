@@ -993,8 +993,8 @@ bool WaitForUpstreamWhileClientConnected(int upstream_fd, int* client_fd) {
       char byte = 0;
       const ssize_t peeked = recv(*client_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
       if (peeked == 0) return false;
+      if (peeked < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
       if (peeked > 0) *client_fd = -1;
-      else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
     }
     if (events[0].revents != 0) return true;
   }
