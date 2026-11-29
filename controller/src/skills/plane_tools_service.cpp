@@ -401,10 +401,11 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       std::string{},
       std::string{}};
   tools->backends_ = std::move(backends);
-  // A managed-inference request gets only the program skills that managed
-  // operations pinned for its binding: no skill index and no skill authoring.
+  // A managed-inference request gets plane tools only when managed
+  // operations allowed them; then it creates skills only in background jobs.
   tools->managed_ = context.managed_inference;
-  if (AuthoringEnabled(state) && !tools->managed_) {
+  if (tools->managed_ && !context.managed_plane_skills) return nullptr;
+  if (AuthoringEnabled(state)) {
     tools->authoring_ = authoring ? std::move(authoring) : std::make_shared<SkillAuthoring>();
   }
   tools->model_ = !context.normalized_model.empty()
@@ -425,12 +426,6 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       }
       const auto& kind = record.current->kind;
       if (kind != "instructions" && (kind != "program" || !programs)) continue;
-      if (tools->managed_ &&
-          (kind != "program" ||
-           std::find(context.program_skill_ids.begin(), context.program_skill_ids.end(),
-                     record.skill.id) == context.program_skill_ids.end())) {
-        continue;
-      }
       tools->skills_.push_back(
           Skill{record.skill.id, record.skill.name, record.skill.current_version,
                 FirstUsageLine(record.current->usage),
@@ -698,12 +693,26 @@ nlohmann::json PlaneTools::Definitions() const {
     return definitions;
   }
   const json object{{"type", "object"}};
+  const auto create_background = [&](const json& parent_schema) {
+    function(kSkillCreateBackgroundTool,
+             "Start the creation of a program skill in the background and answer the user "
+             "without waiting. The user gets a notice when the skill is ready.",
+             {{"task", {{"type", "string"}}},
+              {"skillId", {{"type", "string"}}},
+              {"extends", parent_schema}},
+             {"task"});
+  };
   const json parent{{"type", "object"},
                     {"properties",
                      {{"skillId", {{"type", "string"}}},
                       {"version", {{"type", "integer"}, {"minimum", 1}}}}},
                     {"required", {"skillId"}},
                     {"additionalProperties", false}};
+  // A managed turn has a time limit: it starts a background job and answers.
+  if (managed_) {
+    create_background(parent);
+    return definitions;
+  }
   function(kSkillDraftTool,
            "Create a program skill or a new version of a skill that a model created in this "
            "plane. The controller checks and tests the draft and approves it only when all "
@@ -742,11 +751,7 @@ nlohmann::json PlaneTools::Definitions() const {
             {"version", {{"type", "integer"}, {"minimum", 1}}},
             {"reason", {{"type", "string"}}}},
            {"skillId", "version", "reason"});
-  function(kSkillCreateBackgroundTool,
-           "Start the creation of a program skill in the background and answer the user "
-           "without waiting. The user gets a notice when the skill is ready.",
-           {{"task", {{"type", "string"}}}, {"skillId", {{"type", "string"}}}, {"extends", parent}},
-           {"task"});
+  create_background(parent);
   return definitions;
 }
 
@@ -1534,8 +1539,10 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
       }
     } else if (name == kSkillDraftTool || name == kSkillRevokeTool ||
                name == kSkillCreateBackgroundTool) {
+      // A managed turn only starts background creation jobs.
       const bool offered = tools_->authoring() != nullptr &&
-                           (name == kSkillDraftTool || !tools_->background());
+                           (tools_->managed() ? name == kSkillCreateBackgroundTool
+                                              : name == kSkillDraftTool || !tools_->background());
       content = !offered ? PlaneToolErrorContent("authoring_disabled",
                                         "This plane does not let the model create skills here")
                 : name == kSkillDraftTool  ? DraftSkill(arguments)

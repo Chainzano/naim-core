@@ -215,10 +215,11 @@ struct InteractionRequestContext {
   // the session; the request reports them once.
   nlohmann::json skill_authoring_notices = nlohmann::json::array();
   // A managed-inference request (x-naim-managed-inference: required). It gets
-  // only the program skills that its caller pinned in program_skill_ids: no
-  // skill index of the plane and no skill authoring.
+  // plane tools only when its caller allowed them (plane_skills: true): the
+  // skill index of the plane, skill_read, skill_run and the background skill
+  // creation, but no skill creation inside the turn.
   bool managed_inference = false;
-  std::vector<std::string> program_skill_ids;
+  bool managed_plane_skills = false;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =
