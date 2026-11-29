@@ -1397,11 +1397,12 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
       const auto prompt_build_started_at = std::chrono::steady_clock::now();
       nlohmann::json round_payload = current_payload;
-      if (managed_tool_round) {
-        // vLLM also constrains decoding by response_format. After a plane
-        // round, a time-limited managed turn reasons with the instant budget.
-        round_payload.erase("response_format");
-        if (PlaneRounds(plane) > 0) round_payload["reasoning_mode"] = "instant";
+      // vLLM also constrains decoding by response_format.
+      if (managed_tool_round) round_payload.erase("response_format");
+      // A time-limited managed turn reasons fully in its first round; after a
+      // plane round, the tool rounds and the schema round use the instant budget.
+      if (request_context.managed_inference && PlaneRounds(plane) > 0) {
+        round_payload["reasoning_mode"] = "instant";
       }
       upstream_body = build_interaction_upstream_body_(
           resolution,
