@@ -1547,13 +1547,14 @@ void TestPublicRetryAfterPlaneRound() {
   std::cout << "ok: plane-tools-public-retry" << '\n';
 }
 
-// A managed request gets only the program skills that its caller pinned: no
-// skill index, no instructions skills, no skill authoring and at most 3
-// rounds. Its tool rounds go without the response schema, and an answer that
-// is not a JSON object gets one constrained round without tools.
+// A managed request gets plane tools only when its caller allows them. Then
+// it gets the skill index of the plane, skill_read, skill_run and the
+// background skill creation, but no skill creation inside the turn, and at
+// most 3 rounds. Its tool rounds go without the response schema, and an
+// answer that is not a JSON object gets one constrained round without tools.
 void TestManagedProgramSkills() {
   World world("managed", true, true);
-  const auto pinned = [&](std::vector<std::string> ids) {
+  const auto managed = [&](bool plane_skills) {
     InteractionRequestContext context;
     context.request_id = "request-1";
     context.owner_kind = "user";
@@ -1564,33 +1565,34 @@ void TestManagedProgramSkills() {
           {"json_schema", {{"name", "verdict"}, {"schema", {{"type", "object"}}}}}}}};
     context.structured_output_json = true;
     context.managed_inference = true;
-    context.program_skill_ids = std::move(ids);
+    context.managed_plane_skills = plane_skills;
     std::optional<InteractionValidationError> error;
     context.plane_tools = world.Prepare(&context, &error);
     Expect(!error, "a managed request prepares its plane tools without error");
     return context;
   };
-  {
-    InteractionRequestContext open;
-    open.payload = UserPayload("hi");
-    std::optional<InteractionValidationError> error;
-    const auto tools = world.Prepare(&open, &error);
-    Expect(tools && tools->Definitions().size() > 2,
-           "a request that is not managed gets the skill authoring tools");
-  }
-  auto context = pinned({"kv-count", "notes", "missing"});
+  Expect(managed(false).plane_tools == nullptr,
+         "a managed request without plane_skills gets no plane tools");
+  auto context = managed(true);
   const auto& tools = context.plane_tools;
-  Expect(tools && tools->managed() && tools->skills().size() == 1 &&
+  Expect(tools && tools->managed() && tools->skills().size() == 11 &&
              tools->FindSkill("kv-count") != nullptr && tools->max_rounds() == 3,
-         "a managed request gets only the pinned program skills and 3 rounds");
+         "a managed request gets the skill index of the plane and 3 rounds");
   const auto definitions = tools->Definitions();
-  Expect(definitions.size() == 2 && definitions.at(0).at("function").at("name") == "skill_read" &&
-             definitions.at(1).at("function").at("name") == "skill_run",
-         "a managed request gets no skill authoring tools");
-  Expect(tools->SystemInstruction().find("notes") == std::string::npos,
-         "the skill index of a managed request has no other skills");
-  Expect(pinned({}).plane_tools == nullptr,
-         "a managed request without pinned programs gets no plane tools");
+  Expect(definitions.size() == 3 && definitions.at(0).at("function").at("name") == "skill_read" &&
+             definitions.at(1).at("function").at("name") == "skill_run" &&
+             definitions.at(2).at("function").at("name") == "skill_create_background",
+         "a managed request creates skills only in background jobs");
+  {
+    FakeModel drafting;
+    drafting.replies = {ToolCalls(json::array({Call("draft-1", "skill_draft", {{"name", "x"}})})),
+                        Text(R"({"hits":0})")};
+    auto drafting_context = managed(true);
+    drafting.Executor().Execute(world.resolution, drafting_context);
+    Expect(ToolResult(drafting.requests.at(1).at("messages"), "draft-1").at("error") ==
+               "authoring_disabled",
+           "a managed turn cannot create a skill inside the turn");
+  }
 
   FakeModel model;
   model.replies = {
@@ -1620,7 +1622,7 @@ void TestManagedProgramSkills() {
 
   FakeModel direct;
   direct.replies = {Text(R"({"hits":0})")};
-  auto direct_context = pinned({"kv-count"});
+  auto direct_context = managed(true);
   const auto direct_result = direct.Executor().Execute(world.resolution, direct_context);
   Expect(direct.requests.size() == 1 && direct_result.content == R"({"hits":0})",
          "a JSON answer without skill calls needs no schema round");
@@ -1628,7 +1630,7 @@ void TestManagedProgramSkills() {
   FakeModel looping;
   looping.replies = {
       ToolCalls(json::array({Call("read", "skill_read", {{"skillId", "kv-count"}})}))};
-  auto looping_context = pinned({"kv-count"});
+  auto looping_context = managed(true);
   const auto looping_result = looping.Executor().Execute(world.resolution, looping_context);
   Expect(looping_result.stop_reason == "plane_round_limit" &&
              !HasTool(looping.requests.at(3), "skill_read"),
