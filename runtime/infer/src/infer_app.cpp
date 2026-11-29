@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -977,6 +978,29 @@ bool SendAll(int fd, const std::string& payload) {
   return true;
 }
 
+// Waits until the upstream socket is readable. Returns false when the client
+// closed its connection first. The caller then closes the upstream socket, so
+// vLLM sees the disconnect and aborts the generation. A client that sends
+// more bytes after its complete request is not watched any more.
+bool WaitForUpstreamWhileClientConnected(int upstream_fd, int* client_fd) {
+  while (*client_fd >= 0) {
+    std::array<pollfd, 2> events{{{upstream_fd, POLLIN, 0}, {*client_fd, POLLIN, 0}}};
+    const int ready = poll(events.data(), events.size(), -1);
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready < 0) return true;  // recv() on the upstream reports the error.
+    if ((events[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) return false;
+    if ((events[1].revents & POLLIN) != 0) {
+      char byte = 0;
+      const ssize_t peeked = recv(*client_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+      if (peeked == 0) return false;
+      if (peeked > 0) *client_fd = -1;
+      else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+    }
+    if (events[0].revents != 0) return true;
+  }
+  return true;
+}
+
 std::string ForceConnectionClose(const std::string& request_text) {
   const std::size_t headers_end = request_text.find("\r\n\r\n");
   if (headers_end == std::string::npos) {
@@ -1167,7 +1191,8 @@ bool ProxyHttpRequest(
       !RequestWantsStream(request)) {
     auto response = naim::infer::runtime_support::ForwardHttpRequest(
         request,
-        upstream);
+        upstream,
+        client_fd);
     if (!response.has_value()) {
       return false;
     }
@@ -1208,7 +1233,15 @@ bool ProxyHttpRequest(
 
   std::array<char, 8192> buffer{};
   bool received_any_response = false;
+  int watched_client_fd = client_fd;
   while (true) {
+    if (!WaitForUpstreamWhileClientConnected(upstream_fd, &watched_client_fd)) {
+      std::cerr << "[naim-infer] proxy client closed; upstream request closed upstream="
+                << upstream.host << ":" << upstream.port << std::endl;
+      shutdown(upstream_fd, SHUT_RDWR);
+      close(upstream_fd);
+      return false;
+    }
     const ssize_t read_count = recv(upstream_fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       std::cerr << "[naim-infer] proxy recv failed upstream="
@@ -1246,7 +1279,8 @@ bool ProxyHttpRequest(
 
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
-    const UpstreamTarget& upstream) {
+    const UpstreamTarget& upstream,
+    int client_fd) {
   const int upstream_fd = ConnectTcpHost(upstream.host, upstream.port);
   if (upstream_fd < 0) {
     std::cerr << "[naim-infer] forward connect failed upstream="
@@ -1266,6 +1300,13 @@ std::optional<SimpleResponse> ForwardHttpRequest(
   std::string response;
   std::array<char, 8192> buffer{};
   while (true) {
+    if (!WaitForUpstreamWhileClientConnected(upstream_fd, &client_fd)) {
+      std::cerr << "[naim-infer] forward client closed; upstream request closed upstream="
+                << upstream.host << ":" << upstream.port << std::endl;
+      shutdown(upstream_fd, SHUT_RDWR);
+      close(upstream_fd);
+      return std::nullopt;
+    }
     const ssize_t read_count = recv(upstream_fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       std::cerr << "[naim-infer] forward recv failed upstream="
@@ -1779,8 +1820,9 @@ bool ProxyHttpRequest(
 
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
-    const UpstreamTarget& upstream) {
-  return ::ForwardHttpRequest(request, upstream);
+    const UpstreamTarget& upstream,
+    int client_fd) {
+  return ::ForwardHttpRequest(request, upstream, client_fd);
 }
 
 void SendErrorResponse(int client_fd, int status_code, const std::string& message) {

@@ -19,9 +19,12 @@ bool ProxyHttpRequest(
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream);
+// A valid client_fd is watched while the upstream works. When that client
+// closes, the upstream connection closes and the result is empty.
 std::optional<SimpleResponse> ForwardHttpRequest(
     const HttpRequest& request,
-    const UpstreamTarget& upstream);
+    const UpstreamTarget& upstream,
+    int client_fd = -1);
 void SendErrorResponse(int client_fd, int status_code, const std::string& message);
 bool RequestWantsStream(const HttpRequest& request);
 void HandleStreamingChatRequest(
