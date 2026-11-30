@@ -1551,10 +1551,15 @@ void TestPublicRetryAfterPlaneRound() {
 // it gets the skill index of the plane, skill_read, skill_run and the
 // background skill creation, but no skill creation inside the turn, and at
 // most 3 rounds. Its tool rounds go without the response schema, and an
-// answer that is not a JSON object gets one constrained round without tools.
+// answer that does not match the schema gets one constrained round without
+// tools, with the answer as its draft.
 void TestManagedProgramSkills() {
   World world("managed", true, true);
-  const auto managed = [&](bool plane_skills) {
+  const json verdict = {{"type", "object"},
+                        {"properties", {{"hits", {{"type", "integer"}}}}},
+                        {"required", json::array({"hits"})},
+                        {"additionalProperties", false}};
+  const auto managed = [&](bool plane_skills, const json& schema) {
     InteractionRequestContext context;
     context.request_id = "request-1";
     context.owner_kind = "user";
@@ -1562,7 +1567,7 @@ void TestManagedProgramSkills() {
         {"messages", json::array({{{"role", "user"}, {"content", "classify"}}})},
         {"response_format",
          {{"type", "json_schema"},
-          {"json_schema", {{"name", "verdict"}, {"schema", {{"type", "object"}}}}}}}};
+          {"json_schema", {{"name", "verdict"}, {"schema", schema}}}}}};
     context.structured_output_json = true;
     context.managed_inference = true;
     context.managed_plane_skills = plane_skills;
@@ -1571,9 +1576,9 @@ void TestManagedProgramSkills() {
     Expect(!error, "a managed request prepares its plane tools without error");
     return context;
   };
-  Expect(managed(false).plane_tools == nullptr,
+  Expect(managed(false, verdict).plane_tools == nullptr,
          "a managed request without plane_skills gets no plane tools");
-  auto context = managed(true);
+  auto context = managed(true, verdict);
   const auto& tools = context.plane_tools;
   Expect(tools && tools->managed() && tools->skills().size() == 11 &&
              tools->FindSkill("kv-count") != nullptr && tools->max_rounds() == 3,
@@ -1587,7 +1592,7 @@ void TestManagedProgramSkills() {
     FakeModel drafting;
     drafting.replies = {ToolCalls(json::array({Call("draft-1", "skill_draft", {{"name", "x"}})})),
                         Text(R"({"hits":0})")};
-    auto drafting_context = managed(true);
+    auto drafting_context = managed(true, verdict);
     drafting.Executor().Execute(world.resolution, drafting_context);
     Expect(ToolResult(drafting.requests.at(1).at("messages"), "draft-1").at("error") ==
                "authoring_disabled",
@@ -1612,8 +1617,11 @@ void TestManagedProgramSkills() {
              model.requests.at(1).value("reasoning_mode", "") == "instant" &&
              model.requests.at(2).value("reasoning_mode", "") == "instant",
          "the first round reasons fully; the rounds after a plane round use the instant budget");
-  Expect(ToolResult(model.requests.at(2).at("messages"), "run-1").at("status") == "ok",
-         "the final round keeps the skill results");
+  Expect(ToolResult(model.requests.at(2).at("messages"), "run-1").at("status") == "ok" &&
+             model.requests.at(2).at("messages").at(
+                 model.requests.at(2).at("messages").size() - 2) ==
+                 json({{"role", "assistant"}, {"content", "Two hits."}}),
+         "the final round keeps the skill results and the draft answer");
   Expect(result.completion_status == "completed" && result.content == R"({"hits":2})",
          "the answer is the JSON of the final round");
   const auto response = InteractionSessionPresenter{}.BuildResponseSpec(world.resolution, context, result);
@@ -1626,15 +1634,44 @@ void TestManagedProgramSkills() {
 
   FakeModel direct;
   direct.replies = {Text(R"({"hits":0})")};
-  auto direct_context = managed(true);
+  auto direct_context = managed(true, verdict);
   const auto direct_result = direct.Executor().Execute(world.resolution, direct_context);
   Expect(direct.requests.size() == 1 && direct_result.content == R"({"hits":0})",
-         "a JSON answer without skill calls needs no schema round");
+         "an answer that matches the schema needs no schema round");
+
+  // A JSON object can have the wrong fields when the model calls no skill.
+  FakeModel mismatch;
+  mismatch.replies = {Text(R"({"count":0})"), Text(R"({"hits":0})")};
+  auto mismatch_context = managed(true, verdict);
+  const auto mismatch_result = mismatch.Executor().Execute(world.resolution, mismatch_context);
+  Expect(mismatch.requests.size() == 2 && mismatch_result.content == R"({"hits":0})" &&
+             mismatch_result.completion_status == "completed",
+         "a JSON object that does not match the schema gets a schema round");
+  const auto& corrected = mismatch.requests.at(1);
+  const auto& messages = corrected.at("messages");
+  Expect(mismatch.structured.at(1) && corrected.contains("response_format") &&
+             !corrected.contains("tools") &&
+             corrected.value("reasoning_mode", "") == "instant" &&
+             !mismatch.requests.at(0).contains("reasoning_mode"),
+         "the schema round has the schema, no tools and the instant budget");
+  Expect(messages.at(messages.size() - 2) ==
+                 json({{"role", "assistant"}, {"content", R"({"count":0})"}}) &&
+             messages.back().at("role") == "user",
+         "the schema round gets the first answer as a draft");
+
+  // The validator cannot use this schema. The schema round returns the text of
+  // the draft again, and this is not an empty duplicate.
+  FakeModel repeated;
+  repeated.replies = {Text(R"({"hits":0})")};
+  auto repeated_context = managed(true, json::object({{"$ref", "#/definitions/missing"}}));
+  const auto repeated_result = repeated.Executor().Execute(world.resolution, repeated_context);
+  Expect(repeated.requests.size() == 2 && repeated_result.content == R"({"hits":0})",
+         "a schema round that repeats its draft keeps the answer");
 
   FakeModel looping;
   looping.replies = {
       ToolCalls(json::array({Call("read", "skill_read", {{"skillId", "kv-count"}})}))};
-  auto looping_context = managed(true);
+  auto looping_context = managed(true, verdict);
   const auto looping_result = looping.Executor().Execute(world.resolution, looping_context);
   Expect(looping_result.stop_reason == "plane_round_limit" &&
              !HasTool(looping.requests.at(3), "skill_read"),
