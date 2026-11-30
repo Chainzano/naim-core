@@ -54,3 +54,17 @@ if os.environ.get("NAIM_VLLM_FP8_SCALE_POLICY", "disabled").strip() != "disabled
     except Exception as exc:
         _log(f"FP8 scale hook installation failed: {exc}")
         raise
+
+
+try:
+    from naim_vllm_inkling_thinking_blocks import (
+        MAX_THINKING_BLOCKS,
+        install_inkling_thinking_block_limit,
+    )
+
+    if install_inkling_thinking_block_limit():
+        _log(f"installed Inkling 2 thinking block limit: {MAX_THINKING_BLOCKS}")
+except Exception as exc:
+    # vLLM can operate without this limit, and other vLLM versions do not
+    # support it. Thus this error does not stop the engine start.
+    _log(f"warning: Inkling 2 thinking block limit is not installed: {exc!r}")
