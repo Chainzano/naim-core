@@ -268,19 +268,6 @@ bool MatchesManagedResponseFormat(
     return false;
   }
 }
-// An auto attempt reached the plane reasoning budget before any answer
-// reached the client.
-struct ReasoningLimitReached {};
-
-// The engine closes a reasoning at its budget with the plane end text.
-bool ReasoningEndsWith(std::string_view reasoning, std::string_view end) {
-  while (!reasoning.empty() &&
-         std::isspace(static_cast<unsigned char>(reasoning.back())))
-    reasoning.remove_suffix(1);
-  return !end.empty() && reasoning.size() >= end.size() &&
-         reasoning.substr(reasoning.size() - end.size()) == end;
-}
-
 // The plane tool rounds of one default protocol session.
 struct PlaneSession {
   std::optional<PlaneToolsLoop> loop;
@@ -2345,40 +2332,26 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const std::string &session_id, const std::string &request_id,
     const nlohmann::json &payload, int segment_index, SendDeltaFn send_delta,
     SendEventFn send_event, std::function<bool()> context_acknowledged) const {
-  const auto attempt = [&](const nlohmann::json &attempt_payload,
-                           const std::string *raise_on_reasoning_end) {
-    return ExecuteAttempt(resolution, request_context, resolved_policy,
-                          session_id, request_id, attempt_payload,
-                          segment_index, send_delta, send_event,
-                          context_acknowledged, raise_on_reasoning_end);
-  };
   if (payload.value("reasoning_mode", nlohmann::json{}) != "auto")
-    return attempt(payload, nullptr);
-  // Auto starts with the standard budget. At the budget the engine closes
-  // the reasoning with the plane end text. Before any answer reaches the
-  // client, the request runs again with high reasoning and no budget.
+    return ExecuteAttempt(resolution, request_context, resolved_policy,
+                          session_id, request_id, payload, segment_index,
+                          send_delta, send_event, context_acknowledged, 0);
+  // The modes differ only in the reasoning budget: the prompt and the
+  // reasoning effort are the same. Thus auto runs one request with the high
+  // budget and reports the raise when the reasoning passes the standard
+  // budget. An earlier design stopped at the standard budget and ran the
+  // whole request again with high; that lost the reasoning of the first
+  // attempt (about 17 s of decode on gpu01, 2026-11-30).
   auto mode_payload = payload;
-  mode_payload["reasoning_mode"] = "standard";
-  const auto &end_text = resolution.desired_state.inference.reasoning_end_text;
-  if (end_text.empty() || !resolution.desired_state.interaction ||
-      !resolution.desired_state.interaction->reasoning)
-    return attempt(mode_payload, nullptr);
-  try {
-    return attempt(mode_payload, &end_text);
-  } catch (const ReasoningLimitReached &) {
-  }
-  if (!send_event("progress",
-                  nlohmann::json{{"request_id", request_id},
-                                 {"source", "runtime"},
-                                 {"phase", "model"},
-                                 {"segment_index", segment_index},
-                                 {"reasoning_mode", "high"},
-                                 {"reasoning_raised", true}}))
-    throw std::runtime_error("public progress delivery failed");
   mode_payload["reasoning_mode"] = "high";
-  auto result = attempt(mode_payload, nullptr);
-  result.summary.reasoning_raised = true;
-  return result;
+  const auto &interaction = resolution.desired_state.interaction;
+  const int raise_after = interaction && interaction->reasoning
+                              ? std::max(1, interaction->reasoning->standard)
+                              : 0;
+  return ExecuteAttempt(resolution, request_context, resolved_policy,
+                        session_id, request_id, mode_payload, segment_index,
+                        send_delta, send_event, context_acknowledged,
+                        raise_after);
 }
 
 StreamedInteractionSegmentResult
@@ -2389,7 +2362,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
     const std::string &session_id, const std::string &request_id,
     const nlohmann::json &payload, int segment_index, SendDeltaFn send_delta,
     SendEventFn send_event, std::function<bool()> context_acknowledged,
-    const std::string *raise_on_reasoning_end) const {
+    int raise_after_reasoning_deltas) const {
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
   const InteractionModelIdentityBuilder model_identity_builder;
   const InteractionTextPostProcessor text_post_processor;
@@ -2689,7 +2662,7 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       std::string openai_stream_raw_text;
       std::string openai_stream_emitted_text;
       std::size_t reasoning_streamed_bytes = 0;
-      std::string reasoning_tail;
+      int reasoning_deltas = 0;
       std::string transport_buffer = std::move(stream.initial_body);
       std::string sse_buffer;
       if (stream.chunked_transfer) {
@@ -2791,15 +2764,20 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
                         "failed to write downstream reasoning delta");
                 }
               }
-              if (raise_on_reasoning_end) {
-                reasoning_tail += InteractionReasoningTrace::Text(delta);
-                constexpr std::size_t kTail = 1024;
-                if (reasoning_tail.size() > kTail)
-                  reasoning_tail.erase(0, reasoning_tail.size() - kTail);
-                if (openai_stream_emitted_text.empty() &&
-                    accumulated_tool_calls.empty() &&
-                    ReasoningEndsWith(reasoning_tail, *raise_on_reasoning_end))
-                  throw ReasoningLimitReached{};
+              // The engine streams one reasoning delta for each token.
+              if (raise_after_reasoning_deltas > 0 &&
+                  !result.summary.reasoning_raised &&
+                  !InteractionReasoningTrace::Text(delta).empty() &&
+                  ++reasoning_deltas >= raise_after_reasoning_deltas) {
+                result.summary.reasoning_raised = true;
+                if (!send_event("progress",
+                                nlohmann::json{{"request_id", request_id},
+                                               {"source", "runtime"},
+                                               {"phase", "model"},
+                                               {"segment_index", segment_index},
+                                               {"reasoning_mode", "high"},
+                                               {"reasoning_raised", true}}))
+                  throw std::runtime_error("public progress delivery failed");
               }
               if (delta.contains("content")) {
                 const nlohmann::json& content = delta.at("content");
@@ -3059,8 +3037,6 @@ InteractionStreamSegmentExecutor::ExecuteAttempt(
       close_stream();
       throw;
     }
-  } catch (const ReasoningLimitReached &) {
-    throw;
   } catch (...) {
     if (!resolution.target->route_via_hostd_proxy &&
         runtime_text_support.IsBlank(result.cleaned_text)) {

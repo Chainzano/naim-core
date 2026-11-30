@@ -353,8 +353,8 @@ class InteractionStreamSegmentExecutor {
           std::function<bool()> context_acknowledged = {}) const;
 
 private:
-  // One model request. With raise_on_reasoning_end it stops when the
-  // reasoning ends with that text before any answer.
+  // One model request. With raise_after_reasoning_deltas above 0 it reports
+  // a reasoning raise when the reasoning reaches that number of deltas.
   StreamedInteractionSegmentResult
   ExecuteAttempt(const PlaneInteractionResolution &resolution,
                  const InteractionRequestContext &request_context,
@@ -363,7 +363,7 @@ private:
                  const nlohmann::json &payload, int segment_index,
                  SendDeltaFn send_delta, SendEventFn send_event,
                  std::function<bool()> context_acknowledged,
-                 const std::string *raise_on_reasoning_end) const;
+                 int raise_after_reasoning_deltas) const;
 
   BuildInteractionUpstreamBodyFn build_interaction_upstream_body_;
   OpenStreamingRequestFn open_streaming_request_;
