@@ -116,7 +116,7 @@ struct InteractionSegmentSummary {
   int stream_first_delta_ms = 0;
   bool marker_seen = false;
   int dispatch_queue_wait_ms = 0;
-  // An auto request reached the standard budget and ran again with high.
+  // The reasoning of an auto request passed the standard budget.
   bool reasoning_raised = false;
 };
 
