@@ -13,6 +13,8 @@
 #include <string_view>
 #include <thread>
 
+#include <nlohmann/json-schema.hpp>
+
 #include "browsing/plane_browsing_service.h"
 #include "infra/controller_local_node.h"
 #include "interaction/interaction_completion_policy_support.h"
@@ -241,6 +243,30 @@ bool IsDuplicateContinuationSegment(
   const std::string previous =
       NormalizeContinuationText(segments.back().text);
   return !previous.empty() && previous == candidate;
+}
+// The tool rounds of a managed turn have no response schema. True when their
+// final answer already has the requested format. A schema that the validator
+// cannot use gives false: the constrained round is then the safe result.
+bool MatchesManagedResponseFormat(
+    const nlohmann::json& payload,
+    const std::string& text) {
+  const nlohmann::json value = nlohmann::json::parse(text, nullptr, false);
+  if (!value.is_object()) {
+    return false;
+  }
+  const auto format = payload.find("response_format");
+  if (format == payload.end() || !format->is_object() ||
+      format->value("type", nlohmann::json{}) != "json_schema") {
+    return true;
+  }
+  try {
+    nlohmann::json_schema::json_validator validator;
+    validator.set_root_schema(format->at("json_schema").at("schema"));
+    validator.validate(value);
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
 }
 // An auto attempt reached the plane reasoning budget before any answer
 // reached the client.
@@ -1376,10 +1402,12 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   }
   nlohmann::json current_payload = plane.base_payload;
   // A managed request with program skills: constrained JSON decoding cannot
-  // emit a tool call, so the model calls the skills without the schema, and a
-  // final answer that is not a JSON object gets one constrained round without
-  // tools.
+  // emit a tool call, so the model calls the skills without the schema. A
+  // final answer that does not match the schema gets one constrained round
+  // without tools. That round gets the answer as a draft, so it does not
+  // reason from the start again.
   bool managed_schema_round = false;
+  bool managed_draft = false;
   for (int segment_index = 0;; ++segment_index) {
     if (!managed_schema_round) {
       ApplyPlaneTools(plane, &current_payload);
@@ -1399,9 +1427,11 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
       nlohmann::json round_payload = current_payload;
       // vLLM also constrains decoding by response_format.
       if (managed_tool_round) round_payload.erase("response_format");
-      // A time-limited managed turn reasons fully in its first round; after a
-      // plane round, the tool rounds and the schema round use the instant budget.
-      if (request_context.managed_inference && PlaneRounds(plane) > 0) {
+      // A time-limited managed turn reasons fully in its first round. The
+      // rounds after a plane round and a schema round with a draft use the
+      // instant budget.
+      if (request_context.managed_inference &&
+          (managed_draft || PlaneRounds(plane) > 0)) {
         round_payload["reasoning_mode"] = "instant";
       }
       upstream_body = build_interaction_upstream_body_(
@@ -1488,7 +1518,9 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
         ParseIntHeader(upstream.headers, "x-naim-dispatch-queue-wait-ms", 0);
     summary.model_metrics = ReadInteractionModelMetrics(upstream_payload);
     summary.marker_seen = marker_seen_in_segment;
-    if (!has_tool_calls && !plane.after_round &&
+    // A schema round replaces its draft and is not a continuation of it, so the
+    // same text is a correct answer.
+    if (!has_tool_calls && !plane.after_round && !managed_schema_round &&
         IsDuplicateContinuationSegment(result.segments, clean_text)) {
       result.completion_status = "completed";
       result.stop_reason = "duplicate_continuation_segment";
@@ -1552,13 +1584,24 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     }
     plane.after_round = false;
     if (managed_tool_round && request_context.structured_output_json &&
-        !nlohmann::json::parse(clean_text, nullptr, false).is_object()) {
+        !MatchesManagedResponseFormat(original_payload, clean_text)) {
       managed_schema_round = true;
+      managed_draft = !clean_text.empty();
       result.content.clear();
       current_payload = plane.base_payload;
       current_payload.erase("tools");
       current_payload.erase("tool_choice");
       current_payload.erase("parallel_tool_calls");
+      if (managed_draft) {
+        current_payload["messages"].push_back(
+            {{"role", "assistant"}, {"content", clean_text}});
+        current_payload["messages"].push_back(
+            {{"role", "user"},
+             {"content",
+              "Return your answer as one JSON value that matches the required "
+              "response schema. Keep its conclusions and add each missing "
+              "field."}});
+      }
       continue;
     }
 
