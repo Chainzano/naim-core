@@ -245,6 +245,16 @@ void VllmFlashInferWorkspaceUsesPersistentModelCache() {
 
 } // namespace
 
+void UpstreamHealthWatchStopsAfterFailuresInARow() {
+  naim::infer::UpstreamHealthWatch watch(3);
+  Expect(!watch.Observe(false) && !watch.Observe(false),
+         "two failures must not stop the runtime");
+  Expect(!watch.Observe(true) && watch.failures() == 0,
+         "a healthy check must reset the failures");
+  Expect(!watch.Observe(false) && !watch.Observe(false) && watch.Observe(false),
+         "three failures in a row must stop the runtime");
+}
+
 int infer_readiness_policy_tests() {
   LlamaRpcLeafDoesNotRequireReplicaTopology();
   LlamaRpcGatewayRequiresReplicaTopology();
@@ -255,5 +265,6 @@ int infer_readiness_policy_tests() {
   VllmTurboQuantModeFollowsKvCacheDtype();
   VllmRuntimeHookPathIsAlwaysPrepended();
   VllmFlashInferWorkspaceUsesPersistentModelCache();
+  UpstreamHealthWatchStopsAfterFailuresInARow();
   return 0;
 }
