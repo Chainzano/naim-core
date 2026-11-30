@@ -1,10 +1,12 @@
 #include "runtime/local_runtime.h"
 
 #include <chrono>
+#include <iostream>
 #include <thread>
 #include <unistd.h>
 
 #include "runtime/infer_prewarm_support.h"
+#include "runtime/infer_readiness_policy.h"
 #include "runtime/infer_replica_support.h"
 #include "runtime/infer_runtime_support.h"
 
@@ -72,9 +74,31 @@ int LocalRuntime::Run() {
   gateway_server_.Start();
   runtime_support::TouchReadyFile();
   WriteCurrentRuntimeStatus("running");
+  // The local engine (vLLM) is checked every 5 s; 6 failed checks in a row
+  // (30 s) stop the runtime, so the container restarts with a new engine.
+  constexpr auto kUpstreamCheckInterval = std::chrono::seconds(5);
+  UpstreamHealthWatch upstream_watch(6);
+  auto next_upstream_check =
+      std::chrono::steady_clock::now() + kUpstreamCheckInterval;
   while (!signal_service_.StopRequested()) {
     EnsureReplicaLeadersPrewarmed();
     WriteCurrentRuntimeStatus("running");
+    if (upstream_.has_value() &&
+        std::chrono::steady_clock::now() >= next_upstream_check) {
+      next_upstream_check =
+          std::chrono::steady_clock::now() + kUpstreamCheckInterval;
+      if (upstream_watch.Observe(runtime_support::ProbeUrl(
+              UpstreamBaseUrl(*upstream_) + "/health"))) {
+        std::cerr << "[naim-inferctl] the model engine failed "
+                  << upstream_watch.failures()
+                  << " health checks in a row; stopping for a restart"
+                  << std::endl;
+        WriteCurrentRuntimeStatus("failed");
+        gateway_server_.Stop();
+        inference_server_.Stop();
+        return 1;
+      }
+    }
     std::this_thread::sleep_for(std::chrono::seconds(2));
   }
   WriteCurrentRuntimeStatus("stopping");
