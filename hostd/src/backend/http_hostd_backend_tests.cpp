@@ -60,6 +60,8 @@ public:
           "request\nassignments/next\nbuildhost\n" + std::to_string(sequence));
       assignment_wait_ms = nlohmann::json::parse(decrypted).value("wait_ms", 0);
       assignment_control_only = nlohmann::json::parse(decrypted).value("control_only", false);
+      assignment_busy_plane =
+          nlohmann::json::parse(decrypted).value("busy_plane", std::string{});
       assignment_workspace_release_allowed =
           nlohmann::json::parse(decrypted).value("workspace_release_allowed",
                                                  true);
@@ -145,6 +147,7 @@ public:
   mutable std::atomic_int max_active_requests{0};
   mutable int assignment_wait_ms = 0;
   mutable bool assignment_control_only = false;
+  mutable std::string assignment_busy_plane;
   mutable bool assignment_workspace_release_allowed = true;
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
@@ -229,6 +232,14 @@ void TestAssignmentClaimUsesLongPollWindow() {
              !support.assignment_workspace_release_allowed &&
              !support.assignment_control_only,
          "a full maintenance pool also disabled ordinary training claims");
+  Expect(support.assignment_busy_plane.empty(),
+         "an ordinary claim had a busy plane");
+  Expect(!backend.ClaimRuntimeRequest("buildhost", "main").has_value() &&
+             support.assignment_busy_plane == "main" &&
+             support.assignment_control_only &&
+             !support.assignment_workspace_release_allowed &&
+             support.assignment_wait_ms == 1000,
+         "a request claim during an update did not carry its limits");
 }
 
 void TestTransitionReopensSessionWhenPostOpenHeartbeatFails() {

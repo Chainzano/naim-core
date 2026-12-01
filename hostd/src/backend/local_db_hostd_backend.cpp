@@ -18,6 +18,13 @@ LocalDbHostdBackend::ClaimNextHostAssignment(const std::string &node_name,
                                         workspace_release_allowed);
 }
 
+std::optional<naim::HostAssignment>
+LocalDbHostdBackend::ClaimRuntimeRequest(const std::string &node_name,
+                                         const std::string &busy_plane) {
+  const std::lock_guard lock(mutex_);
+  return store_.ClaimNextHostAssignment(node_name, true, false, busy_plane);
+}
+
 bool LocalDbHostdBackend::TransitionClaimedHostAssignment(
     const int assignment_id,
     const naim::HostAssignmentStatus status,

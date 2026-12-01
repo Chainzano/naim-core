@@ -36,6 +36,12 @@ class HostdBackend {
     throw std::runtime_error("Training publication requires a control check.");
   }
   virtual bool IsTrainingAssignmentClosed(int) { return false; }
+  // Claims a runtime request while this worker updates `busy_plane`. The
+  // requests of this plane or service stay in the queue.
+  virtual std::optional<naim::HostAssignment>
+  ClaimRuntimeRequest(const std::string &, const std::string &) {
+    return std::nullopt;
+  }
   virtual nlohmann::json RequestModelArtifactChunk(
       const std::string& requester_node_name,
       const std::string& source_node_name,

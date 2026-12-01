@@ -72,6 +72,27 @@ HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name,
   return support_.ParseAssignmentPayload(payload["assignment"]);
 }
 
+std::optional<naim::HostAssignment>
+HttpHostdBackend::ClaimRuntimeRequest(const std::string &node_name,
+                                      const std::string &busy_plane) {
+  EnsureSession(node_name, "claiming a runtime request");
+  const auto payload = SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/assignments/next",
+      nlohmann::json{
+          {"node_name", node_name},
+          {"preferred_control_transport", "http-long-poll"},
+          {"control_only", true},
+          {"workspace_release_allowed", false},
+          {"busy_plane", busy_plane},
+          {"wait_ms", 1000},
+      },
+      "assignments/next");
+  if (!payload.contains("assignment") || payload["assignment"].is_null()) {
+    return std::nullopt;
+  }
+  return support_.ParseAssignmentPayload(payload["assignment"]);
+}
+
 bool HttpHostdBackend::TransitionClaimedHostAssignment(
     const int assignment_id, const naim::HostAssignmentStatus status,
     const std::string &status_message) {

@@ -27,23 +27,16 @@ ENV HOST=0.0.0.0 \
     CC=/usr/bin/gcc \
     NAIM_VOICE_MAKER_REQUIRED_DEVICE=@NAIM_VOICE_MAKER_REQUIRED_DEVICE@
 
-# espeak-ng/ffmpeg are the TTS audio toolchain; gcc/libc6-dev/python3-dev allow
-# runtime JIT of small native extensions. The rest is provided by the
-# voice-maker-python-deps base image.
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends --no-install-suggests espeak-ng ffmpeg gcc libc6-dev python3-dev \
-  && rm -rf /var/lib/apt/lists/* \
-  && mkdir -p /models /tmp/naim-voice-maker /runtime/voice-maker
+# The voice-maker-python-deps base image has all packages and the alignment
+# model. This image must build without package or model servers.
+RUN mkdir -p /models /tmp/naim-voice-maker /runtime/voice-maker
 
 RUN groupadd --gid 10002 naim-voice-gateway \
   && useradd --uid 10002 --gid 10002 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin naim-voice-gateway \
   && groupadd --gid 10003 naim-voice-model \
   && useradd --uid 10003 --gid 10003 --no-create-home --home-dir /naim/private --shell /usr/sbin/nologin naim-voice-model
 
-RUN python3 -m pip install --break-system-packages --no-cache-dir aiohttp==3.14.3 num2words==0.5.14 ctc-segmentation==1.7.5 phonemizer==3.3.0 silero-vad==6.2.3 onnxruntime==1.30.0
-
 ENV NAIM_VOICE_ALIGNMENT_CACHE=/opt/naim/phoneme-alignment
-RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('facebook/wav2vec2-xlsr-53-espeak-cv-ft', revision='2c733782da5604684829819a5eb744c193fe9398', cache_dir='/opt/naim/phoneme-alignment', allow_patterns=['*.json', '*.safetensors', 'pytorch_model.bin'])"
 
 COPY runtime/voice-maker/server.py runtime/voice-maker/gateway.py runtime/voice-maker/model_gateway.py runtime/voice-maker/service_key.py runtime/voice-maker/entrypoint.py runtime/voice-maker/alignment.py /runtime/voice-maker/
 

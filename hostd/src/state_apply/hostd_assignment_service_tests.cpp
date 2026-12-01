@@ -5,7 +5,9 @@
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
+#include <sqlite3.h>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -30,6 +32,15 @@ public:
       throw std::runtime_error("The Controller connection was interrupted.");
     }
     return local_.ClaimNextHostAssignment(node, control_only, release_allowed);
+  }
+  std::optional<naim::HostAssignment>
+  ClaimRuntimeRequest(const std::string &node,
+                      const std::string &busy_plane) override {
+    if (interrupt_.exchange(false)) {
+      injected_ = true;
+      throw std::runtime_error("The Controller connection was interrupted.");
+    }
+    return local_.ClaimRuntimeRequest(node, busy_plane);
   }
   bool TransitionClaimedHostAssignment(int id, naim::HostAssignmentStatus state,
                                        const std::string &message) override {
@@ -131,6 +142,10 @@ public:
   std::atomic<bool> *interrupt_claim = nullptr;
   mutable int training_assignment = 0;
   mutable bool reconciled_after_launch = false;
+  mutable std::vector<std::string> requests;
+  mutable bool update_active = false;
+  mutable bool overlap = false;
+  mutable bool lease_renewed = false;
   naim::DesiredState
   RebaseStateForRuntimeRoot(naim::DesiredState, const std::string &,
                             const std::optional<std::string> &) const override {
@@ -308,11 +323,23 @@ public:
     throw std::runtime_error(
         "Unexpected support operation: BuildModelArtifactManifest");
   }
-  void ApplyKnowledgeVaultService(const nlohmann::json &, const std::string &,
-                                  const std::string &, HostdBackend *,
+  // The update waits until the requests of other planes are complete.
+  void ApplyKnowledgeVaultService(const nlohmann::json &payload,
+                                  const std::string &, const std::string &,
+                                  HostdBackend *,
                                   const std::optional<int> &) const override {
-    throw std::runtime_error(
-        "Unexpected support operation: ApplyKnowledgeVaultService");
+    std::unique_lock lock(mutex);
+    if (!payload.contains("wait_for")) {
+      requests.push_back("second update");
+      return;
+    }
+    update_active = true;
+    const bool done = changed.wait_for(lock, std::chrono::seconds(30), [&] {
+      return requests.size() >= payload.at("wait_for").get<std::size_t>();
+    });
+    update_active = false;
+    if (!done)
+      throw std::runtime_error("An update blocked the requests of others.");
   }
   void InspectKnowledgeVaultService(const nlohmann::json &, const std::string &,
                                     const std::string &, HostdBackend *,
@@ -326,11 +353,42 @@ public:
     throw std::runtime_error(
         "Unexpected support operation: StopKnowledgeVaultService");
   }
-  void ExecuteRuntimeHttpProxy(const nlohmann::json &, const std::string &,
-                               const std::string &, HostdBackend *,
-                               const std::optional<int> &) const override {
-    throw std::runtime_error(
-        "Unexpected support operation: ExecuteRuntimeHttpProxy");
+  void ExecuteRuntimeHttpProxy(const nlohmann::json &payload,
+                               const std::string &, const std::string &,
+                               HostdBackend *,
+                               const std::optional<int> &id) const override {
+    const auto name = payload.at("name").get<std::string>();
+    if (name == "long") {
+      // Make the claim old. The lease renewal must change its time.
+      const auto execute = [&](const char *sql) {
+        sqlite3 *raw = nullptr;
+        sqlite3_stmt *statement = nullptr;
+        Check(sqlite3_open(database.c_str(), &raw) == SQLITE_OK &&
+                  sqlite3_busy_timeout(raw, 5000) == SQLITE_OK &&
+                  sqlite3_prepare_v2(raw, sql, -1, &statement, nullptr) ==
+                      SQLITE_OK &&
+                  sqlite3_bind_int(statement, 1, *id) == SQLITE_OK,
+              "The lease check could not open the database.");
+        const bool row = sqlite3_step(statement) == SQLITE_ROW;
+        sqlite3_finalize(statement);
+        sqlite3_close(raw);
+        return row;
+      };
+      execute("UPDATE host_assignments SET updated_at=datetime('now','-40 "
+              "seconds') WHERE id=?1");
+      for (int attempt = 0; attempt < 75 && !lease_renewed; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        lease_renewed =
+            execute("SELECT 1 FROM host_assignments WHERE id=?1 AND "
+                    "updated_at>datetime('now','-20 seconds')");
+      }
+    }
+    const std::lock_guard lock(mutex);
+    overlap |= update_active && name == "own";
+    requests.push_back(name);
+    changed.notify_all();
+    if (name == "failed")
+      throw std::runtime_error("The runtime request failed.");
   }
   void ExecuteHostSelfUpdate(const nlohmann::json &, const std::string &,
                              const std::optional<std::string> &,
@@ -472,6 +530,84 @@ int hostd_assignment_service_tests() {
     Check(fair_store.LoadHostAssignment(id)->status ==
               naim::HostAssignmentStatus::Applied,
           "A concurrent maintenance result was lost.");
+  // Requests of other planes do not wait for an update. A connection error or
+  // a failed request does not stop this.
+  const auto update_database = (root / "update.sqlite").string();
+  naim::ControllerStore update_store(update_database);
+  update_store.Initialize();
+  const auto add_update = [&](const std::string &plane, const std::string &type,
+                              const Json &payload) {
+    naim::HostAssignment assignment;
+    assignment.node_name = "fixture";
+    assignment.plane_name = plane;
+    assignment.assignment_type = type;
+    assignment.max_attempts = 1;
+    assignment.desired_state_json = payload.dump();
+    return update_store.EnsureHostAssignment(assignment);
+  };
+  const auto request = [&](const std::string &target, const std::string &name) {
+    return add_update("runtime-http-proxy:" + target + ":" + name,
+                      "runtime-http-proxy", {{"name", name}});
+  };
+  const int update =
+      add_update("knowledge-vault:kv", "knowledge-vault-apply",
+                 {{"wait_for", 3}});
+  LocalFactory update_factory(update_database);
+  Support update_support;
+  update_support.database = update_database;
+  HostdObservationService update_observations(update_factory, update_support);
+  HostdAssignmentService update_service(update_factory, update_support,
+                                        update_observations);
+  std::vector<int> request_ids;
+  std::thread sender([&] {
+    {
+      std::unique_lock lock(update_support.mutex);
+      while (!update_support.update_active) {
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        lock.lock();
+      }
+    }
+    update_factory.interrupt_claim = true;
+    request_ids = {request("knowledge-vault:kv", "own"),
+                   request("skills:plane", "failed"),
+                   request("skills:plane", "long"),
+                   request("skill-runner:other", "next")};
+  });
+  bool update_finished = false;
+  try {
+    update_service.ApplyNextAssignment(
+        update_database, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, "fixture", root.string(), std::nullopt,
+        root.string(), ComposeMode::Skip);
+    update_finished = true;
+  } catch (const std::runtime_error &) {
+  }
+  sender.join();
+  Check(update_finished, "A request error stopped the update worker.");
+  Check(update_factory.claim_interrupted,
+        "The fixture did not interrupt a request claim during an update.");
+  Check(update_store.LoadHostAssignment(update)->status ==
+                naim::HostAssignmentStatus::Applied &&
+            !update_support.overlap,
+        "The update failed or used its service during the update.");
+  Check(update_support.lease_renewed,
+        "A long request lost its lease during an update.");
+  const auto request_status = [&](std::size_t index) {
+    return update_store.LoadHostAssignment(request_ids.at(index))->status;
+  };
+  Check(request_status(0) == naim::HostAssignmentStatus::Pending &&
+            request_status(1) == naim::HostAssignmentStatus::Failed &&
+            request_status(2) == naim::HostAssignmentStatus::Applied &&
+            request_status(3) == naim::HostAssignmentStatus::Applied,
+        "A request had an incorrect result during an update.");
+  // After the update, the worker continues with the waiting request.
+  update_service.ApplyNextAssignment(
+      update_database, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+      std::nullopt, std::nullopt, "fixture", root.string(), std::nullopt,
+      root.string(), ComposeMode::Skip);
+  Check(request_status(0) == naim::HostAssignmentStatus::Applied,
+        "The request of the updated service was lost.");
   std::filesystem::remove_all(root);
   return 0;
 }
