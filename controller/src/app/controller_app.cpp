@@ -6,6 +6,7 @@
 #include "app/controller_time_support.h"
 #include "auth/registration_invites.h"
 #include "auth/service_account_scopes.h"
+#include "interaction/service_conversation_admin_service.h"
 #include "training/training_executor_contract.h"
 #include "training/training_controller_link.h"
 #include "naim/security/crypto_utils.h"
@@ -253,6 +254,32 @@ int ControllerApp::RunAccessKeyCommand() {
   return 0;
 }
 
+int ControllerApp::RunServiceConversationsCommand() {
+  const auto action = cli_.Argument(0).value_or("");
+  if (action != "show" && action != "delete")
+    throw std::runtime_error("use: service-conversations show|delete");
+  const auto plane = cli_.plane().value_or("");
+  const auto account_id = cli_.service_account().value_or("");
+  if (plane.empty() || account_id.empty())
+    throw std::runtime_error("--plane and --service-account are required");
+  const auto expected_sessions = cli_.expected_sessions();
+  if (action == "delete" && !expected_sessions.has_value())
+    throw std::runtime_error(
+        "--expected-sessions must be a whole number of 1 or more; use "
+        "service-conversations show to get it");
+
+  const auto db_path = ResolveDbPath(cli_.db());
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const ServiceConversationAdminService service;
+  const auto payload =
+      action == "show" ? service.Show(store, plane, account_id)
+                       : service.Delete(store, db_path, plane, account_id,
+                                        *expected_sessions);
+  std::cout << payload.dump() << '\n';
+  return 0;
+}
+
 int ControllerApp::Run() {
   if (!cli_.HasCommand()) {
     cli_.PrintUsage(std::cout);
@@ -469,6 +496,9 @@ int ControllerApp::Run() {
     }
     if (command == "plane-service-token") {
       return RunPlaneServiceTokenCommand();
+    }
+    if (command == "service-conversations") {
+      return RunServiceConversationsCommand();
     }
     const auto controller_target =
         ResolveControllerTarget(cli_.controller(), db_arg);

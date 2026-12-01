@@ -501,6 +501,79 @@ bool InteractionRepository::DeleteInteractionSessionForOwner(
   }
 }
 
+InteractionOwnerDataCounts InteractionRepository::CountInteractionDataForOwner(
+    const std::string& plane_name,
+    const std::string& owner_kind,
+    const std::optional<int>& owner_user_id) const {
+  // One statement reads all counts from the same database state.
+  Statement statement(
+      db_,
+      "WITH owned AS (SELECT session_id FROM interaction_sessions WHERE plane_name = ?1 AND" +
+          OwnerWhereClause() +
+          ") SELECT (SELECT COUNT(*) FROM owned), "
+          "(SELECT COUNT(*) FROM interaction_messages "
+          "WHERE session_id IN (SELECT session_id FROM owned)), "
+          "(SELECT COUNT(*) FROM interaction_summaries "
+          "WHERE session_id IN (SELECT session_id FROM owned)), "
+          "(SELECT COUNT(*) FROM interaction_archives "
+          "WHERE session_id IN (SELECT session_id FROM owned));");
+  int index = 1;
+  statement.BindText(index++, plane_name);
+  BindOwnerFilters(statement, &index, owner_kind, owner_user_id);
+  if (!statement.StepRow()) {
+    throw std::runtime_error("failed to count the conversations");
+  }
+  return InteractionOwnerDataCounts{
+      sqlite3_column_int(statement.raw(), 0),
+      sqlite3_column_int(statement.raw(), 1),
+      sqlite3_column_int(statement.raw(), 2),
+      sqlite3_column_int(statement.raw(), 3),
+  };
+}
+
+std::vector<InteractionSessionArchivePaths>
+InteractionRepository::LoadInteractionArchivePathsForOwner(
+    const std::string& plane_name,
+    const std::string& owner_kind,
+    const std::optional<int>& owner_user_id) const {
+  Statement statement(
+      db_,
+      "SELECT s.session_id, s.archive_path, COALESCE(a.archive_path, '') "
+      "FROM (SELECT session_id, archive_path FROM interaction_sessions "
+      "WHERE plane_name = ?1 AND" +
+          OwnerWhereClause() +
+          ") s LEFT JOIN interaction_archives a ON a.session_id = s.session_id "
+          "ORDER BY s.session_id;");
+  int index = 1;
+  statement.BindText(index++, plane_name);
+  BindOwnerFilters(statement, &index, owner_kind, owner_user_id);
+  std::vector<InteractionSessionArchivePaths> sessions;
+  while (statement.StepRow()) {
+    InteractionSessionArchivePaths session;
+    session.session_id = ToColumnText(statement.raw(), 0);
+    for (const int column : {1, 2}) {
+      auto path = ToColumnText(statement.raw(), column);
+      if (!path.empty()) session.paths.push_back(std::move(path));
+    }
+    sessions.push_back(std::move(session));
+  }
+  return sessions;
+}
+
+void InteractionRepository::DeleteInteractionSessionsForOwner(
+    const std::string& plane_name,
+    const std::string& owner_kind,
+    const std::optional<int>& owner_user_id) {
+  Statement statement(
+      db_,
+      "DELETE FROM interaction_sessions WHERE plane_name = ?1 AND" +
+          OwnerWhereClause() + ";");
+  int index = 1;
+  statement.BindText(index++, plane_name);
+  BindOwnerFilters(statement, &index, owner_kind, owner_user_id);
+  statement.StepDone();
+}
+
 InteractionSessionRecord InteractionRepository::ReadInteractionSession(sqlite3_stmt* statement) {
   InteractionSessionRecord session;
   session.session_id = ToColumnText(statement, 0);
