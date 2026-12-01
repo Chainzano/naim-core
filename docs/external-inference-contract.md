@@ -352,7 +352,7 @@ every effect of the version except `none` (`allowed_effects`, see `skills-factor
 placement rule chooses where the program runs (see "Client executor"). A failed check is a tool
 result, not an HTTP error. Error codes include `skill_unavailable`, `version_not_approved`,
 `ctx_groups_missing`, `chain_invalid`, `invalid_arguments`, `effect_not_allowed`,
-`client_capability_missing`, `runner_unavailable`, `runner_busy`, `timeout`, `skill_revoked`,
+`client_capability_missing`, `runner_unavailable`, `runner_busy`, `timeout`, `skill_blocked`,
 `client_result_invalid`, `client_protocol`, `skill_violation_reported`, `skill_call_expired`,
 `skill_call_interrupted` and `plane_round_limit`.
 
@@ -382,10 +382,11 @@ Execution:
 - The controller sends a busy runner (`503 busy`) the run again with a short backoff while the call
   has time left; `runner_busy` comes only at the time limit. `limits.timeout_ms` bounds the whole
   call, also across client answers.
-- A run that breaks the program contract revokes the called version through SkillsFactory (the
-  upstream SkillsFactory when the controller has one) with the reason `executor: <violation>`; the
-  tool result is `{"error":"skill_revoked"}`. A chain version that the program names as the source
-  is only a hint from untrusted code: it is added to the reason and is not revoked.
+- A run that breaks the program contract blocks the called version only for the model that ran it,
+  with the reason `executor: <violation>`; the tool result is `{"error":"skill_blocked"}`. Other
+  models can use the version until the operator revokes it. A blocked version that the model
+  selects gives the same error. A chain version that the program names as the source is only a
+  hint from untrusted code: it is added to the reason and gets no block (see `skills-factory.md`).
 
 ### Skill creation
 
@@ -403,9 +404,9 @@ rules of skill creation in the system prompt:
   the prompt (the same package rules in a response and in a job) list the fields, the usage
   headings, the `module:Class` entrypoint, the class attribute `skill_id = "<skillId>"`, the `ctx`
   API, the test import path and one complete example draft.
-- `skill_revoke {"skillId","version","reason"}` revokes a version of a skill that a model created in
-  this plane, through the revoke path of SkillsFactory (the upstream when the controller has one).
-  The reason is `model: <reason>`. Result: `{"status":"revoked","skillId","version"}`.
+- `skill_revoke {"skillId","version","reason"}` blocks an approved version of a skill that a model
+  created in this plane, only for the model that calls it. The reason is `model: <reason>`.
+  Result: `{"status":"blocked","skillId","version"}`.
 - `skill_create_background {"task","skillId"?,"extends"?}` starts a background job and returns at
   once `{"jobId","status":"queued"}`. The model answers the user without waiting.
 
@@ -426,8 +427,8 @@ plane. The controller reads the stored desired state again at each call of `skil
   first version), that no other plane has attached, and that no skill extends unless a model
   created that skill in this plane too; else `{"error":"not_allowed"}`. A new current version
   would otherwise reach other planes and the child skills of the operator. The model cannot change
-  operator skills, built-in skills or the skills of another plane. `skill_revoke` has the same
-  rule.
+  operator skills, built-in skills or the skills of another plane. `skill_revoke` needs only a
+  skill that a model created in this plane, because it has no effect on other models.
 - `extends` names a program skill of the plane (an available skill or a skill that this creation
   approved); the default parent version is its current version.
 - The controller checks the input with the version input rules, then creates the version in
@@ -711,8 +712,8 @@ checks the answer of an open device call of the same owner and session (else the
   operation of a device group that the version declares (`files`, `devices`, `ui`) or of `clock`
   or `random`; a `knowledge` or `http` entry must come from the ctx route. Else
   `client_protocol`.
-- `failed` with a `violation`: `skill_violation_reported`; the report is logged and the version is
-  not revoked (a client must not revoke a shared skill). Without a violation the error code is the
+- `failed` with a `violation`: `skill_violation_reported`; the report is logged and the version
+  gets no block (the client is not trusted). Without a violation the error code is the
   part of `error` before `:` when it is one of `static_check`, `timeout`, `memory_limit`,
   `output_limit`, `message_limit`, `ctx_call_limit`, `journal_limit`, `invalid_arguments`,
   `program_exit`, `executor_error` or `user_denied`, else `client_failed`; the message has at
@@ -720,7 +721,8 @@ checks the answer of an open device call of the same owner and session (else the
 - `unavailable` (the sandbox does not work, a package fetch failed): the plane runs the call once
   with `naim_ctx`, from an empty journal; the call stays in the plane. After the ctx route served
   an operation of the call, `unavailable` is `client_protocol`: a rerun would repeat the effects.
-- These client faults never revoke a version. The plane runner keeps its own revocation rule.
+- These client faults never block or revoke a version. A violation in the plane runner has its
+  own rule (see "Execution").
 - A success is the normal `skill_run` result; the receipt has `placement: "device"`, `executor`,
   `durationMs` (from the client, bounded by `timeout_ms`) and `ctxReceipts`: the receipt of each
   served operation, and each other client receipt with `"origin":"client"`.

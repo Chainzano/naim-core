@@ -251,11 +251,18 @@ void TestAuthoringOwnership() {
                                               {{"skillId", "made-own"},
                                                {"version", 1},
                                                {"reason", "wrong totals"}})}));
-  const auto revoked = store.LoadSkillVersion("made-own", 1);
-  Expect(results.at("r3").at("status") == "revoked" && revoked->review_status == "revoked" &&
-             revoked->review_reason == "model: wrong totals" &&
-             world.revoke_reasons.back() == "model: wrong totals",
-         "the model revokes a version of its own skill through the revoke path");
+  Expect(results.at("r3").at("status") == "blocked" && world.Blocks().size() == 1 &&
+             world.Blocks().front().model_plane == "tools-plane" &&
+             world.Blocks().front().skill_id == "made-own" &&
+             world.Blocks().front().reason == "model: wrong totals" &&
+             store.LoadSkillVersion("made-own", 1)->review_status == "approved",
+         "the model stops only its own use of a version of a model skill");
+  results = PlaneRound(loop, json::array({Call("r4", "skill_revoke",
+                                              {{"skillId", "made-own"},
+                                               {"version", 7},
+                                               {"reason", "x"}})}));
+  Expect(results.at("r4").at("error") == "version_not_approved" && world.Blocks().size() == 1,
+         "the model cannot block a version that does not exist");
   // The operator narrows the binding; a later model version keeps it.
   auto binding = *store.LoadPlaneSkillBinding("tools-plane", "made-own");
   binding.allowed_effects.clear();
@@ -270,14 +277,16 @@ void TestAuthoringOwnership() {
          "a later model version does not change the binding that the operator set");
 
   // A model skill that another plane uses, or that an operator skill
-  // extends, stays as it is: its new current version would reach them.
+  // extends, gets no new version: it would reach them. The model can stop
+  // its own use of a version.
   store.ReplaceDesiredState(OtherPlane({"made-own"}), 1);
   results = PlaneRound(
       loop, json::array({Call("o1", "skill_draft", Draft("made-own", {"read"})),
                          Call("o2", "skill_revoke",
                               {{"skillId", "made-own"}, {"version", 2}, {"reason", "x"}})}));
   Expect(results.at("o1").at("error") == "not_allowed" &&
-             results.at("o2").at("error") == "not_allowed" &&
+             results.at("o2").at("status") == "blocked" && world.Blocks().size() == 2 &&
+             world.Blocks().at(1).model_plane == "tools-plane" &&
              results.at("o1").at("message").get<std::string>().find("another plane") !=
                  std::string::npos &&
              store.LoadSkillVersions("made-own").size() == 2 &&
@@ -294,7 +303,7 @@ void TestAuthoringOwnership() {
                          Call("c2", "skill_revoke",
                               {{"skillId", "made-own"}, {"version", 2}, {"reason", "x"}})}));
   Expect(results.at("c1").at("error") == "not_allowed" &&
-             results.at("c2").at("error") == "not_allowed" &&
+             results.at("c2").at("status") == "blocked" && world.Blocks().size() == 2 &&
              results.at("c1").at("message").get<std::string>().find("op-child") !=
                  std::string::npos &&
              store.LoadSkillVersion("made-own", 2)->review_status == "approved",
@@ -610,6 +619,23 @@ void TestAuthoringJobs() {
   };
   Expect(next_request("session-b").skill_authoring_notices.empty(),
          "another session does not get the notice");
+  // A model of a multi-model plane uses the skills of the parent plane, but
+  // its blocks have the name of its member plane.
+  Expect(next_request("session-b").plane_tools->scope().model_plane == "tools-plane",
+         "the primary model has the name of its plane");
+  {
+    auto member = world.resolution;
+    member.desired_state.plane_name = "tools-plane--second";
+    member.desired_state.parent_plane = "tools-plane";
+    InteractionRequestContext next;
+    next.request_id = "request-member";
+    next.payload = UserPayload("hi");
+    next.owner_kind = "user";
+    Expect(!jobs.service.ResolveRequestPlaneTools(member, &next) && next.plane_tools &&
+               next.plane_tools->scope().model_plane == "tools-plane--second" &&
+               next.plane_tools->scope().desired_state.plane_name == "tools-plane",
+           "a member model uses the parent skills with its own blocks");
+  }
   const auto failed_request = next_request("session-a");
   auto noticed = next_request("session-a");
   Expect(failed_request.skill_authoring_notices.size() == 1 &&

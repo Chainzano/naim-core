@@ -176,9 +176,10 @@ std::string SkillAuthoringInstruction(bool background) {
                "for one skill in one response. When the creation can take long, call "
                "skill_create_background and answer the user without waiting. When the user "
                "asks to create a skill and use it, create it with skill_draft and call it with "
-               "skill_run after the approval. Call skill_revoke for a version of a skill that a "
-               "model created in this plane when its results are wrong. Only skills that a "
-               "model created in this plane can get new versions.\n\n") +
+               "skill_run after the approval. Call skill_revoke to stop your use of a version "
+               "of a skill that a model created in this plane when its results are wrong. Other "
+               "models can still use it. Only skills that a model created in this plane can get "
+               "new versions.\n\n") +
            kProgramRules;
   }
   return std::string(R"rules(You create one NAIM program skill for this plane. Do not talk to a user. Only create the skill.
@@ -553,19 +554,21 @@ json PlaneToolsLoop::RevokeSkill(const json& arguments) const {
   }
   const auto skill_id = arguments.at("skillId").get<std::string>();
   const int version = arguments.at("version").get<int>();
-  if (const auto problem = ModelSkillChangeProblem(store, skill_id, plane); !problem.empty()) {
-    return ErrorContent("not_allowed", problem);
+  // The block has an effect only on this model, so the skill can also be in
+  // another plane or have a child skill of the operator.
+  if (!IsModelSkillOfPlane(store, skill_id, plane)) {
+    return ErrorContent("not_allowed",
+                        "Skill '" + skill_id + "' was not created by a model in this plane");
   }
-  if (!tools_->backends().revoke) {
-    return ErrorContent("authoring_unavailable", "SkillsFactory is not available");
+  const auto record = store.LoadSkillVersion(skill_id, version);
+  if (!record || record->review_status != "approved") {
+    return ErrorContent("version_not_approved", "Version " + std::to_string(version) +
+                                                    " of skill '" + skill_id +
+                                                    "' is not approved");
   }
-  try {
-    tools_->backends().revoke(scope.db_path, skill_id, version,
-                              "model: " + arguments.at("reason").get<std::string>());
-  } catch (const std::exception& error) {
-    return ErrorContent("revoke_failed", error.what());
-  }
-  return json{{"status", "revoked"}, {"skillId", skill_id}, {"version", version}};
+  store.BlockSkillVersionForModel({scope.model_plane, skill_id, version,
+                                   "model: " + arguments.at("reason").get<std::string>(), ""});
+  return json{{"status", "blocked"}, {"skillId", skill_id}, {"version", version}};
 }
 
 json PlaneToolsLoop::CreateInBackground(const json& arguments) const {

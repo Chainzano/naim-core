@@ -712,7 +712,6 @@ PlaneToolsBackends DefaultPlaneToolsBackends(PlaneKnowledgeTransport knowledge) 
         return RunControllerOperation(knowledge, scope, op, args, timeout_ms);
       },
       nullptr,
-      nullptr,
       nullptr};
 }
 

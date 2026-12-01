@@ -92,17 +92,8 @@ class InteractionHttpService {
   const InteractionHttpSupport& support_for_proxy() const { return support_; }
 
   // The plane tools backends of this process: the plane skill runner, the
-  // Knowledge Vault and WebGateway, the revoker and skill creation.
+  // Knowledge Vault and WebGateway, and skill creation.
   naim::controller::PlaneToolsBackends MakePlaneToolsBackends() const;
-
-  using PlaneSkillRevoker = std::function<void(const std::string& db_path,
-                                               const std::string& skill_id,
-                                               int version,
-                                               const std::string& reason)>;
-  // Revokes a program version that broke its contract in a plane tool call.
-  void SetPlaneSkillRevoker(PlaneSkillRevoker revoker) {
-    plane_skill_revoker_ = std::move(revoker);
-  }
 
   using SkillsFactoryRequester =
       std::function<HttpResponse(const std::string& db_path, const HttpRequest& request)>;
@@ -158,7 +149,6 @@ class InteractionHttpService {
 
  private:
   InteractionHttpSupport support_;
-  PlaneSkillRevoker plane_skill_revoker_;
   SkillsFactoryRequester skills_factory_requester_;
   PlaneSkillAttacher plane_skill_attacher_;
 };

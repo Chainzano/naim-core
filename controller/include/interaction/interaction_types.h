@@ -220,6 +220,9 @@ struct InteractionRequestContext {
   // creation, but no skill creation inside the turn.
   bool managed_inference = false;
   bool managed_plane_skills = false;
+  // The plane that runs the model of this request: the member plane for a
+  // model of a multi-model plane. Empty: the plane of the plane tools.
+  std::string model_plane;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =
