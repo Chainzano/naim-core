@@ -886,17 +886,19 @@ void TestEmptyFileUploadTicket() {
   const auto claimed = store.ClaimNextHostAssignment(job.node_name);
   Expect(claimed.has_value(), "publication fixture was not claimed");
   const auto before = store.LoadHostAssignment(claimed->id)->progress_json;
-  const auto poll = [&](bool saving_completed_work = false) {
+  const auto poll_response = [&](bool saving_completed_work = false) {
     const auto message = "assignments/" + std::to_string(claimed->id) + "/progress";
-    return DecryptResponse(Send(service, db,
-                                EncryptedHostRequest(
-                                    "/api/v1/hostd/" + message, job.node_name,
-                                    token, message, ++sequence,
-                                    json{{"control_poll", true},
-                                         {"saving_completed_work",
-                                          saving_completed_work}})),
-                           job.node_name, token, message)
-        .at("continue");
+    return DecryptResponse(
+        Send(service, db,
+             EncryptedHostRequest(
+                 "/api/v1/hostd/" + message, job.node_name, token, message,
+                 ++sequence,
+                 json{{"control_poll", true},
+                      {"saving_completed_work", saving_completed_work}})),
+        job.node_name, token, message);
+  };
+  const auto poll = [&](bool saving_completed_work = false) {
+    return poll_response(saving_completed_work).at("continue");
   };
   Expect(poll() == true, "running work could not publish checked files");
   Expect(store.LoadHostAssignment(claimed->id)->progress_json == before,
@@ -980,9 +982,41 @@ void TestEmptyFileUploadTicket() {
   Expect(poll(true) == false, "a failed job retained publication permission");
   job.status = "running";
   store.UpsertModelTrainingJob(job);
+  store.UpdateHostAssignmentProgress(claimed->id,
+                                     json{{"report", final_report}}.dump());
+  Expect(poll_response(true).at("closed") == false,
+         "an active assignment closed before its terminal transition");
   store.UpdateHostAssignmentStatus(claimed->id, naim::HostAssignmentStatus::Applied);
-  Expect(poll(true) == false,
+  const auto closed_poll = poll_response(true);
+  Expect(closed_poll.at("continue") == false,
          "an already finished assignment continued publication");
+  Expect(closed_poll.at("closed") == true,
+         "a finished assignment did not confirm its closure");
+  auto closed = *store.LoadHostAssignment(claimed->id);
+  closed.status = naim::HostAssignmentStatus::Failed;
+  Expect(naim::TrainingAssignmentClosed(closed),
+         "a failed assignment with its final receipt stayed open");
+  for (const auto status : {naim::HostAssignmentStatus::Pending,
+                            naim::HostAssignmentStatus::Claimed,
+                            naim::HostAssignmentStatus::Superseded}) {
+    closed.status = status;
+    Expect(!naim::TrainingAssignmentClosed(closed),
+           "an assignment without a confirmed outcome closed");
+  }
+  closed.status = naim::HostAssignmentStatus::Failed;
+  const json changes = {{"job_id", "other-job"},
+                        {"assignment_id", claimed->id + 1},
+                        {"status", "publishing"}};
+  for (const auto &[field, value] : changes.items()) {
+    auto other = final_report;
+    other[field] = value;
+    closed.progress_json = json{{"report", other}}.dump();
+    Expect(!naim::TrainingAssignmentClosed(closed),
+           "an unbound or unfinished receipt closed an assignment");
+  }
+  closed.progress_json = "{}";
+  Expect(!naim::TrainingAssignmentClosed(closed),
+         "a lost lease without a final receipt closed an assignment");
 }
 
 }  // namespace

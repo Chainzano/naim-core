@@ -850,6 +850,101 @@ int hostd_training_runtime_command_support_tests() {
                }),
            "retained transfers blocked control, exceeded launcher capacity or lost work");
   }
+  if (const char *binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+    // Only a confirmed outcome removes a stopped container. The workspace
+    // files stay, and a lost lease without a receipt keeps its container.
+    const auto directory = root / "closed-containers";
+    const auto tools = directory / "bin";
+    const auto removed = directory / "removed";
+    fs::create_directories(tools);
+    naim::ControllerStore store((directory / "controller.sqlite").string());
+    store.Initialize();
+    std::string names, inspections;
+    for (const std::string name : {"closed", "lost-lease"}) {
+      const auto output = directory / name;
+      fs::create_directories(output);
+      naim::ModelTrainingJobRecord job;
+      job.id = name;
+      job.node_name = "compute";
+      job.status = "failed";
+      job.output_root = output.string();
+      job.training_config_json = "{}";
+      store.UpsertModelTrainingJob(job);
+      naim::HostAssignment assignment;
+      assignment.node_name = "compute";
+      assignment.plane_name = "training:" + name;
+      assignment.assignment_type = "model-training-run";
+      assignment.desired_state_json = json{{"job_id", name}}.dump();
+      const int id = store.EnsureHostAssignment(assignment);
+      const json report = {
+          {"job_id", name}, {"assignment_id", id}, {"status", "failed"}};
+      store.UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Claimed);
+      if (name == "closed")
+        store.UpdateHostAssignmentProgress(id, json{{"report", report}}.dump());
+      store.UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Failed);
+      {
+        std::ofstream file(output /
+                           ("training-job-" + std::to_string(id) + ".json"));
+        file << json{{"job_id", name},
+                     {"output_root", output.string()},
+                     {"training_config", json::object()}}
+                    .dump();
+      }
+      { std::ofstream(output / "training-report.json") << report.dump(); }
+      // A failed assignment does not accept more logs.
+      if (name == "closed")
+        std::ofstream(output / "logs.jsonl")
+            << json{{"attempt", id}, {"level", "info"}, {"message", "late"}}
+                   .dump()
+            << "\n";
+      names += " " + name;
+      inspections += "*" + name + ") printf '%s\\n' " +
+                     command_support.ShellQuote(json{
+                         {"labels",
+                          {{"naim.training.assignment", std::to_string(id)},
+                           {"naim.training.job", name},
+                           {"naim.training.output", output.string()}}},
+                         {"state", {{"Running", false}, {"ExitCode", 1}}}}
+                                                    .dump()) +
+                     ";;\n";
+    }
+    {
+      std::ofstream script(tools / "docker");
+      script << "#!/bin/sh\ncase \"$1\" in\nps) case \"$*\" in\n"
+             << "*.Names*) printf '%s\\n'" << names << ";;\nesac;;\n"
+             << "inspect) case \"$*\" in\n"
+             << inspections << "esac;;\n"
+             << "rm) shift; printf '%s\\n' \"$*\" >> "
+             << command_support.ShellQuote(removed.string()) << ";;\nesac\n";
+    }
+    fs::permissions(tools / "docker", fs::perms::owner_all);
+    const auto config = directory / "config.json";
+    { std::ofstream(config) << "{}"; }
+    const auto executable_path =
+        tools.string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "");
+    Expect(command_support.RunCommandOk(
+               "env PATH=" + command_support.ShellQuote(executable_path) + " " +
+               command_support.ShellQuote(binary) +
+               " apply-next-assignment --db " +
+               command_support.ShellQuote(store.db_path()) +
+               " --node compute --state-root " +
+               command_support.ShellQuote((directory / "state").string()) +
+               " --storage-root " +
+               command_support.ShellQuote(directory.string()) + " --config " +
+               command_support.ShellQuote(config.string()) +
+               " --compose-mode skip"),
+           "closed container reconciliation failed");
+    std::ifstream input(removed);
+    const std::string calls((std::istreambuf_iterator<char>(input)), {});
+    Expect(calls == "closed\n",
+           "reconciliation kept a closed container, removed an unconfirmed "
+           "container or used a forced removal: " +
+               calls);
+    Expect(fs::exists(directory / "closed/logs.jsonl") &&
+               fs::exists(directory / "closed/training-report.json") &&
+               fs::exists(directory / "lost-lease/training-report.json"),
+           "container removal changed the workspace files");
+  }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";
   return 0;

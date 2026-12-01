@@ -258,7 +258,13 @@ std::uint64_t TrainingStorageReservation(const Json &config,
   return bytes;
 }
 void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
-                            std::uint64_t target, const Json &keep_versions) {
+                            std::uint64_t target, const Json &keep_versions,
+                            const Json &cache) {
+  // Workspace links pin all cached files. Another trim cannot free space.
+  const bool measured = cache.is_object() && cache.value("complete", false) &&
+                        cache.contains("reclaimable_bytes");
+  if (measured && cache.at("reclaimable_bytes") == 0)
+    return;
   const auto host = store.LoadRegisteredHost(node);
   if (!host ||
       Json::parse(host->capabilities_json)
@@ -269,6 +275,13 @@ void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
   const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
   if (mode && std::string(mode) == "preview")
     return;
+  Json plan = {{"cache_trim", true},
+               {"node_name", node},
+               {"target_free_bytes", target},
+               {"keep_versions", keep_versions}};
+  if (measured)
+    plan["reclaimable_bytes"] = cache.at("reclaimable_bytes");
+  plan["trim_key"] = naim::ComputeSha256Hex(plan.dump());
   std::optional<HostAssignment> latest;
   const auto plane = "training-cache-trim:" + node;
   for (const auto &assignment :
@@ -283,15 +296,20 @@ void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
     if (const auto stamp =
             store.LoadControllerSetting("training.storage.trim-last." + node)) {
       const auto age = ControllerTimeSupport::HeartbeatAgeSeconds(*stamp);
-      if (age && *age >= 0 && *age < 30)
+      // Wait longer when the same request removed no files. A change of the
+      // target, the kept versions or the reclaimable bytes is a new request.
+      const auto progress = Json::parse(latest->progress_json, nullptr, false);
+      const auto receipt = progress.is_object()
+                               ? progress.value("cache_trim", Json::object())
+                               : Json::object();
+      const bool no_effect =
+          latest->status == HostAssignmentStatus::Applied &&
+          receipt.value("trim_key", Json()) == plan.at("trim_key") &&
+          receipt.value("removed_files", Json()) == 0;
+      if (age && *age >= 0 && *age < (no_effect ? 15 * 60 : 30))
         return;
     }
   }
-  Json plan = {{"cache_trim", true},
-               {"node_name", node},
-               {"target_free_bytes", target},
-               {"keep_versions", keep_versions}};
-  plan["trim_key"] = naim::ComputeSha256Hex(plan.dump());
   HostAssignment assignment;
   assignment.node_name = node;
   assignment.plane_name = plane;
@@ -552,7 +570,8 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
           std::max(target, node.value("reserve_bytes", std::uint64_t{0}) * 2);
     if (target && target <= node.value("total_bytes", std::uint64_t{0}) &&
         target > node.value("free_bytes", std::uint64_t{0}))
-      QueueTrainingCacheTrim(store_, name, target, Json(trim_keep[name]));
+      QueueTrainingCacheTrim(store_, name, target, Json(trim_keep[name]),
+                             node.value("cache", Json()));
   }
   const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
   if (mode && std::string(mode) == "preview")

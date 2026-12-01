@@ -5,8 +5,11 @@
 #include "training/training_storage_lifecycle.h"
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 
 int training_workspace_lifecycle_tests() {
@@ -189,6 +192,56 @@ int training_workspace_lifecycle_tests() {
                 !shared.at("model").contains("transfer") &&
                 configuration.at("executor_files").empty(),
             "a checked local copy was rebuilt for the next action");
+      const auto trims = [&] {
+        return store.LoadHostAssignments("compute", std::nullopt,
+                                         "training-cache-trim:compute");
+      };
+      const auto queue = [&](std::uint64_t reclaimable) {
+        naim::controller::QueueTrainingCacheTrim(
+            store, "compute", 100, Json::array(),
+            {{"complete", true}, {"reclaimable_bytes", reclaimable}});
+      };
+      const auto finish = [&](std::uint64_t removed, int age_seconds) {
+        const auto latest = trims().back();
+        const auto plan = Json::parse(latest.desired_state_json).at("plan");
+        store.UpdateHostAssignmentStatus(latest.id,
+                                         naim::HostAssignmentStatus::Claimed);
+        store.UpdateHostAssignmentProgress(
+            latest.id, Json{{"cache_trim",
+                             {{"trim_key", plan.at("trim_key")},
+                              {"removed_files", removed}}}}
+                           .dump());
+        store.UpdateHostAssignmentStatus(latest.id,
+                                         naim::HostAssignmentStatus::Applied);
+        const std::time_t queued = std::time(nullptr) - age_seconds;
+        std::ostringstream stamp;
+        stamp << std::put_time(std::gmtime(&queued), "%Y-%m-%d %H:%M:%S");
+        store.UpsertControllerSetting("training.storage.trim-last.compute",
+                                      stamp.str());
+      };
+      queue(0);
+      check(trims().empty(), "a fully pinned cache queued a trim");
+      queue(8);
+      check(trims().size() == 1, "removable cache files did not queue a trim");
+      finish(0, 60);
+      queue(8);
+      check(trims().size() == 1, "a trim with no effect repeated each minute");
+      queue(16);
+      check(trims().size() == 2,
+            "new reclaimable files waited for the earlier trim");
+      finish(1, 60);
+      queue(16);
+      check(trims().size() == 3, "an effective trim could not continue");
+      finish(0, 16 * 60);
+      queue(16);
+      check(trims().size() == 4, "a trim with no effect never ran again");
+      finish(0, 60);
+      naim::controller::QueueTrainingCacheTrim(store, "compute", 200,
+                                               Json::array(), Json());
+      check(trims().size() == 5,
+            "missing cache telemetry or a new target blocked a trim");
+      store.UpdateHostAssignmentStatus(trims().back().id,
+                                       naim::HostAssignmentStatus::Superseded);
       compute.capabilities_json = original;
       store.UpsertRegisteredHost(compute);
     }

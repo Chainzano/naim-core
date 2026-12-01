@@ -35,6 +35,7 @@ class HostdBackend {
   virtual bool MayContinueTrainingPublication(int, bool = false) {
     throw std::runtime_error("Training publication requires a control check.");
   }
+  virtual bool IsTrainingAssignmentClosed(int) { return false; }
   virtual nlohmann::json RequestModelArtifactChunk(
       const std::string& requester_node_name,
       const std::string& source_node_name,

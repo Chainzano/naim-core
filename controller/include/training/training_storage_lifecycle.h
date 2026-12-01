@@ -12,7 +12,8 @@ nlohmann::json TrainingStoragePolicy(ControllerStore &store,
                                      const std::string &node);
 void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
                             std::uint64_t target_free_bytes,
-                            const nlohmann::json &keep_versions);
+                            const nlohmann::json &keep_versions,
+                            const nlohmann::json &cache);
 void ValidateTrainingStoragePolicy(const nlohmann::json &policy);
 class TrainingStorageLifecycle {
 public:

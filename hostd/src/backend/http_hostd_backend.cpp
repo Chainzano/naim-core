@@ -121,6 +121,16 @@ bool HttpHostdBackend::MayContinueTrainingPublication(
   return result.value("continue", false);
 }
 
+bool HttpHostdBackend::IsTrainingAssignmentClosed(int assignment_id) {
+  EnsureSession(configured_node_name_, "checking training closure");
+  const auto result = SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
+          "/progress",
+      nlohmann::json{{"control_poll", true}, {"saving_completed_work", true}},
+      "assignments/" + std::to_string(assignment_id) + "/progress");
+  return result.value("closed", false);
+}
+
 nlohmann::json HttpHostdBackend::RequestModelArtifactChunk(
     const std::string &requester_node_name, const std::string &source_node_name,
     const std::string &source_path, const std::uintmax_t offset,

@@ -445,6 +445,27 @@ int hostd_training_artifact_publication_tests() {
                 std::filesystem::exists(cache),
             "cache pressure did not evict unused data or lost a pending or "
             "pinned input");
+      check(receipt.at("removed_files").get<std::uintmax_t>() > 0,
+            "a trim receipt did not count its removed files");
+      const auto repeated = naim::hostd::TrimTrainingFileCache(
+          {{"plan", trim},
+           {"_training_path_context", job.at("_training_path_context")}},
+          [] { return true; });
+      check(repeated.at("complete") == true &&
+                repeated.at("removed_files") == 0,
+            "a trim without removable files reported an effect");
+      const auto partial =
+          root / "partial-storage/training/cache/files" / unused_sha;
+      std::filesystem::create_directories(partial);
+      {
+        std::ofstream data(partial / "payload.partial");
+        data << std::string(8192, 'x');
+      }
+      check(naim::hostd::TrainingFileCacheUsage(
+                (root / "partial-storage").string())
+                    .at("reclaimable_bytes")
+                    .get<std::uintmax_t>() > 0,
+            "an unfinished download was not counted as reclaimable");
       trim["target_free_bytes"] = std::uint64_t{1};
       bool changed_plan_rejected = false;
       try {

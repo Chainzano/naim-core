@@ -1894,7 +1894,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
         }
         return context.EncryptedResponse(
             &host, "assignments/" + std::to_string(assignment_id) + "/progress",
-            json{{"continue", may_continue}, {"assignment_id", assignment_id}});
+            json{{"continue", may_continue},
+                 {"closed", naim::TrainingAssignmentClosed(*assignment)},
+                 {"assignment_id", assignment_id}});
       }
       if (assignment->assignment_type == "model-training-run" &&
           assignment->status == naim::HostAssignmentStatus::Claimed) {
