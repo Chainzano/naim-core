@@ -46,6 +46,20 @@ except Exception as exc:
     raise
 
 
+try:
+    from naim_vllm_inkling_json_whitespace import (
+        MAX_WHITESPACE,
+        install_inkling_json_whitespace_limit,
+    )
+
+    if install_inkling_json_whitespace_limit():
+        _log(f"installed Inkling 2 JSON whitespace limit: {MAX_WHITESPACE}")
+except Exception as exc:
+    # vLLM can operate without this limit. Other vLLM versions do not support
+    # it, so this error does not stop the next hook.
+    _log(f"warning: Inkling 2 JSON whitespace limit is not installed: {exc!r}")
+
+
 if os.environ.get("NAIM_VLLM_FP8_SCALE_POLICY", "disabled").strip() != "disabled":
     try:
         from naim_vllm_entrypoint import _install_fp8_scale_hook
