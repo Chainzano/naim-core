@@ -23,6 +23,7 @@ DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 NFT = "/usr/sbin/nft"
 FINDMNT = "/usr/bin/findmnt"
 STATE = Path("/run/naim/runtime-networks")
+PURPOSE_LABEL = "io.naim.model-boundary-purpose"
 CONTROL_ROOT = Path("/var/lib/naim-node/model-runtime-control")
 DATA_ROOT = Path("/var/lib/naim-node/model-runtime-data")
 ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent", "LANG": "C"}
@@ -438,6 +439,24 @@ def remove_network(network, purpose, expected_id):
     record_path(network["Name"]).unlink(missing_ok=True)
 
 
+def recover_record(identifier, args):
+    """Restore the record of a model network after a hostd replacement.
+
+    The records are in the hostd container, but Docker keeps the network and the
+    host kernel keeps its guard. Only root can make a guard, and its name has the
+    full network ID. Thus the guard and the label prove that hostd made this network.
+    """
+    network = inspect_network(identifier)
+    table, _ = network_guard(network, purpose=args.purpose, for_removal=True)
+    if (network["Name"] != args.network or
+            (network.get("Labels") or {}).get(PURPOSE_LABEL) != args.purpose or
+            not has_table(table)):
+        raise ValueError("runtime network has no operator admission")
+    # A crash during the removal can then use the record to remove the guard.
+    store_record(network, args.purpose)
+    return {"id": network["Id"], "name": network["Name"], "purpose": args.purpose}
+
+
 def validate_model_arguments(args):
     if (args.purpose not in ("voice-model", "inference-model") or not args.plane or
             not re.fullmatch(r"[a-zA-Z0-9_-]+", args.plane) or
@@ -485,13 +504,13 @@ def execute(args):
         if args.ensure:
             raise ValueError("network removal cannot also create a network")
         if previous is None:
-            # No owned admission means no deletion authority. An absent network
-            # is an idempotent no-op; an unrecorded existing one is not adopted.
+            # An absent network is an idempotent no-op. An existing one without
+            # a record needs its exact guard as proof.
             existing = run(DOCKER + ["network", "ls", "--filter", "name=^" + args.network + "$",
                                      "--format", "{{.ID}}" ]).stdout.strip()
-            if existing:
-                raise ValueError("runtime network has no operator admission")
-            return
+            if not existing:
+                return
+            previous = recover_record(existing, args)
         if previous["purpose"] != args.purpose or (args.network_id and args.network_id != previous["id"]):
             raise ValueError("runtime network admission changed")
         if network_exists(previous["id"]):
@@ -525,10 +544,10 @@ def execute(args):
         exists = run(DOCKER + ["network", "ls", "--filter", "name=^" + args.network + "$", "--format", "{{.ID}}" ]).stdout.strip()
         if not exists:
             run(DOCKER + ["network", "create", "--internal", "--ipv6=false",
-                          "--label", "io.naim.model-boundary-purpose=" + args.purpose, args.network])
+                          "--label", PURPOSE_LABEL + "=" + args.purpose, args.network])
     network = inspect_network(args.network)
     table, rules = network_guard(network, args.controller_host, args.controller_port, args.purpose)
-    if args.purpose in ("voice-model", "inference-model") and network.get("Labels", {}).get("io.naim.model-boundary-purpose") != args.purpose:
+    if args.purpose in ("voice-model", "inference-model") and network.get("Labels", {}).get(PURPOSE_LABEL) != args.purpose:
         raise ValueError("voice model network lacks operator admission")
     if previous and previous["id"] != network["Id"]:
         remove_deleted_guard(previous["id"])
