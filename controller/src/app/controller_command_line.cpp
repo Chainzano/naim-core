@@ -1,10 +1,12 @@
 #include "app/controller_command_line.h"
 
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 
 namespace naim::controller {
 
@@ -35,6 +37,11 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
          "<UTC SQL timestamp>] [--ensure] [--db <path>]\n"
       << "  naim-controller access-key list [--db <path>]\n"
       << "  naim-controller access-key revoke --name <name> [--db <path>]\n"
+      << "  naim-controller service-conversations show --plane <plane-name> "
+         "--service-account <account-id> [--db <path>]\n"
+      << "  naim-controller service-conversations delete --plane <plane-name> "
+         "--service-account <account-id> --expected-sessions <count> "
+         "[--db <path>]\n"
       << "  naim-controller issue-installation-grant --plan-fingerprint "
          "<sha256> --node-public-key <pem-file> --accounts <json-file> "
          "--output <json-file> [--expires-in <300..3600>] [--db <path>]\n"
@@ -239,6 +246,21 @@ std::optional<std::string> ControllerCommandLine::output_file() const {
 
 std::optional<std::string> ControllerCommandLine::secret_file() const {
   return FindOptionValue("--secret-file");
+}
+
+std::optional<std::string> ControllerCommandLine::service_account() const {
+  return FindOptionValue("--service-account");
+}
+
+std::optional<int> ControllerCommandLine::expected_sessions() const {
+  // FindIntOption accepts "26abc" as 26. A permanent removal must not.
+  const auto value = FindOptionValue("--expected-sessions").value_or("");
+  const char* const end = value.data() + value.size();
+  int count = 0;
+  const auto result = std::from_chars(value.data(), end, count);
+  return result.ec == std::errc{} && result.ptr == end && count > 0
+             ? std::optional(count)
+             : std::nullopt;
 }
 
 std::optional<int> ControllerCommandLine::expires_in() const {

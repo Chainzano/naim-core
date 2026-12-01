@@ -70,6 +70,19 @@ class InteractionRepository final {
       const std::string& session_id,
       const std::string& owner_kind,
       const std::optional<int>& owner_user_id);
+  InteractionOwnerDataCounts CountInteractionDataForOwner(
+      const std::string& plane_name,
+      const std::string& owner_kind,
+      const std::optional<int>& owner_user_id) const;
+  std::vector<InteractionSessionArchivePaths> LoadInteractionArchivePathsForOwner(
+      const std::string& plane_name,
+      const std::string& owner_kind,
+      const std::optional<int>& owner_user_id) const;
+  // Foreign keys also delete the messages, summaries and archive records.
+  void DeleteInteractionSessionsForOwner(
+      const std::string& plane_name,
+      const std::string& owner_kind,
+      const std::optional<int>& owner_user_id);
 
  private:
   static InteractionSessionRecord ReadInteractionSession(sqlite3_stmt* statement);

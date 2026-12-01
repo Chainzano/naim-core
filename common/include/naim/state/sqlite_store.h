@@ -11,6 +11,7 @@
 
 namespace naim {
 
+class InteractionOwnerRemoval;
 class SkillsFactoryRepository;
 
 enum class HostAssignmentStatus {
@@ -668,6 +669,19 @@ struct InteractionArchiveRecord {
   std::string updated_at;
 };
 
+struct InteractionOwnerDataCounts {
+  int sessions = 0;
+  int messages = 0;
+  int summaries = 0;
+  int archives = 0;
+};
+
+// The archive paths that the database has for one session.
+struct InteractionSessionArchivePaths {
+  std::string session_id;
+  std::vector<std::string> paths;
+};
+
 struct PlaneDelegatedOwnerSurface {
   int id = 0;
   std::string username;
@@ -1038,6 +1052,15 @@ public:
   bool DeleteInteractionSessionForOwner(
       const std::string &plane_name, const std::string &session_id,
       const std::string &owner_kind, const std::optional<int> &owner_user_id);
+  InteractionOwnerDataCounts CountInteractionDataForOwner(
+      const std::string &plane_name, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id) const;
+  // Starts a transaction that deletes all sessions of one owner in one plane.
+  // Other changes of this store are part of the transaction until the result
+  // is committed or destroyed. Destroy the result before this store.
+  std::unique_ptr<InteractionOwnerRemoval> BeginInteractionOwnerRemoval(
+      const std::string &plane_name, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id, int expected_sessions);
   std::optional<std::string>
   LoadControllerSetting(const std::string &setting_key) const;
   void UpsertControllerSetting(const std::string &setting_key,

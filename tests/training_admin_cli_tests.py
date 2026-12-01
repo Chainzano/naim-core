@@ -84,6 +84,130 @@ class TrainingAdminCliTests(unittest.TestCase):
         self.assertEqual(json.loads(self.run_cli('access-key', 'list').stdout), [])
         self.run_cli('access-key', 'rotate', '--name', 'deployer', success=False)
 
+    def add_conversation(self, session, plane, owner, user=None, archive=''):
+        content = json.dumps({'content': 'PRIVATE-CONVERSATION-TEXT'})
+        with self.connection() as database:
+            database.execute('PRAGMA foreign_keys=ON')
+            database.execute('INSERT INTO interaction_sessions(session_id,plane_name,owner_kind,owner_user_id,archive_path) '
+                             'VALUES (?,?,?,?,?)', (session, plane, owner, user, archive))
+            database.executemany('INSERT INTO interaction_messages(session_id,seq,role,kind,content_json) VALUES (?,?,?,?,?)',
+                                 [(session, number, 'user', 'user', content) for number in range(3)])
+            database.execute('INSERT INTO interaction_summaries(session_id,summary_json) VALUES (?,?)', (session, content))
+            if archive:
+                database.execute('INSERT INTO interaction_archives(session_id,plane_name,owner_kind,owner_user_id,archive_path) '
+                                 'VALUES (?,?,?,?,?)', (session, plane, owner, user, archive))
+
+    def conversation_rows(self):
+        tables = ('interaction_sessions', 'interaction_messages', 'interaction_summaries', 'interaction_archives')
+        with self.connection() as database:
+            return {table: database.execute(f'SELECT * FROM {table} ORDER BY 1,2').fetchall() for table in tables}
+
+    def test_service_conversations_removal(self):
+        with self.connection() as database:
+            database.executemany("INSERT INTO planes(name,shared_disk_name,state) VALUES (?,?,'running')",
+                                 [('plane-a', 'a'), ('plane-b', 'b')])
+            user = database.execute("SELECT id FROM users WHERE username='operator'").fetchone()[0]
+        accounts = {}
+        for name in ('old', 'active'):
+            issued = self.run_cli('access-key', 'issue', '--name', name, '--plane', 'plane-a', '--scopes',
+                                  'plane:access', '--secret-file', str(self.root / name))
+            accounts[name] = json.loads(issued.stdout)['id']
+        self.run_cli('access-key', 'revoke', '--name', 'old')
+        account, owner = accounts['old'], 'service_account:' + accounts['old']
+
+        folder = self.root / 'interaction-archives' / 'plane-a'
+        folder.mkdir(parents=True)
+        files = {name: folder / f'{name}.json.zst' for name in ('archived', 'unrecorded', 'active-key')}
+        for file in files.values():
+            file.write_bytes(b'archive')
+        self.add_conversation('archived', 'plane-a', owner, archive=str(files['archived']))
+        self.add_conversation('unrecorded', 'plane-a', owner)
+        self.add_conversation('absent-file', 'plane-a', owner, archive=str(folder / 'absent-file.json.zst'))
+        before_others = self.conversation_rows()
+        self.add_conversation('other-plane', 'plane-b', owner)
+        self.add_conversation('active-key', 'plane-a', 'service_account:' + accounts['active'],
+                              archive=str(files['active-key']))
+        self.add_conversation('subject', 'plane-a', f'external_subject:{account}:hash')
+        self.add_conversation('secured', 'plane-a', 'secured_connection:' + account)
+        self.add_conversation('user', 'plane-a', 'user', user)
+        before = self.conversation_rows()
+        expected_after = {table: [row for row in rows if row not in before_others[table]]
+                          for table, rows in before.items()}
+
+        target = ('--plane', 'plane-a', '--service-account', account)
+        delete = ('service-conversations', 'delete', *target, '--expected-sessions')
+        shown = self.run_cli('service-conversations', 'show', *target)
+        counts = {'sessions': 3, 'messages': 9, 'summaries': 3, 'archives': 2}
+        identity = {'plane': 'plane-a', 'service_account_id': account}
+        self.assertEqual(json.loads(shown.stdout), {**identity, **counts, 'service_account_name': 'old',
+                                                    'service_account_revoked': True})
+
+        for arguments in [
+                ('service-conversations',), ('service-conversations', 'purge', *target),
+                ('service-conversations', 'show', '--plane', 'plane-a'),
+                ('service-conversations', 'show', '--service-account', account),
+                ('service-conversations', 'show', '--plane', 'missing', '--service-account', account),
+                ('service-conversations', 'delete', '--plane', 'plane-a', '--service-account', 'old',
+                 '--expected-sessions', '3'),
+                ('service-conversations', 'delete', '--plane', 'plane-a', '--service-account', 'sa-%',
+                 '--expected-sessions', '3'),
+                ('service-conversations', 'delete', *target), (*delete,),
+                *((*delete, value) for value in ('0', '-3', '+3', '3x', '3.0', ' 3', '', '2', '4',
+                                                 '99999999999999999999'))]:
+            with self.subTest(arguments=arguments):
+                self.run_cli(*arguments, success=False)
+                self.assertEqual(self.conversation_rows(), before)
+                self.assertTrue(all(file.exists() for file in files.values()))
+
+        # An unsafe database path stops the removal before a file or record changes.
+        outside = self.root / 'archived.json.zst'
+        outside.write_bytes(b'outside')
+        with self.connection() as database:
+            database.execute('UPDATE interaction_archives SET archive_path=? WHERE session_id=?',
+                             (str(outside), 'archived'))
+        unsafe = self.conversation_rows()
+        refused = self.run_cli(*delete, '3', success=False)
+        self.assertIn('unsafe archive path', refused.stderr)
+        self.assertEqual(self.conversation_rows(), unsafe)
+        self.assertTrue(outside.exists() and all(file.exists() for file in files.values()))
+        with self.connection() as database:
+            database.execute('UPDATE interaction_archives SET archive_path=? WHERE session_id=?',
+                             (str(files['archived']), 'archived'))
+
+        # A failed file removal keeps the records. Root can remove the file also in a read-only folder.
+        if os.geteuid() != 0:
+            folder.chmod(0o500)
+            try:
+                self.run_cli(*delete, '3', success=False)
+            finally:
+                folder.chmod(0o700)
+            self.assertEqual(self.conversation_rows(), before)
+            self.assertTrue(files['archived'].exists())
+        with self.connection() as database:
+            self.assertEqual(database.execute('SELECT count(*) FROM auth_audit_events').fetchone()[0], 0)
+
+        removed = self.run_cli(*delete, '3')
+        self.assertEqual(json.loads(removed.stdout), {**identity, **counts, 'archive_files_removed': 2,
+                                                      'status': 'deleted'})
+        self.assertEqual(self.conversation_rows(), expected_after)
+        self.assertEqual([name for name, file in files.items() if file.exists()], ['active-key'])
+        with self.connection() as database:
+            events = database.execute('SELECT event_type,outcome,actor_user_id,remote_addr,detail_json '
+                                      'FROM auth_audit_events').fetchall()
+        self.assertEqual([event[:4] for event in events],
+                         [('service_conversations.delete', 'success', None, 'local-cli')])
+        self.assertEqual(json.loads(events[0][4]), {**identity, **counts})
+
+        # The same command cannot run again, and the preview shows no conversations.
+        repeated = self.run_cli(*delete, '3', success=False)
+        self.assertIn('expected 3 sessions, found 0', repeated.stderr)
+        self.assertEqual(self.conversation_rows(), expected_after)
+        self.assertEqual(json.loads(self.run_cli('service-conversations', 'show', *target).stdout)['sessions'], 0)
+        with self.connection() as database:
+            self.assertEqual(database.execute('SELECT count(*) FROM auth_audit_events').fetchone()[0], 1)
+        for process in (shown, refused, removed, repeated):
+            self.assertNotIn('PRIVATE-CONVERSATION-TEXT', process.stdout + process.stderr)
+
     def test_invite_rejects_non_admin_and_unbounded_expiry(self):
         for name, seconds in [('operator','900'),('owner','1'),('owner','3601')]:
             self.run_cli('issue-registration-invite','--name',name,'--output',str(self.root/'bad.json'),'--expires-in',seconds,success=False)
