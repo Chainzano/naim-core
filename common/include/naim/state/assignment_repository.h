@@ -27,10 +27,13 @@ class AssignmentRepository final {
       const std::optional<std::string>& node_name,
       const std::optional<HostAssignmentStatus>& status,
       const std::optional<std::string>& plane_name) const;
+  // A worker that updates `busy_plane` claims only runtime requests. It does
+  // not claim the requests of this plane or service.
   std::optional<HostAssignment>
   ClaimNextHostAssignment(const std::string &node_name,
                           bool control_only = false,
-                          bool workspace_release_allowed = true);
+                          bool workspace_release_allowed = true,
+                          const std::string &busy_plane = {});
   bool UpdateHostAssignmentProgress(int assignment_id, const std::string& progress_json);
   bool RenewHostAssignmentLease(int assignment_id);
   bool TransitionClaimedHostAssignment(

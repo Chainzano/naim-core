@@ -95,6 +95,19 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     fi; \
     NAIM_TORCH_VALIDATE_ONLY=1 bash /runtime/validation/install-torch-backend.sh
 
+# Packages and the model of the server image. They are here because a release
+# uses this published image again, and it must not need package or model
+# servers. espeak-ng/ffmpeg are the TTS audio toolchain;
+# gcc/libc6-dev/python3-dev allow runtime JIT of small native extensions.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --no-install-suggests \
+      espeak-ng ffmpeg gcc libc6-dev python3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip install --break-system-packages --no-cache-dir aiohttp==3.14.3 num2words==0.5.14 ctc-segmentation==1.7.5 phonemizer==3.3.0 silero-vad==6.2.3 onnxruntime==1.30.0
+
+RUN python3 -c "from huggingface_hub import snapshot_download; snapshot_download('facebook/wav2vec2-xlsr-53-espeak-cv-ft', revision='2c733782da5604684829819a5eb744c193fe9398', cache_dir='/opt/naim/phoneme-alignment', allow_patterns=['*.json', '*.safetensors', 'pytorch_model.bin'])"
+
 # Dependency validation is a copied script: shell heredocs cannot be continued
 # across Dockerfile line breaks, so the parser would treat the Python body as
 # unknown instructions. It is copied last, so a contract change does not

@@ -42,7 +42,8 @@ class RuntimeImageDependencyTests(unittest.TestCase):
                 imports.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imports.add(node.module.split(".")[0])
-        recipe = (root / "runtime/voice-maker/Dockerfile.in").read_text()
+        server = (root / "runtime/voice-maker/Dockerfile.in").read_text()
+        recipe = (root / "runtime/voice-maker-deps/Dockerfile.in").read_text()
         for module, requirement in {
                 "ctc_segmentation": "ctc-segmentation==1.7.5",
                 "phonemizer": "phonemizer==3.3.0",
@@ -51,7 +52,19 @@ class RuntimeImageDependencyTests(unittest.TestCase):
                 self.assertIn(module, imports)
                 self.assertIn(requirement, recipe)
         self.assertIn("onnxruntime==1.30.0", recipe)
-        self.assertIn("runtime/voice-maker/alignment.py", recipe)
+        self.assertIn("runtime/voice-maker/alignment.py", server)
+        # The server image must build without package or model servers. The
+        # published dependency image has the packages and the model.
+        for command in ("apt-get", "pip install", "snapshot_download"):
+            with self.subTest(command=command):
+                self.assertNotIn(command, server)
+                self.assertIn(command, recipe)
+        for package in ("espeak-ng", "ffmpeg", "python3-dev"):
+            self.assertIn(package, recipe)
+        # The two images must use the same model folder.
+        cache = "/opt/naim/phoneme-alignment"
+        self.assertIn(f"NAIM_VOICE_ALIGNMENT_CACHE={cache}", server)
+        self.assertIn(f"cache_dir='{cache}'", recipe)
 
 
 class LifecycleTests(unittest.TestCase):

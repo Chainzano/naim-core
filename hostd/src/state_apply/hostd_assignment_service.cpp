@@ -253,6 +253,7 @@ void HostdAssignmentService::ApplyNextAssignment(
   auto publication_backend = create_backend();
   auto progress_backend = create_backend();
   std::atomic<int> active_assignment{0};
+  std::atomic<int> active_request{0};
   // Maintenance has its own bounded slots. It must not fill model launch slots.
   constexpr auto task_count = 2 * TrainingLaunchLimit();
   std::array<std::atomic<int>, task_count> training_assignments{};
@@ -265,9 +266,10 @@ void HostdAssignmentService::ApplyNextAssignment(
       wake.wait_for(lock, stop, std::chrono::seconds(10), [] { return false; });
       if (stop.stop_requested()) break;
       RunBestEffort("training lease renewal", [&] {
-        if (const int id = active_assignment.load(); id > 0)
-          progress_backend->UpdateHostAssignmentProgress(
-              id, nlohmann::json{{"lease_only", true}});
+        for (const int id : {active_assignment.load(), active_request.load()})
+          if (id > 0)
+            progress_backend->UpdateHostAssignmentProgress(
+                id, nlohmann::json{{"lease_only", true}});
         for (const auto &assignment : training_assignments)
           if (const int id = assignment.load(); id > 0)
             progress_backend->UpdateHostAssignmentProgress(
@@ -422,6 +424,40 @@ void HostdAssignmentService::ApplyNextAssignment(
     }
     active_assignment.store(assignment->id);
     try {
+      // Serve other planes during a long update. The thread stops before the
+      // next assignment, so a request and an update of its plane never overlap.
+      std::jthread requests;
+      if (ServesRequestsDuringAssignment(*assignment) &&
+          !assignment->plane_name.empty())
+        requests = std::jthread([&, busy_plane = assignment->plane_name](
+                                    std::stop_token stop) {
+          std::unique_ptr<HostdBackend> client;
+          while (!stop.stop_requested()) {
+            std::optional<naim::HostAssignment> request;
+            try {
+              if (!client)
+                client = create_backend();
+              request = client->ClaimRuntimeRequest(node_name, busy_plane);
+            } catch (const std::exception &error) {
+              std::cerr << "hostd warning: claiming a runtime request failed: "
+                        << error.what() << "\n";
+              client.reset();
+            }
+            if (!request) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(250));
+              continue;
+            }
+            active_request.store(request->id);
+            // A failed request records its own result. Continue with others.
+            RunBestEffort("runtime request", [&] {
+              ApplyClaimedAssignment(
+                  client, *request, db_path, controller_url,
+                  host_private_key_path, hostd_compose_file, node_name,
+                  storage_root, runtime_root, state_root, compose_mode);
+            });
+            active_request.store(0);
+          }
+        });
       ApplyClaimedAssignment(
           backend, *assignment, db_path, controller_url, host_private_key_path,
           hostd_compose_file, node_name, storage_root, runtime_root, state_root,

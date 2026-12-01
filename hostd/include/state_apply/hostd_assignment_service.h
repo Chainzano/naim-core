@@ -217,6 +217,16 @@ class HostdAssignmentService {
     return assignment.assignment_type == "runtime-http-proxy";
   }
 
+  // These updates can take minutes. Requests of other planes must not wait.
+  static bool ServesRequestsDuringAssignment(
+      const naim::HostAssignment& assignment) {
+    const auto& type = assignment.assignment_type;
+    return type == "apply-node-state" || type == "drain-node-state" ||
+           type == "stop-plane-state" || type == "delete-plane-state" ||
+           type == "evict-workers" || type == "knowledge-vault-apply" ||
+           type == "knowledge-vault-stop";
+  }
+
   void ShowDemoOps(
       const std::string& node_name,
       const std::string& storage_root,

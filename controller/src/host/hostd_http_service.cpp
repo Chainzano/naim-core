@@ -1793,7 +1793,8 @@ HttpResponse HostdHttpService::HandleNextAssignment(
     do {
       assignment = context.store().ClaimNextHostAssignment(
           *node_name, decrypted.value("control_only", false),
-          decrypted.value("workspace_release_allowed", true));
+          decrypted.value("workspace_release_allowed", true),
+          decrypted.value("busy_plane", std::string{}));
       if (assignment.has_value()) {
         claimed_assignment = assignment;
         break;

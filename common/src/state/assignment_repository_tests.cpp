@@ -4,6 +4,7 @@
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/state_json.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -602,6 +603,57 @@ void ControlOnlyClaimsKeepTrainingWorkPending() {
   std::cout << "ok: control-only-assignment-claims\n";
 }
 
+void BusyPlaneClaimsOnlyOtherRuntimeRequests() {
+  const auto path = TempDbPath("naim-busy-plane-claim");
+  naim::ControllerStore store(path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments({
+      MakeAssignment("compute", "main", "apply-node-state"),
+      MakeAssignment("compute", "training-control:stop",
+                     "model-training-control"),
+      MakeAssignment("compute", "runtime-http-proxy:skill-runner:main:request",
+                     "runtime-http-proxy"),
+      MakeAssignment("compute", "runtime-http-proxy:main:request",
+                     "runtime-http-proxy"),
+      MakeAssignment("compute", "runtime-http-proxy:skills:main--planner:one",
+                     "runtime-http-proxy"),
+      MakeAssignment("compute", "runtime-http-proxy:knowledge-vault:kv:two",
+                     "runtime-http-proxy"),
+  });
+  std::vector<std::string> claimed;
+  while (const auto request =
+             store.ClaimNextHostAssignment("compute", true, false, "main"))
+    claimed.push_back(request->plane_name);
+  std::sort(claimed.begin(), claimed.end());
+  Expect(claimed == std::vector<std::string>{
+                        "runtime-http-proxy:knowledge-vault:kv:two",
+                        "runtime-http-proxy:skills:main--planner:one"},
+         "an update claimed other work, its own requests or a wrong plane");
+  Expect(!store.ClaimNextHostAssignment("other", true, false, "main"),
+         "a worker claimed the request of another node");
+  // A service update has the same rule. Its requests stay in the queue.
+  store.EnqueueHostAssignments(
+      {MakeAssignment("compute", "runtime-http-proxy:knowledge-vault:kv:three",
+                      "runtime-http-proxy")});
+  const auto other = store.ClaimNextHostAssignment("compute", true, false,
+                                                   "knowledge-vault:kv");
+  Expect(other && other->plane_name.find(":main:") != std::string::npos,
+         "a service update blocked another plane");
+  store.ClaimNextHostAssignment("compute", true, false, "knowledge-vault:kv");
+  Expect(!store.ClaimNextHostAssignment("compute", true, false,
+                                        "knowledge-vault:kv"),
+         "a service update claimed its own request");
+  // After the update, the next normal claims can use all remaining work.
+  int remaining = 0;
+  while (const auto next = store.ClaimNextHostAssignment("compute")) {
+    Expect(next->attempt_count == 1, "a waiting assignment used an attempt");
+    ++remaining;
+  }
+  Expect(remaining == 3, "a waiting assignment was lost");
+  std::filesystem::remove(path);
+  std::cout << "ok: busy-plane-request-claims\n";
+}
+
 void InteractionProxySecretIsPrivateStableAndRotatable() {
   const auto db_path = TempDbPath("naim-interaction-proxy-secret-test");
   naim::ControllerStore store(db_path.string());
@@ -758,6 +810,7 @@ int assignment_repository_tests() {
   CacheTrimHistoryIsShortForEachNode();
   FailedAssignmentRetryUsesItsOwnPlaneGeneration();
   ControlOnlyClaimsKeepTrainingWorkPending();
+  BusyPlaneClaimsOnlyOtherRuntimeRequests();
   InteractionProxySecretIsPrivateStableAndRotatable();
   return 0;
 }

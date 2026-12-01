@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iostream>
 #include <nlohmann/json.hpp>
 #include <string_view>
 #include <vector>
@@ -162,8 +163,14 @@ std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
     response.headers.clear();
     response.headers["Cache-Control"] = "no-store";
     return response;
-  } catch (const std::exception&) {
-    // Do not copy target, credentials, policy text or upstream response bytes.
+  } catch (const std::exception& error) {
+    // Do not copy target, credentials, policy text or upstream response bytes
+    // to the response. The log has the cause only for a connection problem.
+    std::cerr << "managed operations request failed: plane=" << plane
+              << " code=" << failure;
+    if (std::string_view(failure) == "managed_operations_unavailable")
+      std::cerr << " error=" << std::string_view(error.what()).substr(0, 300);
+    std::cerr << std::endl;
     return Error(503, failure);
   }
 }
