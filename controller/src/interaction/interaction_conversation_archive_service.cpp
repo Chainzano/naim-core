@@ -202,7 +202,7 @@ void InteractionConversationArchiveService::MaybeArchiveInactiveSessions(
 
     const std::filesystem::path archive_path =
         ArchiveRootPath(db_path) / session.plane_name /
-        (session.session_id + ".json.zst");
+        ArchiveFileName(session.session_id);
     const std::string compressed =
         CompressStringZstd(payload_builder.JsonString(archive_payload));
     const std::string checksum = naim::ComputeSha256Hex(compressed);
@@ -236,6 +236,59 @@ void InteractionConversationArchiveService::MaybeArchiveInactiveSessions(
         archived_session.updated_at,
     });
   }
+}
+
+int InteractionConversationArchiveService::RemoveArchiveFiles(
+    const std::string& db_path,
+    const std::string& plane_name,
+    const std::vector<naim::InteractionSessionArchivePaths>& sessions) const {
+  namespace fs = std::filesystem;
+  if (!IsPlainFileName(plane_name)) {
+    throw std::runtime_error("the plane name is not a safe folder name");
+  }
+  const fs::path root = ArchiveRootPath(db_path);
+  // The database folder can be a symbolic link. The archive folders cannot.
+  const fs::path folder =
+      fs::weakly_canonical(fs::absolute(root.parent_path())) / root.filename() / plane_name;
+  if (fs::weakly_canonical(folder) != folder) {
+    throw std::runtime_error("the archive folder uses a symbolic link");
+  }
+  std::vector<fs::path> files;
+  for (const auto& session : sessions) {
+    if (!IsPlainFileName(session.session_id)) {
+      throw std::runtime_error("a session ID is not a safe file name");
+    }
+    const fs::path file = folder / ArchiveFileName(session.session_id);
+    for (const auto& path : session.paths) {
+      const fs::path recorded = fs::absolute(path);
+      if (recorded.filename() != file.filename() ||
+          fs::weakly_canonical(recorded.parent_path()) != folder) {
+        throw std::runtime_error(
+            "unsafe archive path for session '" + session.session_id + "'");
+      }
+    }
+    const auto status = fs::symlink_status(file);
+    if (fs::exists(status) && !fs::is_regular_file(status)) {
+      throw std::runtime_error(
+          "the archive of session '" + session.session_id + "' is not a regular file");
+    }
+    files.push_back(file);
+  }
+  int removed = 0;
+  for (const auto& file : files) {
+    if (fs::remove(file)) ++removed;
+  }
+  return removed;
+}
+
+std::string InteractionConversationArchiveService::ArchiveFileName(
+    const std::string& session_id) {
+  return session_id + ".json.zst";
+}
+
+bool InteractionConversationArchiveService::IsPlainFileName(const std::string& name) {
+  return !name.empty() && name != "." && name != ".." &&
+         std::filesystem::path(name).filename() == name;
 }
 
 std::string InteractionConversationArchiveService::UtcNowSqlTimestamp() const {

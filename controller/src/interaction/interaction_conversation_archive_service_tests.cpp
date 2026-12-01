@@ -4,11 +4,13 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <sqlite3.h>
 #include <zstd.h>
 
 #include "naim/security/crypto_utils.h"
+#include "naim/state/interaction_owner_removal.h"
 #include "naim/state/sqlite_store.h"
 #include "interaction/interaction_conversation_archive_service.h"
 #include "interaction/interaction_conversation_service.h"
@@ -370,6 +372,252 @@ void TestExternalSubjectBindingIsScoped() {
   }
 }
 
+void InsertConversation(naim::ControllerStore& store,
+                        const std::string& session_id,
+                        const std::string& plane_name,
+                        const std::string& owner_kind,
+                        const std::optional<int>& owner_user_id,
+                        const std::string& archive_path = "") {
+  const std::string now = "2026-01-01 00:00:00";
+  naim::InteractionSessionRecord session;
+  session.session_id = session_id;
+  session.plane_name = plane_name;
+  session.owner_kind = owner_kind;
+  session.owner_user_id = owner_user_id;
+  session.archive_path = archive_path;
+  session.last_used_at = now;
+  session.created_at = now;
+  session.updated_at = now;
+  store.UpsertInteractionSession(session);
+  store.ReplaceInteractionMessages(
+      session_id,
+      {naim::InteractionMessageRecord{
+           session_id, 0, "user", "user", R"({"content":"a"})", "{}", now},
+       naim::InteractionMessageRecord{
+           session_id, 1, "assistant", "assistant", R"({"content":"b"})", "{}", now}});
+  store.ReplaceInteractionSummaries(
+      session_id,
+      {naim::InteractionSummaryRecord{0, session_id, 0, 0, "{}", now}});
+  if (!archive_path.empty()) {
+    store.UpsertInteractionArchive(naim::InteractionArchiveRecord{
+        session_id, plane_name, owner_kind, owner_user_id, archive_path,
+        "zstd", "", now, "restored", now, now});
+  }
+}
+
+void TestRemovesOnlyConversationsOfOneOwnerInOnePlane() {
+  const auto root = MakeTempRoot("interaction-owner-removal");
+  std::filesystem::create_directories(root);
+  try {
+    const std::string db_path = (root / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    InsertPlane(db_path, "plane-a");
+    InsertPlane(db_path, "plane-b");
+    const auto user = store.CreateBootstrapAdmin("removal-user");
+    const std::string owner = "service_account:sa-1";
+    const auto archive =
+        (root / "interaction-archives" / "plane-a" / "target-2.json.zst").string();
+    InsertConversation(store, "target-1", "plane-a", owner, std::nullopt);
+    InsertConversation(store, "target-2", "plane-a", owner, std::nullopt, archive);
+    struct Other {
+      std::string session_id;
+      std::string plane_name;
+      std::string owner_kind;
+      std::optional<int> owner_user_id;
+    };
+    const std::vector<Other> others{
+        {"other-plane", "plane-b", owner, std::nullopt},
+        {"other-service", "plane-a", "service_account:sa-10", std::nullopt},
+        {"subject", "plane-a", "external_subject:sa-1:hash", std::nullopt},
+        {"secured", "plane-a", "secured_connection:sa-1", std::nullopt},
+        {"user", "plane-a", "user", user.id},
+        {"owner-with-user", "plane-a", owner, user.id},
+    };
+    for (const auto& item : others) {
+      InsertConversation(
+          store, item.session_id, item.plane_name, item.owner_kind, item.owner_user_id);
+    }
+    const auto expect_counts = [&](int sessions, int messages, int summaries,
+                                   int archives, const std::string& message) {
+      const auto counts =
+          store.CountInteractionDataForOwner("plane-a", owner, std::nullopt);
+      Expect(counts.sessions == sessions && counts.messages == messages &&
+                 counts.summaries == summaries && counts.archives == archives,
+             message);
+    };
+    expect_counts(2, 4, 2, 1, "the counts must include only the selected owner and plane");
+
+    for (const int expected : {1, 3}) {
+      bool refused = false;
+      try {
+        store.BeginInteractionOwnerRemoval("plane-a", owner, std::nullopt, expected);
+      } catch (const std::exception&) {
+        refused = true;
+      }
+      Expect(refused, "a different number of sessions must be refused");
+      expect_counts(2, 4, 2, 1, "a refused removal must not change the data");
+    }
+    {
+      const auto removal =
+          store.BeginInteractionOwnerRemoval("plane-a", owner, std::nullopt, 2);
+      store.InsertAuthAuditEvent({0, "test.rollback", "success", 0, "", "test", "{}", ""});
+      expect_counts(0, 0, 0, 0, "the transaction must delete the conversations");
+    }
+    expect_counts(2, 4, 2, 1, "a removal without a commit must restore the data");
+    Expect(store.LoadAuthAuditEvents().empty(),
+           "the rollback must include the audit event");
+
+    {
+      const auto removal =
+          store.BeginInteractionOwnerRemoval("plane-a", owner, std::nullopt, 2);
+      const auto& counts = removal->counts();
+      Expect(counts.sessions == 2 && counts.messages == 4 && counts.summaries == 2 &&
+                 counts.archives == 1,
+             "the removal must contain the deleted counts");
+      const auto& sessions = removal->sessions();
+      Expect(sessions.size() == 2 && sessions[0].session_id == "target-1" &&
+                 sessions[0].paths.empty(),
+             "a session without an archive must stay in the list");
+      Expect(sessions[1].session_id == "target-2" &&
+                 sessions[1].paths == std::vector<std::string>{archive, archive},
+             "the removal must contain the paths from both tables");
+      removal->Commit();
+      bool refused = false;
+      try {
+        removal->Commit();
+      } catch (const std::logic_error&) {
+        refused = true;
+      }
+      Expect(refused, "a second commit must be refused");
+    }
+    expect_counts(0, 0, 0, 0, "the selected conversations must be deleted");
+    for (const std::string session_id : {"target-1", "target-2"}) {
+      Expect(store.LoadInteractionMessages(session_id).empty() &&
+                 store.LoadInteractionSummaries(session_id).empty(),
+             "the messages and summaries must not stay");
+      Expect(!store.LoadInteractionArchiveForOwner(
+                       "plane-a", session_id, owner, std::nullopt)
+                  .has_value(),
+             "the archive record must not stay");
+    }
+    for (const auto& item : others) {
+      Expect(store.LoadInteractionSessionForOwner(
+                       item.plane_name, item.session_id, item.owner_kind,
+                       item.owner_user_id)
+                     .has_value() &&
+                 store.LoadInteractionMessages(item.session_id).size() == 2 &&
+                 store.LoadInteractionSummaries(item.session_id).size() == 1,
+             "conversation '" + item.session_id + "' must not change");
+    }
+    std::cout << "ok: interaction-owner-removal-keeps-other-conversations" << '\n';
+    std::filesystem::remove_all(root);
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+}
+
+void TestRemovesOnlySafeArchiveFiles() {
+  namespace fs = std::filesystem;
+  const auto root = MakeTempRoot("interaction-archive-removal");
+  fs::create_directories(root);
+  try {
+    const std::string db_path = (root / "controller.sqlite").string();
+    const fs::path folder = root / "interaction-archives" / "plane-a";
+    const fs::path first = folder / "session-1.json.zst";
+    const fs::path second = folder / "session-2.json.zst";
+    const fs::path outside = root / "outside" / "session-2.json.zst";
+    const fs::path other_plane =
+        root / "interaction-archives" / "plane-b" / "session-2.json.zst";
+    const naim::controller::InteractionConversationArchiveService service;
+    const auto reset = [&]() {
+      fs::remove_all(root / "interaction-archives");
+      for (const auto& file : {first, second, outside, other_plane}) {
+        WriteBinaryFile(file, "data");
+      }
+    };
+    const auto expect_refused =
+        [&](const std::string& plane_name,
+            const std::vector<naim::InteractionSessionArchivePaths>& sessions,
+            const std::string& message) {
+          bool refused = false;
+          try {
+            service.RemoveArchiveFiles(db_path, plane_name, sessions);
+          } catch (const std::exception&) {
+            refused = true;
+          }
+          Expect(refused, message);
+          Expect(fs::exists(outside) && fs::exists(other_plane),
+                 message + ": a file outside the plane folder was removed");
+        };
+
+    reset();
+    // The first session is valid. Its file must stay if the second path is unsafe.
+    const naim::InteractionSessionArchivePaths valid{"session-1", {first.string()}};
+    const std::vector<fs::path> unsafe_paths{
+        outside,
+        other_plane,
+        first,
+        folder / ".." / "plane-b" / "session-2.json.zst",
+    };
+    for (const auto& path : unsafe_paths) {
+      expect_refused("plane-a", {valid, {"session-2", {path.string()}}},
+                     "unsafe path must be refused: " + path.string());
+      Expect(fs::exists(first) && fs::exists(second),
+             "all paths must be checked before the first removal");
+    }
+    for (const std::string name :
+         {"", ".", "..", "../plane-b/session-2", "folder/session-2"}) {
+      expect_refused("plane-a", {valid, {name, {}}}, "unsafe session ID: " + name);
+      expect_refused(name, {valid}, "unsafe plane name: " + name);
+      Expect(fs::exists(first), "an unsafe name must not remove a file");
+    }
+
+    fs::remove(second);
+    fs::create_symlink(outside, second);
+    expect_refused("plane-a", {valid, {"session-2", {}}},
+                   "a symbolic link must be refused");
+    Expect(fs::exists(first) && fs::is_symlink(second),
+           "a symbolic link must stop the removal");
+    fs::remove(second);
+    fs::create_directories(second / "content");
+    expect_refused("plane-a", {valid, {"session-2", {}}}, "a folder must be refused");
+    Expect(fs::exists(first) && fs::exists(second / "content"),
+           "a folder must stop the removal");
+
+    fs::remove_all(folder);
+    fs::create_directory_symlink(outside.parent_path(), folder);
+    expect_refused("plane-a", {{"session-2", {}}},
+                   "a symbolic link to the plane folder must be refused");
+
+    fs::remove(folder);
+    reset();
+    // session-1 has no recorded path, as after an interrupted archive sweep.
+    // session-2 has two equal paths. session-3 has no file.
+    const std::vector<naim::InteractionSessionArchivePaths> sessions{
+        {"session-1", {}},
+        {"session-2", {second.string(), (folder / "." / second.filename()).string()}},
+        {"session-3", {(folder / "session-3.json.zst").string()}},
+    };
+    Expect(service.RemoveArchiveFiles(db_path, "plane-a", sessions) == 2,
+           "the result must contain the number of removed files");
+    Expect(!fs::exists(first) && !fs::exists(second),
+           "the archive files must be removed");
+    Expect(fs::exists(outside) && fs::exists(other_plane),
+           "other files must not change");
+    Expect(service.RemoveArchiveFiles(db_path, "plane-a", sessions) == 0,
+           "a second removal must accept absent files");
+    Expect(service.RemoveArchiveFiles(db_path, "plane-c", {{"session-1", {}}}) == 0,
+           "an absent archive folder must be accepted");
+    std::cout << "ok: interaction-archive-removal-checks-paths" << '\n';
+    fs::remove_all(root);
+  } catch (...) {
+    fs::remove_all(root);
+    throw;
+  }
+}
+
 }  // namespace
 
 int interaction_conversation_archive_service_tests() {
@@ -377,5 +625,7 @@ int interaction_conversation_archive_service_tests() {
   TestRestoresArchivedSession();
   TestConversationSearchRespectsOwner();
   TestExternalSubjectBindingIsScoped();
+  TestRemovesOnlyConversationsOfOneOwnerInOnePlane();
+  TestRemovesOnlySafeArchiveFiles();
   return 0;
 }

@@ -8,6 +8,7 @@
 #include "naim/state/disk_runtime_repository.h"
 #include "naim/state/event_repository.h"
 #include "naim/state/plane_runtime_token.h"
+#include "naim/state/interaction_owner_removal.h"
 #include "naim/state/interaction_repository.h"
 #include "naim/state/model_library_repository.h"
 #include "naim/state/model_training_repository.h"
@@ -1925,6 +1926,21 @@ bool ControllerStore::DeleteInteractionSessionForOwner(
   return InteractionRepository(AsSqlite(db_))
       .DeleteInteractionSessionForOwner(plane_name, session_id, owner_kind,
                                         owner_user_id);
+}
+
+InteractionOwnerDataCounts ControllerStore::CountInteractionDataForOwner(
+    const std::string &plane_name, const std::string &owner_kind,
+    const std::optional<int> &owner_user_id) const {
+  return InteractionRepository(AsSqlite(db_))
+      .CountInteractionDataForOwner(plane_name, owner_kind, owner_user_id);
+}
+
+std::unique_ptr<InteractionOwnerRemoval>
+ControllerStore::BeginInteractionOwnerRemoval(
+    const std::string &plane_name, const std::string &owner_kind,
+    const std::optional<int> &owner_user_id, int expected_sessions) {
+  return std::make_unique<InteractionOwnerRemoval>(
+      AsSqlite(db_), plane_name, owner_kind, owner_user_id, expected_sessions);
 }
 
 std::optional<std::string>

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -11,6 +12,7 @@
 
 namespace naim {
 class ControllerStore;
+struct InteractionSessionArchivePaths;
 }
 
 namespace naim::controller {
@@ -31,6 +33,16 @@ class InteractionConversationArchiveService final {
       const std::string& session_id, const std::string& owner_kind,
       const std::optional<int>& owner_user_id) const;
 
+  // Removes the archive file of each session and returns the number of
+  // removed files. An absent file is not an error. A session can have a file
+  // without a database path, so this checks the standard path for each
+  // session. It checks all paths before it removes the first file, and throws
+  // if a path is not the standard path in the archive folder of the plane.
+  int RemoveArchiveFiles(
+      const std::string& db_path,
+      const std::string& plane_name,
+      const std::vector<naim::InteractionSessionArchivePaths>& sessions) const;
+
  private:
   static std::atomic<long long> last_archive_sweep_epoch_ms_;
 
@@ -42,6 +54,10 @@ class InteractionConversationArchiveService final {
   std::string SqlTimestampBeforeSeconds(int seconds) const;
 
   std::filesystem::path ArchiveRootPath(const std::string& db_path) const;
+
+  static std::string ArchiveFileName(const std::string& session_id);
+
+  static bool IsPlainFileName(const std::string& name);
 
   std::string CompressStringZstd(const std::string& input) const;
 
