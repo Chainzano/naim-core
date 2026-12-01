@@ -151,9 +151,54 @@ int VersionTimeoutMs(const naim::SkillVersionRecord& version) {
   return value.is_number_integer() ? value.get<int>() : kDefaultTimeoutMs;
 }
 
+// Why a model does not use the version: it blocks this version or a parent
+// version in the chain. Empty when it can use the version.
+std::string ModelBlockProblem(naim::ControllerStore& store,
+                              const std::vector<naim::SkillModelBlockRecord>& blocks,
+                              const naim::SkillVersionRecord& version) {
+  if (blocks.empty()) return "";
+  for (const auto& item : SkillRunnerVersions(store, version)) {
+    for (const auto& block : blocks) {
+      if (block.skill_id == item.skill_id && block.version == item.version) {
+        return "This model does not use version " + std::to_string(item.version) +
+               " of skill '" + item.skill_id + "': " + block.reason;
+      }
+    }
+  }
+  return "";
+}
+
+// The version that a model runs: the current version, or the newest other
+// approved version when the model blocks the current one. Null: no version.
+std::optional<naim::SkillVersionRecord> ModelVersion(
+    naim::ControllerStore& store, const std::vector<naim::SkillModelBlockRecord>& blocks,
+    const naim::SkillVersionRecord& current) {
+  const auto usable = [&](const naim::SkillVersionRecord& version) {
+    return ModelBlockProblem(store, blocks, version).empty();
+  };
+  try {
+    if (usable(current)) return current;
+  } catch (const std::exception&) {
+    // A run of this version reports the invalid chain.
+    return current;
+  }
+  std::optional<naim::SkillVersionRecord> newest;
+  for (const auto& other : store.LoadSkillVersions(current.skill_id)) {
+    try {
+      if (other.review_status == "approved" && SkillChainProblem(store, other).empty() &&
+          usable(other)) {
+        newest = other;
+      }
+    } catch (const std::exception&) {
+      // A version with an invalid chain cannot run.
+    }
+  }
+  return newest;
+}
+
 // The checks of a version before a run. Returns the error content, or null
 // when the version may run.
-json Admit(naim::ControllerStore& store, const PlaneTools::Skill* skill,
+json Admit(naim::ControllerStore& store, const PlaneTools& tools, const PlaneTools::Skill* skill,
            const std::optional<naim::SkillVersionRecord>& version) {
   if (skill != nullptr && skill->kind == "instructions") {
     return PlaneToolErrorContent("skill_not_program",
@@ -177,6 +222,12 @@ json Admit(naim::ControllerStore& store, const PlaneTools::Skill* skill,
   try {
     if (const auto problem = SkillChainProblem(store, *version); !problem.empty()) {
       return PlaneToolErrorContent("chain_invalid", problem);
+    }
+    // The model can block a version during this request.
+    if (const auto problem = ModelBlockProblem(
+            store, store.LoadSkillModelBlocks(tools.scope().model_plane), *version);
+        !problem.empty()) {
+      return PlaneToolErrorContent("skill_blocked", problem);
     }
   } catch (const std::exception& error) {
     return PlaneToolErrorContent("chain_invalid", error.what());
@@ -400,7 +451,8 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
       std::vector<std::string>{},
       std::string{},
       std::string{},
-      std::string{}};
+      std::string{},
+      context.model_plane.empty() ? state.plane_name : context.model_plane};
   tools->backends_ = std::move(backends);
   // A managed-inference request gets plane tools only when managed
   // operations allowed them; then it creates skills only in background jobs.
@@ -419,17 +471,20 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
   // plane runs programs) and the instructions skills of the plane.
   if (state.skills.has_value() && state.skills->enabled) {
     const bool programs = ProgramsEnabled(state);
+    const auto blocks = store.LoadSkillModelBlocks(tools->scope_.model_plane);
     for (const auto& record :
          store.LoadPlaneSkillCatalog(state.plane_name, state.skills->factory_skill_ids)) {
       if (!record.current || record.skill.current_version <= 0 ||
           !record.skill.blocked_reason.empty() || (record.binding && !record.binding->enabled)) {
         continue;
       }
-      const auto& kind = record.current->kind;
+      const auto version = ModelVersion(store, blocks, *record.current);
+      if (!version) continue;
+      const auto& kind = version->kind;
       if (kind != "instructions" && (kind != "program" || !programs)) continue;
       tools->skills_.push_back(
-          Skill{record.skill.id, record.skill.name, record.skill.current_version,
-                FirstUsageLine(record.current->usage),
+          Skill{record.skill.id, record.skill.name, version->version,
+                FirstUsageLine(version->usage),
                 record.binding ? record.binding->allowed_effects
                                : naim::PlaneSkillBindingRecord{}.allowed_effects,
                 kind});
@@ -746,8 +801,8 @@ nlohmann::json PlaneTools::Definitions() const {
             "files"});
   if (background()) return definitions;
   function(kSkillRevokeTool,
-           "Revoke a version of a skill that a model created in this plane, for example when "
-           "its results are wrong.",
+           "Stop your use of a version of a skill that a model created in this plane, for "
+           "example when its results are wrong. Other models can still use the version.",
            {{"skillId", {{"type", "string"}}},
             {"version", {{"type", "integer"}, {"minimum", 1}}},
             {"reason", {{"type", "string"}}}},
@@ -837,7 +892,7 @@ PlaneToolsLoop::Drive PlaneToolsLoop::RunSkill(const std::string& tool_call_id,
   naim::ControllerStore store(tools_->scope().db_path);
   store.Initialize();
   const auto version = store.LoadSkillVersion(skill->id, version_number);
-  if (auto problem = Admit(store, skill, version); !problem.is_null()) {
+  if (auto problem = Admit(store, *tools_, skill, version); !problem.is_null()) {
     return Drive{std::move(problem), std::nullopt};
   }
   const auto schema = ParsePlaneToolJson(version->input_schema_json, json::object());
@@ -978,7 +1033,7 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
   try {
     const auto version = store.LoadSkillVersion(call.skill_id, call.version);
     if (!admitted) {
-      if (auto problem = Admit(store, tools_->FindSkill(call.skill_id), version);
+      if (auto problem = Admit(store, *tools_, tools_->FindSkill(call.skill_id), version);
           !problem.is_null()) {
         return fail(problem.at("error").get<std::string>(),
                     problem.at("message").get<std::string>());
@@ -1074,9 +1129,10 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
         const auto violation = body.value("violation", std::string{});
         const auto error = body.value("error", std::string{});
         if (violation.empty()) return fail(ErrorCode(error), error);
-        // A violation revokes the called version. The program can name a
-        // chain version as its source; that is a hint from untrusted code, so
-        // it goes only into the reason.
+        // A violation blocks the called version only for this model. The
+        // owner can revoke it for all models. The program can name a chain
+        // version as its source; that is a hint from untrusted code, so it
+        // goes only into the reason.
         auto reason = "executor: " + violation;
         const auto source = body.value("violationSource", json(nullptr));
         if (source.is_object() && source.value("skillId", json()).is_string() &&
@@ -1086,16 +1142,13 @@ PlaneToolsLoop::Drive PlaneToolsLoop::DriveCall(naim::SkillCallRecord call, nloh
                     std::to_string(source.at("version").get<int>()) + ")";
         }
         reason = TruncateUtf8(std::move(reason), kMaxRevokeReasonBytes);
-        try {
-          if (!tools_->backends().revoke) throw std::runtime_error("no skill revoker");
-          tools_->backends().revoke(scope.db_path, call.skill_id, call.version, reason);
-        } catch (const std::exception& revoke_error) {
-          std::cerr << "[naim-controller] plane tools: revoke of " << call.skill_id
-                    << " version " << call.version << " failed: " << revoke_error.what()
-                    << "\n";
-        }
-        return fail("skill_revoked", "Version " + std::to_string(call.version) + " of skill '" +
-                                         call.skill_id + "' broke its contract and was revoked: " +
+        store.BlockSkillVersionForModel(
+            {scope.model_plane, call.skill_id, call.version, reason, ""});
+        std::cerr << "[naim-controller] plane tools: " << scope.model_plane << " blocks "
+                  << call.skill_id << " version " << call.version << ": " << reason << "\n";
+        return fail("skill_blocked", "Version " + std::to_string(call.version) + " of skill '" +
+                                         call.skill_id +
+                                         "' broke its contract. This model does not use it now: " +
                                          violation);
       }
       if (status != "suspended") return fail("runner_protocol", "Unknown run status " + status);
@@ -1178,8 +1231,9 @@ PlaneToolsLoop::Drive PlaneToolsLoop::FinishDeviceCall(naim::SkillCallRecord cal
   };
 
   const auto version = store.LoadSkillVersion(call.skill_id, call.version);
-  // The version can be revoked or detached while the device runs it.
-  if (auto problem = Admit(store, tools_->FindSkill(call.skill_id), version); !problem.is_null()) {
+  // The version can be revoked, blocked or detached while the device runs it.
+  if (auto problem = Admit(store, *tools_, tools_->FindSkill(call.skill_id), version);
+      !problem.is_null()) {
     return fail(problem.at("error").get<std::string>(), problem.at("message").get<std::string>());
   }
   if (!answer.is_object() || !answer.value("status", json()).is_string()) {

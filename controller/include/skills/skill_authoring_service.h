@@ -38,8 +38,8 @@ void AddSkillPackage(naim::ControllerStore& store, const naim::SkillVersionRecor
 bool IsModelSkillOfPlane(naim::ControllerStore& store, const std::string& skill_id,
                          const std::string& plane_name);
 
-// Why the model may not change the skill (a new version or a revoke): it is
-// not a model skill of this plane, it is attached to another plane, or a
+// Why the model may not change the skill (a new version): it is not a model
+// skill of this plane, it is attached to another plane, or a
 // skill that a model did not create in this plane extends it. Empty when the
 // model may change it.
 std::string ModelSkillChangeProblem(naim::ControllerStore& store, const std::string& skill_id,

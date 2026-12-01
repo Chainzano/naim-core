@@ -18,7 +18,6 @@
 #include <tuple>
 #include <vector>
 
-#include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
@@ -424,25 +423,27 @@ void TestViolation() {
   auto context = Context(world, UserPayload("bad"));
   model.Executor().Execute(world.resolution, context);
   const auto result = ToolResult(model.requests.at(1).at("messages"), "bad");
-  Expect(result.at("error") == "skill_revoked", "a violation returns skill_revoked");
+  Expect(result.at("error") == "skill_blocked", "a violation returns skill_blocked");
   naim::ControllerStore store(world.db_path);
   store.Initialize();
   const auto version = store.LoadSkillVersion("bad-skill", 1);
-  Expect(version->review_status == "revoked" &&
-             version->review_reason.starts_with("executor: output_schema") &&
-             store.LoadSkillsFactorySkill("bad-skill")->current_version == 0,
-         "a violation revokes the version through SkillsFactory");
-  Expect(store.LoadSkillVersion("kv-count", 1)->review_status == "approved" &&
-             store.LoadSkillVersion("rogue", 1)->review_status == "revoked" &&
-             store.LoadSkillVersion("rogue", 1)->review_reason ==
+  const auto blocks = world.Blocks();
+  Expect(version->review_status == "approved" &&
+             store.LoadSkillsFactorySkill("bad-skill")->current_version == 1,
+         "a violation does not change the version for other models");
+  Expect(blocks.size() == 2 && blocks.at(0).model_plane == "tools-plane" &&
+             blocks.at(0).skill_id == "bad-skill" && blocks.at(0).version == 1 &&
+             blocks.at(0).reason.starts_with("executor: output_schema") &&
+             !blocks.at(0).created_at.empty() && blocks.at(1).skill_id == "rogue" &&
+             blocks.at(1).reason ==
                  "executor: journal_mismatch: operation 0 (named source: kv-count version 1)",
-         "a violation revokes only the called version; the named source is in the reason");
+         "a violation blocks only the called version; the named source is in the reason");
   const auto garbage = ToolResult(model.requests.at(1).at("messages"), "garbage");
   const auto garbage_call = store.LoadSkillCall(garbage.at("receipt").at("skillCallId"));
   Expect(garbage.at("error") == "runner_protocol" && garbage_call &&
              garbage_call->status == "failed",
          "invalid runner data fails the call and does not leave it running");
-  std::cout << "ok: plane-tools-violation-revokes" << '\n';
+  std::cout << "ok: plane-tools-violation-blocks" << '\n';
 }
 
 void TestStream() {
@@ -882,7 +883,6 @@ void TestStoredKnowledgeScope() {
          "a dot-only block id is rejected");
   Expect(error_of("http.get", {{"url", "https://example.com"}}) == "not_supported",
          "http.get needs WebGateway browsing");
-  Expect(backends.revoke == nullptr, "the caller sets the revocation");
   std::cout << "ok: plane-tools-stored-knowledge-scope" << '\n';
 }
 
@@ -1398,32 +1398,151 @@ void TestRunnerBusy() {
   std::cout << "ok: plane-tools-runner-busy" << '\n';
 }
 
-void TestRevokeThroughUpstream() {
-  httplib::Server server;
-  json received;
-  std::string path;
-  server.Post(R"(/api/v1/skills-factory/.*)", [&](const httplib::Request& request,
-                                                  httplib::Response& response) {
-    path = request.path;
-    received = json::parse(request.body);
-    response.set_content(R"({"status":"revoked"})", "application/json");
-  });
-  const int port = server.bind_to_any_port("127.0.0.1");
-  std::thread thread([&] { server.listen_after_bind(); });
-  server.wait_until_ready();
-  World world("upstream");
-  const SkillsFactoryHttpService upstream(RequestSupport(), MakeFactory(),
-                                          "http://127.0.0.1:" + std::to_string(port));
-  upstream.RevokeVersion(world.db_path, "kv-count", 1, "executor: output_schema");
-  server.stop();
-  thread.join();
+// A violation and skill_revoke block a version for one model only. This model
+// uses its newest other approved version, or it does not have the skill. The
+// other models keep the version until the owner revokes it.
+void TestModelBlocks() {
+  World world("blocks");
+  const auto factory = MakeFactory();
+  const std::string first = "tools-plane";
+  const std::string second = "tools-plane--second";
   naim::ControllerStore store(world.db_path);
   store.Initialize();
-  Expect(path == "/api/v1/skills-factory/kv-count/versions/1/revoke" &&
-             received == json{{"reason", "executor: output_schema"}} &&
-             store.LoadSkillVersion("kv-count", 1)->review_status == "approved",
-         "with an upstream the revocation goes to the upstream SkillsFactory");
-  std::cout << "ok: plane-tools-revoke-through-upstream" << '\n';
+  json member{
+      {"version", 2},
+      {"plane_name", second},
+      {"parent_plane", first},
+      {"plane_mode", "llm"},
+      {"model",
+       {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+        {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+        {"served_model_name", "qwen-second"}}},
+      {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+      {"infer", {{"replicas", 1}}},
+      {"app", {{"enabled", false}}},
+  };
+  naim::DesiredStateV2Validator::ValidateOrThrow(member);
+  store.ReplaceDesiredState(naim::DesiredStateV2Renderer::Render(member), 1);
+
+  const auto prepare = [&](const std::string& model_plane) {
+    InteractionRequestContext context;
+    context.request_id = "request-1";
+    context.payload = UserPayload("run");
+    context.owner_kind = "user";
+    context.model_plane = model_plane;
+    std::optional<InteractionValidationError> error;
+    context.plane_tools = world.Prepare(&context, &error);
+    Expect(!error && context.plane_tools, "the model has its plane tools");
+    return context;
+  };
+  // 0: the model does not have the skill.
+  const auto used_version = [&](const std::string& model_plane, const std::string& skill_id) {
+    const auto context = prepare(model_plane);
+    const auto* skill = context.plane_tools->FindSkill(skill_id);
+    return skill == nullptr ? 0 : skill->current_version;
+  };
+  // Runs the skill two times in one request and returns both results.
+  const auto run_twice = [&](const std::string& model_plane, const json& arguments) {
+    FakeModel model;
+    model.replies = {ToolCalls(json::array({Call("run-1", "skill_run", arguments),
+                                            Call("run-2", "skill_run", arguments)})),
+                     Text("Done.")};
+    auto context = prepare(model_plane);
+    model.Executor().Execute(world.resolution, context);
+    const auto& messages = model.requests.at(1).at("messages");
+    return std::pair{ToolResult(messages, "run-1"), ToolResult(messages, "run-2")};
+  };
+  const auto skill = [](const std::string& id, int version = 0) {
+    json arguments{{"skillId", id}, {"arguments", json::object()}};
+    if (version > 0) arguments["version"] = version;
+    return arguments;
+  };
+
+  // A violation: the model stops its use of the version at once.
+  auto results = run_twice(first, skill("bad-skill"));
+  Expect(results.first.at("error") == "skill_blocked" &&
+             results.second.at("error") == "skill_blocked" && world.run_requests.size() == 1,
+         "the model does not run a version again after its violation");
+  Expect(store.LoadSkillVersion("bad-skill", 1)->review_status == "approved" &&
+             store.LoadSkillsFactorySkill("bad-skill")->current_version == 1 &&
+             used_version(first, "bad-skill") == 0 && used_version(second, "bad-skill") == 1,
+         "a violation of one model does not change the skill for a different model");
+  results = run_twice(second, skill("bad-skill"));
+  Expect(results.first.at("error") == "skill_blocked" && world.run_requests.size() == 2 &&
+             used_version(second, "bad-skill") == 0 && world.Blocks().size() == 2,
+         "the other model runs the version and then has its own block");
+  store.BlockSkillVersionForModel({first, "bad-skill", 1, "a later reason", ""});
+  Expect(world.Blocks().size() == 2 &&
+             world.Blocks().at(0).reason.starts_with("executor: output_schema"),
+         "the first reason of a block stays");
+
+  // The model uses its newest other approved version.
+  factory.CreateVersion(world.db_path, "kv-count",
+                        ProgramVersion("Skill", {"read"}, json::object(), {"knowledge"}));
+  factory.ApproveVersion(world.db_path, "kv-count", 2);
+  factory.CreateSkill(world.db_path, json{{"id", "made-child"}, {"name", "child"}});
+  auto child = ProgramVersion("Skill", {"read"}, json::object(), {"knowledge"});
+  child["extends"] = {{"skillId", "kv-count"}, {"version", 2}};
+  factory.CreateVersion(world.db_path, "made-child", child);
+  factory.ApproveVersion(world.db_path, "made-child", 1);
+  world.resolution.desired_state.skills->factory_skill_ids.push_back("made-child");
+  store.BlockSkillVersionForModel({first, "kv-count", 2, "model: wrong totals", ""});
+  Expect(used_version(first, "kv-count") == 1 && used_version(second, "kv-count") == 2,
+         "a model with a block uses its older version, and the other model does not");
+  results = run_twice(first, skill("kv-count"));
+  Expect(results.first.at("status") == "ok" && results.first.at("receipt").at("version") == 1,
+         "the model runs its older version");
+  results = run_twice(first, skill("kv-count", 2));
+  Expect(results.first.at("error") == "skill_blocked" &&
+             results.first.at("message").get<std::string>().find("wrong totals") !=
+                 std::string::npos,
+         "the model cannot select the blocked version, and the message has the reason");
+  results = run_twice(second, skill("kv-count"));
+  Expect(results.first.at("status") == "ok" && results.first.at("receipt").at("version") == 2,
+         "the other model runs the current version");
+
+  // A block of a parent version also applies to its child skills.
+  Expect(used_version(first, "made-child") == 0 && used_version(second, "made-child") == 1 &&
+             run_twice(second, skill("made-child")).first.at("status") == "ok",
+         "only the model with the block cannot use the child skill");
+
+  // A new version has no block. A revocation by the owner is for all models.
+  factory.CreateVersion(world.db_path, "kv-count",
+                        ProgramVersion("Skill", {"read"}, json::object(), {"knowledge"}));
+  factory.ApproveVersion(world.db_path, "kv-count", 3);
+  Expect(used_version(first, "kv-count") == 3 && used_version(second, "kv-count") == 3 &&
+             used_version(first, "made-child") == 2,
+         "both models use the new version and the child that extends it");
+  store.BlockSkillVersionForModel({second, "kv-count", 3, "model: wrong totals", ""});
+  Expect(used_version(second, "kv-count") == 2 && used_version(first, "kv-count") == 3,
+         "a model with a block uses the newest of its other versions");
+  factory.RevokeVersion(world.db_path, "kv-count", 3, json{{"reason", "owner"}});
+  Expect(used_version(second, "kv-count") == 2 && used_version(first, "kv-count") == 1,
+         "a revocation by the owner applies to both models");
+
+  // The owner sees the blocks of all models of the plane.
+  const PlaneSkillCatalogService catalog(
+      MakeMutationService(),
+      [](const std::string&, const std::string&, const std::string& fallback) { return fallback; });
+  const auto listed =
+      catalog.BuildSkillPayload(world.db_path, first, "bad-skill").at("model_blocks");
+  Expect(listed.size() == 2 && listed.at(0).at("model_plane") == first &&
+             listed.at(1).at("model_plane") == second && listed.at(1).at("version") == 1 &&
+             listed.at(1).at("reason").get<std::string>().starts_with("executor: ") &&
+             catalog.BuildSkillPayload(world.db_path, first, "pdf-words").at("model_blocks") ==
+                 json::array(),
+         "the plane catalog has the blocks of its models");
+
+  // The blocks of a deleted plane and of a deleted skill are deleted.
+  store.DeletePlane(second);
+  Expect(world.Blocks().size() == 2 &&
+             std::ranges::all_of(world.Blocks(),
+                                 [&](const auto& block) { return block.model_plane == first; }),
+         "a deleted plane has no blocks");
+  store.DeleteSkillsFactorySkill("bad-skill");
+  Expect(world.Blocks().size() == 1 && world.Blocks().front().skill_id == "kv-count",
+         "a deleted skill has no blocks");
+  std::cout << "ok: plane-tools-model-blocks" << '\n';
 }
 
 void TestPersistOnlyUnfinished() {
@@ -1699,7 +1818,7 @@ int plane_tools_service_tests() {
   TestSkillData();
   TestSkillDataQuotaAcrossConnections();
   TestRunnerBusy();
-  TestRevokeThroughUpstream();
+  TestModelBlocks();
   TestPersistOnlyUnfinished();
   TestPublicProgressScanThisTurn();
   TestPublicRetryAfterPlaneRound();

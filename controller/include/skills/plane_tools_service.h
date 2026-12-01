@@ -90,6 +90,9 @@ struct PlaneToolsScope {
   // The protected Knowledge Vault scope of the owner (KnowledgeOwnerIdentity).
   // The knowledge backends set it when it is empty.
   std::string owner_scope;
+  // The plane that runs the model of this request. A violation and
+  // skill_revoke block a version only for this model.
+  std::string model_plane;
 };
 
 // The result of one controller context operation and its receipt.
@@ -135,14 +138,6 @@ struct PlaneToolsBackends {
                               const nlohmann::json& args,
                               int timeout_ms)>
       ctx;
-  // Revokes a version that broke its contract, or a version that the model
-  // revokes (skill_revoke). Throws when the revocation fails. Null: no
-  // revocation.
-  std::function<void(const std::string& db_path,
-                     const std::string& skill_id,
-                     int version,
-                     const std::string& reason)>
-      revoke;
   // Sends one request to SkillsFactory, through its upstream when the
   // controller has one: the method, the path under /api/v1/skills-factory
   // and the JSON body (null: no body). Null: the model cannot create skills.
@@ -171,8 +166,8 @@ using PlaneKnowledgeTransport = std::function<HttpResponse(
 inline constexpr int kMaxSkillDataKeys = 1000;
 
 // The backends of a controller process: the plane skill runner and the plane
-// Knowledge Vault and WebGateway. The caller sets `revoke`. A null
-// `knowledge` sends through the KnowledgeVaultService of the controller.
+// Knowledge Vault and WebGateway. A null `knowledge` sends through the
+// KnowledgeVaultService of the controller.
 PlaneToolsBackends DefaultPlaneToolsBackends(
     PlaneKnowledgeTransport knowledge = nullptr);
 
@@ -191,8 +186,10 @@ class PlaneTools final {
   struct Skill {
     std::string id;
     std::string name;
+    // The version that this model runs: the current version of the skill, or
+    // the newest other approved version when this model blocks the current one.
     int current_version = 0;
-    // The first text line of the usage of the current version.
+    // The first text line of the usage of this version.
     std::string summary;
     std::vector<std::string> allowed_effects;
     // "program" or "instructions". The model reads an instructions skill

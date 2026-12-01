@@ -216,11 +216,6 @@ struct World {
       }
       return PlaneCtxReply{json{{"title", "Example"}}, receipt};
     };
-    backends.revoke = [this](const std::string& db, const std::string& skill_id, int version,
-                             const std::string& reason) {
-      revoke_reasons.push_back(reason);
-      revoker.RevokeVersion(db, skill_id, version, reason);
-    };
     if (!authoring) return;
     backends.factory = [this](const std::string& db, const std::string& method,
                               const std::string& path, const json& body) {
@@ -353,6 +348,13 @@ struct World {
     return PlaneTools::Prepare(resolution, *context, backends, error);
   }
 
+  // The versions that models do not use.
+  std::vector<naim::SkillModelBlockRecord> Blocks() const {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    return store.LoadSkillModelBlocks(std::nullopt);
+  }
+
   fs::path root;
   std::string db_path;
   PlaneInteractionResolution resolution;
@@ -360,12 +362,9 @@ struct World {
   std::vector<json> run_requests;
   std::vector<std::pair<std::string, json>> ctx_calls;
   std::vector<PlaneToolsScope> ctx_scopes;
-  std::vector<std::string> revoke_reasons;
   bool ctx_fails = false;
   int busy_left = 0;
   bool busy_forever = false;
-  // Revokes like the operator API without a SkillsFactory upstream.
-  SkillsFactoryHttpService revoker{RequestSupport(), MakeFactory()};
   bool checks_fail = false;
   int tests_fail = 0;
   // The test run of a review reports this violation when it is set.

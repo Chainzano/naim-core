@@ -290,7 +290,6 @@ InteractionHttpService::ResolveRequestContext(
 
 naim::controller::PlaneToolsBackends InteractionHttpService::MakePlaneToolsBackends() const {
   auto backends = naim::controller::DefaultPlaneToolsBackends();
-  backends.revoke = plane_skill_revoker_;
   if (skills_factory_requester_) {
     backends.factory = [requester = skills_factory_requester_](
                            const std::string& db_path, const std::string& method,
@@ -331,6 +330,7 @@ InteractionHttpService::ResolveRequestPlaneTools(
       parent_tools->desired_state = std::move(*parent);
     }
   }
+  request_context->model_plane = resolution.desired_state.plane_name;
   request_context->plane_tools = naim::controller::PlaneTools::Prepare(
       parent_tools ? *parent_tools : resolution, *request_context, MakePlaneToolsBackends(),
       &error);

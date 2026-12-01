@@ -298,8 +298,8 @@ void TestAnswer() {
          "a journal with a seq gap is a protocol fault");
   auto violation = Answer(json::array(), json::object(), "failed");
   violation["violation"] = "undeclared_group: knowledge.search";
-  Expect(failed(violation) == "skill_violation_reported" && world.revoke_reasons.empty(),
-         "a device violation fails the call and does not revoke");
+  Expect(failed(violation) == "skill_violation_reported" && world.Blocks().empty(),
+         "a device violation fails the call and does not block the version");
   naim::ControllerStore store(world.db_path);
   store.Initialize();
   Expect(store.LoadSkillVersion("pdf-words", 1)->review_status == "approved",
@@ -315,8 +315,8 @@ void TestAnswer() {
   factory.CreateVersion(world.db_path, "pdf-words", strict);
   factory.ApproveVersion(world.db_path, "pdf-words", 2);
   Expect(failed(Answer(json::array(), {{"other", 1}})) == "client_result_invalid" &&
-             world.revoke_reasons.empty(),
-         "data outside outputSchema is invalid and revokes nothing");
+             world.Blocks().empty(),
+         "data outside outputSchema is invalid and blocks nothing");
 
   // unavailable: the plane runs the call once with naim_ctx.
   message = start();
@@ -560,7 +560,7 @@ void TestAnswerHardening() {
   }
   // A failed answer gets a fixed error code.
   auto weird = Answer(json::array(), json::object(), "failed");
-  weird["error"] = "skill_revoked: " + std::string(2000, 'x');
+  weird["error"] = "skill_blocked: " + std::string(2000, 'x');
   const auto failed = Finish(world, start("pdf-words").first, weird);
   Expect(failed.at("error") == "client_failed" &&
              failed.at("message").get<std::string>().size() <= 500,

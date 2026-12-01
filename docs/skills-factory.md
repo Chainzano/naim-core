@@ -122,16 +122,27 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
   `determinism`, `hierarchy`, `ctx_groups`, `package`, `schemas` and `tests`.
 - The skill runner address and token come from `NAIM_SKILL_RUNNER_URL` and
   `NAIM_SKILL_RUNNER_TOKEN` of the controller process.
-- Executor revocation: a plane runner run that breaks its contract (`journal_mismatch`,
+- Model block: a plane runner run that breaks its contract (`journal_mismatch`,
   `undeclared_effect`, `undeclared_group`, `output_schema`, `result_shape`, protocol, or a class
-  of the hierarchy) revokes only the called version, with the reason `executor: <violation>`. A
-  violation that a client executor reports fails the call with `skill_violation_reported` and is
-  logged; it does not revoke, because a client must not revoke a shared skill. The chain version that
-  the program names as the source is a hint from untrusted code: it is written into the reason
-  (`(named source: <skill> version <n>)`) and is not revoked. The controller revokes through the
-  SkillsFactory upstream when it has one, else locally, like the operator revoke API.
-- Revoke: the version becomes `revoked`; the skill goes back to its last other approved version,
-  or has no current version.
+  of the hierarchy) blocks the called version only for the model that ran it, with the reason
+  `executor: <violation>`. `skill_revoke` also blocks a version only for the model that calls it.
+  The version stays approved, and the other models can use it. The model is the plane that runs
+  it: the member plane for a model of a multi-model plane. All users of this model have the same
+  blocks.
+- A model with a block uses the newest other approved version that it does not block. If there is
+  none, the model does not have the skill. A block of a parent version also applies to the child
+  versions that extend it. A new version has no block. The table `skill_model_blocks` keeps the
+  blocks. A deleted plane or skill deletes its blocks. A block has no API to remove it: create a
+  new version.
+- A violation that a client executor reports fails the call with `skill_violation_reported` and is
+  logged. It blocks nothing, because the client is not trusted. The chain version that the program
+  names as the source is a hint from untrusted code: it is written into the reason
+  (`(named source: <skill> version <n>)`) and gets no block.
+- The plane skill catalog (`GET /api/v1/planes/<plane>/skills` and `/<skill_id>`) has
+  `model_blocks[]` for the models of the plane: `{model_plane, version, reason, created_at}`. The
+  owner uses this data to decide if a version must be revoked for all models.
+- Revoke: only the operator API revokes a version for all models and planes. The version becomes
+  `revoked`; the skill goes back to its last other approved version, or has no current version.
 - Child skills (cascade): when the current version of a parent changes, each child whose current
   version extends the old parent version gets an automatic `cascade` version with the new parent,
   and this version is reviewed. Passed: the child moves. Failed: the child stays on its version;
@@ -163,12 +174,12 @@ Code: `controller/src/skills/skill_authoring_service.cpp`.
   detached). A skill with other effects cannot run until the operator allows them in the binding
   (`PATCH /api/v1/planes/<plane>/skills/<skill_id>`).
 - Ownership: the model can create new skills, also children of any program skill of the plane. It
-  can create versions and revoke versions only of skills that a model created in this plane: the
-  author of the first version has `createdIn` `reply` or `background` and `plane` = this plane.
-  Also no other plane may have the skill attached, and every skill that extends it must be a skill
-  that a model created in this plane; else the new current version would reach other planes and
-  the child skills of the operator (`not_allowed`). The model cannot change operator skills or
-  built-in skills. The operator API can still change model skills.
+  can create versions, and block versions with `skill_revoke`, only of skills that a model created
+  in this plane: the author of the first version has `createdIn` `reply` or `background` and
+  `plane` = this plane. For a new version, no other plane may have the skill attached, and every
+  skill that extends it must be a skill that a model created in this plane; else the new current
+  version would reach other planes and the child skills of the operator (`not_allowed`). The model
+  cannot change operator skills or built-in skills. The operator API can still change model skills.
 - Author: `{"createdIn","plane","model","session","owner","jobId"?}`; `owner` is the owner kind of
   the request, with `:<user id>` for a user.
 - Rules: the response and the background job get the same package rules

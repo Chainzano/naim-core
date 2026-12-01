@@ -9,7 +9,7 @@ namespace naim::controller {
 
 // The plane has no skill-runner instance, the runner does not answer, or its
 // call cgroups do not work yet. The caller reports a task error; the skill
-// version is not revoked.
+// version gets no block.
 class PlaneSkillRunnerUnavailable final : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;

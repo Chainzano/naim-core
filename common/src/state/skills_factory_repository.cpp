@@ -246,10 +246,13 @@ void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
   try {
     if (deleted) {
       // Explicit removal also repairs a retried deletion whose ID is already
-      // absent. Both statements and all binding effects must commit together.
+      // absent. All statements and all binding effects must commit together.
       Statement bindings(sql, "DELETE FROM plane_skill_bindings WHERE skill_id = ?1");
       bindings.BindText(1, id);
       bindings.StepDone();
+      Statement blocks(sql, "DELETE FROM skill_model_blocks WHERE skill_id = ?1");
+      blocks.BindText(1, id);
+      blocks.StepDone();
     }
     Statement statement(sql, deleted
                                  ? "DELETE FROM skills_factory_skills WHERE id = ?1"

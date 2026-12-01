@@ -462,6 +462,18 @@ CREATE TABLE IF NOT EXISTS skill_data_keys (
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
 );
 
+-- Skill versions that one model does not use (see SkillModelBlockRecord).
+CREATE TABLE IF NOT EXISTS skill_model_blocks (
+    model_plane TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (model_plane, skill_id, version),
+    FOREIGN KEY (model_plane) REFERENCES planes(name) ON DELETE CASCADE,
+    FOREIGN KEY (skill_id) REFERENCES skills_factory_skills(id) ON DELETE CASCADE
+);
+
 -- Background jobs in which the model creates a program skill.
 CREATE TABLE IF NOT EXISTS skill_authoring_jobs (
     id TEXT PRIMARY KEY,

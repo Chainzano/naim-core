@@ -571,6 +571,19 @@ struct SkillDataKeyRecord {
   std::string updated_at;
 };
 
+// A skill version that one model does not use: a run of this model broke the
+// contract of the version, or the model revoked the version. Other models can
+// use it. Only the owner revokes a version for all models.
+struct SkillModelBlockRecord {
+  // The plane that runs the model. A model of a multi-model plane has its
+  // member plane.
+  std::string model_plane;
+  std::string skill_id;
+  int version = 0;
+  std::string reason;
+  std::string created_at;
+};
+
 // A background job in which the model creates a program skill for a plane.
 // It is bound to the plane, the owner and the session of the request that
 // started it.
@@ -932,6 +945,12 @@ public:
                           const std::string &owner_key,
                           const std::string &root_skill_id,
                           const std::string &key_sha256);
+  // Keeps the first reason when the model already blocks the version.
+  void BlockSkillVersionForModel(const SkillModelBlockRecord &block);
+  // The blocks of one model, of one skill, or of one model and one skill.
+  std::vector<SkillModelBlockRecord> LoadSkillModelBlocks(
+      const std::optional<std::string> &model_plane,
+      const std::optional<std::string> &skill_id = std::nullopt) const;
   // Inserts a queued job in one transaction while the owner has fewer than
   // `max_open_per_owner` and the plane fewer than `max_open_per_plane` open
   // (queued or running) jobs. Returns "owner_limit" or "plane_limit" when a

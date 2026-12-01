@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 #include "skills/skill_version_input.h"
@@ -113,7 +114,23 @@ LoadChain(naim::ControllerStore &store,
   return chain;
 }
 
-json PlaneSkillItem(naim::ControllerStore &store,
+// The versions that the models of this plane do not use.
+json ModelBlocks(naim::ControllerStore &store, const std::string &plane_name,
+                 const std::string &skill_id) {
+  json blocks = json::array();
+  for (const auto &block : store.LoadSkillModelBlocks(std::nullopt, skill_id)) {
+    if (block.model_plane == plane_name ||
+        block.model_plane.starts_with(plane_name + naim::kModelMemberPlaneSeparator)) {
+      blocks.push_back({{"model_plane", block.model_plane},
+                        {"version", block.version},
+                        {"reason", block.reason},
+                        {"created_at", block.created_at}});
+    }
+  }
+  return blocks;
+}
+
+json PlaneSkillItem(naim::ControllerStore &store, const std::string &plane_name,
                     const naim::PlaneSkillCatalogRecord &record) {
   const auto &skill = record.skill;
   const auto &binding = record.binding;
@@ -141,6 +158,7 @@ json PlaneSkillItem(naim::ControllerStore &store,
       {"allowed_effects",
        binding.has_value() ? json(binding->allowed_effects)
                            : json(naim::PlaneSkillBindingRecord{}.allowed_effects)},
+      {"model_blocks", ModelBlocks(store, plane_name, skill.id)},
       {"created_at", skill.created_at},
       {"updated_at", updated_at},
       {"current", record.current.has_value() ? SkillVersionJson(*record.current)
@@ -158,7 +176,7 @@ json BuildAttachedSkillPayload(naim::ControllerStore &store,
   if (records.empty()) {
     throw PlaneSkillCatalogService::NotFound("skill '" + skill_id + "' not found");
   }
-  return PlaneSkillItem(store, records.front());
+  return PlaneSkillItem(store, plane_name, records.front());
 }
 
 } // namespace
@@ -194,7 +212,7 @@ nlohmann::json PlaneSkillCatalogService::BuildListPayload(
   if (desired_state.skills.has_value()) {
     for (const auto &record : store.LoadPlaneSkillCatalog(
              plane_name, desired_state.skills->factory_skill_ids)) {
-      skills.push_back(PlaneSkillItem(store, record));
+      skills.push_back(PlaneSkillItem(store, plane_name, record));
     }
   }
   return json{{"skills", std::move(skills)}};
