@@ -15,9 +15,9 @@ RECIPE = REPO / "runtime/voice-maker-deps/Dockerfile.in"
 def recipe_shell():
     """Join the package RUN layers of the recipe into one shell script.
 
-    The recipe installs PyTorch and the vLLM packages in separate layers. The
-    layers run in order, so the joined script has the same effect. Mount
-    options and the apt layer are not part of the test.
+    The recipe installs PyTorch, the vLLM packages, and the server packages in
+    separate layers. A subshell for each layer keeps its variables apart, as in
+    a build. Mount options and the apt layers are not part of the test.
     """
     instructions, current = [], ""
     for line in RECIPE.read_text().splitlines():
@@ -36,8 +36,8 @@ def recipe_shell():
         while body.startswith("--mount="):
             body = body.split(None, 1)[1]
         if "apt-get" not in body:
-            bodies.append(body)
-    return "\n".join(bodies)
+            bodies.append(f"(\n{body}\n)")
+    return "\n".join(["set -e", *bodies])
 
 
 class VoiceMakerDependencyInstallTests(unittest.TestCase):
@@ -78,10 +78,15 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
                 "#!" + sys.executable + "\n"
                 "import json,os,pathlib,sys\n"
                 "if sys.argv[1:4] == ['-m','pip','install']:\n"
+                "    path=os.environ.get('PIP_CONSTRAINT')\n"
                 "    row={'event':'pip','args':sys.argv[1:],"
-                "'constraints':pathlib.Path(os.environ['PIP_CONSTRAINT']).read_text()}\n"
+                "'constraints':pathlib.Path(path).read_text() if path else None}\n"
                 "    with open(os.environ['CALLS'],'a') as f: f.write(json.dumps(row)+'\\n')\n"
                 "    raise SystemExit(23 if os.environ['FAIL_EXTRA']=='1' else 0)\n"
+                "if sys.argv[1:2] == ['-c'] and 'snapshot_download' in sys.argv[2]:\n"
+                "    with open(os.environ['CALLS'],'a') as f: "
+                "f.write(json.dumps({'event':'model','args':sys.argv[1:]})+'\\n')\n"
+                "    raise SystemExit(0)\n"
                 "os.execv(sys.executable,[sys.executable]+sys.argv[1:])\n")
             python.chmod(0o755)
             body = recipe_shell()
@@ -115,13 +120,18 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
                 result, calls = self.run_recipe(backend=backend, local_vllm=local)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([row["event"] for row in calls],
-                                 ["torch", "pip", "torch", "contract"])
+                                 ["torch", "pip", "torch", "pip", "model", "contract"])
                 self.assertEqual(calls[0]["offline"], "1")
-                self.assertNotIn("--no-index", calls[1]["args"])
                 version = {"cuda": "2.11.0+cu130"}.get(backend, "2.10.0")
-                self.assertEqual(calls[1]["constraints"],
-                                 f"torch=={version}\ntorchaudio=={version}\n")
+                # The server packages must not change the validated PyTorch.
+                for call in (calls[1], calls[3]):
+                    self.assertNotIn("--no-index", call["args"])
+                    self.assertIn("--find-links", call["args"])
+                    self.assertEqual(call["constraints"],
+                                     f"torch=={version}\ntorchaudio=={version}\n")
                 self.assertEqual(calls[2]["validate"], "1")
+                for package in ("aiohttp==3.14.3", "silero-vad==6.2.3", "onnxruntime==1.30.0"):
+                    self.assertIn(package, calls[3]["args"])
 
     def test_backend_without_vllm_fails_before_extras(self):
         # Voice Maker runs Qwen3-TTS on vLLM-Omni; there is no fallback engine.
@@ -135,7 +145,8 @@ class VoiceMakerDependencyInstallTests(unittest.TestCase):
     def test_explicit_full_offline_is_preserved(self):
         result, calls = self.run_recipe(offline=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--no-index", calls[1]["args"])
+        for call in (calls[1], calls[3]):
+            self.assertIn("--no-index", call["args"])
 
     def test_extra_failure_stops_before_validation_or_contract(self):
         result, calls = self.run_recipe(fail_extra=True)
