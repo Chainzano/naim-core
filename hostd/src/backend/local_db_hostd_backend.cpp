@@ -49,6 +49,12 @@ bool LocalDbHostdBackend::MayContinueTrainingPublication(
          store_.RenewHostAssignmentLease(assignment_id);
 }
 
+bool LocalDbHostdBackend::IsTrainingAssignmentClosed(int assignment_id) {
+  const std::lock_guard lock(mutex_);
+  const auto assignment = store_.LoadHostAssignment(assignment_id);
+  return assignment && naim::TrainingAssignmentClosed(*assignment);
+}
+
 nlohmann::json LocalDbHostdBackend::RequestModelArtifactChunk(
     const std::string&,
     const std::string&,

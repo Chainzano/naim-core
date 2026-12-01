@@ -682,6 +682,8 @@ nlohmann::json HostdAppAssignmentSupport::ControlModelTrainingJob(
   if (!output.is_absolute() || output.lexically_normal() == "/") {
     throw std::runtime_error("invalid training control output path");
   }
+  if (payload.value("action", std::string{}) == "inspect_workspace")
+    return InspectTrainingWorkspace(payload);
   if(payload.value("action",std::string{})=="reconcile") {
     auto identity=payload;identity["node_name"]=payload.at("node_name");
     const auto docker=command_support_.ResolvedDockerCommand();
@@ -1056,6 +1058,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
         file >> cursors;
       }
     }
+    const auto saved_cursors = cursors;
     std::ifstream job_file(
         output / ("training-job-" + std::to_string(assignment_id) + ".json"));
     nlohmann::json job;
@@ -1068,6 +1071,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
     if (!finalize && !running)
       continue;
     bool delivered = true;
+    bool rejected = false;
     for (const std::string stream : {"metrics", "logs", "events"}) {
       std::ifstream file(output / (stream + ".jsonl"), std::ios::binary);
       if (!file)
@@ -1078,8 +1082,15 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
       std::uint64_t position = offset;
       nlohmann::json batch = nlohmann::json::array();
       const auto flush = [&]() {
-        if (!batch.empty() && !backend->UpdateHostAssignmentProgress(assignment_id,
-              nlohmann::json{{"phase", "running"}, {"batch", batch}, {"job_id", labels.at("naim.training.job")}})) return false;
+        if (!batch.empty() &&
+            !backend->UpdateHostAssignmentProgress(
+                assignment_id,
+                nlohmann::json{{"phase", "running"},
+                               {"batch", batch},
+                               {"job_id", labels.at("naim.training.job")}})) {
+          rejected = true;
+          return false;
+        }
         cursors[stream] = position;
         batch = nlohmann::json::array();
         return true;
@@ -1106,11 +1117,13 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
       if (delivered && !flush()) delivered = false;
       if (file.good() && file.peek() != std::char_traits<char>::eof()) delivered = false;
     }
-    {
-      std::ofstream file(cursor_path.string() + ".tmp");
-      file << cursors.dump();
+    if (cursors != saved_cursors) {
+      {
+        std::ofstream file(cursor_path.string() + ".tmp");
+        file << cursors.dump();
+      }
+      std::filesystem::rename(cursor_path.string() + ".tmp", cursor_path);
     }
-    std::filesystem::rename(cursor_path.string() + ".tmp", cursor_path);
     progress_lock.unlock();
     if (running) {
       backend->UpdateHostAssignmentProgress(
@@ -1131,6 +1144,14 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
         std::error_code ignored;
         std::filesystem::remove(path, ignored);
       }
+    }
+    // A confirmed outcome closes the assignment before this worker can
+    // finalize it. Remove only the stopped container. Keep all files.
+    if ((delivered || rejected) &&
+        backend->IsTrainingAssignmentClosed(assignment_id)) {
+      command_support_.RunCommandOk(
+          docker + " rm " + command_support_.ShellQuote(name) + " >/dev/null");
+      continue;
     }
     if (!delivered)
       continue;

@@ -1894,7 +1894,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
         }
         return context.EncryptedResponse(
             &host, "assignments/" + std::to_string(assignment_id) + "/progress",
-            json{{"continue", may_continue}, {"assignment_id", assignment_id}});
+            json{{"continue", may_continue},
+                 {"closed", naim::TrainingAssignmentClosed(*assignment)},
+                 {"assignment_id", assignment_id}});
       }
       if (assignment->assignment_type == "model-training-run" &&
           assignment->status == naim::HostAssignmentStatus::Claimed) {
@@ -2528,7 +2530,8 @@ HttpResponse HostdHttpService::HandleObservations(
           "training_credentials", "training_storage_browser", "training_upload",
           "training_budget", "training_artifact_files",
           "training_workspace_release", "training_unpublished_work_release",
-          "training_artifact_cleanup", "training_input_cache"}) {
+          "training_artifact_cleanup", "training_input_cache",
+          "training_workspace_inspection"}) {
       const auto version = runtime.value(key, json(0));
       const int maximum =
           std::string_view(key) == "training_input_cache" ? 2 : 1;

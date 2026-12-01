@@ -455,6 +455,61 @@ void TerminalProxyAssignmentsAreRetainedWithinBounds() {
   std::cout << "ok: terminal-proxy-assignment-retention\n";
 }
 
+void CacheTrimHistoryIsShortForEachNode() {
+  const auto db_path = TempDbPath("naim-cache-trim-history-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  std::vector<naim::HostAssignment> assignments;
+  for (int index = 0; index < 120; ++index) {
+    for (const std::string node : {"buildhost", "store01"}) {
+      auto trim = MakeAssignment(node, "training-cache-trim:" + node,
+                                 "model-training-cache-trim");
+      trim.desired_generation = index + 1;
+      assignments.push_back(trim);
+    }
+  }
+  for (int index = 0; index < 15; ++index) {
+    assignments.push_back(MakeAssignment(
+        "buildhost", "training-storage-release:job-" + std::to_string(index),
+        "model-training-workspace-release"));
+  }
+  assignments.push_back(MakeAssignment("buildhost", "history-trigger"));
+  store.EnqueueHostAssignments(assignments, "history test");
+  // Row 1 is active. Its age must not permit its removal.
+  ExecSql(db_path, "UPDATE host_assignments SET status='applied' WHERE id "
+                   "BETWEEN 2 AND 255;");
+  ExecSql(db_path, "UPDATE host_assignments SET status='held' WHERE id=1;");
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(claimed.has_value() && claimed->id == 256,
+         "expected the history trigger assignment");
+  Expect(store.TransitionClaimedHostAssignment(
+             claimed->id, naim::HostAssignmentStatus::Applied, "done"),
+         "the history trigger should complete");
+  for (const std::string node : {"buildhost", "store01"}) {
+    const auto trims = store.LoadHostAssignments(
+        std::optional<std::string>(node), std::nullopt,
+        std::optional<std::string>("training-cache-trim:" + node));
+    const std::size_t active = node == "buildhost" ? 1 : 0;
+    Expect(trims.size() == 100 + active,
+           "each node should keep 100 recent trims and its active work");
+    int newest = 0;
+    for (const auto &trim : trims) {
+      newest = std::max(newest, trim.desired_generation);
+    }
+    Expect(newest == 120, "the newest trim must keep its generation");
+  }
+  std::size_t releases = 0;
+  for (const auto &assignment : store.LoadHostAssignments("buildhost")) {
+    releases +=
+        assignment.assignment_type == "model-training-workspace-release";
+  }
+  Expect(releases == 15, "trim history must not remove release evidence");
+  Expect(store.LoadHostAssignment(1).has_value(),
+         "trim history must not remove active work");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: cache-trim-history-is-short\n";
+}
+
 void FailedAssignmentRetryUsesItsOwnPlaneGeneration() {
   const auto db_path = TempDbPath("naim-assignment-plane-retry-test");
   naim::ControllerStore store(db_path.string());
@@ -700,6 +755,7 @@ int assignment_repository_tests() {
   ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
   CompletedProxyAssignmentsCanReleasePayloads();
   TerminalProxyAssignmentsAreRetainedWithinBounds();
+  CacheTrimHistoryIsShortForEachNode();
   FailedAssignmentRetryUsesItsOwnPlaneGeneration();
   ControlOnlyClaimsKeepTrainingWorkPending();
   InteractionProxySecretIsPrivateStableAndRotatable();

@@ -664,8 +664,14 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       return;
     }
     if (assignment->assignment_type == "model-training-control") {
-      const auto control_result=support_.ControlModelTrainingJob(
-          nlohmann::json::parse(assignment->desired_state_json));
+      auto control = nlohmann::json::parse(assignment->desired_state_json);
+      // Other actions can save this payload in a file that containers read.
+      if (control.value("action", std::string{}) == "inspect_workspace")
+        control["_training_path_context"] = {
+            {"storage_root", storage_root},
+            {"state_root", state_root},
+            {"private_key_path", host_private_key_path.value_or("")}};
+      const auto control_result = support_.ControlModelTrainingJob(control);
       if(!control_result.empty())backend->UpdateHostAssignmentProgress(assignment->id,nlohmann::json{{"probe",control_result}});
       backend->TransitionClaimedHostAssignment(
           assignment->id, naim::HostAssignmentStatus::Applied,

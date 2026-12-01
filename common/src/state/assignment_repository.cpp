@@ -45,6 +45,8 @@ int ProxyAssignmentRetentionCapacity() {
 }
 
 constexpr int kProxyAssignmentPruneBatchSize = 5000;
+constexpr int kCacheTrimHistoryPerNode = 100;
+constexpr int kCacheTrimPruneBatchSize = 500;
 
 bool HasClaimableOrExpiredHostAssignment(sqlite3 *db,
                                          const std::string &node_name,
@@ -423,6 +425,19 @@ bool AssignmentRepository::TransitionClaimedHostAssignment(
     prune.BindInt(1, ProxyAssignmentRetentionCapacity());
     prune.BindInt(2, kProxyAssignmentPruneBatchSize);
     prune.StepDone();
+    // The newest row of each node has its generation and last receipt.
+    Statement trims(
+        db_,
+        "DELETE FROM host_assignments WHERE id IN ("
+        " SELECT id FROM (SELECT id,status,ROW_NUMBER() OVER ("
+        "  PARTITION BY node_name ORDER BY id DESC) AS position"
+        "  FROM host_assignments"
+        "  WHERE assignment_type='model-training-cache-trim')"
+        " WHERE position>?1 AND status IN ('applied', 'failed', 'superseded')"
+        " ORDER BY id LIMIT ?2);");
+    trims.BindInt(1, kCacheTrimHistoryPerNode);
+    trims.BindInt(2, kCacheTrimPruneBatchSize);
+    trims.StepDone();
   }
   return changed;
 }

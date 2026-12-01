@@ -32,6 +32,7 @@ public:
   bool
   MayContinueTrainingPublication(int assignment_id,
                                  bool saving_completed_work = false) override;
+  bool IsTrainingAssignmentClosed(int assignment_id) override;
   nlohmann::json RequestModelArtifactChunk(
       const std::string &requester_node_name,
       const std::string &source_node_name, const std::string &source_path,

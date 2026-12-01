@@ -18,6 +18,7 @@
 #include <system_error>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 namespace naim::hostd {
 namespace {
@@ -77,25 +78,26 @@ bool Checked(const fs::path &path, const std::string &sha,
          fs::file_size(path) == size &&
          naim::ComputeFileSha256Hex(path.string()) == sha;
 }
-void Evict(const fs::path &root, std::uintmax_t required,
-           const std::set<std::string> &selected,
-           const std::function<bool()> &may_continue = {}) {
+// Returns the number of removed files.
+std::uintmax_t Evict(const fs::path &root, std::uintmax_t required,
+                     const std::set<std::string> &selected,
+                     const std::function<bool()> &may_continue = {}) {
+  std::uintmax_t removed = 0;
   if (fs::space(root).available >= required)
-    return;
+    return removed;
   FileLock maintenance(root / "maintenance.lock", false);
   if (!maintenance.held())
-    return;
-  std::vector<fs::directory_entry> candidates;
+    return removed;
+  // Read each time once. A large cache has hundreds of thousands of entries.
+  std::vector<std::pair<fs::file_time_type, fs::directory_entry>> candidates;
   for (const auto &entry : fs::directory_iterator(root))
     if (!entry.is_symlink() && entry.is_directory() &&
         Digest(entry.path().filename().string()) &&
         !selected.contains(entry.path().filename().string()))
-      candidates.push_back(entry);
-  std::sort(
-      candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
-        return fs::last_write_time(a.path()) < fs::last_write_time(b.path());
-      });
-  for (const auto &entry : candidates) {
+      candidates.emplace_back(fs::last_write_time(entry.path()), entry);
+  std::sort(candidates.begin(), candidates.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
+  for (const auto &[time, entry] : candidates) {
     if (may_continue && !may_continue())
       throw std::runtime_error("Training cache maintenance was stopped.");
     if (fs::space(root).available >= required)
@@ -106,15 +108,17 @@ void Evict(const fs::path &root, std::uintmax_t required,
       continue;
     if (fs::is_regular_file(file) && !fs::is_symlink(file) &&
         fs::hard_link_count(file) == 1)
-      fs::remove(
+      removed += fs::remove(
           file); // Other links pin active and recoverable assignment views.
     const auto partial = entry.path() / "payload.partial";
     if (fs::is_regular_file(partial) && !fs::is_symlink(partial) &&
         fs::hard_link_count(partial) == 1)
-      fs::remove(partial); // No active transfer holds this digest lock.
+      removed +=
+          fs::remove(partial); // No active transfer holds this digest lock.
     std::error_code error;
     fs::remove(entry.path(), error);
   }
+  return removed;
 }
 } // namespace
 
@@ -303,12 +307,14 @@ Json TrimTrainingFileCache(const Json &payload,
       selected.insert(file.at("sha256"));
     }
   }
-  if (fs::is_directory(root))
-    Evict(root, target, selected, may_continue);
+  const auto removed = fs::is_directory(root)
+                           ? Evict(root, target, selected, may_continue)
+                           : std::uintmax_t{0};
   const auto after = fs::space(storage).available;
   return {{"trim_key", plan.at("trim_key")}, {"complete", true},
           {"target_met", after >= target},   {"free_bytes_before", before},
-          {"free_bytes_after", after},       {"target_free_bytes", target}};
+          {"free_bytes_after", after},       {"target_free_bytes", target},
+          {"removed_files", removed}};
 }
 Json TrainingFileCacheUsage(const std::string &storage) {
   // Observation can run frequently. Scan at most once per minute per root.
@@ -335,8 +341,15 @@ Json TrainingFileCacheUsage(const std::string &storage) {
         continue;
       struct stat state{};
       if (::lstat((it->path() / "payload").c_str(), &state) ||
-          !S_ISREG(state.st_mode))
+          !S_ISREG(state.st_mode)) {
+        // A trim also removes an unlinked download that did not finish.
+        if (!::lstat((it->path() / "payload.partial").c_str(), &state) &&
+            S_ISREG(state.st_mode) && state.st_nlink == 1)
+          result["reclaimable_bytes"] =
+              result["reclaimable_bytes"].get<std::uintmax_t>() +
+              static_cast<std::uintmax_t>(state.st_blocks) * 512;
         continue;
+      }
       result["logical_bytes"] =
           result["logical_bytes"].get<std::uintmax_t>() + state.st_size;
       const auto allocated = static_cast<std::uintmax_t>(state.st_blocks) * 512;

@@ -48,4 +48,26 @@ inline bool MaySaveTrainingResults(const HostAssignment &assignment,
           report.value("compute_status", nlohmann::json()) == "stopped");
 }
 
+// A terminal assignment is closed only with the final receipt of its own
+// attempt. A lost lease without this receipt keeps its container.
+inline bool TrainingAssignmentClosed(const HostAssignment &assignment) {
+  if (assignment.assignment_type != "model-training-run" ||
+      (assignment.status != HostAssignmentStatus::Applied &&
+       assignment.status != HostAssignmentStatus::Failed))
+    return false;
+  const auto payload =
+      nlohmann::json::parse(assignment.desired_state_json, nullptr, false);
+  const auto progress =
+      nlohmann::json::parse(assignment.progress_json, nullptr, false);
+  if (!payload.is_object() || !payload.contains("job_id") ||
+      !progress.is_object() || !progress.contains("report") ||
+      !progress.at("report").is_object())
+    return false;
+  const auto &report = progress.at("report");
+  const auto status = report.value("status", nlohmann::json());
+  return report.value("job_id", nlohmann::json()) == payload.at("job_id") &&
+         report.value("assignment_id", nlohmann::json()) == assignment.id &&
+         (status == "completed" || status == "stopped" || status == "failed");
+}
+
 } // namespace naim

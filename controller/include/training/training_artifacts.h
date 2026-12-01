@@ -67,13 +67,25 @@ public:
 
   bool CanRetireWorkspace(const std::string &job_id);
   std::string WorkspaceReleaseState(const std::string &job_id);
-  nlohmann::json PreviewWorkspaceRelease(const std::string &job_id);
+  // Returns the state, time and last worker result of a recorded release.
+  nlohmann::json WorkspaceReleaseStatus(const std::string &job_id);
+  // Returns recorded releases with no active worker assignment.
+  nlohmann::json StuckWorkspaceReleases();
+  // Returns manual_stop or not_started for work that needs an operator choice.
+  // Automatic cleanup and graph releases do not use this result.
+  std::string OperatorReleaseKind(const std::string &job_id);
+  // Explains why CanRetireWorkspace keeps this work.
+  std::string WorkspaceRetentionReason(const std::string &job_id);
+  nlohmann::json
+  PreviewWorkspaceRelease(const std::string &job_id,
+                          const nlohmann::json &operator_release = nullptr);
 
   // Retire completed work or verified time-limited work. Call under the
   // workflow execution lease, before issuing the worker's contained deletion
   // request.
-  nlohmann::json RetireWorkspace(const std::string &job_id,
-                                 const std::string &execution_lease);
+  nlohmann::json
+  RetireWorkspace(const std::string &job_id, const std::string &execution_lease,
+                  const nlohmann::json &operator_release = nullptr);
   void ConfirmWorkspaceRelease(const std::string &job_id,
                                const nlohmann::json &receipt,
                                int assignment_id);
@@ -82,7 +94,8 @@ private:
   friend class TrainingControllerChecks;
   nlohmann::json BuildWorkspaceRelease(const std::string &job_id,
                                        const std::string &execution_lease,
-                                       bool preview);
+                                       bool preview,
+                                       const nlohmann::json &operator_release);
   void RegisterControllerInputs(int assignment_id);
   nlohmann::json CanonicalReplica(const std::string &sha256,
                                   const nlohmann::json &copy);

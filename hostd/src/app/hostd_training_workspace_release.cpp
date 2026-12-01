@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <sqlite3.h>
@@ -40,6 +41,67 @@ bool Digest(const std::string &value) {
          std::all_of(value.begin(), value.end(), [](char c) {
            return (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9');
          });
+}
+
+bool RecordFile(const fs::path &path) {
+  static const std::set<std::string> extensions{".json", ".jsonl", ".log",
+                                                ".txt"};
+  const auto name = path.filename().string();
+  return extensions.contains(path.extension().string()) &&
+         !name.starts_with("training-job-") && !name.ends_with(".tmp");
+}
+// The worker and its runner write only these files before an executor starts.
+bool SupervisorFile(const fs::path &relative) {
+  const auto name = relative.filename().string();
+  if (relative.parent_path() == "reports")
+    return relative.extension() == ".json";
+  return !relative.has_parent_path() &&
+         (name == "control.json" || name == "logs.jsonl" ||
+          name == "training-report.json" ||
+          (relative.extension() == ".json" &&
+           (name.starts_with("supervisor-") ||
+            name.starts_with("training-job-"))));
+}
+
+// A folder of a published copy can also contain other files. Only files in
+// its checked manifest have a published copy.
+std::set<fs::path> PublishedFiles(const fs::path &root, const Json &copies) {
+  std::set<fs::path> result;
+  for (const auto &copy : copies) {
+    const fs::path path(copy.at("path").get<std::string>());
+    if (!Within(path, root))
+      throw std::runtime_error("A published copy is outside the workspace.");
+    const auto first = *path.lexically_relative(root).begin();
+    if (first == "inputs" || first == "artifact-cache")
+      continue;
+    const fs::path manifest(copy.value("manifest_path", std::string{}));
+    if (manifest.empty() || !Within(manifest, root) ||
+        fs::weakly_canonical(manifest) != manifest ||
+        !fs::is_regular_file(manifest) ||
+        fs::file_size(manifest) > 512ULL * 1024 * 1024)
+      throw std::runtime_error("A published copy has no local manifest.");
+    std::ifstream input(manifest, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    if (!input || naim::ComputeSha256Hex(bytes) !=
+                      copy.at("manifest_sha256").get<std::string>())
+      throw std::runtime_error("A published copy manifest changed.");
+    const bool single = fs::is_regular_file(path);
+    const auto document = Json::parse(bytes);
+    for (const auto &item : document.at("files")) {
+      const auto file =
+          single
+              ? path
+              : (path / item.at("path").get<std::string>()).lexically_normal();
+      std::error_code error;
+      if (Within(file, path) && !fs::is_symlink(file) &&
+          fs::is_regular_file(file) &&
+          fs::file_size(file, error) ==
+              item.at("size_bytes").get<std::uintmax_t>() &&
+          !error)
+        result.insert(file);
+    }
+  }
+  return result;
 }
 
 class Journal {
@@ -245,13 +307,115 @@ std::string TrainingSupervisorContainerId(std::istream &mountinfo) {
                                                          : std::string{};
 }
 
+Json TrainingWorkspaceInventory(const fs::path &root, const Json &copies) {
+  const auto published_files = PublishedFiles(root, copies);
+  std::set<std::pair<dev_t, ino_t>> published;
+  std::map<std::string, std::string> candidates;
+  std::map<std::string, std::pair<dev_t, ino_t>> identities;
+  std::map<std::string, std::uintmax_t> sizes;
+  bool started = false;
+  for (fs::recursive_directory_iterator entry(root), end; entry != end;
+       ++entry) {
+    const auto relative = entry->path().lexically_relative(root);
+    const auto status = entry->symlink_status();
+    if (fs::is_directory(status) && (*relative.begin() == "inputs" ||
+                                     *relative.begin() == "artifact-cache")) {
+      // These folders have checked input copies, not results of this work.
+      entry.disable_recursion_pending();
+      continue;
+    }
+    if (fs::is_directory(status)) {
+      started |= relative != "reports";
+      continue;
+    }
+    const bool supervisor =
+        fs::is_regular_file(status) && SupervisorFile(relative);
+    started |= !supervisor;
+    if (fs::is_symlink(status))
+      continue;
+    struct stat file {};
+    if (::lstat(entry->path().c_str(), &file) != 0)
+      throw std::runtime_error("The workspace changed during its inspection.");
+    const std::pair identity{file.st_dev, file.st_ino};
+    if (published_files.contains(entry->path())) {
+      published.insert(identity);
+      continue;
+    }
+    // A release saves records only when they are outside a published copy.
+    const bool in_copy =
+        std::any_of(copies.begin(), copies.end(), [&](const Json &copy) {
+          return Within(entry->path(), copy.at("path").get<std::string>());
+        });
+    if (!in_copy &&
+        (supervisor || (fs::is_regular_file(status) && RecordFile(relative))))
+      continue;
+    const auto path = relative.generic_string();
+    identities.emplace(path, identity);
+    sizes.emplace(path, file.st_size);
+    candidates.emplace(path, std::to_string(file.st_size) + ":" +
+                                 std::to_string(file.st_ino) + ":" +
+                                 std::to_string(file.st_mtim.tv_sec) + ":" +
+                                 std::to_string(file.st_mtim.tv_nsec));
+  }
+  Json digest = Json::array();
+  std::map<std::string, std::pair<std::size_t, std::uintmax_t>> groups;
+  for (const auto &[path, version] : candidates) {
+    // Another link to a published file does not contain unpublished data.
+    if (published.contains(identities.at(path)))
+      continue;
+    digest.push_back({path, version});
+    const fs::path relative(path);
+    auto part = relative.begin();
+    fs::path group = *part++;
+    if (part != relative.end())
+      group /= *part;
+    auto &[files, bytes] = groups[group.generic_string()];
+    ++files;
+    bytes += sizes.at(path);
+  }
+  if (groups.size() > 1000)
+    throw std::runtime_error(
+        "The workspace has too many unpublished items for a safe review.");
+  Json unpublished = Json::array();
+  for (const auto &[path, total] : groups)
+    unpublished.push_back(
+        {{"path", path}, {"files", total.first}, {"size_bytes", total.second}});
+  return {{"started", started},
+          {"unpublished", unpublished},
+          {"files_sha256", naim::ComputeSha256Hex(digest.dump())}};
+}
+
+Json InspectTrainingWorkspace(const Json &payload) {
+  const auto context = payload.at("_training_path_context");
+  const auto job_id = payload.at("job_id").get<std::string>();
+  const auto run_id = payload.at("run_id").get<std::string>();
+  const auto storage = fs::weakly_canonical(
+      fs::absolute(context.at("storage_root").get<std::string>()));
+  const fs::path root(payload.at("output_root").get<std::string>());
+  if (!Identifier(job_id) || !Identifier(run_id) ||
+      root != storage / "training/workflows" / run_id / job_id ||
+      fs::weakly_canonical(root) != root || !fs::is_directory(root))
+    throw std::runtime_error(
+        "Inspect only the exact contained workflow action directory.");
+  TrainingPaths(context).ValidateOutput(root);
+  return {
+      {"job_id", job_id},
+      {"assignment_id", payload.at("assignment_id")},
+      {"inventory", TrainingWorkspaceInventory(root, payload.at("copies"))}};
+}
+
 Json TrainingWorkspacePublicationReport(const Json &job, const Json &plan,
                                         const Json &report) {
   if (report.contains("outputs"))
     return report;
   const auto kind = naim::ClassifyUnpublishedExecutorWork(
       job.at("training_config"), report);
-  if (!plan.at("copies").empty() || kind == naim::UnpublishedExecutorWork::keep)
+  const bool not_started =
+      plan.value("operator_release", Json::object()).value("kind", Json()) ==
+          "not_started" &&
+      naim::ReportsNoExecutorStart(report);
+  if (!plan.at("copies").empty() ||
+      (kind == naim::UnpublishedExecutorWork::keep && !not_started))
     throw std::runtime_error(
         "Keep the original outputs before workspace release.");
   auto publication = report;
@@ -273,7 +437,7 @@ Json ReleaseTrainingWorkspace(const Json &payload,
   auto unsigned_plan = plan;
   unsigned_plan.erase("release_key");
   if (!Identifier(job_id) || !Identifier(run_id) || !Digest(key) ||
-      naim::ComputeSha256Hex(unsigned_plan.dump()) != key)
+      naim::TrainingWorkspaceReleaseKey(unsigned_plan) != key)
     throw std::runtime_error(
         "The workspace release plan has an invalid identity.");
   const auto storage = fs::weakly_canonical(
@@ -322,14 +486,27 @@ Json ReleaseTrainingWorkspace(const Json &payload,
     journal.Save(saved);
     return saved.at("receipt");
   }
+  const auto check_operator_release = [&] {
+    if (!plan.contains("operator_release"))
+      return;
+    const auto &approved = plan.at("operator_release");
+    const auto kind = approved.at("kind").get<std::string>();
+    const auto inventory = TrainingWorkspaceInventory(root, plan.at("copies"));
+    if ((kind != "manual_stop" && kind != "not_started") ||
+        inventory != approved.at("inventory") ||
+        (kind == "not_started" && (inventory.at("started") != false ||
+                                   !inventory.at("unpublished").empty())))
+      throw std::runtime_error("The workspace differs from the list that the "
+                               "operator approved. Files were retained.");
+  };
   CheckContainers(io.inspect_containers(), plan, root,
                   io.supervisor_container_id);
+  check_operator_release();
   io.verify_outputs(); // The worker checks and confirms canonical bytes again.
   fs::create_directories(retained);
   paths.ValidateOutput(retained);
   Json records = Json::array();
   std::uintmax_t workspace_bytes = 0;
-  const std::set<std::string> extensions{".json", ".jsonl", ".log", ".txt"};
   for (fs::recursive_directory_iterator entry(root), end; entry != end;
        ++entry) {
     const auto relative = entry->path().lexically_relative(root);
@@ -348,10 +525,7 @@ Json ReleaseTrainingWorkspace(const Json &payload,
     if (!entry->is_regular_file())
       continue;
     workspace_bytes += entry->file_size();
-    const auto name = entry->path().filename().string();
-    if (payload_file ||
-        !extensions.contains(entry->path().extension().string()) ||
-        name.starts_with("training-job-") || name.ends_with(".tmp"))
+    if (payload_file || !RecordFile(entry->path()))
       continue;
     const auto target = retained / "files" / relative;
     paths.ValidateOutput(target);
@@ -406,6 +580,8 @@ Json ReleaseTrainingWorkspace(const Json &payload,
                 {"state", "records_verified"},
                 {"receipt", receipt},
                 {"records_reclaim_ready", true}});
+  // The canonical check can take hours. Compare the files again before removal.
+  check_operator_release();
   for (const auto &id : CheckContainers(io.inspect_containers(), plan, root,
                                         io.supervisor_container_id))
     io.remove_container(id);

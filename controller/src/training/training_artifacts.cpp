@@ -152,6 +152,26 @@ std::string ReceiptStatus(const Json &report) {
     return compute;
   return status;
 }
+std::optional<HostAssignment> LatestRun(ControllerStore &store,
+                                        const ModelTrainingJobRecord &job) {
+  std::optional<HostAssignment> latest;
+  for (const auto &assignment : store.LoadHostAssignments(
+           job.node_name, std::nullopt, "training:" + job.id))
+    if (assignment.assignment_type == "model-training-run" &&
+        (!latest || latest->id < assignment.id))
+      latest = assignment;
+  return latest;
+}
+Json RunReport(const HostAssignment &assignment) {
+  const auto progress = Json::parse(assignment.progress_json, nullptr, false);
+  const auto report =
+      progress.is_object() ? progress.value("report", Json()) : Json();
+  return report.is_object() ? report : Json::object();
+}
+bool Verified(const Json &report, const char *field) {
+  const auto check = report.value(field, Json());
+  return check.is_object() && check.value("status", Json()) == "verified";
+}
 bool DisposableExecutorWork(ControllerStore &store,
                             const ModelTrainingJobRecord &job,
                             const Json &report) {
@@ -665,18 +685,135 @@ TrainingArtifacts::WorkspaceReleaseState(const std::string &job_id) {
   query.BindText(1, job_id);
   return query.StepRow() ? ToColumnText(query.raw(), 0) : std::string{};
 }
-Json TrainingArtifacts::PreviewWorkspaceRelease(const std::string &job_id) {
-  return BuildWorkspaceRelease(job_id, {}, true);
+Json TrainingArtifacts::WorkspaceReleaseStatus(const std::string &job_id) {
+  Statement row(db_.get(), "SELECT state,updated_at_ms,plan_json FROM "
+                           "training_workspace_releases WHERE job_id=?1");
+  row.BindText(1, job_id);
+  if (!row.StepRow())
+    return Json::object();
+  const auto updated = sqlite3_column_int64(row.raw(), 1);
+  Json result = {{"state", ToColumnText(row.raw(), 0)},
+                 {"updated_at_ms", updated}};
+  if (result.at("state") != "retiring")
+    return result;
+  const auto plan = Json::parse(ToColumnText(row.raw(), 2));
+  // Local cleanup and graph releases use different assignment plane names.
+  Statement latest(db_.get(),
+                   "SELECT id,status,status_message FROM host_assignments "
+                   "WHERE node_name=?1 AND "
+                   "assignment_type='model-training-workspace-release' AND "
+                   "json_extract(desired_state_json,'$.plan.job_id')=?2 "
+                   "ORDER BY id DESC LIMIT 1");
+  latest.BindText(1, plan.at("node_name"));
+  latest.BindText(2, job_id);
+  if (!latest.StepRow()) {
+    // A new plan can wait for a short time before its first assignment.
+    result["stuck"] = Now() - updated > 10 * 60 * 1000;
+    result["message"] = "The release has no worker assignment.";
+    return result;
+  }
+  const auto status = ToColumnText(latest.raw(), 1);
+  result["assignment_id"] = sqlite3_column_int64(latest.raw(), 0);
+  result["assignment_status"] = status;
+  result["message"] = ToColumnText(latest.raw(), 2);
+  result["stuck"] = status == "failed" || status == "superseded";
+  return result;
+}
+Json TrainingArtifacts::StuckWorkspaceReleases() {
+  std::vector<std::string> jobs;
+  {
+    Statement rows(db_.get(), "SELECT job_id FROM training_workspace_releases "
+                              "WHERE state='retiring' ORDER BY job_id");
+    while (rows.StepRow())
+      jobs.push_back(ToColumnText(rows.raw(), 0));
+  }
+  Json result = Json::array();
+  for (const auto &job : jobs) {
+    auto status = WorkspaceReleaseStatus(job);
+    if (status.value("stuck", false)) {
+      status["job_id"] = job;
+      result.push_back(status);
+    }
+  }
+  return result;
+}
+std::string TrainingArtifacts::OperatorReleaseKind(const std::string &job_id) {
+  const auto job = store_.LoadModelTrainingJob(job_id);
+  if (!job || CanRetireWorkspace(job_id))
+    return {};
+  const auto latest = LatestRun(store_, *job);
+  if (!latest)
+    return {};
+  const auto report = RunReport(*latest);
+  if (report.value("job_id", Json()) != job_id ||
+      report.value("assignment_id", Json()) != latest->id)
+    return {};
+  if (job->status == "stopped" &&
+      latest->status == HostAssignmentStatus::Applied &&
+      ReceiptStatus(report) == "stopped" &&
+      report.value("stop_reason", Json()) == "operator_stop" &&
+      Verified(report, "storage_publication") &&
+      Verified(report, "result_finalization"))
+    return "manual_stop";
+  if (job->status == "failed" &&
+      latest->status == HostAssignmentStatus::Failed &&
+      naim::ReportsNoExecutorStart(report))
+    return "not_started";
+  return {};
+}
+std::string
+TrainingArtifacts::WorkspaceRetentionReason(const std::string &job_id) {
+  const auto job = store_.LoadModelTrainingJob(job_id);
+  if (!job)
+    return "The recorded Training job is unavailable.";
+  const auto kind = OperatorReleaseKind(job_id);
+  if (kind == "manual_stop")
+    return "An operator stopped this work. Its results are published, but "
+           "other checkpoints can be unpublished. An operator must inspect "
+           "the files and approve this release.";
+  if (kind == "not_started")
+    return "The receipt shows that the executor did not start. An operator "
+           "must inspect the files and approve this release.";
+  if (job->status != "stopped" && job->status != "failed")
+    return "The work has not finished. Its status is " + job->status + ".";
+  const auto latest = LatestRun(store_, *job);
+  if (!latest || latest->status != (job->status == "failed"
+                                        ? HostAssignmentStatus::Failed
+                                        : HostAssignmentStatus::Applied))
+    return "The worker did not confirm the final result of the last attempt.";
+  const auto report = RunReport(*latest);
+  if (report.value("job_id", Json()) != job_id ||
+      report.value("assignment_id", Json()) != latest->id)
+    return "The last attempt has no matching worker receipt.";
+  if (job->status == "failed")
+    return "The work failed and has no verified, published full checkpoint.";
+  if (!Verified(report, "storage_publication"))
+    return "The work was stopped and has no verified published results.";
+  if (report.value("stop_reason", Json()) == "operator_stop")
+    return "An operator stopped this work, and its result check is not "
+           "verified.";
+  return "The stop reason of this work does not permit its release.";
+}
+Json TrainingArtifacts::PreviewWorkspaceRelease(const std::string &job_id,
+                                                const Json &operator_release) {
+  return BuildWorkspaceRelease(job_id, {}, true, operator_release);
 }
 Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
-                                        const std::string &execution_lease) {
-  return BuildWorkspaceRelease(job_id, execution_lease, false);
+                                        const std::string &execution_lease,
+                                        const Json &operator_release) {
+  return BuildWorkspaceRelease(job_id, execution_lease, false,
+                               operator_release);
 }
 Json TrainingArtifacts::BuildWorkspaceRelease(
-    const std::string &job_id, const std::string &execution_lease,
-    bool preview) {
+    const std::string &job_id, const std::string &execution_lease, bool preview,
+    const Json &operator_release) {
   const auto job = store_.LoadModelTrainingJob(job_id);
-  if (!job || !CanRetireWorkspace(job_id))
+  const auto kind = operator_release.is_null()
+                        ? std::string{}
+                        : operator_release.at("kind").get<std::string>();
+  if (!job || (operator_release.is_null()
+                   ? !CanRetireWorkspace(job_id)
+                   : kind.empty() || OperatorReleaseKind(job_id) != kind))
     throw std::invalid_argument(
         "Release only completed work or verified time-limited work.");
   const auto config = Json::parse(job->training_config_json);
@@ -689,6 +826,11 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
   if (!host)
     throw std::invalid_argument("The workspace node is not registered.");
   const auto capabilities = Json::parse(host->capabilities_json);
+  if (!operator_release.is_null() &&
+      capabilities.value("runtime_capabilities", Json::object())
+              .value("training_workspace_inspection", 0) != 1)
+    throw std::invalid_argument(
+        "Update this worker before an operator releases the workspace.");
   const std::filesystem::path storage_root(capabilities.value(
       "storage_root", capabilities.value("capacity_summary", Json::object())
                           .value("storage_root", std::string{})));
@@ -708,10 +850,10 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
         (!receipt || receipt->id < assignment.id))
       receipt = assignment;
   const auto disposable =
-      receipt &&
-      DisposableExecutorWork(
-          store_, *job,
-          Json::parse(receipt->progress_json).value("report", Json::object()));
+      kind == "not_started" ||
+      (receipt && DisposableExecutorWork(store_, *job,
+                                         Json::parse(receipt->progress_json)
+                                             .value("report", Json::object())));
   if (!preview && !disposable)
     RegisterJob(job_id, job->output_name);
   Exec(db_.get(), preview ? "BEGIN" : "BEGIN IMMEDIATE");
@@ -734,6 +876,9 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
     previous.BindText(1, job_id);
     if (previous.StepRow()) {
       const auto plan = Json::parse(ToColumnText(previous.raw(), 0));
+      if (plan.value("operator_release", Json()) != operator_release)
+        throw std::invalid_argument(
+            "This workspace already has a different release plan.");
       Exec(db_.get(), "COMMIT");
       return plan;
     }
@@ -842,10 +987,14 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
         continue;
       const auto sha = ToColumnText(selected.raw(), 1);
       canonical_tree(sha, 0);
-      copies.push_back({{"id", ToColumnText(selected.raw(), 0)},
-                        {"sha256", sha},
-                        {"path", copy.at("path")},
-                        {"manifest_sha256", copy.at("manifest_sha256")}});
+      Json item = {{"id", ToColumnText(selected.raw(), 0)},
+                   {"sha256", sha},
+                   {"path", copy.at("path")},
+                   {"manifest_sha256", copy.at("manifest_sha256")}};
+      // Other plans keep their format. A new id can start automatic cleanup.
+      if (!operator_release.is_null())
+        item["manifest_path"] = copy.value("manifest_path", std::string{});
+      copies.push_back(item);
     }
     std::optional<HostAssignment> original;
     for (const auto &assignment : store_.LoadHostAssignments(
@@ -859,8 +1008,10 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
       throw std::invalid_argument(
           "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
-    if (disposable &&
-        (original->id != receipt->id || !DisposableExecutorWork(store_, *job, report)))
+    if (disposable && (original->id != receipt->id ||
+                       !(kind == "not_started"
+                             ? naim::ReportsNoExecutorStart(report)
+                             : DisposableExecutorWork(store_, *job, report))))
       throw std::invalid_argument(
           "Reload the changed worker receipt before release.");
     const auto publication =
@@ -928,7 +1079,9 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
          "training/workspace-records/" + run_id + "/" + job_id},
         {"copies", copies},
         {"source_report_sha256", naim::ComputeSha256Hex(report.dump())}};
-    plan["release_key"] = naim::ComputeSha256Hex(plan.dump());
+    if (!operator_release.is_null())
+      plan["operator_release"] = operator_release;
+    plan["release_key"] = naim::TrainingWorkspaceReleaseKey(plan);
     if (preview) {
       Exec(db_.get(), "COMMIT");
       return plan;
