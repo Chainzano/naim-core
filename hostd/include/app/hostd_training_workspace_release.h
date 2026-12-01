@@ -23,6 +23,14 @@ nlohmann::json TrainingWorkspacePublicationReport(const nlohmann::json &job,
                                                   const nlohmann::json &plan,
                                                   const nlohmann::json &report);
 
+// Lists the files that a release removes without a published copy or a saved
+// record. The digest binds an operator approval to this exact list.
+nlohmann::json TrainingWorkspaceInventory(const std::filesystem::path &root,
+                                          const nlohmann::json &copies);
+
+// Reads file metadata in one exact workspace. It changes no files.
+nlohmann::json InspectTrainingWorkspace(const nlohmann::json &payload);
+
 // The assignment service supplies the private path context. The controller
 // supplies a recorded retirement plan, never a browser-selected host path.
 nlohmann::json CleanupTrainingArtifactFiles(const nlohmann::json &payload,

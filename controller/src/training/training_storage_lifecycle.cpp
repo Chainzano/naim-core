@@ -15,6 +15,11 @@ namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
 constexpr std::uint64_t GiB = 1024ULL * 1024 * 1024;
+constexpr int ConnectionRetryLimit = 2;
+constexpr std::int64_t ConnectionRetrySeconds = 10 * 60;
+constexpr auto UnverifiedReason =
+    "Keep unfinished work or work without checked recovery state.";
+constexpr auto ConsumerReason = "A graph consumer has not finished.";
 std::string Setting(const std::string &id) {
   return "training.storage.plan." + id;
 }
@@ -87,7 +92,7 @@ std::string RetentionReason(ControllerStore &store, const Json &source,
   const auto config = Json::parse(work->training_config_json);
   if (HasFutureConsumer(source, job,
                         config.value("executor_owned_inputs", false)))
-    return "A graph consumer has not finished.";
+    return ConsumerReason;
   // Legacy graph settings can contain literal paths. Keep these pins; checked
   // artifact edges are resolved again from canonical storage at dispatch.
   for (const auto &record : store.LoadPendingTrainingStoragePins()) {
@@ -110,6 +115,37 @@ bool MayClean(ControllerStore &store, const Json &run, const std::string &id) {
   const auto mode = key.value("model_delete", std::string("none"));
   return McpKeys::Allows(key, "training", true) && mode != "none" &&
          (mode == "all" || run.value("mcp_key_id", std::string{}) == id);
+}
+std::int64_t UnixNow() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+bool ConnectionFailure(std::string message) {
+  // Earlier attempts follow the last error in brackets. Use the last error.
+  const std::string exhausted = "exhausted: ";
+  if (const auto start = message.find(exhausted); start != std::string::npos)
+    message = message.substr(start + exhausted.size());
+  message = message.substr(0, message.find(" ["));
+  return message.find("failed to connect to ") != std::string::npos;
+}
+std::string ExactReason(TrainingArtifacts &artifacts, const Json &run,
+                        const std::string &job, const std::string &reason) {
+  if (reason == UnverifiedReason)
+    return artifacts.WorkspaceRetentionReason(job);
+  const bool open_failure =
+      run.value("control", std::string{}) == "running" &&
+      !run.value("workflow_finished", false) &&
+      std::any_of(run.at("stages").begin(), run.at("stages").end(),
+                  [](const Json &stage) {
+                    return stage.value("manual_status", std::string{}) ==
+                           "failed";
+                  });
+  if (reason == ConsumerReason && open_failure)
+    return "A waiting graph action can use these files. This run has a failed "
+           "action, but it is not closed. After you close the run, automatic "
+           "cleanup can release its completed workspaces.";
+  return reason;
 }
 Json StopPlan(ControllerStore &store, Json plan, const std::string &message) {
   for (const auto &item : plan.at("items")) {
@@ -178,13 +214,14 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
           item["reason"] = reason;
           continue;
         }
-        if (artifacts.PreviewWorkspaceRelease(job).at("release_key") !=
-            item.at("release_key")) {
+        const auto approved = item.value("operator_release", Json());
+        if (artifacts.PreviewWorkspaceRelease(job, approved)
+                .at("release_key") != item.at("release_key")) {
           item["state"] = "retained";
           item["reason"] = "The release inputs changed. Create a new preview.";
           continue;
         }
-        item["release"] = artifacts.RetireWorkspace(job, lease);
+        item["release"] = artifacts.RetireWorkspace(job, lease, approved);
         item["state"] = "running";
         Save(store, plan); // Record the intended deletion before dispatch.
       }
@@ -212,6 +249,19 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
           artifacts.ConfirmWorkspaceRelease(job, receipt, latest->id);
           item["receipt"] = receipt;
           item["state"] = "released";
+        } else if (latest->status == HostAssignmentStatus::Failed &&
+                   plan.value("explicit_request", false) &&
+                   item.value("connection_retries", 0) < ConnectionRetryLimit &&
+                   ConnectionFailure(latest->status_message)) {
+          waiting = true;
+          if (!item.contains("retry_at")) {
+            item["retry_at"] = UnixNow() + ConnectionRetrySeconds;
+          } else if (item.at("retry_at").get<std::int64_t>() <= UnixNow()) {
+            item["connection_retries"] =
+                item.value("connection_retries", 0) + 1;
+            item["dispatch_generation"] = latest->desired_generation + 1;
+            item.erase("retry_at");
+          }
         } else if (latest->status == HostAssignmentStatus::Failed ||
                    latest->status == HostAssignmentStatus::Superseded) {
           item["state"] = "retained";
@@ -424,7 +474,7 @@ Json TrainingStorageLifecycle::Preview(const Json &run, int owner,
       continue;
     std::string reason;
     if (!artifacts.CanRetireWorkspace(job))
-      reason = "Keep unfinished work or work without checked recovery state.";
+      reason = UnverifiedReason;
     if (reason.empty())
       reason = RetentionReason(store_, run, job);
     if (reason.empty()) {
@@ -449,7 +499,8 @@ Json TrainingStorageLifecycle::Preview(const Json &run, int owner,
 }
 Json TrainingStorageLifecycle::Execute(const std::string &run,
                                        const std::string &id, int owner,
-                                       const std::string &key) {
+                                       const std::string &key,
+                                       bool explicit_request) {
   auto plan = Status(run, id, owner, key);
   const auto source = store_.LoadModelTrainingRun(run);
   if (!source || !MayClean(store_, Json::parse(source->payload_json), key))
@@ -483,9 +534,11 @@ Json TrainingStorageLifecycle::Execute(const std::string &run,
                        assignment.status == HostAssignmentStatus::Superseded));
         item["dispatch_generation"] = generation;
         item["state"] = "pending";
-        item.erase("reason");
-        item.erase("retryable");
+        for (const auto *field :
+             {"reason", "retryable", "connection_retries", "retry_at"})
+          item.erase(field);
       }
+    plan["explicit_request"] = explicit_request;
     plan["state"] = "queued";
     plan.erase("message");
     Save(store_, plan);
@@ -505,6 +558,190 @@ Json TrainingStorageLifecycle::Status(const std::string &run,
   auto plan = Read(store_, id);
   Owned(plan, run, owner, key);
   return plan;
+}
+Json TrainingStorageLifecycle::OperatorChoice(const Json &run,
+                                              const std::string &job) {
+  if (!Jobs(run).contains(job))
+    throw std::out_of_range("This run does not own the Training job.");
+  TrainingArtifacts artifacts(store_);
+  const auto kind = artifacts.OperatorReleaseKind(job);
+  if (kind.empty() || !artifacts.WorkspaceReleaseState(job).empty())
+    return nullptr;
+  Json choice = {{"job_id", job}, {"kind", kind}};
+  try {
+    if (const auto reason = RetentionReason(store_, run, job); !reason.empty())
+      throw std::invalid_argument(ExactReason(artifacts, run, job, reason));
+    choice["source"] = artifacts.PreviewWorkspaceRelease(job, {{"kind", kind}});
+  } catch (const std::invalid_argument &error) {
+    choice["state"] = "blocked";
+    choice["message"] = error.what();
+    return choice;
+  }
+  const auto &source = choice.at("source");
+  std::optional<HostAssignment> latest;
+  for (const auto &assignment :
+       store_.LoadHostAssignments(source.at("node_name").get<std::string>(),
+                                  std::nullopt, "training-inspection:" + job))
+    if (!latest || latest->id < assignment.id)
+      latest = assignment;
+  if (latest)
+    choice["inspection_id"] = latest->id;
+  const auto request =
+      latest ? Json::parse(latest->desired_state_json) : Json::object();
+  if (!latest || latest->status == HostAssignmentStatus::Superseded ||
+      request.value("assignment_id", Json()) !=
+          source.at("source_assignment_id") ||
+      request.value("copies", Json()) != source.at("copies")) {
+    choice["state"] = "inspection_required";
+    return choice;
+  }
+  if (latest->status != HostAssignmentStatus::Applied) {
+    choice["state"] = latest->status == HostAssignmentStatus::Failed
+                          ? "inspection_failed"
+                          : "inspecting";
+    choice["message"] = latest->status_message;
+    return choice;
+  }
+  const auto progress = Json::parse(latest->progress_json, nullptr, false);
+  const auto probe =
+      progress.is_object() ? progress.value("probe", Json()) : Json();
+  if (!probe.is_object() || probe.value("job_id", Json()) != job ||
+      probe.value("assignment_id", Json()) !=
+          source.at("source_assignment_id") ||
+      !probe.contains("inventory")) {
+    choice["state"] = "inspection_failed";
+    choice["message"] = "The worker returned an invalid inspection.";
+    return choice;
+  }
+  const auto &inventory = probe.at("inventory");
+  choice["inventory"] = inventory;
+  if (kind == "not_started" && (inventory.at("started") != false ||
+                                !inventory.at("unpublished").empty())) {
+    choice["state"] = "blocked";
+    choice["message"] = "The worker found files that can show a Training "
+                        "start. Keep this workspace.";
+    return choice;
+  }
+  choice["release_key"] =
+      artifacts
+          .PreviewWorkspaceRelease(job,
+                                   {{"kind", kind}, {"inventory", inventory}})
+          .at("release_key");
+  choice["state"] = "approval_required";
+  choice["effects"] = {
+      "NAIM permanently removes each item in the unpublished list.",
+      "NAIM first checks all published results on the storage node. This can "
+      "read a large amount of data.",
+      "After the release, automatic cleanup can remove cached input files "
+      "that no other workspace uses."};
+  return choice;
+}
+Json TrainingStorageLifecycle::Retention(const Json &run) {
+  Json items = Json::array();
+  TrainingArtifacts artifacts(store_);
+  for (const auto &job : Jobs(run)) {
+    const auto release = artifacts.WorkspaceReleaseStatus(job);
+    const auto state = release.value("state", std::string{});
+    if (state == "released")
+      continue;
+    Json item = {{"job_id", job}};
+    if (!release.empty()) {
+      item["release"] = release;
+      item["reason"] = release.value("stuck", false)
+                           ? "The last release failed. If no connection retry "
+                             "is waiting, an operator must start it again. " +
+                                 release.value("message", std::string{})
+                           : "The workspace release is in progress.";
+      items.push_back(item);
+      continue;
+    }
+    std::string reason;
+    if (!artifacts.CanRetireWorkspace(job))
+      reason = UnverifiedReason;
+    if (reason.empty())
+      reason = RetentionReason(store_, run, job);
+    if (reason.empty()) {
+      try {
+        artifacts.PreviewWorkspaceRelease(job);
+        item["available"] = true;
+      } catch (const std::exception &error) {
+        reason = error.what();
+      }
+    }
+    item["reason"] = ExactReason(artifacts, run, job, reason);
+    if (const auto choice = OperatorChoice(run, job); !choice.is_null())
+      item["operator_choice"] = choice;
+    items.push_back(item);
+  }
+  return items;
+}
+Json TrainingStorageLifecycle::Describe(const Json &run, Json plan) {
+  TrainingArtifacts artifacts(store_);
+  for (auto &item : plan.at("retained"))
+    item["reason"] =
+        ExactReason(artifacts, run, item.at("job_id"), item.at("reason"));
+  return plan;
+}
+Json TrainingStorageLifecycle::Inspect(const Json &run,
+                                       const std::string &job) {
+  const auto choice = OperatorChoice(run, job);
+  if (choice.is_null() || !choice.contains("source"))
+    throw std::invalid_argument(choice.is_null()
+                                    ? "This work has no operator release."
+                                    : choice.at("message").get<std::string>());
+  if (choice.value("state", std::string{}) == "inspecting")
+    return choice;
+  const auto &source = choice.at("source");
+  HostAssignment inspection;
+  inspection.node_name = source.at("node_name");
+  inspection.plane_name = "training-inspection:" + job;
+  inspection.assignment_type = "model-training-control";
+  inspection.desired_generation = 1;
+  for (const auto &assignment : store_.LoadHostAssignments(
+           inspection.node_name, std::nullopt, inspection.plane_name))
+    inspection.desired_generation = std::max(inspection.desired_generation,
+                                             assignment.desired_generation + 1);
+  inspection.desired_state_json = Json{
+      {"action", "inspect_workspace"},
+      {"job_id", job},
+      {"run_id", source.at("run_id")},
+      {"node_name", source.at("node_name")},
+      {"assignment_id", source.at("source_assignment_id")},
+      {"output_root", source.at("output_root")},
+      {"copies", source.at("copies")}}.dump();
+  store_.EnsureHostAssignment(inspection);
+  return OperatorChoice(run, job);
+}
+Json TrainingStorageLifecycle::ReleaseApproved(const Json &run,
+                                               const Json &approval,
+                                               int owner) {
+  for (const auto *field : {"accept_file_removal", "accept_cache_removal"})
+    if (approval.value(field, Json()) != true)
+      throw std::invalid_argument(
+          "Approve the permanent file removal and the possible cache removal.");
+  const auto job = approval.at("job_id").get<std::string>();
+  const auto choice = OperatorChoice(run, job);
+  if (choice.is_null() ||
+      choice.value("state", std::string{}) != "approval_required" ||
+      choice.at("release_key") != approval.at("release_key"))
+    throw std::invalid_argument(
+        "The file list changed. Inspect the workspace and approve it again.");
+  Json plan = {
+      {"run_id", run.at("id")},
+      {"owner_user_id", owner},
+      {"mcp_key_id", ""},
+      {"items", Json::array({{{"job_id", job},
+                              {"release_key", choice.at("release_key")},
+                              {"operator_release",
+                               {{"kind", choice.at("kind")},
+                                {"inventory", choice.at("inventory")}}},
+                              {"state", "pending"}}})},
+      {"retained", Json::array()},
+      {"state", "preview"}};
+  plan["id"] = naim::ComputeSha256Hex(plan.dump());
+  if (!store_.LoadControllerSetting(Setting(plan.at("id"))))
+    Save(store_, plan);
+  return Execute(run.at("id"), plan.at("id"), owner, {}, true);
 }
 void TrainingStorageLifecycle::Pump(const std::string &lease,
                                     const std::function<void()> &renew) {
@@ -627,7 +864,14 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
       continue;
     store_.UpsertControllerSetting("training.storage.scan-after", record.id);
     auto plan = Preview(run, run.at("operator").at("user_id"), key);
-    if (plan.at("items").empty() || plan.at("state") != "preview")
+    // An operator must retry a recorded release. A new plan id, or a removed
+    // container, must not start it again automatically.
+    const bool attempted = std::any_of(
+        plan.at("items").begin(), plan.at("items").end(),
+        [&](const Json &item) {
+          return !artifacts.WorkspaceReleaseState(item.at("job_id")).empty();
+        });
+    if (attempted || plan.at("items").empty() || plan.at("state") != "preview")
       break;
     plan["automatic"] = true;
     plan["source_was_running"] =

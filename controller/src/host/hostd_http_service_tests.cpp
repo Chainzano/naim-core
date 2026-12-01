@@ -484,6 +484,7 @@ void TestObservationPersistsTrainingProtocols() {
                           {"training_workspace_release", 1},
                           {"training_unpublished_work_release", 1},
                           {"training_artifact_cleanup", 1},
+                          {"training_workspace_inspection", 1},
                           {"reader_checkpoint_comparison", 1},
                           {"training_credentials", 1},
                           {"training_storage_browser", 1},
@@ -502,7 +503,8 @@ void TestObservationPersistsTrainingProtocols() {
         "training_credentials", "training_storage_browser", "training_upload",
         "training_budget", "training_artifact_files",
         "training_workspace_release", "training_unpublished_work_release",
-        "training_artifact_cleanup", "training_input_cache"}) {
+        "training_artifact_cleanup", "training_input_cache",
+        "training_workspace_inspection"}) {
     const int unsupported =
         std::string_view(key) == "training_input_cache" ? 3 : 2;
     for (const auto &invalid :

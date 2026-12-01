@@ -1948,23 +1948,43 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto key =
           request.mcp_identity ? request.mcp_identity->key_id : std::string{};
       TrainingStorageLifecycle lifecycle(store);
-      if (action == "status" && request.method == "GET")
-        return BuildJson(200, {{"nodes", TrainingStorageNodes(store)}});
+      const auto plan_response = [&](int status, const Json &plan) {
+        return BuildJson(status, {{"plan", lifecycle.Describe(run, plan)}});
+      };
+      if (action == "status" && request.method == "GET") {
+        Json result = {{"nodes", TrainingStorageNodes(store)}};
+        if (principal->first.role == "admin")
+          result["stuck_releases"] =
+              TrainingArtifacts(store).StuckWorkspaceReleases();
+        return BuildJson(200, result);
+      }
+      if (action == "retention" && request.method == "GET")
+        return BuildJson(200, {{"workspaces", lifecycle.Retention(run)}});
+      if ((action == "inspect" || action == "release") &&
+          request.method == "POST") {
+        // A key can have cleanup access. This choice needs a signed-in person.
+        if (request.mcp_identity)
+          return BuildJson(
+              403, {{"message", "Sign in to approve this workspace release."}});
+        if (action == "inspect")
+          return BuildJson(
+              202, {{"choice", lifecycle.Inspect(run, body().at("job_id"))}});
+        return plan_response(
+            202, lifecycle.ReleaseApproved(run, body(), principal->first.id));
+      }
       if (action == "plan" && request.method == "POST")
-        return BuildJson(
-            200, {{"plan", lifecycle.Preview(run, principal->first.id, key)}});
+        return plan_response(200,
+                             lifecycle.Preview(run, principal->first.id, key));
       if (action == "execute" && request.method == "POST")
-        return BuildJson(
-            202, {{"plan", lifecycle.Execute(run_id, body().at("plan_id"),
-                                             principal->first.id, key)}});
+        return plan_response(202,
+                             lifecycle.Execute(run_id, body().at("plan_id"),
+                                               principal->first.id, key, true));
       if (action == "cancel" && request.method == "POST")
-        return BuildJson(
-            200, {{"plan", lifecycle.Cancel(run_id, body().at("plan_id"),
-                                            principal->first.id, key)}});
+        return plan_response(200, lifecycle.Cancel(run_id, body().at("plan_id"),
+                                                   principal->first.id, key));
       if (action == "status" && request.method == "POST")
-        return BuildJson(
-            200, {{"plan", lifecycle.Status(run_id, body().at("plan_id"),
-                                            principal->first.id, key)}});
+        return plan_response(200, lifecycle.Status(run_id, body().at("plan_id"),
+                                                   principal->first.id, key));
       return BuildJson(405,
                        {{"message", "Use storage status, plan or execute."}});
     }

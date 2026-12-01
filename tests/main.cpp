@@ -78,6 +78,7 @@ int training_artifact_cleanup_tests();
 int training_report_reuse_tests();
 int training_artifacts_tests();
 int training_workspace_lifecycle_tests();
+int training_operator_release_tests();
 int training_budget_service_tests();
 int hostd_training_storage_tests();
 int hostd_bootstrap_active_model_support_tests();
@@ -193,7 +194,8 @@ int main(int argc, char** argv) {
         {"compose_renderer_tests", compose_renderer_tests},
         {"desired_state_v2_validator_tests", desired_state_v2_validator_tests},
         {"desired_state_v2_projector_tests", desired_state_v2_projector_tests},
-        {"desired_state_v2_model_members_tests", desired_state_v2_model_members_tests},
+        {"desired_state_v2_model_members_tests",
+         desired_state_v2_model_members_tests},
         {"plane_model_members_tests", plane_model_members_tests},
         {"interaction_stream_http_request_preparation_service_tests",
          interaction_stream_http_request_preparation_service_tests},
@@ -214,7 +216,8 @@ int main(int argc, char** argv) {
          interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
         {"interaction_dispatch_tests", interaction_dispatch_tests},
-        {"interaction_context_compression_service_tests", interaction_context_compression_service_tests},
+        {"interaction_context_compression_service_tests",
+         interaction_context_compression_service_tests},
         {"interaction_request_contract_support_tests",
          interaction_request_contract_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
@@ -231,12 +234,15 @@ int main(int argc, char** argv) {
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"skills_factory_service_tests", skills_factory_service_tests},
         {"plane_tools_service_tests", plane_tools_service_tests},
-        {"plane_skill_call_http_service_tests", plane_skill_call_http_service_tests},
+        {"plane_skill_call_http_service_tests",
+         plane_skill_call_http_service_tests},
         {"skill_authoring_service_tests", skill_authoring_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
         {"model_library_service_tests", model_library_service_tests},
-        {"knowledge_client_sync_access_tests", knowledge_client_sync_access_tests},
-        {"knowledge_client_sync_version_tests", knowledge_client_sync_version_tests},
+        {"knowledge_client_sync_access_tests",
+         knowledge_client_sync_access_tests},
+        {"knowledge_client_sync_version_tests",
+         knowledge_client_sync_version_tests},
         {"training_service_tests", training_service_tests},
         {"training_workflow_tests", training_workflow_tests},
         {"training_storage_tests", training_storage_tests},
@@ -249,7 +255,9 @@ int main(int argc, char** argv) {
         {"training_artifact_cleanup_tests", training_artifact_cleanup_tests},
         {"training_report_reuse_tests", training_report_reuse_tests},
         {"training_artifacts_tests", training_artifacts_tests},
-        {"training_workspace_lifecycle_tests", training_workspace_lifecycle_tests},
+        {"training_workspace_lifecycle_tests",
+         training_workspace_lifecycle_tests},
+        {"training_operator_release_tests", training_operator_release_tests},
         {"training_budget_service_tests", training_budget_service_tests},
         {"hostd_training_storage_tests", hostd_training_storage_tests},
         {"assignment_repository_tests", assignment_repository_tests},
@@ -267,9 +275,12 @@ int main(int argc, char** argv) {
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
-        {"hostd_training_artifact_publication_tests", hostd_training_artifact_publication_tests},
-        {"hostd_training_workspace_release_tests", hostd_training_workspace_release_tests},
-        {"hostd_training_artifact_cleanup_tests", hostd_training_artifact_cleanup_tests},
+        {"hostd_training_artifact_publication_tests",
+         hostd_training_artifact_publication_tests},
+        {"hostd_training_workspace_release_tests",
+         hostd_training_workspace_release_tests},
+        {"hostd_training_artifact_cleanup_tests",
+         hostd_training_artifact_cleanup_tests},
         {"hostd_assignment_service_tests", hostd_assignment_service_tests},
         {"hostd_training_runtime_command_support_tests",
          hostd_training_runtime_command_support_tests},
@@ -305,7 +316,8 @@ int main(int argc, char** argv) {
          hostd_desired_state_path_support_tests},
         {"hostd_file_support_tests", hostd_file_support_tests},
         {"hostd_model_library_delete_tests", hostd_model_library_delete_tests},
-        {"hostd_install_layout_support_tests", hostd_install_layout_support_tests},
+        {"hostd_install_layout_support_tests",
+         hostd_install_layout_support_tests},
         {"hostd_local_state_support_tests", hostd_local_state_support_tests},
         {"hostd_post_deploy_support_tests", hostd_post_deploy_support_tests},
         {"hostd_repo_root_support_tests", hostd_repo_root_support_tests},
@@ -314,7 +326,8 @@ int main(int argc, char** argv) {
         {"hostd_self_update_support_tests", hostd_self_update_support_tests},
         {"hostd_system_telemetry_collector_tests",
          hostd_system_telemetry_collector_tests},
-        {"interaction_browsing_service_tests", interaction_browsing_service_tests},
+        {"interaction_browsing_service_tests",
+         interaction_browsing_service_tests},
         {"interaction_conversation_archive_service_tests",
          interaction_conversation_archive_service_tests},
         {"interaction_conversation_payload_builder_tests",
@@ -332,7 +345,8 @@ int main(int argc, char** argv) {
          interaction_request_payload_support_tests},
         {"interaction_runtime_text_support_tests",
          interaction_runtime_text_support_tests},
-        {"interaction_sse_frame_builder_tests", interaction_sse_frame_builder_tests},
+        {"interaction_sse_frame_builder_tests",
+         interaction_sse_frame_builder_tests},
         {"interaction_stream_http_error_response_builder_tests",
          interaction_stream_http_error_response_builder_tests},
         {"interaction_upstream_event_parser_tests",
@@ -347,7 +361,8 @@ int main(int argc, char** argv) {
         {"plane_observation_matcher_tests", plane_observation_matcher_tests},
         {"plane_skills_service_tests", plane_skills_service_tests},
         {"plane_skill_runner_client_tests", plane_skill_runner_client_tests},
-        {"hostd_skill_runner_cgroup_supervisor_tests", hostd_skill_runner_cgroup_supervisor_tests},
+        {"hostd_skill_runner_cgroup_supervisor_tests",
+         hostd_skill_runner_cgroup_supervisor_tests},
         {"read_model_service_tests", read_model_service_tests},
         {"runtime_status_tests", runtime_status_tests},
         {"telemetry_live_store_tests", telemetry_live_store_tests},
@@ -469,6 +484,7 @@ int main(int argc, char** argv) {
     training_report_reuse_tests();
     training_artifacts_tests();
     training_workspace_lifecycle_tests();
+    training_operator_release_tests();
     training_budget_service_tests();
     hostd_training_storage_tests();
     hostd_bootstrap_active_model_support_tests();

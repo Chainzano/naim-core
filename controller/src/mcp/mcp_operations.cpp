@@ -473,6 +473,9 @@ Json McpOperationCatalog() {
        Op("training.storage.nodes", "training", "GET",
           "/api/v1/training/runs/{id}/storage/status",
           "Disk capacity, safety reserves and measured node cache usage."),
+       Op("training.storage.retention", "training", "GET",
+          "/api/v1/training/runs/{id}/storage/retention",
+          "Exact reasons for kept workspaces and the state of stuck releases."),
        Op("training.storage.plan", "training", "POST",
           "/api/v1/training/runs/{id}/storage/plan",
           "Preview checked local workspace cleanup. Canonical storage files "

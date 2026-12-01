@@ -1,8 +1,36 @@
 #pragma once
 
+#include "naim/security/crypto_utils.h"
 #include <nlohmann/json.hpp>
+#include <string>
 
 namespace naim {
+
+// An older worker cannot check the approved file list. The separate identity
+// makes it reject an operator release.
+inline std::string TrainingWorkspaceReleaseKey(const nlohmann::json &plan) {
+  const std::string scope =
+      plan.contains("operator_release") ? "operator-release\n" : "";
+  return ComputeSha256Hex(scope + plan.dump());
+}
+
+// The runner writes this receipt if a stop arrives before the executor starts.
+// The receipt is not sufficient: the worker must also inspect the workspace.
+inline bool ReportsNoExecutorStart(const nlohmann::json &report) {
+  using Json = nlohmann::json;
+  if (!report.is_object() || report.contains("executor_id") ||
+      report.value("status", Json()) != "failed" ||
+      report.value("compute_status", Json()) != "stopped" ||
+      report.value("stop_reason", Json()) != "operator_stop")
+    return false;
+  for (const auto *field : {"outputs", "checkpoints", "materialized_replicas",
+                            "checkpoint_recovery"}) {
+    const auto value = report.value(field, Json::array());
+    if (!value.is_structured() || !value.empty())
+      return false;
+  }
+  return true;
+}
 
 // A failed preparation or check has no learned state to recover. The caller
 // must still confirm its worker receipt, canonical sources and stopped process.

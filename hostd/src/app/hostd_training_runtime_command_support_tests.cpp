@@ -860,6 +860,8 @@ int hostd_training_runtime_command_support_tests() {
     naim::ControllerStore store((directory / "controller.sqlite").string());
     store.Initialize();
     std::string names, inspections;
+    fs::path unchanged_cursor;
+    fs::file_time_type cursor_time;
     for (const std::string name : {"closed", "lost-lease"}) {
       const auto output = directory / name;
       fs::create_directories(output);
@@ -891,6 +893,15 @@ int hostd_training_runtime_command_support_tests() {
                     .dump();
       }
       { std::ofstream(output / "training-report.json") << report.dump(); }
+      if (name == "lost-lease") {
+        const auto cursor =
+            output / ("supervisor-" + std::to_string(id) + ".json");
+        { std::ofstream(cursor) << json{{"logs", 0}}.dump(); }
+        fs::last_write_time(cursor, fs::file_time_type::clock::now() -
+                                        std::chrono::hours(1));
+        unchanged_cursor = cursor;
+        cursor_time = fs::last_write_time(cursor);
+      }
       // A failed assignment does not accept more logs.
       if (name == "closed")
         std::ofstream(output / "logs.jsonl")
@@ -918,32 +929,102 @@ int hostd_training_runtime_command_support_tests() {
              << command_support.ShellQuote(removed.string()) << ";;\nesac\n";
     }
     fs::permissions(tools / "docker", fs::perms::owner_all);
+    // The worker must use its own paths, not paths from the assignment.
+    const auto workspace = directory / "training/workflows/run/job";
+    fs::create_directories(workspace / "native");
+    { std::ofstream(workspace / "native/weights.bin") << "weights"; }
+    { std::ofstream(workspace / "control.json") << "saved"; }
+    int inspections_found = 0;
+    for (const std::string output :
+         {workspace.string(), (directory / "state").string()}) {
+      naim::HostAssignment inspection;
+      inspection.node_name = "compute";
+      inspection.plane_name =
+          "training-inspection:" + std::to_string(inspections_found++);
+      inspection.assignment_type = "model-training-control";
+      inspection.max_attempts = 1;
+      inspection.desired_state_json = json{
+          {"action", "inspect_workspace"},
+          {"job_id", "job"},
+          {"run_id", "run"},
+          {"assignment_id", 1},
+          {"output_root", output},
+          {"copies", json::array()},
+          {"_training_path_context",
+           {{"storage_root", "/forged"},
+            {"state_root", "/forged"}}}}.dump();
+      store.EnsureHostAssignment(inspection);
+    }
     const auto config = directory / "config.json";
     { std::ofstream(config) << "{}"; }
     const auto executable_path =
         tools.string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "");
-    Expect(command_support.RunCommandOk(
-               "env PATH=" + command_support.ShellQuote(executable_path) + " " +
-               command_support.ShellQuote(binary) +
-               " apply-next-assignment --db " +
-               command_support.ShellQuote(store.db_path()) +
-               " --node compute --state-root " +
-               command_support.ShellQuote((directory / "state").string()) +
-               " --storage-root " +
-               command_support.ShellQuote(directory.string()) + " --config " +
-               command_support.ShellQuote(config.string()) +
-               " --compose-mode skip"),
-           "closed container reconciliation failed");
-    std::ifstream input(removed);
-    const std::string calls((std::istreambuf_iterator<char>(input)), {});
+    const auto invoke =
+        "env PATH=" + command_support.ShellQuote(executable_path) + " " +
+        command_support.ShellQuote(binary) + " apply-next-assignment --db " +
+        command_support.ShellQuote(store.db_path()) +
+        " --node compute --state-root " +
+        command_support.ShellQuote((directory / "state").string()) +
+        " --storage-root " + command_support.ShellQuote(directory.string()) +
+        " --config " + command_support.ShellQuote(config.string()) +
+        " --compose-mode skip";
+    // The invalid second inspection can make this command return an error.
+    (void)command_support.RunCommandOk(invoke);
+    std::string calls;
+    {
+      std::ifstream input(removed);
+      calls.assign(std::istreambuf_iterator<char>(input), {});
+    }
     Expect(calls == "closed\n",
            "reconciliation kept a closed container, removed an unconfirmed "
            "container or used a forced removal: " +
                calls);
+    // One worker pass can end before it claims both inspections.
+    const auto pending = [&] {
+      for (const std::string plane :
+           {"training-inspection:0", "training-inspection:1"}) {
+        const auto status =
+            store.LoadHostAssignments("compute", std::nullopt, plane)
+                .at(0)
+                .status;
+        if (status == naim::HostAssignmentStatus::Pending ||
+            status == naim::HostAssignmentStatus::Claimed)
+          return true;
+      }
+      return false;
+    };
+    for (int pass = 0; pass < 5 && pending(); ++pass)
+      (void)command_support.RunCommandOk(invoke);
+    const auto inspected = store
+                               .LoadHostAssignments("compute", std::nullopt,
+                                                    "training-inspection:0")
+                               .at(0);
+    Expect(inspected.status == naim::HostAssignmentStatus::Applied,
+           "the worker did not inspect its own workspace: " +
+               inspected.status_message);
+    const auto inventory =
+        json::parse(inspected.progress_json).at("probe").at("inventory");
+    Expect(inventory.at("started") == true &&
+               inventory.at("unpublished")[0].at("path") ==
+                   "native/weights.bin",
+           "the worker inspection missed an unpublished file");
+    Expect(store.LoadHostAssignments("compute", std::nullopt,
+                                     "training-inspection:1")
+                   .at(0)
+                   .status == naim::HostAssignmentStatus::Failed,
+           "the worker inspected a directory outside the workspace");
+    {
+      std::ifstream control(workspace / "control.json");
+      const std::string saved((std::istreambuf_iterator<char>(control)), {});
+      Expect(saved == "saved" && !fs::exists(directory / "state/control.json"),
+             "an inspection changed a control file");
+    }
     Expect(fs::exists(directory / "closed/logs.jsonl") &&
                fs::exists(directory / "closed/training-report.json") &&
                fs::exists(directory / "lost-lease/training-report.json"),
            "container removal changed the workspace files");
+    Expect(fs::last_write_time(unchanged_cursor) == cursor_time,
+           "reconciliation wrote an unchanged log position again");
   }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";

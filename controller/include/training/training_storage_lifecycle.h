@@ -20,15 +20,30 @@ public:
   explicit TrainingStorageLifecycle(ControllerStore &store) : store_(store) {}
   nlohmann::json Preview(const nlohmann::json &run, int owner,
                          const std::string &key);
+  // Only an explicit request can retry connection failures.
   nlohmann::json Execute(const std::string &run, const std::string &plan,
-                         int owner, const std::string &key);
+                         int owner, const std::string &key,
+                         bool explicit_request = false);
   nlohmann::json Cancel(const std::string &run, const std::string &plan,
                         int owner, const std::string &key);
   nlohmann::json Status(const std::string &run, const std::string &plan,
                         int owner, const std::string &key);
   void Pump(const std::string &lease, const std::function<void()> &renew = {});
 
+  // Read-only. Explains each kept workspace and its operator choice.
+  nlohmann::json Retention(const nlohmann::json &run);
+  // Adds exact reasons to a response. Saved plans must not change, because
+  // automatic cleanup can start a plan with a new id.
+  nlohmann::json Describe(const nlohmann::json &run, nlohmann::json plan);
+  // Queues a metadata check. It does not change the workspace.
+  nlohmann::json Inspect(const nlohmann::json &run, const std::string &job);
+  // Releases one workspace after an operator approves its exact file list.
+  nlohmann::json ReleaseApproved(const nlohmann::json &run,
+                                 const nlohmann::json &approval, int owner);
+
 private:
+  nlohmann::json OperatorChoice(const nlohmann::json &run,
+                                const std::string &job);
   ControllerStore &store_;
   std::function<void()> renew_;
 };

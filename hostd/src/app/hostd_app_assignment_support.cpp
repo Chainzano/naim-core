@@ -682,6 +682,8 @@ nlohmann::json HostdAppAssignmentSupport::ControlModelTrainingJob(
   if (!output.is_absolute() || output.lexically_normal() == "/") {
     throw std::runtime_error("invalid training control output path");
   }
+  if (payload.value("action", std::string{}) == "inspect_workspace")
+    return InspectTrainingWorkspace(payload);
   if(payload.value("action",std::string{})=="reconcile") {
     auto identity=payload;identity["node_name"]=payload.at("node_name");
     const auto docker=command_support_.ResolvedDockerCommand();
@@ -1056,6 +1058,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
         file >> cursors;
       }
     }
+    const auto saved_cursors = cursors;
     std::ifstream job_file(
         output / ("training-job-" + std::to_string(assignment_id) + ".json"));
     nlohmann::json job;
@@ -1114,11 +1117,13 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
       if (delivered && !flush()) delivered = false;
       if (file.good() && file.peek() != std::char_traits<char>::eof()) delivered = false;
     }
-    {
-      std::ofstream file(cursor_path.string() + ".tmp");
-      file << cursors.dump();
+    if (cursors != saved_cursors) {
+      {
+        std::ofstream file(cursor_path.string() + ".tmp");
+        file << cursors.dump();
+      }
+      std::filesystem::rename(cursor_path.string() + ".tmp", cursor_path);
     }
-    std::filesystem::rename(cursor_path.string() + ".tmp", cursor_path);
     progress_lock.unlock();
     if (running) {
       backend->UpdateHostAssignmentProgress(

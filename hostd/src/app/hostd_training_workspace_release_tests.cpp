@@ -1,4 +1,5 @@
 #include "app/hostd_training_workspace_release.h"
+#include "naim/runtime/training_workspace_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include <chrono>
@@ -105,6 +106,41 @@ struct Fixture {
     fs::remove_all(directory, error);
   }
   Json Run() { return naim::hostd::ReleaseTrainingWorkspace(payload, io); }
+  Json Inventory() const {
+    return naim::hostd::TrainingWorkspaceInventory(root, plan.at("copies"));
+  }
+  void AddManifests() {
+    for (auto &copy : plan["copies"]) {
+      const fs::path path(copy.at("path").get<std::string>());
+      Json files = Json::array();
+      for (const auto &entry : fs::directory_iterator(path))
+        files.push_back({{"path", entry.path().filename().string()},
+                         {"size_bytes", entry.file_size()}});
+      const auto manifest =
+          root / "manifests" / (path.filename().string() + ".json");
+      const auto bytes = Json{{"files", files}}.dump();
+      Write(manifest, bytes);
+      copy["manifest_path"] = manifest.string();
+      copy["manifest_sha256"] = naim::ComputeSha256Hex(bytes);
+    }
+  }
+  // The plan must contain its manifests before the inventory is approved.
+  void ApproveManualStop() {
+    AddManifests();
+    Approve("manual_stop", Inventory());
+  }
+  void Approve(const std::string &kind, const Json &inventory) {
+    plan.erase("release_key");
+    plan["operator_release"] = {{"kind", kind}, {"inventory", inventory}};
+    plan["release_key"] = naim::TrainingWorkspaceReleaseKey(plan);
+    payload["plan"] = plan;
+  }
+  void RemoveResults() {
+    for (const auto *path : {"model", "checkpoint"})
+      fs::remove_all(root / path);
+    plan["copies"] = Json::array();
+    io.verify_outputs = [&] { ++verifications; };
+  }
   fs::path Records() const {
     return storage / plan.at("records_relative_root").get<std::string>();
   }
@@ -149,7 +185,236 @@ struct Fixture {
 };
 } // namespace
 
+namespace {
+Json Paths(const Json &inventory) {
+  Json result = Json::array();
+  for (const auto &item : inventory.at("unpublished"))
+    result.push_back(item.at("path"));
+  return result;
+}
+
+void TestOperatorInventory() {
+  Fixture test;
+  Rejects([&] { test.Inventory(); },
+          "a copy without a manifest was accepted as published");
+  test.AddManifests();
+  Check(test.Inventory().at("unpublished").empty(),
+        "published files or saved records were listed as unpublished");
+  Write(test.root / "native/checkpoint-2/weights.bin", "unpublished");
+  Write(test.root / "native/checkpoint-2/optimizer.bin", "state");
+  Write(test.root / "native/checkpoint-2/state.json", "{}");
+  Write(test.root / "inputs/data/payload", "checked input");
+  Write(test.root / "artifact-cache/payload", "checked input");
+  fs::create_directories(test.root / "native/published");
+  fs::create_hard_link(test.root / "model/weights.bin",
+                       test.root / "native/published/weights.bin");
+  const auto inventory = test.Inventory();
+  Check(Paths(inventory) == Json::array({"native/checkpoint-2"}) &&
+            inventory.at("unpublished")[0].at("files") == 2 &&
+            inventory.at("unpublished")[0].at("size_bytes") == 16 &&
+            inventory.at("started") == true,
+        "the inventory missed a checkpoint or listed published files");
+  // Equal totals are not sufficient. The digest covers each file version.
+  fs::remove(test.root / "native/checkpoint-2/optimizer.bin");
+  Write(test.root / "native/checkpoint-2/replaced.bin", "state");
+  const auto replaced = test.Inventory();
+  Check(replaced.at("unpublished") == inventory.at("unpublished") &&
+            replaced.at("files_sha256") != inventory.at("files_sha256"),
+        "a replaced file kept the same inventory identity");
+  // The same name and size do not identify the same file version.
+  const auto file = test.root / "native/checkpoint-2/replaced.bin";
+  fs::remove(file);
+  Write(file, "other");
+  const auto rewritten = test.Inventory();
+  Check(rewritten.at("unpublished") == replaced.at("unpublished") &&
+            rewritten.at("files_sha256") != replaced.at("files_sha256"),
+        "a rewritten file kept the same inventory identity");
+  // A published folder can contain files that its manifest does not include.
+  Write(test.root / "model/extra.json", "{}");
+  Write(test.root / "checkpoint/extra.bin", "extra");
+  Check(Paths(test.Inventory()) ==
+            Json::array({"checkpoint/extra.bin", "model/extra.json",
+                         "native/checkpoint-2"}),
+        "an unlisted file in a published folder was hidden");
+  fs::remove(test.root / "model/extra.json");
+  fs::remove(test.root / "checkpoint/extra.bin");
+  Write(test.root / "model/weights.bin", "a different local size");
+  Check(Paths(test.Inventory()).dump().find("model/weights.bin") !=
+            std::string::npos,
+        "a changed published file was hidden");
+  Write(test.root / "model/weights.bin", "checked-model");
+  const auto current = test.Inventory();
+  {
+    const auto manifest = test.root / "manifests/model.json";
+    std::ifstream input(manifest);
+    const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    Write(manifest, "{\"files\":[]}");
+    Rejects([&] { test.Inventory(); }, "a changed manifest was accepted");
+    Write(manifest, bytes);
+  }
+  const Json request = {
+      {"job_id", "job-one"},
+      {"run_id", "run-one"},
+      {"assignment_id", 7},
+      {"output_root", test.root.string()},
+      {"copies", test.plan.at("copies")},
+      {"_training_path_context", test.payload.at("_training_path_context")}};
+  const auto probe = naim::hostd::InspectTrainingWorkspace(request);
+  Check(probe.at("inventory") == current && probe.at("assignment_id") == 7,
+        "the worker inspection differs from its inventory");
+  for (const auto &path : {test.storage, test.root.parent_path(),
+                           test.root / "model", test.state}) {
+    auto changed = request;
+    changed["output_root"] = path.string();
+    Rejects([&] { naim::hostd::InspectTrainingWorkspace(changed); },
+            "an inspection read a different directory");
+  }
+}
+
+void TestOperatorRelease() {
+  {
+    Fixture test;
+    Write(test.root / "native/checkpoint-2/weights.bin", "unpublished");
+    test.ApproveManualStop();
+    Check(test.Run().at("released") && !fs::exists(test.root) &&
+              test.verifications == 1,
+          "the exact approved workspace could not be released");
+  }
+  {
+    // This is the identity check of an older worker.
+    Fixture test;
+    test.ApproveManualStop();
+    auto unsigned_plan = test.plan;
+    unsigned_plan.erase("release_key");
+    const auto old_key = naim::ComputeSha256Hex(unsigned_plan.dump());
+    Check(test.plan.at("release_key") != old_key,
+          "an older worker could accept an operator release");
+    test.payload["plan"]["release_key"] = old_key;
+    Rejects([&] { test.Run(); }, "a normal identity approved manual work");
+    Check(fs::exists(test.root), "an invalid identity removed files");
+  }
+  for (const auto *change : {"new", "changed", "removed"}) {
+    Fixture test;
+    const auto weights = test.root / "native/checkpoint-2/weights.bin";
+    Write(weights, "unpublished");
+    test.ApproveManualStop();
+    if (std::string(change) == "new")
+      Write(test.root / "native/checkpoint-3/weights.bin", "new");
+    else if (std::string(change) == "changed")
+      Write(weights, "changed unpublished data");
+    else
+      fs::remove(weights);
+    Rejects([&] { test.Run(); }, "a changed file list kept its old approval");
+    Check(fs::exists(test.root / "model/weights.bin") &&
+              test.verifications == 0 && test.publications == 0,
+          "a changed file list started storage checks or removal");
+  }
+  {
+    Fixture test;
+    test.ApproveManualStop();
+    const auto verify = test.io.verify_outputs;
+    test.io.verify_outputs = [&, verify] {
+      verify();
+      Write(test.root / "native/checkpoint-3/weights.bin", "late");
+    };
+    test.io.inspect_containers = [&] {
+      return Json::array({test.Container(true, false)});
+    };
+    Rejects([&] { test.Run(); },
+            "a late checkpoint was removed without approval");
+    Check(fs::exists(test.root / "native/checkpoint-3/weights.bin") &&
+              fs::exists(test.root / "model/weights.bin") && test.removed == 0,
+          "the second check ran after files or a container were removed");
+  }
+  {
+    Fixture test;
+    test.AddManifests();
+    test.Approve("unknown", test.Inventory());
+    Rejects([&] { test.Run(); }, "an unknown operator release was accepted");
+    Check(fs::exists(test.root), "an unknown release removed files");
+  }
+  {
+    Fixture test;
+    test.RemoveResults();
+    Write(test.root / "control.json", "{}");
+    Write(test.root / "supervisor-7.json", "{}");
+    Write(test.root / "training-job-7.json", "{}");
+    Write(test.root / "training-report.json", "{}");
+    Write(test.root / "inputs/data/payload", "checked input");
+    const auto inventory = test.Inventory();
+    Check(inventory.at("started") == false &&
+              inventory.at("unpublished").empty(),
+          "supervisor files or inputs showed a Training start");
+    test.Approve("not_started", inventory);
+    Check(test.Run().at("released") && !fs::exists(test.root),
+          "confirmed unstarted work could not be released");
+  }
+  for (const auto *path :
+       {"executor-request.json", "executor-console.log", "events.jsonl",
+        "metrics.jsonl", "native", "reports/nested/result.json",
+        "reports/weights.bin"}) {
+    Fixture test;
+    test.RemoveResults();
+    if (std::string(path) == "native")
+      fs::create_directories(test.root / path);
+    else
+      Write(test.root / path, "{}");
+    const auto inventory = test.Inventory();
+    Check(inventory.at("started") == true,
+          "a file or folder did not show a possible Training start");
+    test.Approve("not_started", inventory);
+    Rejects([&] { test.Run(); }, "possibly started work was released");
+    Check(fs::exists(test.root), "possibly started work lost its files");
+  }
+  {
+    Fixture test;
+    test.RemoveResults();
+    fs::create_symlink(test.state, test.root / "link");
+    Check(test.Inventory().at("started") == true &&
+              fs::exists(test.state / "node.key"),
+          "a link was accepted as unstarted work");
+  }
+  {
+    const Json job = {{"training_config", {{"gpu_ids", Json::array()}}}};
+    const Json report = {{"status", "failed"},
+                         {"compute_status", "stopped"},
+                         {"stop_reason", "operator_stop"},
+                         {"checkpoints", Json::array()}};
+    Json plan = {{"copies", Json::array()},
+                 {"operator_release", {{"kind", "not_started"}}}};
+    const auto accepts = [&](const Json &plan, const Json &report) {
+      try {
+        return naim::hostd::TrainingWorkspacePublicationReport(job, plan,
+                                                               report)
+            .at("outputs")
+            .empty();
+      } catch (const std::exception &) {
+        return false;
+      }
+    };
+    Check(accepts(plan, report), "the not-started receipt was rejected");
+    auto changed = report;
+    changed["executor_id"] = "fixture";
+    Check(!accepts(plan, changed), "a started executor was accepted");
+    changed = report;
+    changed["checkpoints"].push_back("saved");
+    Check(!accepts(plan, changed), "a saved checkpoint was accepted");
+    auto other = plan;
+    other["operator_release"]["kind"] = "manual_stop";
+    Check(!accepts(other, report), "a different approval was accepted");
+    other = plan;
+    other["copies"].push_back({{"sha256", "copy"}});
+    Check(!accepts(other, report), "a registered result was accepted");
+    other = plan;
+    other.erase("operator_release");
+    Check(!accepts(other, report), "a release without approval was accepted");
+  }
+}
+} // namespace
+
 int hostd_training_workspace_release_tests() {
+  TestOperatorInventory();
+  TestOperatorRelease();
   {
     const Json job = {{"training_config",
                        {{"executor_manifest",
