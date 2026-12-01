@@ -602,10 +602,18 @@ std::vector<std::string> RocksDbJsonRepository::ScanRetrievalKeys(
   // used to purge legacy scoped index keys) therefore fall back to a
   // full scan with user-level prefix filtering.
   const bool seekable = prefix.size() >= kRetrievalPrefixLength;
+  // A scoped key has its term after the fixed prefix. Without an upper bound,
+  // the scan for a term with no keys reads the next terms of the scope and
+  // their deletion marks. A term prefix ends with ":", so this is its end.
+  std::string end = prefix;
+  rocksdb::Slice upper_bound;
   rocksdb::ReadOptions options;
   options.fill_cache = false;
   if (seekable) {
+    ++end.back();
+    upper_bound = end;
     options.prefix_same_as_start = true;
+    options.iterate_upper_bound = &upper_bound;
   }
   std::unique_ptr<rocksdb::Iterator> iterator(
       db_->NewIterator(options, retrieval_column_family_));
