@@ -260,7 +260,6 @@ void HostdAssignmentService::ApplyNextAssignment(
     std::condition_variable_any wake;
     std::mutex mutex;
     std::unique_lock lock(mutex);
-    auto next_observation = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (!stop.stop_requested()) {
       wake.wait_for(lock, stop, std::chrono::seconds(10), [] { return false; });
       if (stop.stop_requested()) break;
@@ -276,14 +275,6 @@ void HostdAssignmentService::ApplyNextAssignment(
         support_.ObserveModelTrainingJobProgress(node_name,
                                                  progress_backend.get());
       });
-      if (std::chrono::steady_clock::now() >= next_observation) {
-        RunBestEffort("assignment host observation", [&] {
-          observation_service_.ReportLocalObservedState(
-              db_path, controller_url, host_private_key_path, controller_fingerprint,
-              onboarding_key, onboarding_key_file, node_name, storage_root, state_root);
-        });
-        next_observation = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-      }
     }
   });
   // Futures join before the lease thread is destroyed during stack unwinding.

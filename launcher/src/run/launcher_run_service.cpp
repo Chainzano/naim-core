@@ -831,11 +831,9 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   constexpr int kTelemetryIntervalMs = 2000;
   constexpr int kTelemetryTtlMs = 10000;
   constexpr std::chrono::milliseconds kApplySessionHandoffGap(1500);
-  constexpr std::chrono::seconds kInventoryRetryWhenApplyActive(5);
   constexpr std::chrono::seconds kInventoryRetryAfterFailure(10);
   const auto inventory_command_timeout =
       std::chrono::seconds(InventoryCommandTimeoutSeconds());
-  auto next_inventory_report_at = std::chrono::steady_clock::now();
   const auto managed_disk_trim_interval = std::chrono::seconds(
       options.managed_disk_trim_interval_sec <= 0
           ? 0
@@ -1002,45 +1000,38 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   };
 #endif
 
-  const auto run_report_if_due = [&]() {
-    const auto now = std::chrono::steady_clock::now();
-    if (now < next_inventory_report_at) {
-      return;
+  const auto run_report = [&]() {
+    int report_code = 1;
+    try {
+      report_code = process_runner_.RunCommand(build_report_args(),
+                                               inventory_command_timeout);
+    } catch (const std::exception &error) {
+      std::cerr << "naim-node: hostd report-observed-state failed: "
+                << error.what() << "\n";
     }
-    if (!options.controller_url.empty() && apply_session_owner_active.load()) {
-      next_inventory_report_at = now + kInventoryRetryWhenApplyActive;
-      return;
+    if (report_code == 0) {
+      return std::chrono::seconds(
+          std::max(1, options.inventory_scan_interval_sec));
     }
-    if (!options.controller_url.empty()) {
-      std::unique_lock session_owner_lock(remote_session_owner_mutex);
-      apply_session_owner_active.store(true);
-      const int report_code = process_runner_.RunCommand(
-          build_report_args(), inventory_command_timeout);
-      remote_session_generation.fetch_add(1);
-      apply_session_owner_active.store(false);
-      if (report_code != 0) {
-        std::cerr << "naim-node: hostd report-observed-state exit="
-                  << report_code << "\n";
-        next_inventory_report_at = now + kInventoryRetryAfterFailure;
-        return;
-      }
-      next_inventory_report_at =
-          now + std::chrono::seconds(
-                    std::max(1, options.inventory_scan_interval_sec));
-      return;
-    }
-    const int report_code = process_runner_.RunCommand(
-        build_report_args(), inventory_command_timeout);
-    if (report_code != 0) {
-      std::cerr << "naim-node: hostd report-observed-state exit=" << report_code
-                << "\n";
-      next_inventory_report_at = now + kInventoryRetryAfterFailure;
-      return;
-    }
-    next_inventory_report_at =
-        now +
-        std::chrono::seconds(std::max(1, options.inventory_scan_interval_sec));
+    std::cerr << "naim-node: hostd report-observed-state exit=" << report_code
+              << "\n";
+    return kInventoryRetryAfterFailure;
   };
+  // The first report can register this node. No other client starts before it.
+  const auto first_report_delay = run_report();
+  // Each client of this node has its own session. A report takes several
+  // seconds, so it must not delay the worker that claims assignments.
+  std::jthread reporter([&](std::stop_token stop) {
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    std::condition_variable_any wake;
+    auto delay = first_report_delay;
+    while (!wake.wait_for(lock, stop, delay,
+                          [&] { return stop.stop_requested(); }) &&
+           !stop.stop_requested()) {
+      delay = run_report();
+    }
+  });
 
 #if defined(_WIN32)
   const auto run_telemetry_if_due = [&]() {
@@ -1237,6 +1228,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
 #if !defined(_WIN32)
     stop_telemetry_runtime();
 #endif
+    reporter.request_stop();
     peer_service.Stop();
     for (int second = 0; second < 300 && !signal_manager.stop_requested();
          ++second) {
@@ -1303,7 +1295,6 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     }
     if (apply_pid <= 0 &&
         std::chrono::steady_clock::now() >= next_apply_spawn_at) {
-      run_report_if_due();
       apply_session_owner_lock = std::unique_lock(remote_session_owner_mutex);
       apply_session_owner_active.store(true);
       apply_pid =
@@ -1319,7 +1310,6 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     }
 #endif
 
-    run_report_if_due();
 #if defined(_WIN32)
     run_telemetry_if_due();
 #endif
@@ -1332,9 +1322,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
       if (reap_apply_if_finished()) {
         return wait_for_self_update_recreate();
       }
-#endif
-      run_report_if_due();
-#if defined(_WIN32)
+#else
       run_telemetry_if_due();
 #endif
     }

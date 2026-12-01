@@ -6,6 +6,8 @@
 #include "naim/knowledge/context_budget.h"
 #include "naim/security/crypto_utils.h"
 
+#include <rocksdb/perf_context.h>
+#include <rocksdb/perf_level.h>
 #include <rocksdb/write_batch.h>
 
 #include <algorithm>
@@ -1436,6 +1438,55 @@ void ScopedCandidateIsolationTest() {
   }
 }
 
+// All terms of one scope have the same fixed prefix. A scan must stay in the
+// range of its term, also if the term has no keys.
+void RetrievalScanStaysInItsTermTest() {
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::RocksDbJsonRepository repository(temp_store.StorePath());
+  repository.Open();
+  const std::string scope =
+      "s:" + std::string(64, 'a') + ":" + std::string(64, 'b') + ":t:";
+  const auto term = [&](char digit) { return scope + std::string(64, digit) + ":"; };
+  constexpr int kOtherKeys = 2000;
+  rocksdb::WriteBatch batch;
+  repository.PutRetrieval(batch, term('2') + "block", "1");
+  for (int index = 0; index < kOtherKeys; ++index) {
+    // These are after the missing term "1" and the term "2".
+    repository.PutRetrieval(batch, term('3') + std::to_string(index), "1");
+    repository.PutRetrieval(batch, term('4') + std::to_string(index), "1");
+  }
+  repository.Write(batch, "write scan test keys");
+  rocksdb::WriteBatch deletions;
+  for (int index = 0; index < kOtherKeys; ++index)
+    repository.DeleteRetrieval(deletions, term('3') + std::to_string(index));
+  repository.Write(deletions, "delete scan test keys");
+
+  rocksdb::SetPerfLevel(rocksdb::PerfLevel::kEnableCount);
+  const auto scan = [&](char digit) {
+    rocksdb::get_perf_context()->Reset();
+    return repository.ScanRetrievalKeys(term(digit), 128);
+  };
+  const auto steps = [] {
+    const auto* context = rocksdb::get_perf_context();
+    return context->next_on_memtable_count + context->internal_key_skipped_count +
+           context->internal_delete_skipped_count;
+  };
+  const auto missing = scan('1');
+  const auto missing_steps = steps();
+  const auto found = scan('2');
+  const auto found_steps = steps();
+  const auto full = scan('4');
+  rocksdb::SetPerfLevel(rocksdb::PerfLevel::kDisable);
+  Expect(missing.empty() && missing_steps < 20,
+         "a scan for a missing term read other terms: " +
+             std::to_string(missing_steps));
+  Expect(found.size() == 1 && found.front() == term('2') + "block" &&
+             found_steps < 20,
+         "a scan read other terms or their deletion marks: " +
+             std::to_string(found_steps));
+  Expect(full.size() == 128, "a scan did not obey its limit");
+}
+
 void RecalculatingUsageIndicesTest() {
   // ==========================================================================
   // INTEGRATION TEST: Usage Indexing & Heavy Compaction Flow
@@ -2775,6 +2826,7 @@ int knowledge_store_tests() {
   LightweightIndexTest();
   PlaneScopedRetrievalTest();
   ScopedCandidateIsolationTest();
+  RetrievalScanStaysInItsTermTest();
   RecalculatingUsageIndicesTest();
   SourceIndexMaintenanceTest();
   TermRangeRebuildTest();
