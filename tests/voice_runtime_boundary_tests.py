@@ -118,6 +118,134 @@ class LifecycleTests(unittest.TestCase):
             cleanup.assert_called_once_with("a" * 64)
             inspect.assert_not_called()
 
+    def remove_without_record(self, networks, tables, network_id=None, delete_error=None,
+                              nft_error=None):
+        """Remove the model network after a hostd replacement lost its record.
+
+        Return the changes that Docker and nft made. The host keeps its networks and tables.
+        self.record is the record that stays after the removal.
+        """
+        name = network()["Name"]
+        networks, tables, changes = list(networks), set(tables), []
+
+        def run(args, **_):
+            if args[:3] == boundary.DOCKER and args[3:5] == ["network", "ls"]:
+                flag = args[args.index("--filter") + 1]
+                if flag.startswith("id="):
+                    found = [row["Id"] for row in networks if row["Id"].startswith(flag[3:])]
+                else:
+                    self.assertEqual(flag, "name=^" + name + "$")
+                    found = [row["Id"][:12] for row in networks if row["Name"] == name]
+                return SimpleNamespace(stdout="".join(value + "\n" for value in found))
+            if args[:3] == boundary.DOCKER and args[3:5] == ["network", "inspect"]:
+                found = [row for row in networks if row["Id"].startswith(args[5])]
+                if len(found) != 1:
+                    raise subprocess.CalledProcessError(1, args)
+                return SimpleNamespace(stdout=json.dumps(found))
+            if args[:3] == boundary.DOCKER and args[3:5] == ["network", "rm"]:
+                if delete_error:
+                    raise delete_error
+                changes.append(("network", args[5]))
+                networks[:] = [row for row in networks if row["Id"] != args[5]]
+                return SimpleNamespace(stdout="")
+            if args == [boundary.NFT, "--json", "list", "tables"]:
+                if nft_error:
+                    raise nft_error
+                rows = [{"table": {"family": "inet", "name": table}} for table in sorted(tables)]
+                return SimpleNamespace(stdout=json.dumps({"nftables": rows}))
+            if args[:4] == [boundary.NFT, "delete", "table", "inet"]:
+                changes.append(("guard", args[4]))
+                tables.remove(args[4])
+                return SimpleNamespace(stdout="")
+            self.fail("unexpected command: " + " ".join(args))
+
+        args = SimpleNamespace(network=name, remove=True, ensure=False, network_id=network_id,
+                               purpose="voice-model")
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(boundary, "STATE", Path(directory)), \
+                mock.patch.object(boundary, "run", side_effect=run):
+            try:
+                boundary.execute(args)
+            finally:
+                self.changes = changes
+                path = boundary.record_path(name)
+                self.record = json.loads(path.read_text()) if path.exists() else None
+        return changes
+
+    def assert_refused(self, error, *args, **kwargs):
+        with self.assertRaises(error):
+            self.remove_without_record(*args, **kwargs)
+        self.assertEqual(self.changes, [])
+
+    def test_replaced_hostd_removes_the_network_that_its_guard_proves(self):
+        guard = "naim_rt_" + "a" * 64
+        self.assertEqual(self.remove_without_record([network()], {guard, "naim_rt_" + "b" * 64}),
+                         [("network", "a" * 64), ("guard", guard)])
+        self.assertIsNone(self.record)
+
+    def test_absent_network_without_a_record_is_a_no_op(self):
+        self.assertEqual(self.remove_without_record([], {"naim_rt_" + "a" * 64}), [])
+
+    def test_network_without_a_record_needs_the_guard_of_its_exact_id(self):
+        # A host restart removes the guards, but Docker keeps its networks.
+        for tables in (set(), {"naim_rt_" + "b" * 64}, {"naim_rt_" + "a" * 12}):
+            with self.subTest(tables=tables):
+                self.assert_refused(ValueError, [network()], tables)
+                self.assertIsNone(self.record)
+
+    def test_network_without_a_record_needs_a_successful_guard_check(self):
+        self.assert_refused(subprocess.CalledProcessError, [network()], {"naim_rt_" + "a" * 64},
+                            nft_error=subprocess.CalledProcessError(1, "nft"))
+        self.assertIsNone(self.record)
+
+    def test_network_without_a_record_needs_its_purpose_label(self):
+        guard = {"naim_rt_" + "a" * 64}
+        for labels in (None, {}, {"io.naim.model-boundary-purpose": "inference-model"}):
+            with self.subTest(labels=labels):
+                row = network()
+                row["Labels"] = labels
+                self.assert_refused(ValueError, [row], guard)
+                self.assertIsNone(self.record)
+
+    def test_network_without_a_record_needs_its_exact_name(self):
+        # The network can be replaced between the list and the inspection.
+        other = network()
+        other["Name"] = "naim-other-voice-model-private-mesh-v1"
+        args = SimpleNamespace(network=network()["Name"], purpose="voice-model")
+        with mock.patch.object(boundary, "inspect_network", return_value=other), \
+                mock.patch.object(boundary, "has_table", return_value=True), \
+                mock.patch.object(boundary, "store_record") as store:
+            with self.assertRaises(ValueError):
+                boundary.recover_record("a" * 12, args)
+            store.assert_not_called()
+
+    def test_network_without_a_record_must_be_private(self):
+        guard = {"naim_rt_" + "a" * 64}
+        for field, value in (("Internal", False), ("EnableIPv6", True), ("Driver", "overlay")):
+            with self.subTest(field=field):
+                row = network()
+                row[field] = value
+                self.assert_refused(ValueError, [row], guard)
+
+    def test_network_without_a_record_keeps_the_removal_checks(self):
+        guard = {"naim_rt_" + "a" * 64}
+        active = network()
+        active["Containers"] = {"synthetic": {}}
+        self.assert_refused(ValueError, [active], guard)
+        self.assert_refused(ValueError, [network()], guard, network_id="b" * 64)
+        self.assert_refused(subprocess.CalledProcessError, [network()], guard,
+                            delete_error=subprocess.CalledProcessError(1, "docker"))
+        # If hostd stops here, the next removal can finish with this record.
+        self.assertEqual(self.record, {"id": "a" * 64, "name": network()["Name"],
+                                       "purpose": "voice-model"})
+        # Docker permits two networks with one name, so the name does not select one network.
+        self.assert_refused((ValueError, subprocess.CalledProcessError),
+                            [network(), network("b" * 64)], guard | {"naim_rt_" + "b" * 64})
+
+    def test_invalid_record_does_not_use_the_guard_as_proof(self):
+        with mock.patch.object(boundary, "read_record", side_effect=ValueError("not private")):
+            self.assert_refused(ValueError, [network()], {"naim_rt_" + "a" * 64})
+
     def test_surviving_network_prevents_nft_delete(self):
         with mock.patch.object(boundary, "network_exists", return_value=True), \
                 mock.patch.object(boundary, "run") as run:
