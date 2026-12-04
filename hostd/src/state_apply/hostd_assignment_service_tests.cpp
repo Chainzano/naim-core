@@ -1,5 +1,6 @@
 #include "backend/local_db_hostd_backend.h"
 #include "state_apply/hostd_assignment_service.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -26,12 +27,13 @@ public:
       : local_(std::move(path)), interrupt_(interrupt), injected_(injected) {}
   std::optional<naim::HostAssignment>
   ClaimNextHostAssignment(const std::string &node, bool control_only,
-                          bool release_allowed) override {
+                          bool release_allowed, bool download_allowed) override {
     if (interrupt_.exchange(false)) {
       injected_ = true;
       throw std::runtime_error("The Controller connection was interrupted.");
     }
-    return local_.ClaimNextHostAssignment(node, control_only, release_allowed);
+    return local_.ClaimNextHostAssignment(node, control_only, release_allowed,
+                                          download_allowed);
   }
   std::optional<naim::HostAssignment>
   ClaimRuntimeRequest(const std::string &node,
@@ -51,6 +53,9 @@ public:
   }
   bool MayContinueTrainingPublication(int id, bool saving) override {
     return local_.MayContinueTrainingPublication(id, saving);
+  }
+  bool MayContinueModelDownload(int id) override {
+    return local_.MayContinueModelDownload(id);
   }
   Json RequestModelArtifactChunk(const std::string &, const std::string &,
                                  const std::string &, std::uintmax_t,
@@ -146,6 +151,10 @@ public:
   mutable bool update_active = false;
   mutable bool overlap = false;
   mutable bool lease_renewed = false;
+  bool download_case = false;
+  mutable int active_downloads = 0;
+  mutable int max_downloads = 0;
+  mutable int downloads_done = 0;
   naim::DesiredState
   RebaseStateForRuntimeRoot(naim::DesiredState, const std::string &,
                             const std::optional<std::string> &) const override {
@@ -203,12 +212,24 @@ public:
     throw std::runtime_error(
         "Unexpected support operation: AdoptDesiredNodeState");
   }
-  void
+  // The first download waits until other work of this worker is done.
+  bool
   DownloadModelLibraryArtifacts(const nlohmann::json &, const std::string &,
                                 HostdBackend *,
                                 const std::optional<int> &) const override {
-    throw std::runtime_error(
-        "Unexpected support operation: DownloadModelLibraryArtifacts");
+    if (!download_case)
+      throw std::runtime_error(
+          "Unexpected support operation: DownloadModelLibraryArtifacts");
+    std::unique_lock lock(mutex);
+    max_downloads = std::max(max_downloads, ++active_downloads);
+    const bool other_work_done =
+        changed.wait_for(lock, std::chrono::seconds(25),
+                         [&] { return !requests.empty(); });
+    --active_downloads;
+    ++downloads_done;
+    if (!other_work_done)
+      throw std::runtime_error("A model download blocked other work.");
+    return true;
   }
   void ReconcileModelTrainingJobs(const std::string &,
                                   HostdBackend *backend) const override {
@@ -331,6 +352,7 @@ public:
     std::unique_lock lock(mutex);
     if (!payload.contains("wait_for")) {
       requests.push_back("second update");
+      changed.notify_all();
       return;
     }
     update_active = true;
@@ -608,6 +630,46 @@ int hostd_assignment_service_tests() {
       root.string(), ComposeMode::Skip);
   Check(request_status(0) == naim::HostAssignmentStatus::Applied,
         "The request of the updated service was lost.");
+  // A model download runs in its own slot. A plane update is not blocked by
+  // it, and a second download waits for the first one.
+  const auto download_database = (root / "download.sqlite").string();
+  naim::ControllerStore download_store(download_database);
+  download_store.Initialize();
+  const auto add_download = [&](const std::string &plane,
+                                const std::string &type) {
+    naim::HostAssignment assignment;
+    assignment.node_name = "fixture";
+    assignment.plane_name = plane;
+    assignment.assignment_type = type;
+    assignment.max_attempts = 1;
+    assignment.desired_state_json = Json{{"job_id", plane}}.dump();
+    return download_store.EnsureHostAssignment(assignment);
+  };
+  const std::vector<int> download_ids = {
+      add_download("model-library:first", "model-library-download"),
+      add_download("model-library:second", "model-library-download"),
+      add_download("knowledge-vault:kv", "knowledge-vault-apply")};
+  LocalFactory download_factory(download_database);
+  Support download_support;
+  download_support.database = download_database;
+  download_support.download_case = true;
+  HostdObservationService download_observations(download_factory,
+                                                 download_support);
+  HostdAssignmentService download_service(download_factory, download_support,
+                                          download_observations);
+  // The Hostd main loop calls the worker again while work is pending.
+  for (int pass = 0; pass < 4 && download_support.downloads_done < 2; ++pass)
+    download_service.ApplyNextAssignment(
+        download_database, std::nullopt, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, std::nullopt, "fixture", root.string(),
+        std::nullopt, root.string(), ComposeMode::Skip);
+  Check(download_support.downloads_done == 2 &&
+            download_support.max_downloads == 1,
+        "Two model downloads ran at the same time.");
+  for (const int id : download_ids)
+    Check(download_store.LoadHostAssignment(id)->status ==
+              naim::HostAssignmentStatus::Applied,
+          "A model download blocked other work or lost its result.");
   std::filesystem::remove_all(root);
   return 0;
 }

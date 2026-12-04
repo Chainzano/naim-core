@@ -1794,7 +1794,8 @@ HttpResponse HostdHttpService::HandleNextAssignment(
       assignment = context.store().ClaimNextHostAssignment(
           *node_name, decrypted.value("control_only", false),
           decrypted.value("workspace_release_allowed", true),
-          decrypted.value("busy_plane", std::string{}));
+          decrypted.value("busy_plane", std::string{}),
+          decrypted.value("download_allowed", true));
       if (assignment.has_value()) {
         claimed_assignment = assignment;
         break;
@@ -1893,6 +1894,12 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           if (may_continue)
             may_continue = context.store().RenewHostAssignmentLease(assignment_id);
         }
+        if (assignment->assignment_type == "model-library-download" &&
+            assignment->status == naim::HostAssignmentStatus::Claimed) {
+          const auto job =
+              context.store().LoadModelLibraryDownloadJob(AssignmentJobId(*assignment));
+          may_continue = job && !ModelLibraryService::IsStopRequested(*job);
+        }
         return context.EncryptedResponse(
             &host, "assignments/" + std::to_string(assignment_id) + "/progress",
             json{{"continue", may_continue},
@@ -1926,17 +1933,12 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           (assignment->assignment_type == "model-training-run" || assignment->assignment_type == "model-training-inspect");
       const bool updated = already_completed_training ||
           context.store().UpdateHostAssignmentProgress(assignment_id, body.dump());
-      if (assignment->assignment_type == "model-library-download") {
-        const json assignment_payload =
-            json::parse(assignment->desired_state_json, nullptr, false);
-        const std::string job_id =
-            assignment_payload.is_object()
-                ? assignment_payload.value("job_id", std::string{})
-                : std::string{};
+      if (updated && assignment->assignment_type == "model-library-download") {
+        const std::string job_id = AssignmentJobId(*assignment);
         if (!job_id.empty()) {
           if (auto job = context.store().LoadModelLibraryDownloadJob(job_id);
               job.has_value()) {
-            job->status = "running";
+            if (!ModelLibraryService::IsStopRequested(*job)) job->status = "running";
             job->phase = body.value("phase", std::string("running"));
             job->current_item = body.value("detail", std::string{});
             if (body.contains("bytes_done") && body["bytes_done"].is_number_integer()) {
@@ -2039,18 +2041,15 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
                                      naim::HostAssignmentStatus::Failed,
                                      status_message);
       if (updated && assignment->assignment_type == "model-library-download" && !retry) {
-        const json assignment_payload =
-            json::parse(assignment->desired_state_json, nullptr, false);
-        const std::string job_id =
-            assignment_payload.is_object()
-                ? assignment_payload.value("job_id", std::string{})
-                : std::string{};
+        const std::string job_id = AssignmentJobId(*assignment);
         if (!job_id.empty()) {
           if (auto job = context.store().LoadModelLibraryDownloadJob(job_id);
               job.has_value()) {
-            job->status = "failed";
-            job->phase = "failed";
-            job->error_message = status_message;
+            // A stopped download keeps its partial files and can be resumed.
+            const bool stopped = ModelLibraryService::IsStopRequested(*job);
+            job->status = stopped ? "stopped" : "failed";
+            job->phase = job->status;
+            job->error_message = stopped ? std::string{} : status_message;
             job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
             context.store().UpsertModelLibraryDownloadJob(*job);
           }

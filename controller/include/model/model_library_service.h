@@ -59,6 +59,9 @@ class ModelLibraryService {
       const naim::HostAssignment& assignment,
       bool applied,
       const std::string& message);
+  // True when the operator stopped the download job. Progress reports from
+  // Hostd must not replace this status.
+  static bool IsStopRequested(const naim::ModelLibraryDownloadJobRecord& job);
 
  private:
   struct ModelLibraryEntry {

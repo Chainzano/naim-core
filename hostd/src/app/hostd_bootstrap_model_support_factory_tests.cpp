@@ -113,7 +113,7 @@ public:
     : artifacts_(std::move(artifacts)) {}
 
   std::optional<naim::HostAssignment>
-  ClaimNextHostAssignment(const std::string &, bool, bool) override {
+  ClaimNextHostAssignment(const std::string &, bool, bool, bool) override {
     return std::nullopt;
   }
 

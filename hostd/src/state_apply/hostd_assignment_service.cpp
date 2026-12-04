@@ -257,6 +257,9 @@ void HostdAssignmentService::ApplyNextAssignment(
   // Maintenance has its own bounded slots. It must not fill model launch slots.
   constexpr auto task_count = 2 * TrainingLaunchLimit();
   std::array<std::atomic<int>, task_count> training_assignments{};
+  // A model download has its own slot. It can take hours, so plane updates
+  // and other work continue in this loop while it runs.
+  std::atomic<int> download_assignment{0};
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
     std::mutex mutex;
@@ -273,6 +276,9 @@ void HostdAssignmentService::ApplyNextAssignment(
           if (const int id = assignment.load(); id > 0)
             progress_backend->UpdateHostAssignmentProgress(
                 id, nlohmann::json{{"lease_only", true}});
+        if (const int id = download_assignment.load(); id > 0)
+          progress_backend->UpdateHostAssignmentProgress(
+              id, nlohmann::json{{"lease_only", true}});
         support_.RenewModelTrainingJobLeases(node_name, progress_backend.get());
         support_.ObserveModelTrainingJobProgress(node_name,
                                                  progress_backend.get());
@@ -282,15 +288,21 @@ void HostdAssignmentService::ApplyNextAssignment(
   // Futures join before the lease thread is destroyed during stack unwinding.
   // Active publication must retain its claim even if a control request fails.
   std::array<std::future<void>, task_count> training_tasks;
+  std::future<void> download_task;
   bool assignment_failed = false;
-  const auto collect_training = [&](std::future<void> &task) {
+  const auto collect_task = [&](std::future<void> &task) {
     try {
       task.get();
     } catch (const std::exception &error) {
       assignment_failed = true;
-      std::cerr << "hostd warning: asynchronous Training assignment failed: "
+      std::cerr << "hostd warning: asynchronous assignment failed: "
                 << error.what() << "\n";
     }
+  };
+  const auto downloading = [&] {
+    return download_task.valid() &&
+           download_task.wait_for(std::chrono::seconds(0)) !=
+               std::future_status::ready;
   };
   // Independent client sessions keep long polling and file publication from
   // blocking progress reports and lease renewal for this same worker.
@@ -323,7 +335,7 @@ void HostdAssignmentService::ApplyNextAssignment(
   };
   std::size_t drain_count = 0;
   while (drain_count < RuntimeProxyDrainLimit() || training_active() ||
-         reconciling()) {
+         reconciling() || downloading()) {
     if (training_active() && !reconciling() &&
         std::chrono::steady_clock::now() >= next_reconciliation) {
       if (reconciliation.valid())
@@ -339,7 +351,7 @@ void HostdAssignmentService::ApplyNextAssignment(
                               std::future_status::ready)
         // Each assignment records its own failure. Do not unwind this loop
         // and join other long tasks before serving stop or reconcile requests.
-        collect_training(task);
+        collect_task(task);
       if (!task.valid()) {
         if (index < TrainingLaunchLimit() && slot == task_count)
           slot = index;
@@ -347,12 +359,15 @@ void HostdAssignmentService::ApplyNextAssignment(
           release_slot = index;
       }
     }
+    if (download_task.valid() && !downloading())
+      collect_task(download_task);
     std::optional<naim::HostAssignment> assignment;
     try {
       assignment = backend->ClaimNextHostAssignment(
-          node_name, slot == task_count, release_slot != task_count);
+          node_name, slot == task_count, release_slot != task_count,
+          !download_task.valid());
     } catch (const std::exception &error) {
-      if (!training_active() && !reconciling())
+      if (!training_active() && !reconciling() && !downloading())
         throw;
       // Unwinding joins all active futures. Keep the control loop available
       // when a controller restart or connection failure interrupts a claim.
@@ -372,6 +387,10 @@ void HostdAssignmentService::ApplyNextAssignment(
             task.wait_for(std::chrono::milliseconds(100));
             break;
           }
+        continue;
+      }
+      if (downloading()) {
+        download_task.wait_for(std::chrono::milliseconds(100));
         continue;
       }
       if (reconciliation.valid() &&
@@ -409,6 +428,25 @@ void HostdAssignmentService::ApplyNextAssignment(
               throw;
             }
             training_assignments[slot].store(0);
+          });
+      ++drain_count;
+      continue;
+    }
+    if (assignment->assignment_type == "model-library-download") {
+      download_assignment.store(assignment->id);
+      download_task = std::async(
+          std::launch::async,
+          [&, claimed = *assignment, client = create_backend()]() mutable {
+            try {
+              ApplyClaimedAssignment(
+                  client, claimed, db_path, controller_url,
+                  host_private_key_path, hostd_compose_file, node_name,
+                  storage_root, runtime_root, state_root, compose_mode);
+            } catch (...) {
+              download_assignment.store(0);
+              throw;
+            }
+            download_assignment.store(0);
           });
       ++drain_count;
       continue;
@@ -460,13 +498,15 @@ void HostdAssignmentService::ApplyNextAssignment(
     active_assignment.store(0);
     ++drain_count;
     if (!ShouldDrainAfterAssignment(*assignment) && !training_active() &&
-        !reconciling()) {
+        !reconciling() && !downloading()) {
       break;
     }
   }
   for (auto &task : training_tasks)
     if (task.valid())
-      collect_training(task);
+      collect_task(task);
+  if (download_task.valid())
+    collect_task(download_task);
   reconciliation.get();
   if (assignment_failed)
     throw std::runtime_error(
@@ -567,11 +607,30 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               5,
               assignment->plane_name,
               node_name));
-      support_.DownloadModelLibraryArtifacts(
-          payload,
-          node_name,
-          backend.get(),
-          assignment->id);
+      if (!support_.DownloadModelLibraryArtifacts(
+              payload, node_name, backend.get(), assignment->id)) {
+        // The partial files stay. A resumed job continues from them.
+        support_.PublishAssignmentProgress(
+            backend.get(),
+            assignment->id,
+            support_.BuildAssignmentProgressPayload(
+                "stopped",
+                "Model download stopped",
+                "The operator stopped the model library download.",
+                100,
+                assignment->plane_name,
+                node_name));
+        backend->TransitionClaimedHostAssignment(
+            assignment->id, naim::HostAssignmentStatus::Failed,
+            "model library download stopped by operator");
+        support_.AppendHostdEvent(
+            *backend, "model-library", "stopped",
+            "stopped model library download on node " + node_name,
+            nlohmann::json{{"assignment_type", assignment->assignment_type}},
+            assignment->plane_name, node_name, "", assignment->id, std::nullopt,
+            "info");
+        return;
+      }
       support_.PublishAssignmentProgress(
           backend.get(),
           assignment->id,

@@ -51,7 +51,8 @@ std::unique_ptr<HostdBackend> HttpHostdBackend::NewPublicationSession() const {
 std::optional<naim::HostAssignment>
 HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name,
                                           bool control_only,
-                                          bool workspace_release_allowed) {
+                                          bool workspace_release_allowed,
+                                          bool download_allowed) {
   EnsureSession(node_name, "claiming next assignment");
   const auto payload = SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/assignments/next",
@@ -60,6 +61,7 @@ HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name,
           {"preferred_control_transport", "http-long-poll"},
           {"control_only", control_only},
           {"workspace_release_allowed", workspace_release_allowed},
+          {"download_allowed", download_allowed},
           {"wait_ms",
            control_only
                ? 1000
@@ -138,6 +140,16 @@ bool HttpHostdBackend::MayContinueTrainingPublication(
           "/progress",
       nlohmann::json{{"control_poll", true},
                      {"saving_completed_work", saving_completed_work}},
+      "assignments/" + std::to_string(assignment_id) + "/progress");
+  return result.value("continue", false);
+}
+
+bool HttpHostdBackend::MayContinueModelDownload(int assignment_id) {
+  EnsureSession(configured_node_name_, "checking model download control");
+  const auto result = SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
+          "/progress",
+      nlohmann::json{{"control_poll", true}},
       "assignments/" + std::to_string(assignment_id) + "/progress");
   return result.value("continue", false);
 }
