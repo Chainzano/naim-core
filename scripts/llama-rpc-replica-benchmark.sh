@@ -39,7 +39,7 @@ default_bench_root() {
 BENCH_ROOT_DEFAULT="$(default_bench_root)"
 BENCH_ROOT="${BENCH_ROOT:-$BENCH_ROOT_DEFAULT}"
 
-RPC_SERVER_BIN="${NAIM_RPC_SERVER_BIN:-$BUILD_DIR/bin/rpc-server}"
+RPC_SERVER_BIN="${NAIM_RPC_SERVER_BIN:-$BUILD_DIR/bin/ggml-rpc-server}"
 LLAMA_SERVER_BIN="${NAIM_LLAMA_SERVER_BIN:-$BUILD_DIR/bin/llama-server}"
 WORKER_BIN="$BUILD_DIR/naim-workerd"
 INFER_BIN="$BUILD_DIR/naim-inferctl"

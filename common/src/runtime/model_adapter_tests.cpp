@@ -1,5 +1,6 @@
 #include "naim/runtime/model_adapter.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 using naim::runtime::ModelAdapter;
@@ -49,6 +50,30 @@ void TestGemmaLaunchArgs() {
   Expect(
       std::find(args.begin(), args.end(), "--threads") != args.end(),
       "expected active-model llama args");
+}
+
+void TestQwen4LaunchArgs() {
+  const auto count = [](const std::vector<std::string>& args, const std::string& value) {
+    return std::count(args.begin(), args.end(), value);
+  };
+  std::vector<std::string> args = {"--ctx-size", "32768"};
+  ModelIdentity identity = Id("orcarouter/Qwen4-35B-A3B-abliterated-GGUF");
+  identity.llama_args = {"--reasoning", "off"};
+  ModelAdapter::AdaptLaunchArgs(&args, identity);
+  const std::vector<std::string> expected = {
+      "--ctx-size", "32768", "--reasoning", "off", "--jinja", "--lazy-mode", "on",
+      "--override-tensor", "per_layer_token_embd=CPU"};
+  Expect(args == expected, "expected qwen4 launch args after the active-model args");
+
+  std::vector<std::string> own = {"-ot", "blk.0=CPU", "--lazy-mode", "off", "--no-jinja"};
+  ModelAdapter::AdaptLaunchArgs(&own, Id({}, "Qwen4-35B-A3B"));
+  Expect(own.size() == 5 && count(own, "--override-tensor") == 0 &&
+             count(own, "--jinja") == 0 && count(own, "on") == 0,
+         "qwen4 launch args must not replace operator args");
+
+  std::vector<std::string> qwen3 = {"--ctx-size", "4096"};
+  ModelAdapter::AdaptLaunchArgs(&qwen3, Id("orcarouter/Qwen3.8-27B-Uncensored-FP8"));
+  Expect(qwen3.size() == 2, "qwen3 launch args must not change");
 }
 
 void TestInteractionPayloadAdaptation() {
@@ -159,6 +184,7 @@ void TestSanitizers() {
 int model_adapter_tests() {
   TestFamilyDetection();
   TestGemmaLaunchArgs();
+  TestQwen4LaunchArgs();
   TestInteractionPayloadAdaptation();
   TestPromptBuilder();
   TestSanitizers();

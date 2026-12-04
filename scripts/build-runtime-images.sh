@@ -212,7 +212,7 @@ if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
 fi
 if [[ "${inference_only}" == yes ]]; then
   "${cmake_exe}" --build "${build_dir}" --parallel "${NAIM_BUILD_JOBS:-4}" \
-    --target naim-controller naim-hostd naim-node naim-inferctl naim-workerd llama-server rpc-server
+    --target naim-controller naim-hostd naim-node naim-inferctl naim-workerd llama-server ggml-rpc-server
 else
   "${cmake_exe}" --build "${build_dir}" --target all
 fi
@@ -264,9 +264,12 @@ bash "${script_dir}/stage-unicode-runtime.sh" \
 if [[ "${inference_only}" != yes ]]; then
   "${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${image_context}/${artifact_root}"
 fi
-for binary in bin/llama-server bin/rpc-server; do
-  bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
-done
+# llama.cpp names its RPC server ggml-rpc-server. The images keep the path
+# bin/rpc-server, which the TurboQuant fork also uses.
+bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/bin/llama-server" \
+  "${image_context}/${artifact_root}/bin/llama-server"
+bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/bin/ggml-rpc-server" \
+  "${image_context}/${artifact_root}/bin/rpc-server"
 copy_turboquant_binary() {
   local binary="$1"
   local source_path="${turboquant_build_dir}/bin/${binary}"

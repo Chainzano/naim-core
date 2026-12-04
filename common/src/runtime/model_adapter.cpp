@@ -66,6 +66,33 @@ bool HasArgument(const std::vector<std::string>& args, std::string_view flag) {
       [&](const std::string& current) { return current == flag; });
 }
 
+bool LooksLikeQwen4(const ModelIdentity& identity) {
+  for (const std::string_view value :
+       {std::string_view(identity.model_id), std::string_view(identity.served_model_name),
+        std::string_view(identity.cached_local_model_path),
+        std::string_view(identity.cached_runtime_model_path)}) {
+    if (ContainsCaseInsensitive(value, "qwen4")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Qwen4 GGUF files contain a large n-gram embedding table (per_layer_token_embd,
+// about 11.5 GB). llama.cpp reads its rows from the mapped file on demand, so
+// the table stays out of GPU memory. The chat template is in the GGUF file.
+void AddQwen4LaunchArgs(std::vector<std::string>* args) {
+  if (!HasArgument(*args, "--jinja") && !HasArgument(*args, "--no-jinja")) {
+    args->push_back("--jinja");
+  }
+  if (!HasArgument(*args, "--lazy-mode") && !HasArgument(*args, "-lzm")) {
+    args->insert(args->end(), {"--lazy-mode", "on"});
+  }
+  if (!HasArgument(*args, "--override-tensor") && !HasArgument(*args, "-ot")) {
+    args->insert(args->end(), {"--override-tensor", "per_layer_token_embd=CPU"});
+  }
+}
+
 std::string JsonString(const json& object, const char* key) {
   if (!object.contains(key) || object.at(key).is_null()) {
     return {};
@@ -294,6 +321,10 @@ void ModelAdapter::AdaptLaunchArgs(
   }
   for (const auto& value : identity.llama_args) {
     args->push_back(value);
+  }
+  if (LooksLikeQwen4(identity)) {
+    AddQwen4LaunchArgs(args);
+    return;
   }
   if (DetectFamily(identity) != ModelFamily::Gemma4) {
     return;
