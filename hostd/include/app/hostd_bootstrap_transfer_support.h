@@ -33,7 +33,10 @@ class HostdBootstrapTransferSupport final {
       std::size_t part_count = 1,
       std::uintmax_t aggregate_prefix = 0,
       const std::optional<std::uintmax_t>& aggregate_total = std::nullopt) const;
-  void DownloadFileWithProgress(
+  // With `stoppable`, the operator can stop the download of the assignment.
+  // Then the result is false. The partial files stay, so a later download
+  // continues from them.
+  bool DownloadFileWithProgress(
       const std::string& source_url,
       const std::string& target_path,
       HostdBackend* backend,
@@ -43,10 +46,14 @@ class HostdBootstrapTransferSupport final {
       std::size_t part_index = 0,
       std::size_t part_count = 1,
       std::uintmax_t aggregate_prefix = 0,
-      const std::optional<std::uintmax_t>& aggregate_total = std::nullopt) const;
+      const std::optional<std::uintmax_t>& aggregate_total = std::nullopt,
+      bool stoppable = false) const;
 
  private:
   static std::string NormalizeLowercase(std::string value);
+  static int StartProcessGroup(const std::string& command);
+  static void StopProcessGroup(int process_id);
+  static bool MayContinueDownload(HostdBackend* backend, int assignment_id);
   std::string ComputeFileSha256Hex(const std::string& path) const;
   void PublishAssignmentProgress(
       HostdBackend* backend,

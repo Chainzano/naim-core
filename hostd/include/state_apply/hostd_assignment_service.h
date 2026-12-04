@@ -70,7 +70,8 @@ class IHostdAssignmentSupport {
       const std::optional<std::string>& runtime_root,
       const std::string& state_root,
       const std::optional<int>& desired_generation) const = 0;
-  virtual void DownloadModelLibraryArtifacts(
+  // Returns false when the operator stopped the download.
+  virtual bool DownloadModelLibraryArtifacts(
       const nlohmann::json& payload,
       const std::string& node_name,
       HostdBackend* backend,

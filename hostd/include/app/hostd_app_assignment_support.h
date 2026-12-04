@@ -93,7 +93,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::optional<std::string>& runtime_root,
       const std::string& state_root,
       const std::optional<int>& desired_generation) const override;
-  void DownloadModelLibraryArtifacts(
+  bool DownloadModelLibraryArtifacts(
       const nlohmann::json& payload,
       const std::string& node_name,
       HostdBackend* backend,

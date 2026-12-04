@@ -28,7 +28,7 @@ public:
   std::vector<naim::EventRecord> events;
 
   std::optional<naim::HostAssignment>
-  ClaimNextHostAssignment(const std::string &, bool, bool) override {
+  ClaimNextHostAssignment(const std::string &, bool, bool, bool) override {
     return std::nullopt;
   }
 

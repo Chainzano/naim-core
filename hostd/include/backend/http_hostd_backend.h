@@ -22,7 +22,8 @@ public:
   std::optional<naim::HostAssignment>
   ClaimNextHostAssignment(const std::string &node_name,
                           bool control_only = false,
-                          bool workspace_release_allowed = true) override;
+                          bool workspace_release_allowed = true,
+                          bool download_allowed = true) override;
   bool
   TransitionClaimedHostAssignment(int assignment_id,
                                   naim::HostAssignmentStatus status,
@@ -33,6 +34,7 @@ public:
   MayContinueTrainingPublication(int assignment_id,
                                  bool saving_completed_work = false) override;
   bool IsTrainingAssignmentClosed(int assignment_id) override;
+  bool MayContinueModelDownload(int assignment_id) override;
   std::optional<naim::HostAssignment>
   ClaimRuntimeRequest(const std::string &node_name,
                       const std::string &busy_plane) override;

@@ -12,10 +12,12 @@ LocalDbHostdBackend::LocalDbHostdBackend(std::string db_path) : store_(std::move
 std::optional<naim::HostAssignment>
 LocalDbHostdBackend::ClaimNextHostAssignment(const std::string &node_name,
                                              bool control_only,
-                                             bool workspace_release_allowed) {
+                                             bool workspace_release_allowed,
+                                             bool download_allowed) {
   const std::lock_guard lock(mutex_);
   return store_.ClaimNextHostAssignment(node_name, control_only,
-                                        workspace_release_allowed);
+                                        workspace_release_allowed, {},
+                                        download_allowed);
 }
 
 std::optional<naim::HostAssignment>
@@ -60,6 +62,19 @@ bool LocalDbHostdBackend::IsTrainingAssignmentClosed(int assignment_id) {
   const std::lock_guard lock(mutex_);
   const auto assignment = store_.LoadHostAssignment(assignment_id);
   return assignment && naim::TrainingAssignmentClosed(*assignment);
+}
+
+bool LocalDbHostdBackend::MayContinueModelDownload(int assignment_id) {
+  const std::lock_guard lock(mutex_);
+  const auto assignment = store_.LoadHostAssignment(assignment_id);
+  if (!assignment || assignment->assignment_type != "model-library-download" ||
+      assignment->status != naim::HostAssignmentStatus::Claimed)
+    return false;
+  const auto payload =
+      nlohmann::json::parse(assignment->desired_state_json, nullptr, false);
+  const auto job = store_.LoadModelLibraryDownloadJob(
+      payload.is_object() ? payload.value("job_id", std::string{}) : std::string{});
+  return job && job->status != "stopping" && job->status != "stopped";
 }
 
 nlohmann::json LocalDbHostdBackend::RequestModelArtifactChunk(

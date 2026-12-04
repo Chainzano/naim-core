@@ -65,6 +65,8 @@ public:
       assignment_workspace_release_allowed =
           nlohmann::json::parse(decrypted).value("workspace_release_allowed",
                                                  true);
+      assignment_download_allowed =
+          nlohmann::json::parse(decrypted).value("download_allowed", true);
     }
     if (path == "/api/v1/hostd/register") {
       if (payload.value("onboarding_key", "") != expected_onboarding_key)
@@ -149,6 +151,7 @@ public:
   mutable bool assignment_control_only = false;
   mutable std::string assignment_busy_plane;
   mutable bool assignment_workspace_release_allowed = true;
+  mutable bool assignment_download_allowed = true;
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
@@ -232,6 +235,11 @@ void TestAssignmentClaimUsesLongPollWindow() {
              !support.assignment_workspace_release_allowed &&
              !support.assignment_control_only,
          "a full maintenance pool also disabled ordinary training claims");
+  Expect(support.assignment_download_allowed &&
+             !backend.ClaimNextHostAssignment("buildhost", false, true, false)
+                  .has_value() &&
+             !support.assignment_download_allowed,
+         "a claim during a model download did not exclude other downloads");
   Expect(support.assignment_busy_plane.empty(),
          "an ordinary claim had a busy plane");
   Expect(!backend.ClaimRuntimeRequest("buildhost", "main").has_value() &&

@@ -2242,10 +2242,12 @@ std::optional<HostAssignment>
 ControllerStore::ClaimNextHostAssignment(const std::string &node_name,
                                          bool control_only,
                                          bool workspace_release_allowed,
-                                         const std::string &busy_plane) {
+                                         const std::string &busy_plane,
+                                         bool download_allowed) {
   return AssignmentRepository(AsSqlite(db_))
       .ClaimNextHostAssignment(node_name, control_only,
-                               workspace_release_allowed, busy_plane);
+                               workspace_release_allowed, busy_plane,
+                               download_allowed);
 }
 
 bool ControllerStore::UpdateHostAssignmentProgress(

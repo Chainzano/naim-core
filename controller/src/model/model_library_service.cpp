@@ -886,6 +886,11 @@ HttpResponse ModelLibraryService::QueueRemoteDelete(
       {});
 }
 
+bool ModelLibraryService::IsStopRequested(
+    const naim::ModelLibraryDownloadJobRecord& job) {
+  return job.status == "stopping" || job.status == "stopped";
+}
+
 void ModelLibraryService::ApplyRemoteDeleteResult(
     naim::ControllerStore& store,
     const naim::HostAssignment& assignment,

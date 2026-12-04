@@ -603,6 +603,30 @@ void ControlOnlyClaimsKeepTrainingWorkPending() {
   std::cout << "ok: control-only-assignment-claims\n";
 }
 
+// A worker with a running model download continues with other work. It
+// does not claim a second download.
+void RunningDownloadClaimsOnlyOtherWork() {
+  const auto path = TempDbPath("naim-download-slot-claim");
+  naim::ControllerStore store(path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments(
+      {MakeAssignment("storage", "model-library:second",
+                      "model-library-download")});
+  store.EnqueueHostAssignments(
+      {MakeAssignment("storage", "main", "apply-node-state")});
+  const auto plane = store.ClaimNextHostAssignment("storage", false, true, {}, false);
+  Expect(plane && plane->assignment_type == "apply-node-state",
+         "a running download blocked the plane update");
+  Expect(!store.ClaimNextHostAssignment("storage", false, true, {}, false),
+         "a worker with a running download claimed a second download");
+  const auto download = store.ClaimNextHostAssignment("storage");
+  Expect(download && download->assignment_type == "model-library-download" &&
+             download->attempt_count == 1,
+         "the waiting download was lost or its attempt was consumed");
+  std::filesystem::remove(path);
+  std::cout << "ok: running-download-claims-only-other-work\n";
+}
+
 void BusyPlaneClaimsOnlyOtherRuntimeRequests() {
   const auto path = TempDbPath("naim-busy-plane-claim");
   naim::ControllerStore store(path.string());
@@ -810,6 +834,7 @@ int assignment_repository_tests() {
   CacheTrimHistoryIsShortForEachNode();
   FailedAssignmentRetryUsesItsOwnPlaneGeneration();
   ControlOnlyClaimsKeepTrainingWorkPending();
+  RunningDownloadClaimsOnlyOtherWork();
   BusyPlaneClaimsOnlyOtherRuntimeRequests();
   InteractionProxySecretIsPrivateStableAndRotatable();
   return 0;

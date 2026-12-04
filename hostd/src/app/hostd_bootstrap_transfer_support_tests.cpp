@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "app/hostd_bootstrap_transfer_support.h"
@@ -17,13 +18,13 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-class RecordingHostdBackend final : public naim::hostd::HostdBackend {
+class RecordingHostdBackend : public naim::hostd::HostdBackend {
 public:
   std::optional<int> updated_assignment_id;
   nlohmann::json updated_progress = nlohmann::json::object();
 
   std::optional<naim::HostAssignment>
-  ClaimNextHostAssignment(const std::string &, bool, bool) override {
+  ClaimNextHostAssignment(const std::string &, bool, bool, bool) override {
     return std::nullopt;
   }
 
@@ -107,6 +108,17 @@ public:
     const std::string&,
     const std::string&) override {
     return std::nullopt;
+  }
+};
+
+// The operator stops the download at the first control check.
+class StoppedDownloadBackend final : public RecordingHostdBackend {
+public:
+  int control_checks = 0;
+
+  bool MayContinueModelDownload(int) override {
+    ++control_checks;
+    return false;
   }
 };
 
@@ -331,6 +343,59 @@ int hostd_bootstrap_transfer_support_tests() {
       ReadFile(client_log) == "example/model\nnested/model.safetensors\n",
       "Hugging Face download should preserve repository and relative file path");
   }
+
+  {
+    // A stop request ends the client and its child processes. The client
+    // must not keep the worker busy until the download ends.
+    const fs::path fake_client = temp_root / "hf-slow";
+    const fs::path child_log = temp_root / "hf-child.txt";
+    const fs::path target_file = temp_root / "hugging-face" / "stopped" / "model.gguf";
+    {
+      std::ofstream output(fake_client, std::ios::binary | std::ios::trunc);
+      output << "#!/bin/sh\n"
+                "sleep 60 &\n"
+                "echo $! > \"$NAIM_HF_TEST_LOG\"\n"
+                "wait\n";
+    }
+    fs::permissions(
+      fake_client,
+      fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
+    setenv("NAIM_HF_CLI_PATH", fake_client.c_str(), 1);
+    setenv("NAIM_HF_TEST_LOG", child_log.c_str(), 1);
+
+    StoppedDownloadBackend backend;
+    const auto started = std::chrono::steady_clock::now();
+    const bool completed = support.DownloadFileWithProgress(
+      "https://huggingface.co/example/model/resolve/revision-1/stopped/model.gguf",
+      target_file.string(),
+      &backend,
+      11,
+      "model-library",
+      "node-a",
+      0,
+      1,
+      0,
+      std::nullopt,
+      true);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+
+    unsetenv("NAIM_HF_CLI_PATH");
+    unsetenv("NAIM_HF_TEST_LOG");
+    Expect(!completed && backend.control_checks == 1,
+           "a stop request did not end the download");
+    Expect(elapsed < std::chrono::seconds(20),
+           "a stopped download kept the worker busy");
+    const fs::path child_stat =
+        fs::path("/proc") / std::to_string(std::stoi(ReadFile(child_log))) / "stat";
+    bool child_running = true;
+    for (int attempt = 0; attempt < 20 && child_running; ++attempt) {
+      std::ifstream stat(child_stat);
+      std::string pid, name, state;
+      child_running = static_cast<bool>(stat >> pid >> name >> state) && state != "Z";
+      if (child_running) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    Expect(!child_running, "a child process of the stopped download kept running");
+  }
 #endif
 
   fs::remove_all(temp_root, cleanup_error);
@@ -341,6 +406,7 @@ int hostd_bootstrap_transfer_support_tests() {
   std::cout << "ok: hostd-bootstrap-transfer-support-resumable-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-skip-existing-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-hugging-face-xet-download\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-stopped-download\n";
   return 0;
 
 }

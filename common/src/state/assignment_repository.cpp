@@ -52,7 +52,8 @@ bool HasClaimableOrExpiredHostAssignment(sqlite3 *db,
                                          const std::string &node_name,
                                          bool control_only,
                                          bool workspace_release_allowed,
-                                         const std::string &busy_plane) {
+                                         const std::string &busy_plane,
+                                         bool download_allowed) {
   Statement statement(
       db, "SELECT 1 FROM host_assignments "
           "WHERE node_name = ?1 AND status IN ('held', 'pending', 'claimed') "
@@ -65,7 +66,8 @@ bool HasClaimableOrExpiredHostAssignment(sqlite3 *db,
           "('model-training-workspace-release','model-training-artifact-"
           "cleanup','model-training-cache-trim'))) "
           "AND (?4='' OR (assignment_type='runtime-http-proxy' "
-          "AND instr(plane_name, ':' || ?4 || ':')=0)) AND ("
+          "AND instr(plane_name, ':' || ?4 || ':')=0)) "
+          "AND (?5=1 OR assignment_type != 'model-library-download') AND ("
           "  (status = 'pending' AND attempt_count < max_attempts) "
           "  OR (status = 'pending' "
           "      AND assignment_type = 'runtime-http-proxy' "
@@ -77,6 +79,7 @@ bool HasClaimableOrExpiredHostAssignment(sqlite3 *db,
   statement.BindInt(2, control_only ? 1 : 0);
   statement.BindInt(3, workspace_release_allowed ? 1 : 0);
   statement.BindText(4, busy_plane);
+  statement.BindInt(5, download_allowed ? 1 : 0);
   return statement.StepRow();
 }
 
@@ -257,10 +260,11 @@ std::optional<HostAssignment>
 AssignmentRepository::ClaimNextHostAssignment(const std::string &node_name,
                                               bool control_only,
                                               bool workspace_release_allowed,
-                                              const std::string &busy_plane) {
+                                              const std::string &busy_plane,
+                                              bool download_allowed) {
   if (!HasClaimableOrExpiredHostAssignment(db_, node_name, control_only,
                                            workspace_release_allowed,
-                                           busy_plane)) {
+                                           busy_plane, download_allowed)) {
     return std::nullopt;
   }
 
@@ -325,6 +329,7 @@ AssignmentRepository::ClaimNextHostAssignment(const std::string &node_name,
           "cleanup','model-training-cache-trim'))) "
           "AND (?4='' OR (assignment_type='runtime-http-proxy' "
           "AND instr(plane_name, ':' || ?4 || ':')=0)) "
+          "AND (?5=1 OR assignment_type != 'model-library-download') "
           "ORDER BY "
           "datetime(updated_at, CASE "
           "  WHEN assignment_type != 'runtime-http-proxy' THEN '+20 seconds' "
@@ -340,6 +345,7 @@ AssignmentRepository::ClaimNextHostAssignment(const std::string &node_name,
       statement.BindInt(2, control_only ? 1 : 0);
       statement.BindInt(3, workspace_release_allowed ? 1 : 0);
       statement.BindText(4, busy_plane);
+      statement.BindInt(5, download_allowed ? 1 : 0);
       if (statement.StepRow()) {
         assignment = ReadHostAssignment(statement.raw());
       }

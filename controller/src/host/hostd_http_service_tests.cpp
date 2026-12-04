@@ -1021,6 +1021,68 @@ void TestEmptyFileUploadTicket() {
          "a lost lease without a final receipt closed an assignment");
 }
 
+// Progress reports from hostd must not replace an operator stop. The stopped
+// assignment gives a stopped job that can be resumed, not a failed job.
+void TestModelDownloadStopIsKept() {
+  const auto db = MakeTempDbPath("model-download-stop");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "store01";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db, host.node_name,
+                                 keys.private_key_base64, "download fixture");
+  naim::ModelLibraryDownloadJobRecord job;
+  job.id = "stop-download";
+  job.node_name = host.node_name;
+  job.status = "running";
+  store.UpsertModelLibraryDownloadJob(job);
+  naim::HostAssignment assignment;
+  assignment.node_name = host.node_name;
+  assignment.assignment_type = "model-library-download";
+  assignment.plane_name = "model-library:" + job.id;
+  assignment.max_attempts = 3;
+  assignment.desired_state_json = json{{"job_id", job.id}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto claimed = store.ClaimNextHostAssignment(host.node_name);
+  Expect(claimed.has_value(), "download fixture was not claimed");
+  std::uint64_t sequence = 0;
+  const auto send = [&](const std::string &action, const json &body) {
+    const auto message =
+        "assignments/" + std::to_string(claimed->id) + "/" + action;
+    return DecryptResponse(
+        Send(service, db,
+             EncryptedHostRequest("/api/v1/hostd/" + message, host.node_name,
+                                  token, message, ++sequence, body)),
+        host.node_name, token, message);
+  };
+  const auto poll = [&] {
+    return send("progress", json{{"control_poll", true}}).at("continue");
+  };
+  Expect(poll() == true, "a running download was stopped without a request");
+  job.status = "stopping";
+  store.UpsertModelLibraryDownloadJob(job);
+  send("progress", json{{"phase", "acquiring-model"}, {"bytes_done", 100}});
+  const auto reported = store.LoadModelLibraryDownloadJob(job.id);
+  Expect(reported && reported->status == "stopping" && reported->bytes_done == 100,
+         "a progress report replaced the stop request");
+  Expect(poll() == false, "hostd was not told to stop the download");
+  send("failed", json{{"status_message", "stopped by operator"}, {"retry", false}});
+  const auto stopped = store.LoadModelLibraryDownloadJob(job.id);
+  Expect(stopped && stopped->status == "stopped" && stopped->phase == "stopped" &&
+             stopped->error_message.empty(),
+         "a stopped download was recorded as a failure");
+  Expect(store.LoadHostAssignment(claimed->id)->status ==
+             naim::HostAssignmentStatus::Failed,
+         "the stopped download assignment stayed open");
+  std::cout << "ok: model-download-stop-is-kept\n";
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
@@ -1030,6 +1092,7 @@ int hostd_http_service_tests() {
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
   TestEmptyFileUploadTicket();
+  TestModelDownloadStopIsKept();
   TestExpiredTicketsAreRemoved();
   TestStorageRelativeTransferTicket();
   TestTrainingBudgetRequiresClaimedBoundEncryptedSession();

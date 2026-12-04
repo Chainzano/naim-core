@@ -266,7 +266,7 @@ void HostdAppAssignmentSupport::AdoptDesiredNodeState(
       desired_generation);
 }
 
-void HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
+bool HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
     const nlohmann::json& payload,
     const std::string& node_name,
     HostdBackend* backend,
@@ -280,6 +280,11 @@ void HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
   }
   if (source_urls.size() != target_paths.size()) {
     throw std::runtime_error("model-library-download payload source_urls/target_paths mismatch");
+  }
+
+  // The operator can stop the job before this worker starts it.
+  if (assignment_id.has_value() && !backend->MayContinueModelDownload(*assignment_id)) {
+    return false;
   }
 
   std::uintmax_t aggregate_prefix = 0;
@@ -301,23 +306,27 @@ void HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
   }
 
   for (std::size_t index = 0; index < source_urls.size(); ++index) {
-    model_library_transfer_support_.DownloadFileWithProgress(
-        source_urls[index],
-        target_paths[index],
-        backend,
-        assignment_id,
-        payload.value("job_id", std::string("model-library")),
-        node_name,
-        index,
-        source_urls.size(),
-        aggregate_prefix,
-        aggregate_total);
+    if (!model_library_transfer_support_.DownloadFileWithProgress(
+            source_urls[index],
+            target_paths[index],
+            backend,
+            assignment_id,
+            payload.value("job_id", std::string("model-library")),
+            node_name,
+            index,
+            source_urls.size(),
+            aggregate_prefix,
+            aggregate_total,
+            true)) {
+      return false;
+    }
     if (const auto size =
             model_library_transfer_support_.FileSizeIfExists(target_paths[index]);
         size.has_value()) {
       aggregate_prefix += *size;
     }
   }
+  return true;
 }
 
 void HostdAppAssignmentSupport::RunModelTrainingJob(

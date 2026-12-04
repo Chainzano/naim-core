@@ -144,7 +144,7 @@ endif()
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   include(FetchContent)
 
-  set(NAIM_LLAMA_CPP_GIT_TAG "57ebaf4edd99ea675f256ae2286cd99206dbfcd1" CACHE STRING
+  set(NAIM_LLAMA_CPP_GIT_TAG "a274a3948fa5c917d54a3f28fe8af74bca513688" CACHE STRING
       "Pinned ggml-org/llama.cpp revision used for naim runtime binaries")
   set(NAIM_LLAMA_CPP_SOURCE_DIR "" CACHE PATH
       "Optional local llama.cpp source directory override for naim runtime binaries")

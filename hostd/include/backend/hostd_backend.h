@@ -21,10 +21,12 @@ class HostdBackend {
     return {};
   }
 
+  // A worker with a running model download sets `download_allowed` to false.
   virtual std::optional<naim::HostAssignment>
   ClaimNextHostAssignment(const std::string &node_name,
                           bool control_only = false,
-                          bool workspace_release_allowed = true) = 0;
+                          bool workspace_release_allowed = true,
+                          bool download_allowed = true) = 0;
   virtual bool TransitionClaimedHostAssignment(
       int assignment_id,
       naim::HostAssignmentStatus status,
@@ -36,6 +38,8 @@ class HostdBackend {
     throw std::runtime_error("Training publication requires a control check.");
   }
   virtual bool IsTrainingAssignmentClosed(int) { return false; }
+  // Returns false when the operator stopped the model download.
+  virtual bool MayContinueModelDownload(int) { return true; }
   // Claims a runtime request while this worker updates `busy_plane`. The
   // requests of this plane or service stay in the queue.
   virtual std::optional<naim::HostAssignment>

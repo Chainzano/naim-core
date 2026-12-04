@@ -9,7 +9,8 @@
     },
     "generic-ram-offload": {
       "llama_args": [
-        "--no-mmap"
+        "--load-mode",
+        "none"
       ],
       "ctx_size": 8192,
       "batch_size": 256,

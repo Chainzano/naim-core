@@ -3,17 +3,21 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
-#include <cstdlib>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include <sodium.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
@@ -239,7 +243,54 @@ void HostdBootstrapTransferSupport::CopyFileWithProgress(
   fs::rename(temp_path, target_path);
 }
 
-void HostdBootstrapTransferSupport::DownloadFileWithProgress(
+// The download client runs in its own process group. A stop request ends
+// the client and its child processes together.
+int HostdBootstrapTransferSupport::StartProcessGroup(const std::string& command) {
+  const pid_t process_id = fork();
+  if (process_id < 0) {
+    throw std::runtime_error("failed to start the download process");
+  }
+  if (process_id == 0) {
+    setpgid(0, 0);
+    execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  setpgid(process_id, process_id);
+  return process_id;
+}
+
+void HostdBootstrapTransferSupport::StopProcessGroup(const int process_id) {
+  kill(-process_id, SIGTERM);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  int status = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const pid_t done = waitpid(process_id, &status, WNOHANG);
+    if (done == process_id || (done < 0 && errno != EINTR)) {
+      kill(-process_id, SIGKILL);
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  kill(-process_id, SIGKILL);
+  while (waitpid(process_id, &status, 0) < 0 && errno == EINTR) {
+  }
+}
+
+// A failed control request does not stop a long download. The next check
+// asks the controller again.
+bool HostdBootstrapTransferSupport::MayContinueDownload(
+    HostdBackend* backend,
+    const int assignment_id) {
+  try {
+    return backend->MayContinueModelDownload(assignment_id);
+  } catch (const std::exception& error) {
+    std::cerr << "hostd warning: model download control check failed: "
+              << error.what() << "\n";
+    return true;
+  }
+}
+
+bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     const std::string& source_url,
     const std::string& target_path,
     HostdBackend* backend,
@@ -249,7 +300,8 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
     std::size_t part_index,
     std::size_t part_count,
     std::uintmax_t aggregate_prefix,
-    const std::optional<std::uintmax_t>& aggregate_total) const {
+    const std::optional<std::uintmax_t>& aggregate_total,
+    const bool stoppable) const {
   file_support_.EnsureParentDirectory(target_path);
   const std::string temp_path = target_path + ".part";
   const auto hugging_face_plan =
@@ -280,14 +332,14 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
         aggregate_total.has_value() ? std::optional<std::uintmax_t>(overall_done)
                                     : std::optional<std::uintmax_t>(*final_size),
         aggregate_total.has_value() ? aggregate_total : content_length);
-    return;
+    return true;
   }
 
   if (content_length.has_value() && *content_length > 0) {
     const auto partial_size = FileSizeIfExists(temp_path).value_or(0);
     if (partial_size == *content_length) {
       fs::rename(temp_path, target_path);
-      return;
+      return true;
     }
     if (partial_size > *content_length) {
       fs::remove(temp_path);
@@ -309,38 +361,59 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
               command_support_.ShellQuote(temp_path) + " " +
               command_support_.ShellQuote(source_url);
   }
-  auto future = std::async(
-      std::launch::async,
-      [command = std::move(command)]() { return std::system(command.c_str()); });
-  while (future.wait_for(std::chrono::milliseconds(500)) != std::future_status::ready) {
-    const auto bytes_done =
-        FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
-    const std::uintmax_t overall_done = aggregate_prefix + bytes_done;
-    int percent = 40;
-    if (aggregate_total.has_value() && *aggregate_total > 0) {
-      percent =
-          20 + static_cast<int>((static_cast<double>(overall_done) / *aggregate_total) * 40.0);
-    } else if (content_length.has_value() && *content_length > 0) {
-      percent = 20 + static_cast<int>((static_cast<double>(bytes_done) / *content_length) * 40.0);
+  constexpr auto kControlInterval = std::chrono::seconds(5);
+  const int process_id = StartProcessGroup(command);
+  int wait_status = 0;
+  auto next_control_check = std::chrono::steady_clock::now() + kControlInterval;
+  try {
+    while (true) {
+      const pid_t done = waitpid(process_id, &wait_status, WNOHANG);
+      if (done == process_id) {
+        break;
+      }
+      if (done < 0 && errno != EINTR) {
+        throw std::runtime_error("failed to wait for the download process");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      if (stoppable && backend != nullptr && assignment_id.has_value() &&
+          std::chrono::steady_clock::now() >= next_control_check) {
+        next_control_check = std::chrono::steady_clock::now() + kControlInterval;
+        if (!MayContinueDownload(backend, *assignment_id)) {
+          StopProcessGroup(process_id);
+          return false;
+        }
+      }
+      const auto bytes_done =
+          FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
+      const std::uintmax_t overall_done = aggregate_prefix + bytes_done;
+      int percent = 40;
+      if (aggregate_total.has_value() && *aggregate_total > 0) {
+        percent =
+            20 + static_cast<int>((static_cast<double>(overall_done) / *aggregate_total) * 40.0);
+      } else if (content_length.has_value() && *content_length > 0) {
+        percent = 20 + static_cast<int>((static_cast<double>(bytes_done) / *content_length) * 40.0);
+      }
+      PublishAssignmentProgress(
+          backend,
+          assignment_id,
+          "acquiring-model",
+          "Acquiring model",
+          part_count > 1
+              ? ("Downloading bootstrap model part " + std::to_string(part_index + 1) + "/" +
+                 std::to_string(part_count) + " into the plane shared disk.")
+              : "Downloading bootstrap model into the plane shared disk.",
+          percent,
+          plane_name,
+          node_name,
+          aggregate_total.has_value() ? std::optional<std::uintmax_t>(overall_done)
+                                      : std::optional<std::uintmax_t>(bytes_done),
+          aggregate_total.has_value() ? aggregate_total : content_length);
     }
-    PublishAssignmentProgress(
-        backend,
-        assignment_id,
-        "acquiring-model",
-        "Acquiring model",
-        part_count > 1
-            ? ("Downloading bootstrap model part " + std::to_string(part_index + 1) + "/" +
-               std::to_string(part_count) + " into the plane shared disk.")
-            : "Downloading bootstrap model into the plane shared disk.",
-        percent,
-        plane_name,
-        node_name,
-        aggregate_total.has_value() ? std::optional<std::uintmax_t>(overall_done)
-                                    : std::optional<std::uintmax_t>(bytes_done),
-        aggregate_total.has_value() ? aggregate_total : content_length);
+  } catch (...) {
+    StopProcessGroup(process_id);
+    throw;
   }
-  const int rc = future.get();
-  if (rc != 0) {
+  if (!WIFEXITED(wait_status) || WEXITSTATUS(wait_status) != 0) {
     throw std::runtime_error("failed to download bootstrap model from " + source_url);
   }
   if (use_hugging_face) {
@@ -354,6 +427,7 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
   } else {
     fs::rename(temp_path, target_path);
   }
+  return true;
 }
 
 std::string HostdBootstrapTransferSupport::NormalizeLowercase(std::string value) {
