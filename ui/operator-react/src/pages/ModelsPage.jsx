@@ -7,7 +7,7 @@ import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath, planeEditorPath } from "../app/routes.js";
 import { ActionIcon } from "../components/ActionIcon.jsx";
 import { EmptyState, ModelLibraryFacts, statusDot } from "../components/common.jsx";
-import { MODEL_LIBRARY_QUANTIZATION_FILTERS, formatModelLibraryDisplayName, modelLibraryJobProgress } from "../modelLibrary.js";
+import { MODEL_LIBRARY_QUANTIZATION_FILTERS, formatModelLibraryDisplayName, modelDownloadTransportLabel, modelLibraryJobProgress } from "../modelLibrary.js";
 
 // Opens the plane editor with this model selected in the Model and engine step.
 function UseInPlane({ item }) {
@@ -205,6 +205,7 @@ export function ModelsPage() {
                     </div>
                   ) : null}
                   <div>{modelLibraryJobByteSummary(job)}</div>
+                  {job.transport ? <div>{modelDownloadTransportLabel(job.transport)}</div> : null}
                   {job.phase && job.phase !== job.status ? <div>phase {job.phase}</div> : null}
                   {job.current_item ? <div>{job.current_item}</div> : null}
                   {job.error_message ? <div>{job.error_message}</div> : null}

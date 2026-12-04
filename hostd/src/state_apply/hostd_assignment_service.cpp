@@ -609,7 +609,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               node_name));
       if (!support_.DownloadModelLibraryArtifacts(
               payload, node_name, backend.get(), assignment->id)) {
-        // The partial files stay. A resumed job continues from them.
+        // With the "http" transport, a resumed job continues from the partial file.
         support_.PublishAssignmentProgress(
             backend.get(),
             assignment->id,

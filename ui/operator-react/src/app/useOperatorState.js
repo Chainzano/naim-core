@@ -242,6 +242,7 @@ export function useOperatorState() {
     format: "unknown",
     formatLocked: false,
     targetSelectionTouched: false,
+    transport: "xet",
   });
   const [quantizationSearch, setQuantizationSearch] = useState("");
   const [quantizationFilter, setQuantizationFilter] = useState("all");
@@ -1140,6 +1141,7 @@ export function useOperatorState() {
             source_revision: sourceRepo ? modelDownloadForm.sourceRevision.trim() || "main" : undefined,
             source_urls: sourceRepo ? undefined : sourceUrls,
             format: modelDownloadForm.format,
+            transport: modelDownloadForm.transport,
           }),
         });
         setModelDownloadForm((current) => ({

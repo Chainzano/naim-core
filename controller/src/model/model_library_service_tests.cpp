@@ -225,10 +225,60 @@ void CheckRetainedAndReportedTrainingModels() {
   Expect(quantization() == "Q8_0",
          "a report must not replace explicit artifact quantization");
 }
+// A database from an earlier release has no transport column. The store adds
+// it, and the jobs of that database keep the Hugging Face client.
+void CheckDownloadTransportMigration() {
+  const auto root =
+      fs::temp_directory_path() /
+      ("naim-download-transport-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root);
+  struct Scope {
+    fs::path path;
+    ~Scope() {
+      std::error_code error;
+      fs::remove_all(path, error);
+    }
+  } scope{root};
+  const auto db_path = (root / "controller.sqlite").string();
+  {
+    sqlite3* raw = nullptr;
+    Expect(sqlite3_open(db_path.c_str(), &raw) == SQLITE_OK,
+           "the old database should open");
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    Expect(sqlite3_exec(raw,
+                        "CREATE TABLE model_library_download_jobs ("
+                        "id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'queued', "
+                        "model_id TEXT NOT NULL DEFAULT '', target_root TEXT NOT NULL DEFAULT '', "
+                        "target_subdir TEXT NOT NULL DEFAULT '', "
+                        "source_urls_json TEXT NOT NULL DEFAULT '[]', "
+                        "target_paths_json TEXT NOT NULL DEFAULT '[]', "
+                        "current_item TEXT NOT NULL DEFAULT '', bytes_total INTEGER, "
+                        "bytes_done INTEGER NOT NULL DEFAULT 0, "
+                        "part_count INTEGER NOT NULL DEFAULT 0, "
+                        "error_message TEXT NOT NULL DEFAULT '', "
+                        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+                        "INSERT INTO model_library_download_jobs(id) VALUES('mdl-old');",
+                        nullptr, nullptr, nullptr) == SQLITE_OK,
+           "the old database should get a job without transport");
+  }
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  auto job = store.LoadModelLibraryDownloadJob("mdl-old");
+  Expect(job.has_value() && job->transport == "xet",
+         "an old job did not get the Hugging Face client transport");
+  job->transport = "http";
+  store.UpsertModelLibraryDownloadJob(*job);
+  Expect(store.LoadModelLibraryDownloadJob("mdl-old")->transport == "http",
+         "the store did not keep the http transport");
+}
 } // namespace
 
 int model_library_service_tests() {
   CheckRetainedAndReportedTrainingModels();
+  CheckDownloadTransportMigration();
   const fs::path temp_root =
       fs::temp_directory_path() /
       ("naim-model-library-tests-" +
@@ -597,6 +647,56 @@ int model_library_service_tests() {
 	                         std::string::npos;
 	            }),
 	        "storage download should enqueue hostd model-library-download assignment");
+    Expect(storage_download_job->transport == "xet",
+           "a download without transport should use the Hugging Face client");
+
+    // The download tool selects the transport. The job, the API and the
+    // hostd assignment keep it, so a resumed job uses the same transport.
+    const auto http_download_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "model-http-transport"},
+                {"target_node_name", "storage-node-a"},
+                {"target_subdir", "http-transport"},
+                {"source_urls", nlohmann::json::array({FileUrlForPath(source_path)})},
+                {"format", "gguf"},
+                {"transport", "http"},
+            }));
+    Expect(http_download_response.status_code == 202,
+           "a download with the http transport was refused");
+    const auto http_job_payload = nlohmann::json::parse(http_download_response.body).at("job");
+    Expect(http_job_payload.value("transport", std::string{}) == "http",
+           "the job payload did not show the http transport");
+    const auto http_job = store.LoadModelLibraryDownloadJob(http_job_payload.at("id").get<std::string>());
+    Expect(http_job.has_value() && http_job->transport == "http",
+           "the job did not keep the http transport");
+    bool http_assignment_found = false;
+    for (const auto& assignment : store.LoadHostAssignments(
+             std::make_optional<std::string>("storage-node-a"),
+             naim::HostAssignmentStatus::Pending)) {
+      const auto desired = nlohmann::json::parse(assignment.desired_state_json);
+      if (desired.value("job_id", std::string{}) == http_job->id) {
+        http_assignment_found = desired.value("transport", std::string{}) == "http";
+      }
+    }
+    Expect(http_assignment_found, "the hostd assignment did not get the http transport");
+    const auto bad_transport_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "model-bad-transport"},
+                {"target_node_name", "storage-node-a"},
+                {"source_urls", nlohmann::json::array({FileUrlForPath(source_path)})},
+                {"format", "gguf"},
+                {"transport", "ftp"},
+            }));
+    Expect(bad_transport_response.status_code == 400,
+           "an unknown transport was accepted");
 	    auto completed_storage_job = *storage_download_job;
 	    completed_storage_job.status = "completed";
 	    completed_storage_job.phase = "completed";

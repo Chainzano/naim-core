@@ -6,6 +6,17 @@ export const MODEL_LIBRARY_FORMAT_OPTIONS = [
   { value: "tts/qwen3-tts", label: "Qwen3-TTS" },
 ];
 
+// How a storage node gets the files of a Hugging Face source.
+export const MODEL_DOWNLOAD_TRANSPORT_OPTIONS = [
+  { value: "xet", label: "Hugging Face client (Xet)" },
+  { value: "http", label: "HTTP with resume" },
+];
+
+export function modelDownloadTransportLabel(transport) {
+  const option = MODEL_DOWNLOAD_TRANSPORT_OPTIONS.find((item) => item.value === transport);
+  return option ? option.label : MODEL_DOWNLOAD_TRANSPORT_OPTIONS[0].label;
+}
+
 export const MODEL_LIBRARY_GGUF_QUANTIZATIONS = [
   "Q8_0",
   "Q5_K_M",

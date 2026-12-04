@@ -376,6 +376,7 @@ int hostd_bootstrap_transfer_support_tests() {
       1,
       0,
       std::nullopt,
+      "xet",
       true);
     const auto elapsed = std::chrono::steady_clock::now() - started;
 
@@ -396,6 +397,92 @@ int hostd_bootstrap_transfer_support_tests() {
     }
     Expect(!child_running, "a child process of the stopped download kept running");
   }
+
+  {
+    // The "http" transport uses curl for a Hugging Face URL. curl continues
+    // from the partial file, and the token stays out of the command line.
+    const std::string token = "hf_transporttesttoken0123456789";
+    const fs::path hf_home = temp_root / "hf-home";
+    fs::create_directories(hf_home);
+    {
+      std::ofstream output(hf_home / "token", std::ios::binary | std::ios::trunc);
+      output << token << "\n";
+    }
+    fs::permissions(hf_home / "token", fs::perms::owner_read | fs::perms::owner_write);
+    const fs::path fake_curl = temp_root / "curl";
+    const fs::path curl_log = temp_root / "curl-arguments.txt";
+    const fs::path target_file = temp_root / "hugging-face" / "http" / "model.gguf";
+    fs::create_directories(target_file.parent_path());
+    {
+      std::ofstream output(target_file.string() + ".part", std::ios::binary | std::ios::trunc);
+      output << "partial-";
+    }
+    {
+      std::ofstream output(fake_curl, std::ios::binary | std::ios::trunc);
+      output << R"SH(#!/bin/sh
+set -eu
+if [ "$1" = -fsSLI ]; then printf 'HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n'; exit 0; fi
+printf '%s\n' "$@" > "$NAIM_CURL_TEST_LOG"
+out=; header=; resume=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) out=$2; shift 2;;
+    -H) header=${2#@}; shift 2;;
+    -C) resume=$2; shift 2;;
+    *) shift;;
+  esac
+done
+stat -c %a "$header" > "$NAIM_CURL_TEST_LOG.mode"
+cat "$header" > "$NAIM_CURL_TEST_LOG.header"
+test "$resume" = -
+printf rest >> "$out"
+)SH";
+    }
+    fs::permissions(
+      fake_curl,
+      fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
+    // The Hugging Face client must not run for the "http" transport.
+    setenv("NAIM_HF_CLI_PATH", (temp_root / "hf").c_str(), 1);
+    setenv("NAIM_CURL_PATH", fake_curl.c_str(), 1);
+    setenv("NAIM_CURL_TEST_LOG", curl_log.c_str(), 1);
+    setenv("HF_HOME", hf_home.c_str(), 1);
+
+    RecordingHostdBackend backend;
+    const bool completed = support.DownloadFileWithProgress(
+      "https://huggingface.co/example/model/resolve/revision-1/http/model.gguf",
+      target_file.string(),
+      &backend,
+      12,
+      "model-library",
+      "node-a",
+      0,
+      1,
+      0,
+      std::nullopt,
+      "http",
+      true);
+
+    unsetenv("NAIM_HF_CLI_PATH");
+    unsetenv("NAIM_CURL_PATH");
+    unsetenv("NAIM_CURL_TEST_LOG");
+    unsetenv("HF_HOME");
+    const std::string arguments = ReadFile(curl_log);
+    Expect(completed && ReadFile(target_file) == "partial-rest",
+           "the http transport did not continue from the partial file");
+    Expect(arguments.find("\n-C\n-\n") != std::string::npos,
+           "the http transport did not ask curl to continue the download");
+    Expect(arguments.find(token) == std::string::npos,
+           "the Hugging Face token was on the curl command line");
+    Expect(ReadFile(curl_log.string() + ".header") == "Authorization: Bearer " + token + "\n",
+           "curl did not get the Hugging Face authorization header");
+    Expect(ReadFile(curl_log.string() + ".mode") == "600\n",
+           "the authorization header file was not private");
+    const auto header_start = arguments.find("\n@");
+    Expect(header_start != std::string::npos, "curl did not get a header file");
+    const std::string header_path = arguments.substr(
+      header_start + 2, arguments.find('\n', header_start + 2) - header_start - 2);
+    Expect(!fs::exists(header_path), "the authorization header file stayed after the download");
+  }
 #endif
 
   fs::remove_all(temp_root, cleanup_error);
@@ -407,6 +494,7 @@ int hostd_bootstrap_transfer_support_tests() {
   std::cout << "ok: hostd-bootstrap-transfer-support-skip-existing-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-hugging-face-xet-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-stopped-download\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-http-transport\n";
   return 0;
 
 }

@@ -11,7 +11,7 @@ import {
 import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath } from "../app/routes.js";
 import { HuggingFaceToken } from "../components/HuggingFaceToken.jsx";
-import { MODEL_LIBRARY_FORMAT_OPTIONS, detectModelSourceFormat } from "../modelLibrary.js";
+import { MODEL_DOWNLOAD_TRANSPORT_OPTIONS, MODEL_LIBRARY_FORMAT_OPTIONS, detectModelSourceFormat } from "../modelLibrary.js";
 
 const WHOLE_REPOSITORY = "__repository__";
 
@@ -159,7 +159,7 @@ export function AddModelPage() {
             <input type="radio" name="model-source-kind" value="urls" checked={sourceKind === "urls"}
               onChange={() => {
                 setSourceKind("urls");
-                updateForm({ sourceRepo: "", sourceUrls: "", format: "unknown", formatLocked: false });
+                updateForm({ sourceRepo: "", sourceUrls: "", format: "unknown", formatLocked: false, transport: "xet" });
               }} />
             Direct file URLs
           </label>
@@ -200,6 +200,23 @@ export function AddModelPage() {
               placeholder="main"
               spellCheck="false"
             />
+            <label className="field-label" htmlFor="model-download-transport">Download method</label>
+            <select
+              id="model-download-transport"
+              className="text-input"
+              value={modelDownloadForm.transport}
+              onChange={(event) => updateForm({ transport: event.target.value })}
+              aria-describedby="model-download-transport-help"
+            >
+              {MODEL_DOWNLOAD_TRANSPORT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            <div className="list-detail" id="model-download-transport-help">
+              {modelDownloadForm.transport === "http"
+                ? "curl downloads each file and continues a stopped download from the partial file."
+                : "The hf client downloads the files. A stopped download starts the file again."}
+            </div>
             <RepoCheckStatus check={check} connected={huggingFaceAuth.connected} />
             <details className="add-model-token" open={check.state === "done" && Boolean(check.result.gated) && !huggingFaceAuth.connected}>
               <summary>

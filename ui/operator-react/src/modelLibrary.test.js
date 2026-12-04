@@ -6,6 +6,7 @@ import {
   defaultModelDownloadTarget,
   detectModelSourceFormat,
   eligibleModelStorageNodes,
+  modelDownloadTransportLabel,
   modelLibraryJobProgress,
   normalizeModelDownloadSourceUrls,
   normalizeModelLibraryItemQuantization,
@@ -155,5 +156,11 @@ describe("model library uploader helpers", () => {
     expect(normalizeModelLibraryItemQuantization("vllm/fp8-scales")).toBe(
       "VLLM_FP8_SCALES",
     );
+  });
+
+  it("names the download method of a job", () => {
+    expect(modelDownloadTransportLabel("http")).toBe("HTTP with resume");
+    expect(modelDownloadTransportLabel("xet")).toBe("Hugging Face client (Xet)");
+    expect(modelDownloadTransportLabel(undefined)).toBe("Hugging Face client (Xet)");
   });
 });
