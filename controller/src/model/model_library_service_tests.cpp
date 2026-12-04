@@ -1094,11 +1094,14 @@ int model_library_service_tests() {
             "DELETE",
             "/api/v1/model-library/jobs",
             nlohmann::json{{"job_id", "job-2"}}));
-    Expect(delete_response.status_code == 200, "delete download job should succeed");
-    Expect(
-        !store.LoadModelLibraryDownloadJob("job-2").has_value(),
-        "deleted model library job should be removed from the database");
-    Expect(!fs::exists(second_target_path), "delete download job should remove downloaded file");
+    // The files of a completed download are a library item: the job delete
+    // must not remove them.
+    Expect(delete_response.status_code == 409,
+           "a completed download job must not be deleted: " + delete_response.body);
+    Expect(store.LoadModelLibraryDownloadJob("job-2").has_value(),
+           "a refused delete must keep the job record");
+    Expect(fs::exists(second_target_path),
+           "a job delete must not remove the downloaded model file");
 
 #if !defined(_WIN32)
     const fs::path recovered_dir = dst_root / "recovered";
@@ -1157,6 +1160,57 @@ int model_library_service_tests() {
     Expect(
         recovered_job_visible,
         "metadata-backed job should be visible in jobs payload after recovery");
+
+    // A new download of the same file writes to the same partial file. A
+    // delete of the old stopped job must keep that file.
+    naim::ModelLibraryDownloadJobRecord same_target_job;
+    same_target_job.id = "job-3-again";
+    same_target_job.status = "running";
+    same_target_job.phase = "running";
+    same_target_job.model_id = "model-3";
+    same_target_job.target_root = dst_root.string();
+    same_target_job.target_subdir = "recovered";
+    same_target_job.target_paths = {recovered_target.string()};
+    same_target_job.created_at = now;
+    same_target_job.updated_at = now;
+    store.UpsertModelLibraryDownloadJob(same_target_job);
+    const auto shared_delete = service.DeleteDownloadJob(
+        db_path.string(),
+        JsonRequest("DELETE", "/api/v1/model-library/jobs", {{"job_id", "job-3"}}));
+    Expect(shared_delete.status_code == 200,
+           "a stopped job delete should succeed: " + shared_delete.body);
+    Expect(!store.LoadModelLibraryDownloadJob("job-3").has_value(),
+           "the deleted job record must go at once");
+    Expect(fs::exists(recovered_part),
+           "a job delete must keep the partial file of another job");
+    Expect(nlohmann::json::parse(shared_delete.body).at("kept_paths") ==
+               nlohmann::json::array({recovered_part.string()}),
+           "the response must name the kept partial file");
+
+    // A completed job of the same file does not write to the partial file, so
+    // the delete removes it.
+    same_target_job.status = "stopped";
+    same_target_job.phase = "stopped";
+    store.UpsertModelLibraryDownloadJob(same_target_job);
+    naim::ModelLibraryDownloadJobRecord completed_same_target = same_target_job;
+    completed_same_target.id = "job-3-completed";
+    completed_same_target.status = "completed";
+    completed_same_target.phase = "completed";
+    store.UpsertModelLibraryDownloadJob(completed_same_target);
+    {
+      std::ofstream out(recovered_target);
+      out << "complete-file";
+    }
+    const auto own_delete = service.DeleteDownloadJob(
+        db_path.string(),
+        JsonRequest("DELETE", "/api/v1/model-library/jobs", {{"job_id", "job-3-again"}}));
+    Expect(own_delete.status_code == 200, "own partial delete should succeed: " + own_delete.body);
+    Expect(!fs::exists(recovered_part), "a job delete must remove its own partial file");
+    Expect(fs::exists(recovered_target), "a job delete must keep a complete file");
+    Expect(store.LoadModelLibraryDownloadJob("job-3-completed").has_value(),
+           "a job delete must keep the records of other jobs");
+    store.DeleteModelLibraryDownloadJob("job-3-completed");
+    fs::remove(recovered_target, error);
 
     const fs::path resumable_source_path = src_root / "resumable.gguf";
     const fs::path resumed_target_path = dst_root / "resumable.gguf";
@@ -1882,17 +1936,20 @@ int model_library_service_tests() {
                     {{"job_id", failed_remote_download.id}}));
     Expect(remote_job_delete.status_code == 202,
            "a download on another node must be deleted by its Hostd: " + remote_job_delete.body);
-    const auto job_assignment = find_delete_assignment(failed_remote_download.id);
+    std::optional<naim::HostAssignment> job_assignment;
+    for (const auto& assignment : store.LoadHostAssignments("storage-node-a", std::nullopt)) {
+      if (assignment.assignment_type == "model-library-delete" &&
+          nlohmann::json::parse(assignment.desired_state_json).value("item_path", "") ==
+              remote_root + "/gguf/partial.gguf.part") {
+        job_assignment = assignment;
+      }
+    }
     Expect(job_assignment.has_value() &&
                nlohmann::json::parse(job_assignment->desired_state_json).at("paths") ==
-                   nlohmann::json::array({remote_root + "/gguf/partial.gguf",
-                                          remote_root + "/gguf/partial.gguf.part"}),
-           "the remote job delete must name the target and partial paths");
-    Expect(store.LoadModelLibraryDownloadJob(failed_remote_download.id).has_value(),
-           "the job record must stay until the node reports the delete");
-    ModelLibraryService::ApplyRemoteDeleteResult(store, *job_assignment, true, "");
+                   nlohmann::json::array({remote_root + "/gguf/partial.gguf.part"}),
+           "the remote job delete must name only the partial path");
     Expect(!store.LoadModelLibraryDownloadJob(failed_remote_download.id).has_value(),
-           "an applied remote job delete must remove the job record");
+           "the job record must go at once, so the list does not wait for the node");
 
     unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
