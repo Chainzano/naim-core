@@ -287,10 +287,16 @@ bool HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
     return false;
   }
 
+  const std::string transport =
+      payload.value("transport", std::string(naim::kHuggingFaceXetTransport));
+  if (!naim::IsModelDownloadTransport(transport)) {
+    throw std::runtime_error("model-library-download payload has an unknown transport");
+  }
   std::uintmax_t aggregate_prefix = 0;
   std::optional<std::uintmax_t> aggregate_total = std::uintmax_t{0};
   for (std::size_t index = 0; index < source_urls.size(); ++index) {
-    if (naim::BuildHuggingFaceDownloadPlan(source_urls[index], target_paths[index])
+    if (transport != naim::kHuggingFaceHttpTransport &&
+        naim::BuildHuggingFaceDownloadPlan(source_urls[index], target_paths[index])
             .has_value() &&
         naim::FindHuggingFaceCli().has_value()) {
       aggregate_total = std::nullopt;
@@ -317,6 +323,7 @@ bool HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
             source_urls.size(),
             aggregate_prefix,
             aggregate_total,
+            transport,
             true)) {
       return false;
     }

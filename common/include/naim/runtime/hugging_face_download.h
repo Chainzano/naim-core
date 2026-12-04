@@ -28,6 +28,17 @@ inline bool IsHuggingFaceResolveUrl(const std::string& source_url) {
   return path.find("/resolve/") != std::string_view::npos;
 }
 
+// Transports of a Model Library download from Hugging Face.
+// "xet": the Hugging Face client. It cannot continue a stopped download.
+// "http": curl. It continues a stopped download from its partial file.
+inline constexpr std::string_view kHuggingFaceXetTransport = "xet";
+inline constexpr std::string_view kHuggingFaceHttpTransport = "http";
+
+inline bool IsModelDownloadTransport(std::string_view transport) {
+  return transport == kHuggingFaceXetTransport ||
+         transport == kHuggingFaceHttpTransport;
+}
+
 inline std::optional<HuggingFaceDownloadPlan> BuildHuggingFaceDownloadPlan(
     const std::string& source_url,
     const std::filesystem::path& target_path) {

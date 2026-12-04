@@ -26,8 +26,8 @@ void ModelLibraryRepository::UpsertModelLibraryDownloadJob(
       "id, job_kind, status, phase, model_id, node_name, target_root, target_subdir, detected_source_format, "
       "desired_output_format, source_urls_json, target_paths_json, quantizations_json, "
       "retained_output_paths_json, current_item, staging_directory, bytes_total, "
-      "bytes_done, part_count, keep_base_gguf, error_message, hidden, created_at, updated_at) "
-      "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) "
+      "bytes_done, part_count, keep_base_gguf, error_message, hidden, created_at, updated_at, transport) "
+      "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25) "
       "ON CONFLICT(id) DO UPDATE SET "
       "job_kind = excluded.job_kind, "
       "status = excluded.status, "
@@ -51,7 +51,8 @@ void ModelLibraryRepository::UpsertModelLibraryDownloadJob(
       "error_message = excluded.error_message, "
       "hidden = excluded.hidden, "
       "created_at = excluded.created_at, "
-      "updated_at = excluded.updated_at;");
+      "updated_at = excluded.updated_at, "
+      "transport = excluded.transport;");
   statement.BindText(1, job.id);
   statement.BindText(2, job.job_kind);
   statement.BindText(3, job.status);
@@ -81,6 +82,7 @@ void ModelLibraryRepository::UpsertModelLibraryDownloadJob(
   statement.BindInt(22, job.hidden ? 1 : 0);
   statement.BindText(23, job.created_at);
   statement.BindText(24, job.updated_at);
+  statement.BindText(25, job.transport);
   statement.StepDone();
 }
 
@@ -92,7 +94,7 @@ ModelLibraryRepository::LoadModelLibraryDownloadJob(
       "SELECT id, job_kind, status, phase, model_id, node_name, target_root, target_subdir, detected_source_format, "
       "desired_output_format, source_urls_json, target_paths_json, quantizations_json, "
       "retained_output_paths_json, current_item, staging_directory, bytes_total, bytes_done, "
-      "part_count, keep_base_gguf, error_message, hidden, created_at, updated_at "
+      "part_count, keep_base_gguf, error_message, hidden, created_at, updated_at, transport "
       "FROM model_library_download_jobs WHERE id = ?1;");
   statement.BindText(1, job_id);
   if (!statement.StepRow()) {
@@ -108,7 +110,7 @@ ModelLibraryRepository::LoadModelLibraryDownloadJobs(
       "SELECT id, job_kind, status, phase, model_id, node_name, target_root, target_subdir, detected_source_format, "
       "desired_output_format, source_urls_json, target_paths_json, quantizations_json, "
       "retained_output_paths_json, current_item, staging_directory, bytes_total, bytes_done, "
-      "part_count, keep_base_gguf, error_message, hidden, created_at, updated_at "
+      "part_count, keep_base_gguf, error_message, hidden, created_at, updated_at, transport "
       "FROM model_library_download_jobs";
   if (status.has_value()) {
     sql += " WHERE status = ?1";
@@ -186,6 +188,7 @@ ModelLibraryRepository::ReadModelLibraryDownloadJob(sqlite3_stmt* statement) {
   job.hidden = sqlite3_column_int(statement, 21) != 0;
   job.created_at = ToColumnText(statement, 22);
   job.updated_at = ToColumnText(statement, 23);
+  job.transport = ToColumnText(statement, 24);
   return job;
 }
 

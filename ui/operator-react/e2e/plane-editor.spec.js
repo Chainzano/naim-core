@@ -94,6 +94,7 @@ const modelLibraryStressJobs = [
     job_kind: "download",
     model_id: "Qwen/Qwen3.6-235B-A22B-extremely-long-source-bundle",
     status: "running",
+    transport: "http",
     phase: "acquiring-model",
     target_root: "/mnt/sample-pool/naim/storage/safetensors",
     target_subdir: "Qwen/Qwen3.6-235B-A22B/revision/main/with/a/very/deep/subdirectory",
@@ -715,6 +716,7 @@ for (const viewport of viewports) {
     await page.getByRole("tab", { name: /Downloads/i }).click();
     await expect(page.getByRole("heading", { name: "Download jobs" })).toBeVisible();
     await expect(page.getByText(/39 GB \/ 156 GB/)).toBeVisible();
+    await expect(page.getByText("HTTP with resume", { exact: true })).toBeVisible();
     await capturePrism(page, "downloads");
     await expect(page.getByText("HTTP 403 while fetching shard")).toBeVisible();
     await page.getByRole("link", { name: "Add model", exact: true }).click();
@@ -963,9 +965,14 @@ test("Add model checks a repository and queues the selected quantization", async
   await expect(page.getByLabel("Model id")).toHaveValue("Fixture-8B-GGUF-Q4_K_M");
   await expect(page.getByLabel("Folder in the Model Library")).toHaveValue("fixture/Fixture-8B-GGUF/Q4_K_M");
   await expect(page.getByLabel("Storage node")).toHaveValue("store01");
+  await expect(page.getByLabel("Download method")).toHaveValue("xet");
+  await page.getByLabel("Download method").selectOption("http");
+  await expect(page.getByText(/continues a stopped download from the partial file/)).toBeVisible();
+  await capturePrism(page, "add-model-http-transport");
   await page.getByRole("button", { name: "Queue download", exact: true }).click();
   await expect(page).toHaveURL(/\/models\?tab=downloads$/);
   expect(queued).toMatchObject({
+    transport: "http",
     model_id: "Fixture-8B-GGUF-Q4_K_M",
     target_node_name: "store01",
     target_subdir: "fixture/Fixture-8B-GGUF/Q4_K_M",

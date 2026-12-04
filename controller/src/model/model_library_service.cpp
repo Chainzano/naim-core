@@ -28,6 +28,7 @@
 #include "naim/core/platform_compat.h"
 #include "naim/runtime/hugging_face_download.h"
 #include "naim/runtime/hugging_face_auth.h"
+#include "naim/runtime/hugging_face_auth_header_file.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "model/model_library_node_placement.h"
@@ -932,6 +933,15 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   const std::string source_repo = body.value("source_repo", std::string{});
   const std::string source_revision = body.value("source_revision", std::string("main"));
   const std::string source_url = body.value("source_url", std::string{});
+  const std::string transport =
+      body.value("transport", std::string(naim::kHuggingFaceXetTransport));
+  if (!naim::IsModelDownloadTransport(transport)) {
+    return support_.build_json_response(
+        400,
+        json{{"status", "bad_request"},
+             {"message", "transport must be xet or http"}},
+        {});
+  }
   std::vector<std::string> source_urls;
   std::vector<std::string> source_relative_paths;
   if (body.contains("source_urls") && body.at("source_urls").is_array()) {
@@ -1210,6 +1220,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
       job.retained_output_paths = target_paths;
       job.staging_directory = NormalizePathString(plan.staging_directory);
       job.keep_base_gguf = keep_base_gguf;
+      job.transport = transport;
       job.part_count = static_cast<int>(source_urls.size());
       job.created_at = support_.utc_now_sql_timestamp();
       job.updated_at = job.created_at;
@@ -1259,6 +1270,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   job.retained_output_paths = target_paths;
   job.quantizations = NormalizeQuantizationValues(quantizations);
   job.keep_base_gguf = keep_base_gguf;
+  job.transport = transport;
   job.part_count = static_cast<int>(source_urls.size());
   job.created_at = support_.utc_now_sql_timestamp();
   job.updated_at = job.created_at;
@@ -1694,6 +1706,7 @@ void ModelLibraryService::EnqueueRemoteDownloadAssignment(
           {"target_paths", job.target_paths},
           {"target_root", job.target_root},
           {"target_subdir", job.target_subdir},
+          {"transport", job.transport},
       };
   if (auto sealed = SealHuggingFaceTokenForDownload(store, job);
       sealed.has_value()) {
@@ -2316,6 +2329,7 @@ void ModelLibraryService::PersistDownloadJobMetadata(
       {"bytes_done", job.bytes_done},
       {"part_count", job.part_count},
       {"keep_base_gguf", job.keep_base_gguf},
+      {"transport", job.transport},
       {"error_message", job.error_message},
       {"hidden", job.hidden},
       {"created_at", job.created_at},
@@ -2434,6 +2448,8 @@ void ModelLibraryService::RecoverPersistentJobsFromMetadata(
       job.bytes_done = payload.value("bytes_done", std::uintmax_t{0});
       job.part_count = payload.value("part_count", 0);
       job.keep_base_gguf = payload.value("keep_base_gguf", true);
+      job.transport = payload.value(
+          "transport", std::string(naim::kHuggingFaceXetTransport));
       job.error_message = payload.value("error_message", std::string{});
       job.hidden = payload.value("hidden", false);
       job.created_at = payload.value("created_at", support_.utc_now_sql_timestamp());
@@ -2530,6 +2546,7 @@ json ModelLibraryService::BuildJobPayload(
       {"target_paths", job.target_paths},
       {"quantizations", job.quantizations},
       {"keep_base_gguf", job.keep_base_gguf},
+      {"transport", job.transport},
       {"staging_directory",
        job.staging_directory.empty() ? json(nullptr) : json(job.staging_directory)},
       {"retained_output_paths", job.retained_output_paths},
@@ -3208,16 +3225,24 @@ void ModelLibraryService::DownloadFile(
     const std::string& source_url,
     const std::filesystem::path& target_path,
     std::uintmax_t aggregate_prefix,
-    const std::optional<std::uintmax_t>& aggregate_total) const {
+    const std::optional<std::uintmax_t>& aggregate_total,
+    const std::string& transport) const {
   std::filesystem::create_directories(target_path.parent_path());
   const std::filesystem::path temp_path = target_path.string() + ".part";
   const auto hugging_face_plan =
-      naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
+      transport == naim::kHuggingFaceHttpTransport
+          ? std::nullopt
+          : naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
+  // The header file lives until the curl process ends.
+  const auto auth_header =
+      !hugging_face_plan.has_value() && naim::IsHuggingFaceResolveUrl(source_url)
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable()
+          : nullptr;
   const auto hugging_face_cli =
       hugging_face_plan.has_value() ? naim::FindHuggingFaceCli() : std::nullopt;
   const bool use_hugging_face =
       hugging_face_plan.has_value() && hugging_face_cli.has_value();
-  const std::vector<std::string> download_arguments =
+  std::vector<std::string> download_arguments =
       use_hugging_face
           ? naim::BuildHuggingFaceCliArguments(*hugging_face_cli, *hugging_face_plan)
           : std::vector<std::string>{
@@ -3229,8 +3254,14 @@ void ModelLibraryService::DownloadFile(
                 "--show-error",
                 "--output",
                 temp_path.string(),
-                source_url,
             };
+  if (!use_hugging_face) {
+    if (auth_header != nullptr) {
+      download_arguments.push_back("-H");
+      download_arguments.push_back("@" + auth_header->path().string());
+    }
+    download_arguments.push_back(source_url);
+  }
   std::error_code cleanup_error;
   if (std::filesystem::exists(target_path, cleanup_error) && !cleanup_error &&
       !std::filesystem::exists(temp_path, cleanup_error)) {
@@ -3406,6 +3437,7 @@ void ModelLibraryService::StartDownloadJob(
           }
           const auto& source_url = snapshot->source_urls.at(index);
           if (index < snapshot->target_paths.size() &&
+              snapshot->transport != naim::kHuggingFaceHttpTransport &&
               naim::BuildHuggingFaceDownloadPlan(
                   source_url,
                   std::filesystem::path(snapshot->target_paths.at(index)))
@@ -3589,7 +3621,8 @@ void ModelLibraryService::StartDownloadJob(
               snapshot->source_urls.at(index),
               download_targets.at(index),
               aggregate_prefix,
-              aggregate_total);
+              aggregate_total,
+              snapshot->transport);
           aggregate_prefix += FileSizeIfExists(download_targets.at(index)).value_or(0);
         }
         service.UpdateJob(
@@ -3654,7 +3687,8 @@ void ModelLibraryService::StartDownloadJob(
               snapshot->source_urls.at(index),
               target_path,
               aggregate_prefix,
-              aggregate_total);
+              aggregate_total,
+              snapshot->transport);
           aggregate_prefix += FileSizeIfExists(target_path).value_or(0);
         }
       }

@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -19,6 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "naim/runtime/hugging_face_auth_header_file.h"
 #include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
 
@@ -71,8 +73,18 @@ std::optional<std::uintmax_t> HostdBootstrapTransferSupport::FileSizeIfExists(
 
 std::optional<std::uintmax_t> HostdBootstrapTransferSupport::ProbeContentLength(
     const std::string& source_url) const {
+  // A gated or private repository answers 401 to a request without the token.
+  const auto auth_header = naim::IsHuggingFaceResolveUrl(source_url)
+                               ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable()
+                               : nullptr;
+  std::string header_argument;
+  if (auth_header != nullptr) {
+    header_argument =
+        "-H " + command_support_.ShellQuote("@" + auth_header->path().string()) + " ";
+  }
   const std::string output = command_support_.RunCommandCapture(
-      "/usr/bin/curl -fsSLI " + command_support_.ShellQuote(source_url) + " 2>/dev/null || true");
+      command_support_.ShellQuote(CurlPath()) + " -fsSLI " + header_argument +
+      command_support_.ShellQuote(source_url) + " 2>/dev/null || true");
   std::optional<std::uintmax_t> content_length;
   std::istringstream input(output);
   std::string line;
@@ -301,11 +313,14 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     std::size_t part_count,
     std::uintmax_t aggregate_prefix,
     const std::optional<std::uintmax_t>& aggregate_total,
+    const std::string& transport,
     const bool stoppable) const {
   file_support_.EnsureParentDirectory(target_path);
   const std::string temp_path = target_path + ".part";
   const auto hugging_face_plan =
-      naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
+      transport == naim::kHuggingFaceHttpTransport
+          ? std::nullopt
+          : naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
   const auto hugging_face_cli =
       hugging_face_plan.has_value() ? naim::FindHuggingFaceCli() : std::nullopt;
   const bool use_hugging_face =
@@ -346,6 +361,12 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     }
   }
 
+  // The header file lives until the curl process ends. The token never
+  // enters the command line.
+  const auto auth_header =
+      !use_hugging_face && naim::IsHuggingFaceResolveUrl(source_url)
+          ? naim::HuggingFaceAuthHeaderFile::CreateIfTokenAvailable()
+          : nullptr;
   std::string command;
   if (use_hugging_face) {
     const auto arguments =
@@ -357,9 +378,13 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
       command += command_support_.ShellQuote(argument);
     }
   } else {
-    command = "/usr/bin/curl -fL -C - --silent --show-error --output " +
-              command_support_.ShellQuote(temp_path) + " " +
-              command_support_.ShellQuote(source_url);
+    command = command_support_.ShellQuote(CurlPath()) +
+              " -fL -C - --silent --show-error --output " +
+              command_support_.ShellQuote(temp_path) + " ";
+    if (auth_header != nullptr) {
+      command += "-H " + command_support_.ShellQuote("@" + auth_header->path().string()) + " ";
+    }
+    command += command_support_.ShellQuote(source_url);
   }
   constexpr auto kControlInterval = std::chrono::seconds(5);
   const int process_id = StartProcessGroup(command);
@@ -428,6 +453,11 @@ bool HostdBootstrapTransferSupport::DownloadFileWithProgress(
     fs::rename(temp_path, target_path);
   }
   return true;
+}
+
+std::string HostdBootstrapTransferSupport::CurlPath() {
+  const char* configured = std::getenv("NAIM_CURL_PATH");
+  return configured != nullptr && *configured != '\0' ? configured : "/usr/bin/curl";
 }
 
 std::string HostdBootstrapTransferSupport::NormalizeLowercase(std::string value) {

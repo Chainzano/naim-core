@@ -165,7 +165,8 @@ class ModelLibraryService {
       const std::string& source_url,
       const std::filesystem::path& target_path,
       std::uintmax_t aggregate_prefix,
-      const std::optional<std::uintmax_t>& aggregate_total) const;
+      const std::optional<std::uintmax_t>& aggregate_total,
+      const std::string& transport) const;
   void EnqueueRemoteDownloadAssignment(
       const std::string& db_path,
       const ModelLibraryDownloadJob& job) const;

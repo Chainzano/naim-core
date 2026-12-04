@@ -362,7 +362,8 @@ CREATE TABLE IF NOT EXISTS model_library_download_jobs (
     error_message TEXT NOT NULL DEFAULT '',
     hidden INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    transport TEXT NOT NULL DEFAULT 'xet'
 );
 
 CREATE TABLE IF NOT EXISTS model_training_runs (

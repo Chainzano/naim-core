@@ -412,6 +412,9 @@ struct ModelLibraryDownloadJobRecord {
   bool hidden = false;
   std::string created_at;
   std::string updated_at;
+  // Hugging Face transport: "xet" uses the Hugging Face client, "http" uses
+  // curl, which continues a stopped download from its partial file.
+  std::string transport = "xet";
 };
 
 struct ModelTrainingRunRecord {

@@ -878,6 +878,11 @@ void InitializeSchema(
       "hidden INTEGER NOT NULL DEFAULT 0");
   EnsureColumn(
       db,
+      "model_library_download_jobs",
+      "transport",
+      "transport TEXT NOT NULL DEFAULT 'xet'");
+  EnsureColumn(
+      db,
       "knowledge_vault_services",
       "lineage_id",
       "lineage_id TEXT NOT NULL DEFAULT ''");

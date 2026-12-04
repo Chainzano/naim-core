@@ -9,6 +9,7 @@
 #include "app/hostd_file_support.h"
 #include "app/hostd_reporting_support.h"
 #include "backend/hostd_backend.h"
+#include "naim/runtime/hugging_face_download.h"
 
 namespace naim::hostd {
 
@@ -33,9 +34,10 @@ class HostdBootstrapTransferSupport final {
       std::size_t part_count = 1,
       std::uintmax_t aggregate_prefix = 0,
       const std::optional<std::uintmax_t>& aggregate_total = std::nullopt) const;
+  // `transport` applies to Hugging Face URLs (see hugging_face_download.h).
   // With `stoppable`, the operator can stop the download of the assignment.
-  // Then the result is false. The partial files stay, so a later download
-  // continues from them.
+  // Then the result is false. With the "http" transport, the partial file
+  // stays, and a later download continues from it.
   bool DownloadFileWithProgress(
       const std::string& source_url,
       const std::string& target_path,
@@ -47,10 +49,13 @@ class HostdBootstrapTransferSupport final {
       std::size_t part_count = 1,
       std::uintmax_t aggregate_prefix = 0,
       const std::optional<std::uintmax_t>& aggregate_total = std::nullopt,
+      const std::string& transport = std::string(naim::kHuggingFaceXetTransport),
       bool stoppable = false) const;
 
  private:
   static std::string NormalizeLowercase(std::string value);
+  // NAIM_CURL_PATH can replace /usr/bin/curl, for example in tests.
+  static std::string CurlPath();
   static int StartProcessGroup(const std::string& command);
   static void StopProcessGroup(int process_id);
   static bool MayContinueDownload(HostdBackend* backend, int assignment_id);
