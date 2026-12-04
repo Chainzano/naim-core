@@ -1006,6 +1006,36 @@ test("a failed action asks in an app dialog and reports the error in the banner"
   expect(dialogs).toBe(0);
 });
 
+test("a queued model delete leaves the catalog without a page reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let deleteQueued = false;
+  let catalogReadsAfterDelete = 0;
+  await mockApi(page, {
+    handle: (route, path, json) => {
+      const method = route.request().method();
+      if (path === "/api/v1/model-library" && method === "DELETE") {
+        deleteQueued = true;
+        return route.fulfill({ status: 202, contentType: "application/json",
+          body: JSON.stringify({ status: "queued", message: "The node store01 deletes the model files." }) });
+      }
+      if (path === "/api/v1/model-library" && method === "GET" && deleteQueued) {
+        // The node reports the delete after the second read.
+        catalogReadsAfterDelete += 1;
+        const items = catalogReadsAfterDelete > 2 ? [] : [modelLibraryItem];
+        return json({ items, roots: [], nodes: ["store01"], jobs: [] });
+      }
+      return undefined;
+    },
+  });
+  await page.goto("/models");
+  const card = page.locator(".models-catalog-panel .list-card").filter({ hasText: modelLibraryItem.name });
+  await expect(card).toHaveCount(1);
+  await card.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("dialog", { name: "Confirm action" }).getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(card).toHaveCount(0, { timeout: 15_000 });
+  expect(catalogReadsAfterDelete).toBeGreaterThan(2);
+});
+
 test("administrators reset node onboarding from the node page", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   let reset = 0;

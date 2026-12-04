@@ -1751,77 +1751,94 @@ HttpResponse ModelLibraryService::DeleteDownloadJob(
              {"job", BuildJobPayload(*job)}},
         {});
   }
+  if (job->status == "completed") {
+    // The files of a completed download are a Model Library item. Delete them
+    // through the item, which checks the planes and training jobs that use it.
+    return support_.build_json_response(
+        409,
+        json{{"status", "conflict"},
+             {"message",
+              "a completed download can only be hidden; delete its model in the "
+              "Model Library"},
+             {"job", BuildJobPayload(*job)}},
+        {});
+  }
 
-  std::vector<std::string> job_paths;
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  // The job delete removes only the partial files of this job. Complete files
+  // stay. A path that holds or is in a path of another unfinished job stays,
+  // because that job can write to it or resume from it.
+  std::vector<std::string> other_job_paths;
+  for (const auto& other : store.LoadModelLibraryDownloadJobs()) {
+    if (other.id == job->id || other.status == "completed") {
+      continue;
+    }
+    for (const auto& target_path_text : other.target_paths) {
+      other_job_paths.push_back(target_path_text + ".part");
+    }
+    if (!other.staging_directory.empty()) {
+      other_job_paths.push_back(other.staging_directory);
+    }
+  }
+  std::vector<std::string> partial_paths;
   for (const auto& target_path_text : job->target_paths) {
-    job_paths.push_back(target_path_text);
-    job_paths.push_back(target_path_text + ".part");
+    partial_paths.push_back(target_path_text + ".part");
   }
   if (!job->staging_directory.empty()) {
-    job_paths.push_back(job->staging_directory);
+    partial_paths.push_back(job->staging_directory);
   }
-  if (!job->node_name.empty() && !AnyPathExists(job_paths)) {
-    // The download ran on another node. Only its Hostd can delete the files.
-    naim::ControllerStore store(db_path);
-    store.Initialize();
+  std::vector<std::string> kept_paths;
+  std::vector<std::string> job_paths;
+  for (const auto& path : partial_paths) {
+    const bool shared = std::any_of(
+        other_job_paths.begin(), other_job_paths.end(), [&](const std::string& other) {
+          return PathIsWithin(other, path) || PathIsWithin(path, other);
+        });
+    (shared ? kept_paths : job_paths).push_back(path);
+  }
+
+  const auto delete_record = [&]() {
     ClearStopRequest(*job_id);
-    return QueueRemoteDelete(
-        store,
-        job->node_name,
-        job->target_paths.empty() ? job->target_root : job->target_paths.front(),
-        job_paths,
-        {*job_id});
+    RemoveDownloadJobMetadata(*job);
+    store.DeleteModelLibraryDownloadJob(*job_id);
+  };
+
+  if (!job->node_name.empty() && !job_paths.empty() && !AnyPathExists(job_paths)) {
+    // The download ran on another node. Only its Hostd can delete the files.
+    // The record goes at once: the node deletes only partial files, so the
+    // list does not wait for the node. The partial path is the queue key, so
+    // this delete does not replace a queued delete of the model itself.
+    auto response = QueueRemoteDelete(
+        store, job->node_name, job_paths.front(), job_paths, {});
+    delete_record();
+    json body = json::parse(response.body);
+    body["job_id"] = *job_id;
+    body["kept_paths"] = kept_paths;
+    response.body = body.dump();
+    return response;
   }
 
   std::vector<std::string> deleted_paths;
   std::string delete_error_message;
-  for (const auto& target_path_text : job->target_paths) {
+  for (const auto& path : job_paths) {
     if (!RemovePathIfExists(
-            std::filesystem::path(target_path_text),
-            &deleted_paths,
-            &delete_error_message)) {
+            std::filesystem::path(path), &deleted_paths, &delete_error_message)) {
       return support_.build_json_response(
           500,
           json{{"status", "internal_error"},
                {"message", delete_error_message},
-               {"job", BuildJobPayload(*job)}},
-          {});
-    }
-    if (!RemovePathIfExists(
-            std::filesystem::path(target_path_text).string() + ".part",
-            &deleted_paths,
-            &delete_error_message)) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", delete_error_message},
-               {"job", BuildJobPayload(*job)}},
+               {"job_id", *job_id}},
           {});
     }
   }
-  if (!job->staging_directory.empty()) {
-    if (!RemovePathIfExists(
-            std::filesystem::path(job->staging_directory),
-            &deleted_paths,
-            &delete_error_message)) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", delete_error_message},
-               {"job", BuildJobPayload(*job)}},
-          {});
-    }
-  }
-  ClearStopRequest(*job_id);
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  RemoveDownloadJobMetadata(*job);
-  store.DeleteModelLibraryDownloadJob(*job_id);
+  delete_record();
   return support_.build_json_response(
       200,
       json{{"status", "deleted"},
            {"job_id", *job_id},
-           {"deleted_paths", deleted_paths}},
+           {"deleted_paths", deleted_paths},
+           {"kept_paths", kept_paths}},
       {});
 }
 
@@ -2557,7 +2574,9 @@ json ModelLibraryService::BuildJobPayload(
        !job.hidden &&
            (job.status == "completed" || job.status == "failed" ||
             job.status == "stopped")},
-      {"can_delete", job.status != "running" && job.status != "stopping"},
+      {"can_delete",
+       job.status != "running" && job.status != "stopping" &&
+           job.status != "completed"},
       {"hidden", job.hidden},
       {"bytes_total",
        job.bytes_total.has_value() ? json(*job.bytes_total) : json(nullptr)},

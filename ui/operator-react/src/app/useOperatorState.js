@@ -15,7 +15,7 @@ import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload }
 import { applyTelemetrySnapshotMetadata, createTelemetryStore, enrichTelemetryFrames, reduceTelemetryStore, selectTelemetryFrames, updateTelemetryBrowserLatency } from "../telemetryStore.js";
 import { buildTelemetryBrowserLatency, latestTelemetryFramesByNode, maxTelemetryReceiveDelayMs, parseTelemetryEventPayload, telemetryFramesFromSnapshot } from "../telemetryStreamClient.js";
 import { consumeEventStream, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, planeKnowledgeVaultPath, planePath, queryPath, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
-import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
+import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_DELETE_POLL_ATTEMPTS, MODEL_LIBRARY_DELETE_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
 import { buildPeerLinksFromHostRegistry, hostRegistryNodeName, peerLinkState, splitPeerLinksByRegisteredHosts, summarizePeerLinks, uniquePeerLinks } from "./nodesView.js";
@@ -268,6 +268,7 @@ export function useOperatorState() {
     error: "",
   });
   const refreshTimerRef = useRef(null);
+  const modelDeletePollRef = useRef(null);
   const refreshSequenceRef = useRef(0);
   const liveRefreshSequenceRef = useRef(0);
   const fullRefreshInFlightRef = useRef(false);
@@ -445,12 +446,30 @@ export function useOperatorState() {
         );
         return Math.min(current, nextPageCount - 1);
       });
+      return payload;
     } catch (error) {
       if (error?.status === 401) {
         handleUnauthorized();
-        return;
+        return undefined;
       }
       throw error;
+    }
+  }
+  // A node deletes the files of a queued delete some seconds later. Refresh the
+  // catalog until the item goes, so the operator does not reload the page.
+  async function refreshModelLibraryUntilRemoved(path) {
+    // A newer delete replaces this loop.
+    const token = {};
+    modelDeletePollRef.current = token;
+    for (let attempt = 0; attempt < MODEL_LIBRARY_DELETE_POLL_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, MODEL_LIBRARY_DELETE_POLL_MS));
+      if (modelDeletePollRef.current !== token) {
+        return;
+      }
+      const payload = await refreshModelLibrary();
+      if (!payload || !(payload.items || []).some((item) => item.path === path)) {
+        return;
+      }
     }
   }
   async function refreshHuggingFaceAuth() {
@@ -1106,6 +1125,7 @@ export function useOperatorState() {
         // the catalog until the node reports the result.
         if (result?.status === "queued") {
           showSuccess(result.message || "The node deletes the model files.");
+          refreshModelLibraryUntilRemoved(entry.path).catch(() => {});
         }
         await refreshModelLibrary();
         await refreshAll(selectedPlane);
@@ -1325,7 +1345,7 @@ export function useOperatorState() {
         return;
       }
       const confirmed = await confirm(
-        `Delete download job ${job.model_id || job.id}? This removes the queue record and deletes downloaded files from disk.`,
+        `Delete download job ${job.model_id || job.id}? This removes the job record and its partial files. Complete model files stay in the Model Library.`,
       );
       if (!confirmed) {
         return;
