@@ -23,6 +23,21 @@ const SLOT = 34;
 const SEAT_OFFSET = 22;
 export const OFFICE_LOG_LIMIT = 200;
 
+export const TASK_BOARD_ROOM_ID = "task-board";
+// The board in the Task board room has places for this many task cards.
+export const TASK_BOARD_CARDS = 9;
+
+// The cards on the task board: one card for each open task of the office, in
+// the order the tasks came. The board is full at TASK_BOARD_CARDS cards; a
+// newer task gets no card.
+export function taskBoardCards(tasks = []) {
+  return [...tasks]
+    .map((task, index) => ({ task, index }))
+    .sort((a, b) => (Number(a.task?.created_at) || 0) - (Number(b.task?.created_at) || 0) || a.index - b.index)
+    .slice(0, TASK_BOARD_CARDS)
+    .map(({ task, index }) => ({ id: String(task?.id ?? index), state: String(task?.state || "ready") }));
+}
+
 export function officeApiPath(planeName, suffix = "") {
   const base = `/api/v1/planes/${encodeURIComponent(planeName)}/office`;
   return suffix ? `${base}/${suffix}` : base;

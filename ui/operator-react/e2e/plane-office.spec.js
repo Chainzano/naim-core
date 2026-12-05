@@ -145,6 +145,9 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(page.locator(".office-agent", { hasText: "A4" }).locator(".office-pose.is-sofa")).toHaveCount(1);
   await expect(page.locator(".office-key", { hasText: "A1" })).toContainText("Work office 1");
   await expect(page.locator(".office-room-label", { hasText: /Machine|Infer/ })).toHaveCount(0);
+  // The task board has one card for each open task; the leased task is green.
+  await expect(page.locator(".office-board-card")).toHaveCount(3);
+  await expect(page.locator(".office-board-card.is-leased")).toHaveCount(1);
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("device_action refused — the policies do not permit garage_door");
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("agent-1 → reviewer");
   await expect(page.locator(".office-key", { hasText: "A2" })).toContainText("Hands");
@@ -192,6 +195,45 @@ test("the plane office shows the building, goals, approvals and the shared log",
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test("the task board holds at most nine task cards", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  const busy = {
+    ...officeState,
+    tasks: Array.from({ length: 12 }, (_, index) => ({
+      id: `task-${index + 1}`,
+      kind: "app",
+      role: "researcher",
+      title: `Task ${index + 1}`,
+      origin: "sampleapp",
+      state: index < 2 ? "leased" : "ready",
+      created_at: index + 1,
+    })),
+  };
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({ name: "alpha", plane_name: "alpha", state: "running", desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } } });
+    }
+    if (path === "/api/v1/planes/alpha/office") return json(busy);
+    if (path === "/api/v1/planes/alpha/office/log") return json({ log: [] });
+    if (path === "/api/v1/planes/alpha/office/events") {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 40 });
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  await expect(page.locator(".office-board-card")).toHaveCount(9);
+  await expect(page.locator(".office-board-card.is-leased")).toHaveCount(2);
+  await expect(page.locator("#office-building-desc")).toContainText("Task board: 9 task cards.");
+  if (reviewDir) {
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-task-board-full-${testInfo.project.name}.png` });
+  }
 });
 
 test("the office tab tells when the office does not answer", async ({ page }, testInfo) => {

@@ -8,6 +8,7 @@ import {
   REST_ROOM_ID,
   ROOF_HEIGHT,
   SHAFT_RIGHT,
+  TASK_BOARD_ROOM_ID,
   buildOfficeLayout,
   describeEvent,
   eventsChangeState,
@@ -24,6 +25,7 @@ import {
   pointAlong,
   routeLength,
   stairFlights,
+  taskBoardCards,
 } from "../../office.js";
 import "../../office.css";
 
@@ -300,7 +302,31 @@ function RestRoomFurniture({ room, level }) {
   );
 }
 
-function OfficeBuilding({ planeName, layout, places, agents, orchestrator }) {
+// The task board on the wall of the Task board room: one card for each open
+// task, three columns of three places. A leased task has a green card.
+function TaskBoard({ room, cards }) {
+  const left = room.x + 36;
+  const top = room.y + 27;
+  return (
+    <g className="office-board" data-cards={cards.length}>
+      <rect className="office-board-frame" x={left} y={top} width="90" height="36" rx="1" />
+      {cards.map((card, index) => (
+        <rect
+          key={card.id}
+          className={card.state === "leased" ? "office-board-card is-leased" : "office-board-card"}
+          x={left + 5 + (index % 3) * 28}
+          y={top + 4 + Math.floor(index / 3) * 10.5}
+          width="24"
+          height="8"
+          rx="1"
+        />
+      ))}
+    </g>
+  );
+}
+
+function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks }) {
+  const boardCards = taskBoardCards(tasks);
   const roomName = (id) => layout.roomsById[id]?.name || id;
   const occupied = new Set(Object.values(places).filter((place) => !place.walking).map((place) => place.room));
   const stateOf = { orchestrator: orchestrator?.state || "idle", ...Object.fromEntries(agents.map((agent) => [agent.id, agent.state])) };
@@ -320,6 +346,7 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator }) {
       <title id="office-building-title">Agent office building</title>
       <desc id="office-building-desc">
         {`Building section with stairs on the left. Orchestrator in ${roomName(orchestrator?.room || "orchestrator")}. `}
+        {`Task board: ${boardCards.length} task cards. `}
         {agents.map((agent) => `${agent.id} (${agent.role}, ${agent.state}) in ${roomName(agent.room)}`).join(". ")}
       </desc>
       <path className="office-roof" d={`M ${BUILDING_LEFT - 10} ${ROOF_HEIGHT} L ${(BUILDING_LEFT + BUILDING_RIGHT) / 2} 8 L ${BUILDING_RIGHT + 10} ${ROOF_HEIGHT} Z`} />
@@ -338,6 +365,7 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator }) {
               {room.x > SHAFT_RIGHT + 1 ? <line className="office-partition" x1={room.x} x2={room.x} y1={room.y} y2={room.y + FLOOR_HEIGHT - 50} /> : null}
               <text className="office-room-label" x={room.x + 12} y={room.y + 20}>{room.name}</text>
               {room.id === REST_ROOM_ID ? <RestRoomFurniture room={room} level={floor.level} /> : null}
+              {room.id === TASK_BOARD_ROOM_ID ? <TaskBoard room={room} cards={boardCards} /> : null}
               {room.seats
                 .filter((seat) => seat.activity === "desk")
                 .map((seat) => (
@@ -637,7 +665,14 @@ export function PlaneOfficeTab({ planeName }) {
           </h3>
           {/* On a narrow screen the building keeps a readable size and scrolls sideways. */}
           <div className="office-building-scroll" tabIndex={0} role="region" aria-label="Office building, scrolls sideways">
-            <OfficeBuilding planeName={planeName} layout={layout} places={places} agents={agents} orchestrator={state.orchestrator} />
+            <OfficeBuilding
+              planeName={planeName}
+              layout={layout}
+              places={places}
+              agents={agents}
+              orchestrator={state.orchestrator}
+              tasks={Array.isArray(state.tasks) ? state.tasks : []}
+            />
           </div>
           <ul className="office-legend">
             {LEGEND_ROLES.map((role) => (
