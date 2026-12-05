@@ -1,0 +1,430 @@
+#include "office/office_server.h"
+
+#include <algorithm>
+#include <csignal>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <thread>
+
+#include "http/controller_http_server_support.h"
+#include "infra/controller_network_manager.h"
+#include "naim/runtime/runtime_status.h"
+#include "office/office_api_error.h"
+
+namespace naim::office {
+
+namespace {
+
+using nlohmann::json;
+
+constexpr std::size_t kMaxGoalChars = 20000;
+constexpr int kMaxEventWaitMs = 25000;
+
+std::atomic<bool>* g_stop_requested = nullptr;
+
+void SignalHandler(int) {
+  if (g_stop_requested != nullptr) {
+    g_stop_requested->store(true);
+  }
+}
+
+std::string RequiredText(const json& body, const char* field, std::size_t limit) {
+  if (!body.is_object() || !body.contains(field) || !body.at(field).is_string() ||
+      body.at(field).get_ref<const std::string&>().empty()) {
+    throw OfficeApiError(400, "invalid_request", std::string(field) + " must be a text");
+  }
+  const auto& text = body.at(field).get_ref<const std::string&>();
+  if (text.size() > limit) {
+    throw OfficeApiError(400, "invalid_request",
+                         std::string(field) + " is longer than " + std::to_string(limit));
+  }
+  return text;
+}
+
+}  // namespace
+
+OfficeServer::OfficeServer(OfficeRuntimeConfig config, std::unique_ptr<OfficeModel> model)
+    : config_(std::move(config)),
+      model_(std::move(model)),
+      store_(config_.db_path),
+      scheduler_(store_, *model_, config_.office, config_.plane_name) {
+  store_.SyncRoles(config_.office.CatalogRoles());
+  store_.RecoverAfterRestart();
+}
+
+OfficeServer::~OfficeServer() {
+  RequestStop();
+  scheduler_.Stop();
+}
+
+int OfficeServer::Run() {
+  std::filesystem::create_directories(config_.status_path.parent_path());
+  WriteRuntimeStatus("starting", false);
+  SetReadyFile(false);
+  g_stop_requested = &stop_requested_;
+  std::signal(SIGINT, SignalHandler);
+  std::signal(SIGTERM, SignalHandler);
+  scheduler_.Start();
+  listen_fd_ = naim::controller::ControllerNetworkManager::CreateListenSocket(config_.listen_host,
+                                                                             config_.port);
+  WriteRuntimeStatus("running", true);
+  SetReadyFile(true);
+  // A signal sets the flag; this thread closes the socket so accept returns.
+  std::thread stop_watch([this] {
+    while (!stop_requested_.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(listen_fd_);
+  });
+  try {
+    AcceptLoop();
+  } catch (const std::exception& error) {
+    std::cerr << "[naim-office] accept loop stopped: " << error.what() << "\n";
+  }
+  stop_requested_ = true;
+  stop_watch.join();
+  listen_fd_ = naim::platform::kInvalidSocket;
+  WriteRuntimeStatus("stopped", false);
+  SetReadyFile(false);
+  scheduler_.Stop();
+  return 0;
+}
+
+void OfficeServer::RequestStop() { stop_requested_ = true; }
+
+void OfficeServer::AcceptLoop() {
+  while (!stop_requested_.load()) {
+    const auto client_fd = accept(listen_fd_, nullptr, nullptr);
+    if (!naim::platform::IsSocketValid(client_fd)) {
+      if (stop_requested_.load() || naim::platform::LastSocketErrorWasInterrupted()) {
+        continue;
+      }
+      throw std::runtime_error("accept failed: " +
+                               naim::controller::ControllerNetworkManager::SocketErrorMessage());
+    }
+    if (!connection_limiter_.TryAcquire()) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd, Json(503, {{"error", "connection_limit_reached"},
+                                {"message", "too many concurrent connections"}}));
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+      continue;
+    }
+    std::thread([this, client_fd]() {
+      naim::core::ActiveConnectionScope connection_scope(&connection_limiter_);
+      HandleClient(client_fd);
+    }).detach();
+  }
+}
+
+void OfficeServer::HandleClient(naim::platform::SocketHandle client_fd) {
+  const auto read_result = naim::core::ReadBoundedHttpRequest(
+      client_fd, naim::core::BoundedHttpReadLimits{}, [](const std::string& request_data) {
+        return naim::controller::ControllerHttpServerSupport::ExpectedRequestBytes(request_data);
+      });
+  if (read_result.status == naim::core::BoundedHttpReadStatus::complete) {
+    HttpResponse response;
+    try {
+      response = HandleRequest(
+          naim::controller::ControllerHttpServerSupport::ParseHttpRequest(read_result.request_data));
+    } catch (const std::exception& error) {
+      response = Json(500, {{"error", "internal_error"}, {"message", error.what()}});
+    }
+    naim::controller::ControllerNetworkManager::SendHttpResponse(client_fd, response);
+  } else if (const int status = naim::core::BoundedHttpReadStatusCode(read_result.status);
+             status != 0) {
+    naim::controller::ControllerNetworkManager::SendHttpResponse(
+        client_fd,
+        Json(status, {{"error", "invalid_http_request"}, {"message", read_result.message}}));
+  }
+  naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+}
+
+HttpResponse OfficeServer::HandleRequest(const HttpRequest& request) {
+  try {
+    const auto parts = SplitPath(request.path);
+    if (parts.size() == 1 && parts[0] == "health" && request.method == "GET") {
+      return Json(200, {{"ok", true}, {"ready", true}});
+    }
+    if (parts.size() < 2 || parts[0] != "v1" || parts[1] != "office") {
+      throw OfficeApiError(404, "not_found", "route not found");
+    }
+    if (request.method == "GET") {
+      return HandleGet(parts, request);
+    }
+    if (request.method == "POST") {
+      auto response = HandlePost(parts, request);
+      scheduler_.Wake();
+      return response;
+    }
+    throw OfficeApiError(405, "method_not_allowed", "method not allowed");
+  } catch (const OfficeApiError& error) {
+    return Json(error.status(), {{"error", error.code()}, {"message", error.message()}});
+  } catch (const std::invalid_argument& error) {
+    return Json(400, {{"error", "invalid_request"}, {"message", error.what()}});
+  }
+}
+
+HttpResponse OfficeServer::HandleGet(const std::vector<std::string>& parts,
+                                     const HttpRequest& request) {
+  if (parts.size() == 2) {
+    return Json(200, State());
+  }
+  const auto& section = parts[2];
+  if (parts.size() == 3 && section == "events") {
+    std::int64_t after = 0;
+    if (const auto found = request.query_params.find("after");
+        found != request.query_params.end() && !found->second.empty()) {
+      try {
+        after = std::stoll(found->second);
+      } catch (const std::exception&) {
+        throw OfficeApiError(400, "invalid_request", "after must be a number");
+      }
+    }
+    const int wait_ms = QueryInt(request, "wait_ms", 0, 0, kMaxEventWaitMs);
+    const int limit = QueryInt(request, "limit", 200, 1, 1000);
+    auto events = store_.Events(after, limit);
+    if (events.empty() && wait_ms > 0) {
+      store_.WaitForEvents(after, wait_ms);
+      events = store_.Events(after, limit);
+    }
+    const auto last = events.empty() ? after : events.back().at("seq").get<std::int64_t>();
+    return Json(200, {{"events", events}, {"last_seq", last}});
+  }
+  if (parts.size() == 3 && section == "log") {
+    return Json(200, {{"log", store_.Log(QueryInt(request, "limit", 200, 1, 2000))}});
+  }
+  if (parts.size() == 3 && section == "goals") {
+    return Json(200, {{"goals", store_.Goals(QueryInt(request, "limit", 50, 1, 500))}});
+  }
+  if (parts.size() == 4 && section == "goals") {
+    const auto goal = store_.Goal(parts[3]);
+    if (!goal) {
+      throw OfficeApiError(404, "goal_not_found", "goal not found");
+    }
+    return Json(200, *goal);
+  }
+  if (parts.size() == 4 && section == "agents") {
+    const auto agent = store_.Agent(parts[3]);
+    if (!agent) {
+      throw OfficeApiError(404, "agent_not_found", "agent not found");
+    }
+    return Json(200, *agent);
+  }
+  if (parts.size() == 3 && section == "approvals") {
+    const auto all = request.query_params.find("all");
+    return Json(200, {{"approvals", store_.Approvals(all == request.query_params.end() ||
+                                                     all->second != "1")}});
+  }
+  if (parts.size() == 3 && section == "actions") {
+    const auto state = request.query_params.find("state");
+    return Json(200, {{"actions",
+                       store_.Actions(state != request.query_params.end() ? state->second
+                                                                          : std::string(),
+                                      QueryInt(request, "limit", 100, 1, 500))}});
+  }
+  if (parts.size() == 3 && section == "roles") {
+    return Json(200, {{"roles", store_.Roles()}});
+  }
+  throw OfficeApiError(404, "not_found", "route not found");
+}
+
+HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
+                                      const HttpRequest& request) {
+  const auto body = ParseJsonBody(request);
+  const auto section = parts.size() > 2 ? parts[2] : std::string();
+  if (parts.size() == 3 && section == "goals") {
+    auto origin = body.value("origin", std::string("api"));
+    if (origin.empty() || origin.size() > 64) {
+      origin = "api";
+    }
+    return Json(201, store_.CreateGoal(RequiredText(body, "text", kMaxGoalChars), origin));
+  }
+  if (parts.size() == 5 && section == "goals" && parts[4] == "answer") {
+    if (!store_.AnswerGoal(parts[3], RequiredText(body, "text", kMaxGoalChars))) {
+      throw OfficeApiError(409, "goal_not_waiting", "the goal does not wait for an answer");
+    }
+    return Json(200, *store_.Goal(parts[3]));
+  }
+  if (parts.size() == 5 && section == "goals" && parts[4] == "cancel") {
+    if (!store_.CancelGoal(parts[3])) {
+      throw OfficeApiError(409, "goal_not_active", "the goal is not active");
+    }
+    return Json(200, *store_.Goal(parts[3]));
+  }
+  if (parts.size() == 4 && section == "approvals") {
+    const auto approval = store_.DecideApproval(parts[3], RequiredText(body, "decision", 16));
+    if (approval.is_null()) {
+      throw OfficeApiError(409, "approval_not_pending", "the approval is not pending");
+    }
+    return Json(200, approval);
+  }
+  if (parts.size() == 5 && section == "actions" && parts[4] == "result") {
+    if (!body.contains("ok") || !body.at("ok").is_boolean()) {
+      throw OfficeApiError(400, "invalid_request", "ok must be a boolean");
+    }
+    if (!store_.CompleteAction(parts[3], body.at("ok").get<bool>(),
+                               body.value("result", json(nullptr)))) {
+      throw OfficeApiError(409, "action_not_approved", "the action does not wait for a result");
+    }
+    return Json(200, *store_.Action(parts[3]));
+  }
+  throw OfficeApiError(404, "not_found", "route not found");
+}
+
+json OfficeServer::Rooms(const json& agents, const json& orchestrator) const {
+  static const std::map<std::string, std::string> kModuleNames{
+      {"infer", "Infer"},           {"knowledge", "Knowledge Vault"}, {"skills", "Skills"},
+      {"webgateway", "WebGateway"}, {"voice", "Voice"},               {"interaction", "Interaction"}};
+  json rooms = json::array();
+  const auto add = [&](const std::string& id, const std::string& name, const std::string& kind) {
+    json occupants = json::array();
+    for (const auto& agent : agents) {
+      if (agent.at("room") == id) {
+        occupants.push_back(agent.at("id"));
+      }
+    }
+    if (orchestrator.value("room", std::string()) == id) {
+      occupants.push_back("orchestrator");
+    }
+    rooms.push_back({{"id", id}, {"name", name}, {"kind", kind}, {"occupants", occupants}});
+  };
+  add("orchestrator", "Orchestrator office", "office");
+  add("task-board", "Task board", "office");
+  add("infer", "Infer", "module");
+  for (const auto& module : config_.office.modules) {
+    const auto name = kModuleNames.find(module);
+    if (module != "infer" && name != kModuleNames.end()) {
+      add(module, name->second, "module");
+    }
+  }
+  for (const auto& room : config_.office.rooms) {
+    add("room:" + room.name, room.name, "plane");
+  }
+  for (const auto& agent : agents) {
+    const auto id = agent.at("id").get<std::string>();
+    add("agent:" + id, id, "agent");
+  }
+  return rooms;
+}
+
+json OfficeServer::State() {
+  const auto agents = store_.Agents();
+  const auto orchestrator = store_.Orchestrator();
+  const auto goals = store_.Goals(20);
+  json tasks = json::array();
+  for (const auto& goal : goals) {
+    const auto state = goal.at("state").get<std::string>();
+    if (state == "done" || state == "failed" || state == "cancelled") {
+      continue;
+    }
+    const auto full = store_.Goal(goal.at("id").get<std::string>());
+    if (!full) {
+      continue;
+    }
+    for (auto task : full->at("tasks")) {
+      task.erase("history");
+      tasks.push_back(std::move(task));
+    }
+  }
+  return {{"plane", config_.plane_name},
+          {"instance", config_.instance_name},
+          {"settings", config_.office.ToJson()},
+          {"roles", store_.Roles()},
+          {"agents", agents},
+          {"orchestrator", orchestrator},
+          {"rooms", Rooms(agents, orchestrator)},
+          {"goals", goals},
+          {"tasks", tasks},
+          {"approvals", store_.Approvals(true)},
+          {"active_workers", scheduler_.ActiveWorkers()},
+          {"last_seq", store_.LastSeq()}};
+}
+
+std::vector<std::string> OfficeServer::SplitPath(const std::string& path) {
+  std::vector<std::string> parts;
+  const auto route = path.substr(0, path.find('?'));
+  std::size_t start = 0;
+  while (start < route.size()) {
+    while (start < route.size() && route[start] == '/') {
+      ++start;
+    }
+    if (start >= route.size()) {
+      break;
+    }
+    const auto end = route.find('/', start);
+    parts.push_back(route.substr(start, end == std::string::npos ? std::string::npos : end - start));
+    if (end == std::string::npos) {
+      break;
+    }
+    start = end + 1;
+  }
+  return parts;
+}
+
+json OfficeServer::ParseJsonBody(const HttpRequest& request) {
+  if (request.body.empty()) {
+    return json::object();
+  }
+  auto payload = json::parse(request.body, nullptr, false);
+  if (payload.is_discarded() || !payload.is_object()) {
+    throw OfficeApiError(400, "invalid_json", "the body must be a JSON object");
+  }
+  return payload;
+}
+
+int OfficeServer::QueryInt(const HttpRequest& request, const std::string& name, int fallback,
+                           int min, int max) {
+  const auto found = request.query_params.find(name);
+  if (found == request.query_params.end() || found->second.empty()) {
+    return fallback;
+  }
+  try {
+    return std::clamp(std::stoi(found->second), min, max);
+  } catch (const std::exception&) {
+    throw OfficeApiError(400, "invalid_request", name + " must be a number");
+  }
+}
+
+HttpResponse OfficeServer::Json(int status_code, const json& payload) {
+  HttpResponse response;
+  response.status_code = status_code;
+  response.content_type = "application/json";
+  response.body = payload.dump();
+  return response;
+}
+
+void OfficeServer::WriteRuntimeStatus(const std::string& phase, bool ready) const {
+  naim::RuntimeStatus status;
+  status.plane_name = config_.plane_name;
+  status.control_root = config_.control_root;
+  status.controller_url = config_.controller_url;
+  status.instance_name = config_.instance_name;
+  status.instance_role = "office";
+  status.node_name = config_.node_name;
+  status.runtime_backend = "sqlite-http";
+  status.runtime_phase = phase;
+  status.started_at = std::to_string(OfficeStore::NowMs());
+  status.last_activity_at = status.started_at;
+  status.ready = ready;
+  status.active_model_ready = true;
+  status.gateway_plan_ready = false;
+  status.inference_ready = ready;
+  status.gateway_ready = false;
+  status.launch_ready = ready;
+  SaveRuntimeStatusJson(status, config_.status_path.string());
+}
+
+void OfficeServer::SetReadyFile(bool ready) const {
+  if (ready) {
+    std::filesystem::create_directories(config_.ready_path.parent_path());
+    std::ofstream output(config_.ready_path);
+    output << "ready\n";
+    return;
+  }
+  std::error_code error;
+  std::filesystem::remove(config_.ready_path, error);
+}
+
+}  // namespace naim::office

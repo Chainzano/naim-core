@@ -1,0 +1,37 @@
+#pragma once
+
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "office/office_config.h"
+
+namespace naim::office {
+
+// The effect rules of the office. `read`, `internal` and `knowledge_write`
+// actions run automatically. An `external` action runs only when an
+// `office.policies.external.allow` rule permits it. A `dangerous` action goes
+// to the orchestrator check and then to the user.
+class OfficePolicy final {
+ public:
+  struct Decision {
+    // approved, refused or checking.
+    std::string state;
+    std::string effect;
+    std::string reason;
+    std::string policy;
+  };
+
+  explicit OfficePolicy(const OfficeConfig& config);
+
+  // `role_tools` are the tools of the role of the agent.
+  Decision Decide(const nlohmann::json& role_tools, const std::string& tool,
+                  const nlohmann::json& arguments) const;
+
+ private:
+  static bool RuleMatches(const OfficeConfig::ExternalRule& rule, const nlohmann::json& arguments);
+
+  const OfficeConfig& config_;
+};
+
+}  // namespace naim::office

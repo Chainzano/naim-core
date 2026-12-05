@@ -27,6 +27,7 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/runtime/knowledge/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/skills/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/interaction/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/runtime/office/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/infer/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/worker/src/*_tests.cpp"
   )
@@ -43,6 +44,7 @@ if(NAIM_ENABLE_TESTS)
       naim-webgateway-runtime
       naim-knowledge-runtime
       naim-interaction-runtime
+      naim-office-runtime
       naim-server-connector-core
       Boost::json
       CURL::libcurl
@@ -209,6 +211,7 @@ if(NAIM_ENABLE_TESTS)
       naim-controller-http
       naim-hostd-core
       naim-interaction-runtime
+      naim-office-runtime
       Threads::Threads
   )
   if(WIN32)

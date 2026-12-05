@@ -1,0 +1,327 @@
+#include "office/office_orchestrator.h"
+
+#include <algorithm>
+#include <iostream>
+#include <regex>
+#include <set>
+#include <utility>
+
+namespace naim::office {
+
+namespace {
+
+using nlohmann::json;
+
+constexpr const char* kTaskFormat =
+    R"({"key": "t1", "title": "short title", "goal": "what the agent must do",)"
+    R"( "acceptance": "how to check the result", "role": "role name", "depends_on": ["key"]})";
+
+std::string Clip(const std::string& text, std::size_t limit) {
+  return text.size() <= limit ? text : text.substr(0, limit) + "...";
+}
+
+std::string AsText(const json& value) {
+  if (value.is_string()) {
+    return value.get<std::string>();
+  }
+  return value.is_null() ? std::string() : value.dump();
+}
+
+bool ValidRoleName(const std::string& name) {
+  static const std::regex pattern("^[a-z0-9_-]{1,48}$");
+  return std::regex_match(name, pattern);
+}
+
+}  // namespace
+
+OfficeOrchestrator::OfficeOrchestrator(OfficeStore& store, OfficeModel& model,
+                                       const OfficeConfig& config, std::string plane_name)
+    : store_(store), model_(model), config_(config), plane_name_(std::move(plane_name)) {}
+
+std::string OfficeOrchestrator::SystemPrompt() const {
+  std::string prompt =
+      "You are the orchestrator of the agent office of the NAIM plane '" + plane_name_ +
+      "'. You are the only one who speaks to the user. You plan the work of worker agents, "
+      "check dangerous actions, answer questions of workers, and merge the results. "
+      "Answer only with one JSON object, without other text.";
+  if (!config_.orchestrator_prompt.empty()) {
+    prompt += "\n\n" + config_.orchestrator_prompt;
+  }
+  return prompt;
+}
+
+json OfficeOrchestrator::RoleCatalog() const {
+  json roles = json::array();
+  for (const auto& role : store_.Roles()) {
+    if (role.value("approved", 0) > 0) {
+      roles.push_back({{"name", role.at("name")},
+                       {"prompt", Clip(role.value("prompt", std::string()), 300)},
+                       {"tools", role.at("tools")}});
+    }
+  }
+  return roles;
+}
+
+json OfficeOrchestrator::ToolCatalog() const {
+  json tools = json::array();
+  for (const auto& [name, tool] : config_.tools) {
+    tools.push_back({{"name", name}, {"effect", tool.effect}, {"description", tool.description}});
+  }
+  return tools;
+}
+
+std::optional<json> OfficeOrchestrator::Ask(const std::string& goal_id,
+                                            const std::string& instruction, const json& input) {
+  const json messages = json::array(
+      {{{"role", "system"}, {"content", SystemPrompt()}},
+       {{"role", "user"}, {"content", instruction + "\n\nInput:\n" + input.dump(2)}}});
+  store_.SetOrchestrator("working", "infer", goal_id);
+  try {
+    const auto reply =
+        model_.Complete(messages, "orchestrator", config_.limits.max_output_tokens * 2);
+    store_.SetOrchestrator("working", "orchestrator", goal_id);
+    if (!store_.AddGoalTokens(goal_id, reply.tokens, config_.limits.goal_token_budget)) {
+      return std::nullopt;
+    }
+    if (!reply.object.is_object()) {
+      std::cerr << "[naim-office] orchestrator answer is not JSON: "
+                << Clip(reply.text, 300) << "\n";
+      return std::nullopt;
+    }
+    return std::make_optional(reply.object);
+  } catch (const std::exception& error) {
+    store_.SetOrchestrator("working", "orchestrator", goal_id);
+    std::cerr << "[naim-office] orchestrator model call failed: " << error.what() << "\n";
+    return std::nullopt;
+  }
+}
+
+void OfficeOrchestrator::Run(const json& job) {
+  const auto kind = job.value("kind", std::string());
+  if (kind == "plan") {
+    Plan(job.at("goal"));
+  } else if (kind == "merge") {
+    Merge(job.at("goal"));
+  } else if (kind == "check") {
+    Check(job.at("action"));
+  } else if (kind == "question") {
+    Answer(job.at("message"));
+  }
+  store_.SetOrchestrator("idle", "orchestrator", "");
+}
+
+int OfficeOrchestrator::AddPlannedTasks(const std::string& goal_id, const json& plan) {
+  std::set<std::string> roles;
+  for (const auto& role : store_.Roles()) {
+    if (role.value("approved", 0) >= 0) {
+      roles.insert(role.at("name").get<std::string>());
+    }
+  }
+  for (const auto& role : plan.value("new_roles", json::array())) {
+    const auto name = role.is_object() ? role.value("name", std::string()) : std::string();
+    if (!ValidRoleName(name) || roles.contains(name)) {
+      continue;
+    }
+    std::vector<std::string> tools;
+    for (const auto& tool : role.value("tools", json::array())) {
+      if (tool.is_string() && config_.tools.contains(tool.get<std::string>())) {
+        tools.push_back(tool.get<std::string>());
+      }
+    }
+    store_.ProposeRole(goal_id, name, Clip(AsText(role.value("prompt", json())), 2000), tools);
+    roles.insert(name);
+  }
+  json tasks = json::array();
+  for (const auto& task : plan.value("tasks", json::array())) {
+    if (!task.is_object() || static_cast<int>(tasks.size()) >= config_.limits.max_tasks_per_goal) {
+      continue;
+    }
+    const auto goal = AsText(task.value("goal", json()));
+    if (goal.empty()) {
+      continue;
+    }
+    auto role = task.value("role", std::string("writer"));
+    if (!roles.contains(role)) {
+      role = "writer";
+    }
+    json depends = json::array();
+    for (const auto& dependency : task.value("depends_on", json::array())) {
+      if (dependency.is_string()) {
+        depends.push_back(dependency);
+      }
+    }
+    tasks.push_back({{"key", AsText(task.value("key", json()))},
+                     {"title", AsText(task.value("title", json(goal)))},
+                     {"goal", goal},
+                     {"acceptance", AsText(task.value("acceptance", json()))},
+                     {"role", role},
+                     {"depends_on", depends}});
+  }
+  if (!tasks.empty()) {
+    store_.AddTasks(goal_id, tasks);
+  }
+  return static_cast<int>(tasks.size());
+}
+
+void OfficeOrchestrator::Plan(const json& goal) {
+  const auto goal_id = goal.at("id").get<std::string>();
+  const std::string instruction =
+      "A new goal of the user came. Split it into tasks for worker agents. Answer with JSON:\n"
+      R"({"answer": "the final answer when the goal needs no workers, else null", )"
+      R"("tasks": [)" + std::string(kTaskFormat) +
+      R"(], "new_roles": [{"name": "role-name", "prompt": "role prompt", "tools": []}]})"
+      "\nRules:\n"
+      "- A simple goal (a short answer or a fact you know) gets \"answer\" and no tasks.\n"
+      "- Use at most " + std::to_string(config_.limits.max_tasks_per_goal) + " tasks. Tasks "
+      "without dependencies run at the same time, so split independent work.\n"
+      "- Give each task a role from the catalog. Propose a new role only when no role fits; "
+      "the user must approve it first.\n"
+      "- Write each task so that one agent can do it alone with the results of its "
+      "dependencies. Give clear acceptance criteria.";
+  const json input{{"goal", goal.at("text")},
+                   {"roles", RoleCatalog()},
+                   {"tools", ToolCatalog()},
+                   {"max_active_workers", config_.limits.max_active_workers}};
+  const auto plan = Ask(goal_id, instruction, input);
+  if (!plan) {
+    store_.CountGoalFailure(goal_id, kMaxFailures);
+    return;
+  }
+  if (AddPlannedTasks(goal_id, *plan) > 0) {
+    store_.SetGoalState(goal_id, "running");
+    return;
+  }
+  const auto answer = AsText(plan->value("answer", json()));
+  if (!answer.empty() && answer != "null") {
+    store_.SetGoalState(goal_id, "done", answer);
+    return;
+  }
+  store_.CountGoalFailure(goal_id, kMaxFailures);
+}
+
+void OfficeOrchestrator::Merge(const json& goal) {
+  const auto goal_id = goal.at("id").get<std::string>();
+  store_.SetGoalState(goal_id, "merging");
+  json tasks = json::array();
+  for (const auto& task : goal.at("tasks")) {
+    tasks.push_back({{"key", task.at("key")},
+                     {"title", task.at("title")},
+                     {"role", task.at("role")},
+                     {"state", task.at("state")},
+                     {"result", Clip(AsText(task.value("result", json())), 6000)}});
+  }
+  const int rounds_left = config_.limits.max_rounds - goal.value("rounds", 0);
+  const std::string instruction =
+      "All tasks of the goal ended. Write the final result for the user. Answer with JSON:\n"
+      R"({"status": "done" or "failed" or "continue", "result": "the final text for the user", )"
+      R"("tasks": [)" + std::string(kTaskFormat) + "]}\n"
+      "Rules:\n"
+      "- The result is the only text that the user sees. Make it complete and write it in "
+      "the language of the goal.\n"
+      "- Use \"continue\" with new tasks only when the results are not sufficient. Rounds "
+      "left: " + std::to_string(std::max(0, rounds_left)) + ". New tasks can depend on the "
+      "keys of the old tasks.\n"
+      "- Use \"failed\" when the goal cannot be done; explain why in the result.";
+  const auto merged = Ask(goal_id, instruction, {{"goal", goal.at("text")}, {"tasks", tasks}});
+  if (!merged) {
+    // A spent token budget already failed the goal.
+    const auto current = store_.Goal(goal_id);
+    if (current && current->at("state") == "merging") {
+      store_.SetGoalState(goal_id, "running");
+      store_.CountGoalFailure(goal_id, kMaxFailures);
+    }
+    return;
+  }
+  const auto status = merged->value("status", std::string("done"));
+  if (status == "continue" && rounds_left > 0) {
+    store_.NextGoalRound(goal_id);
+    if (AddPlannedTasks(goal_id, *merged) > 0) {
+      return;
+    }
+  }
+  auto result = AsText(merged->value("result", json()));
+  if (result.empty()) {
+    result = "The office did not produce a result.";
+  }
+  store_.SetGoalState(goal_id, status == "failed" ? "failed" : "done", result);
+}
+
+void OfficeOrchestrator::Check(const json& action) {
+  const auto goal_id = action.at("goal_id").get<std::string>();
+  const auto action_id = action.at("id").get<std::string>();
+  const auto task = store_.Task(action.at("task_id").get<std::string>());
+  const auto goal = store_.Goal(goal_id);
+  const auto tool = config_.tools.find(action.at("tool").get<std::string>());
+  const std::string instruction =
+      "An agent wants to run a dangerous action. It can be irreversible. Check that the action "
+      "is necessary for the task and that the arguments are correct and safe. Answer with JSON: "
+      R"({"decision": "forward" or "refuse", "reason": "short reason"})"
+      "\n\"forward\" gives the action to the user for approval. \"refuse\" stops it and the "
+      "agent gets the reason.";
+  const json input{
+      {"goal", goal ? goal->at("text") : json()},
+      {"task", task ? json{{"title", task->at("title")}, {"goal", task->at("goal")}} : json()},
+      {"agent", action.at("agent_id")},
+      {"tool", action.at("tool")},
+      {"tool_description", tool != config_.tools.end() ? tool->second.description : ""},
+      {"arguments", action.at("arguments")}};
+  const auto decision = Ask(goal_id, instruction, input);
+  if (!decision) {
+    store_.CountActionFailure(action_id);
+    if (action.value("failures", 0) + 1 >= kMaxFailures) {
+      store_.SetActionState(action_id, "refused", "The orchestrator could not check the action.",
+                            "orchestrator check");
+    }
+    return;
+  }
+  const auto reason = AsText(decision->value("reason", json()));
+  if (decision->value("decision", std::string()) == "forward") {
+    store_.SetActionState(action_id, "awaiting_user", "", "orchestrator check");
+    store_.CreateApproval("action", action_id, goal_id,
+                          action.at("agent_id").get<std::string>() + " wants to run " +
+                              action.at("tool").get<std::string>() + " " +
+                              Clip(action.at("arguments").dump(), 600),
+                          reason);
+    return;
+  }
+  store_.SetActionState(action_id, "refused", "The orchestrator refused the action: " + reason,
+                        "orchestrator check");
+}
+
+void OfficeOrchestrator::Answer(const json& message) {
+  const auto goal_id = message.at("goal_id").get<std::string>();
+  const auto task_id = message.at("task_id").get<std::string>();
+  const auto question = message.at("text").get<std::string>();
+  const auto goal = store_.Goal(goal_id);
+  json results = json::array();
+  if (goal) {
+    for (const auto& task : goal->at("tasks")) {
+      if (task.at("state") == "done") {
+        results.push_back({{"title", task.at("title")},
+                           {"result", Clip(AsText(task.value("result", json())), 2000)}});
+      }
+    }
+  }
+  const std::string instruction =
+      "A worker agent asks a question. Answer it when the goal, the task results or your "
+      "knowledge give the answer. Ask the user only when the user must decide or must give "
+      "data that the office does not have. Answer with JSON: "
+      R"({"answer": "text"} or {"ask_user": "the question for the user, in the language of the goal"})";
+  const auto reply = Ask(goal_id, instruction,
+                         {{"goal", goal ? goal->at("text") : json()},
+                          {"agent", message.at("sender")},
+                          {"question", question},
+                          {"task_results", results}});
+  const auto ask_user = reply ? AsText(reply->value("ask_user", json())) : question;
+  const auto answer = reply ? AsText(reply->value("answer", json())) : std::string();
+  if (!answer.empty() && answer != "null") {
+    store_.PostMessage(goal_id, task_id, "orchestrator", message.at("sender").get<std::string>(),
+                       "answer", answer, config_.limits);
+    store_.MarkQuestionsAnswered(task_id);
+    store_.RefreshTasks();
+    return;
+  }
+  store_.AskUser(goal_id, task_id, ask_user.empty() || ask_user == "null" ? question : ask_user);
+}
+
+}  // namespace naim::office

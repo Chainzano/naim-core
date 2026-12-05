@@ -1,0 +1,257 @@
+#include "office/office_agent_runner.h"
+
+#include <chrono>
+#include <iostream>
+#include <set>
+#include <thread>
+
+namespace naim::office {
+
+namespace {
+
+using nlohmann::json;
+
+const std::set<std::string> kTerminalGoalStates{"done", "failed", "cancelled"};
+
+std::string Clip(const std::string& text, std::size_t limit) {
+  return text.size() <= limit ? text : text.substr(0, limit) + "...";
+}
+
+std::string AsText(const json& value) {
+  if (value.is_string()) {
+    return value.get<std::string>();
+  }
+  return value.is_null() ? std::string() : value.dump();
+}
+
+}  // namespace
+
+OfficeAgentRunner::OfficeAgentRunner(OfficeStore& store, OfficeModel& model,
+                                     const OfficeConfig& config, const OfficePolicy& policy)
+    : store_(store), model_(model), config_(config), policy_(policy) {}
+
+std::string OfficeAgentRunner::ToolList(const json& role_tools) const {
+  std::string text;
+  for (const auto& name : role_tools) {
+    const auto tool = config_.tools.find(AsText(name));
+    if (tool == config_.tools.end()) {
+      continue;
+    }
+    text += "- " + tool->first + " (effect " + tool->second.effect + "): " +
+            tool->second.description + " Arguments schema: " + tool->second.parameters.dump() +
+            "\n";
+  }
+  return text.empty() ? "You have no tools.\n" : text;
+}
+
+json OfficeAgentRunner::BuildMessages(const json& task, const std::string& agent_id,
+                                      const json& role, const json& goal, const json& mailbox,
+                                      const json& actions) const {
+  std::string colleagues;
+  for (const auto& agent : store_.Agents()) {
+    if (agent.at("id") != agent_id && colleagues.size() < 2000) {
+      colleagues += "- " + agent.at("id").get<std::string>() + " (role " +
+                    agent.at("role").get<std::string>() + ", " +
+                    agent.at("state").get<std::string>() + ")\n";
+    }
+  }
+  const std::string system =
+      "You are agent " + agent_id + " in the agent office of a NAIM plane. Your role: " +
+      role.value("name", std::string()) + ". " + role.value("prompt", std::string()) +
+      "\n\nYou work on one task. Each turn, answer with one JSON object and no other text:\n"
+      R"({"thought": "short note for the log", )"
+      R"("messages": [{"to": "orchestrator or an agent id", "kind": "question or note or handoff", "text": "..."}], )"
+      R"("actions": [{"tool": "tool name", "arguments": {}}], )"
+      R"("status": "continue or done or blocked", )"
+      R"("result": "the complete result of the task when status is done", )"
+      R"("reason": "the reason when status is blocked"})"
+      "\nRules:\n"
+      "- You do not speak to the user. Send a question for the user to the orchestrator "
+      "(to: \"orchestrator\", kind: \"question\") and wait for the answer.\n"
+      "- Send a message to another agent only when it needs the information. Do not repeat "
+      "messages.\n"
+      "- Use only your tools. The result of an action comes in a later turn.\n"
+      "- When the task is complete, give status \"done\" and the complete result in the "
+      "language of the goal. Do not stop with a plan when you can give the result.\n"
+      "\nYour tools:\n" +
+      ToolList(role.value("tools", json::array())) + "\nOther agents:\n" +
+      (colleagues.empty() ? std::string("none\n") : colleagues);
+
+  std::string dependencies;
+  for (const auto& other : goal.value("tasks", json::array())) {
+    for (const auto& dependency : task.value("depends_on", json::array())) {
+      if (other.at("id") == dependency) {
+        dependencies += "### " + other.at("title").get<std::string>() + "\n" +
+                        Clip(AsText(other.value("result", json())), 4000) + "\n";
+      }
+    }
+  }
+  json mail = json::array();
+  for (const auto& message : mailbox) {
+    mail.push_back({{"from", message.at("sender")},
+                    {"kind", message.at("kind")},
+                    {"text", message.at("text")}});
+  }
+  json action_results = json::array();
+  for (const auto& action : actions) {
+    action_results.push_back({{"id", action.at("id")},
+                              {"tool", action.at("tool")},
+                              {"arguments", action.at("arguments")},
+                              {"state", action.at("state")},
+                              {"reason", action.at("reason")},
+                              {"result", action.value("result", json())}});
+  }
+  const std::string user =
+      "Goal of the user: " + AsText(goal.value("text", json())) +
+      "\n\nYour task: " + AsText(task.value("title", json())) +
+      "\nTask details: " + AsText(task.value("goal", json())) +
+      "\nAcceptance criteria: " + AsText(task.value("acceptance", json())) +
+      "\n\nResults of the tasks that this task needs:\n" +
+      (dependencies.empty() ? std::string("none\n") : dependencies) +
+      "\nNew messages to you: " + mail.dump() +
+      "\nYour actions and their results: " + Clip(action_results.dump(), 12000) +
+      "\nYour previous turns: " + Clip(task.value("history", json::array()).dump(), 12000) +
+      "\nTurn " + std::to_string(task.value("turns", 0) + 1) + " of " +
+      std::to_string(config_.limits.max_turns) + ". Give your next turn as one JSON object.";
+  return json::array({{{"role", "system"}, {"content", system}},
+                      {{"role", "user"}, {"content", user}}});
+}
+
+void OfficeAgentRunner::Run(const OfficeLease& lease) {
+  const auto task_id = lease.task.at("id").get<std::string>();
+  const auto goal_id = lease.task.at("goal_id").get<std::string>();
+  const auto agent_id = lease.agent.at("id").get<std::string>();
+  const auto& lease_id = lease.lease_id;
+  const auto lease_seconds = config_.limits.lease_seconds;
+  const auto role = store_.Role(lease.task.at("role").get<std::string>());
+  if (!role) {
+    store_.FinishLease(task_id, lease_id, "failed", "The role of the task is not available.");
+    return;
+  }
+  for (;;) {
+    if (!store_.RenewLease(task_id, lease_id, lease_seconds)) {
+      return;
+    }
+    const auto task = store_.Task(task_id);
+    const auto goal = store_.Goal(goal_id);
+    if (!task || !goal || kTerminalGoalStates.contains(goal->at("state").get<std::string>())) {
+      store_.FinishLease(task_id, lease_id, "cancelled", "The goal ended.");
+      return;
+    }
+    if (task->value("turns", 0) >= config_.limits.max_turns) {
+      store_.FinishLease(task_id, lease_id, "failed",
+                         "The agent used the turn budget of the task. Last turns: " +
+                             Clip(task->value("history", json::array()).dump(), 2000));
+      return;
+    }
+    const auto mailbox = store_.TakeMailbox(agent_id);
+    const auto messages =
+        BuildMessages(*task, agent_id, *role, *goal, mailbox, store_.TaskActions(task_id));
+    store_.SetAgentRoom(agent_id, "infer");
+    OfficeModelReply reply;
+    try {
+      reply = model_.Complete(messages, "background", config_.limits.max_output_tokens);
+    } catch (const std::exception& error) {
+      std::cerr << "[naim-office] agent " << agent_id << " model call failed: " << error.what()
+                << "\n";
+      store_.RecordTurn(task_id, lease_id, {{"error", Clip(error.what(), 400)}});
+      store_.SetAgentRoom(agent_id, "task-board");
+      // A short pause, so a failing model is not called in a tight loop.
+      std::this_thread::sleep_for(std::chrono::seconds(5));
+      continue;
+    }
+    store_.AddAgentTokens(agent_id, reply.tokens);
+    if (!store_.AddGoalTokens(goal_id, reply.tokens, config_.limits.goal_token_budget)) {
+      return;
+    }
+    store_.SetAgentRoom(agent_id, "task-board");
+    const auto& turn = reply.object;
+    if (!turn.is_object()) {
+      store_.RecordTurn(task_id, lease_id,
+                        {{"error", "The answer was not one JSON object. Answer only with JSON."},
+                         {"text", Clip(reply.text, 600)}});
+      continue;
+    }
+
+    json sent = json::array();
+    bool asked = false;
+    int count = 0;
+    for (const auto& message : turn.value("messages", json::array())) {
+      if (!message.is_object() || ++count > kMaxMessagesPerTurn) {
+        continue;
+      }
+      auto recipient = AsText(message.value("to", json()));
+      if (recipient == "user") {
+        recipient = "orchestrator";
+      }
+      const auto kind = message.value("kind", std::string("note"));
+      const auto text = AsText(message.value("text", json()));
+      if (recipient.empty() || text.empty()) {
+        continue;
+      }
+      const auto delivered =
+          store_.PostMessage(goal_id, task_id, agent_id, recipient, kind, text, config_.limits);
+      asked = asked || (delivered.delivered && recipient == "orchestrator" && kind == "question");
+      sent.push_back({{"to", recipient},
+                      {"kind", kind},
+                      {"text", Clip(text, 300)},
+                      {"delivered", delivered.delivered},
+                      {"reason", delivered.reason}});
+    }
+
+    json taken = json::array();
+    bool waits_for_action = false;
+    count = 0;
+    for (const auto& action : turn.value("actions", json::array())) {
+      if (!action.is_object() || ++count > kMaxActionsPerTurn) {
+        continue;
+      }
+      const auto tool = AsText(action.value("tool", json()));
+      const auto arguments = action.value("arguments", json::object());
+      const auto decision = policy_.Decide(role->value("tools", json::array()), tool, arguments);
+      const auto record = store_.CreateAction(*task, agent_id, tool, decision.effect, arguments,
+                                              decision.state, decision.reason, decision.policy);
+      if (decision.state != "refused") {
+        waits_for_action = true;
+        store_.SetAgentRoom(agent_id, config_.RoomOfTool(tool));
+      }
+      taken.push_back({{"id", record.at("id")},
+                       {"tool", tool},
+                       {"state", decision.state},
+                       {"reason", decision.reason}});
+    }
+
+    const auto status = turn.value("status", std::string("continue"));
+    if (!store_.RecordTurn(task_id, lease_id,
+                           {{"thought", Clip(AsText(turn.value("thought", json())), 600)},
+                            {"messages", sent},
+                            {"actions", taken},
+                            {"status", status}})) {
+      return;
+    }
+    if (status == "done") {
+      auto result = AsText(turn.value("result", json()));
+      if (result.empty()) {
+        result = AsText(turn.value("thought", json()));
+      }
+      store_.FinishLease(task_id, lease_id, "done", result);
+      return;
+    }
+    if (status == "blocked") {
+      store_.FinishLease(task_id, lease_id, "failed",
+                         "The agent is blocked: " + AsText(turn.value("reason", json())));
+      return;
+    }
+    if (waits_for_action) {
+      store_.FinishLease(task_id, lease_id, "waiting_action");
+      store_.RefreshTasks();
+      return;
+    }
+    if (asked) {
+      store_.FinishLease(task_id, lease_id, "waiting_answer");
+      return;
+    }
+  }
+}
+
+}  // namespace naim::office
