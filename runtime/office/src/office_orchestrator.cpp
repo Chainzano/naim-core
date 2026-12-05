@@ -6,6 +6,8 @@
 #include <set>
 #include <utility>
 
+#include "office/office_text.h"
+
 namespace naim::office {
 
 namespace {
@@ -15,10 +17,6 @@ using nlohmann::json;
 constexpr const char* kTaskFormat =
     R"({"key": "t1", "title": "short title", "goal": "what the agent must do",)"
     R"( "acceptance": "how to check the result", "role": "role name", "depends_on": ["key"]})";
-
-std::string Clip(const std::string& text, std::size_t limit) {
-  return text.size() <= limit ? text : text.substr(0, limit) + "...";
-}
 
 std::string AsText(const json& value) {
   if (value.is_string()) {

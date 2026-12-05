@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "http/controller_http_transport.h"
+#include "office/office_text.h"
 
 namespace naim::office {
 
@@ -28,6 +29,16 @@ std::string ContentText(const json& content) {
     }
   }
   return text;
+}
+
+// The code and message of a controller error. The error object comes after the
+// plane status fields, so the start of the body does not show it.
+std::string ErrorText(const json& body, const std::string& raw) {
+  if (body.is_object() && body.contains("error") && body.at("error").is_object()) {
+    const auto& error = body.at("error");
+    return error.value("code", std::string()) + ": " + error.value("message", std::string());
+  }
+  return Clip(raw, 400);
 }
 
 }  // namespace
@@ -80,11 +91,11 @@ OfficeModelReply OfficeControllerModel::Complete(const json& messages,
   };
   const auto response = SendControllerHttpRequest(target, "POST", path, payload.dump(), headers,
                                                   settings_.timeout_ms);
+  const auto body = json::parse(response.body, nullptr, false);
   if (response.status_code < 200 || response.status_code >= 300) {
     throw std::runtime_error("model call failed: HTTP " + std::to_string(response.status_code) +
-                             ": " + response.body.substr(0, 400));
+                             ": " + ErrorText(body, response.body));
   }
-  const auto body = json::parse(response.body, nullptr, false);
   if (body.is_discarded() || !body.is_object()) {
     throw std::runtime_error("model call returned no JSON object");
   }
