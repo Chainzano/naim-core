@@ -57,6 +57,10 @@ describe("office view model", () => {
       { id: "t1", state: "leased" },
       { id: "t2", state: "ready" },
     ]);
+    // A closed task of a running goal gets no card.
+    expect(taskBoardCards([{ id: "t1", state: "done" }, { id: "t2", state: "cancelled" }, { id: "t3", state: "ready" }])).toEqual([
+      { id: "t3", state: "ready" },
+    ]);
     const tasks = Array.from({ length: 12 }, (_, index) => ({ id: `t${12 - index}`, state: "ready", created_at: 12 - index }));
     const cards = taskBoardCards(tasks);
     expect(TASK_BOARD_CARDS).toBe(9);
