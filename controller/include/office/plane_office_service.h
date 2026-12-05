@@ -22,9 +22,13 @@ class PlaneOfficeService final {
 
   // The office path for `path_suffix` (the part after /office) with the query
   // parameters that the office reads, or nullopt for an invalid request.
+  // Without `allow_wait` the path has no wait_ms: hostd runs proxy requests
+  // one at a time, so a held event request would stop the other work of the
+  // node.
   static std::optional<std::string> BuildUpstreamPath(
       const std::string& path_suffix,
-      const std::map<std::string, std::string>& query);
+      const std::map<std::string, std::string>& query,
+      bool allow_wait = true);
 };
 
 }  // namespace naim::controller

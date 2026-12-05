@@ -1,5 +1,6 @@
 #include "office/office_controller_model.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -68,7 +69,8 @@ OfficeModelReply OfficeControllerModel::Complete(const json& messages,
       {"X-Naim-Plane-Runtime-Instance", settings_.instance_name},
       {"X-Naim-Plane-Runtime-Node", settings_.node_name},
       {"X-Naim-Request-Class", request_class},
-      {"X-Naim-Request-Timeout-Ms", std::to_string(kDispatchWaitMs)},
+      {"X-Naim-Request-Timeout-Ms",
+       std::to_string(std::min(kDispatchWaitMs, settings_.timeout_ms))},
   };
   const auto response = SendControllerHttpRequest(target, "POST", path, payload.dump(), headers,
                                                   settings_.timeout_ms);

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -46,10 +47,14 @@ int RunOffice() {
             << " workers=" << config.office.limits.max_active_workers << "\n";
   std::cout.flush();
 
-  auto model = std::make_unique<naim::office::OfficeControllerModel>(
-      naim::office::OfficeControllerModel::Settings{config.controller_url, config.plane_name,
-                                                    config.instance_name, config.node_name,
-                                                    config.plane_runtime_token});
+  naim::office::OfficeControllerModel::Settings model_settings{
+      config.controller_url, config.plane_name, config.instance_name, config.node_name,
+      config.plane_runtime_token};
+  // A model call must end before the task lease expires. Otherwise the lease
+  // returns the task to the board while the agent still works on it.
+  model_settings.timeout_ms = std::clamp(config.office.limits.lease_seconds * 1000 - 10000,
+                                         20000, model_settings.timeout_ms);
+  auto model = std::make_unique<naim::office::OfficeControllerModel>(std::move(model_settings));
   // The server lives until std::_Exit: a detached worker can still use it.
   auto* server = new naim::office::OfficeServer(std::move(config), std::move(model));
   return server->Run();

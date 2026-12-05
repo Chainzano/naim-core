@@ -45,7 +45,8 @@ bool IsSafeToken(const std::string& value, std::size_t max_size, bool allow_slas
 
 std::optional<std::string> PlaneOfficeService::BuildUpstreamPath(
     const std::string& path_suffix,
-    const std::map<std::string, std::string>& query) {
+    const std::map<std::string, std::string>& query,
+    bool allow_wait) {
   static const std::set<std::string> kQueryKeys{"after", "wait_ms", "limit", "all", "state"};
   std::string path = "/v1/office";
   if (!path_suffix.empty() && path_suffix != "/") {
@@ -60,6 +61,9 @@ std::optional<std::string> PlaneOfficeService::BuildUpstreamPath(
     if (!kQueryKeys.contains(key) || !IsSafeToken(value, 32, false)) {
       return std::nullopt;
     }
+    if (key == "wait_ms" && !allow_wait) {
+      continue;
+    }
     path += separator + key + "=" + value;
     separator = "&";
   }
@@ -73,8 +77,7 @@ HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
   if (request.method != "GET" && request.method != "POST") {
     return JsonResponse(405, "method_not_allowed", "the office accepts only GET and POST");
   }
-  const auto upstream_path = BuildUpstreamPath(path_suffix, request.query_params);
-  if (!upstream_path.has_value()) {
+  if (!BuildUpstreamPath(path_suffix, request.query_params).has_value()) {
     return JsonResponse(400, "invalid_office_request", "the office path or query is not valid");
   }
   std::optional<ControllerEndpointTarget> target;
@@ -96,6 +99,8 @@ HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
   if (!token.has_value()) {
     return JsonResponse(503, "office_not_ready", "the office of the plane has no runtime token yet");
   }
+  const auto upstream_path =
+      BuildUpstreamPath(path_suffix, request.query_params, !target->route_via_hostd_proxy);
   std::vector<std::pair<std::string, std::string>> headers = {
       {"Content-Type", "application/json"}};
   // Through the hostd proxy, hostd adds the token from its applied plane

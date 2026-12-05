@@ -140,7 +140,36 @@ test("the plane office shows the building, goals, approvals and the shared log",
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
-test("a plane without an office has no office tab", async ({ page }) => {
+test("the office tab tells when the office does not answer", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  await page.route("**/api/v1/planes**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({
+        name: "alpha",
+        plane_name: "alpha",
+        state: "running",
+        desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } },
+      });
+    }
+    if (path.startsWith("/api/v1/planes/alpha/office")) {
+      return json({ status: "error", error: { code: "office_unavailable", message: "the office did not answer" } }, 503);
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  await expect(page.getByText("Office not available")).toBeVisible();
+  await expect(page.getByRole("alert")).toBeVisible();
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/office-unavailable-${testInfo.project.name}.png`, fullPage: true });
+  }
+});
+
+test("a plane without an office has no office tab", async ({ page }, testInfo) => {
   await installApiFixtures(page);
   await page.route("**/api/v1/planes**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -154,4 +183,7 @@ test("a plane without an office has no office tab", async ({ page }) => {
   await page.goto("/planes/beta");
   await expect(page.getByRole("tab", { name: /Status/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /Office/ })).toHaveCount(0);
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/no-office-${testInfo.project.name}.png`, fullPage: true });
+  }
 });

@@ -15,6 +15,9 @@ import "../../office.css";
 
 const EVENT_WAIT_MS = 20000;
 const RETRY_MS = 5000;
+// The controller does not hold the event request of an office on a remote
+// node, so an empty answer can come at once. Then the next poll waits.
+const QUICK_POLL_PAUSE_MS = 2000;
 const FLIGHT_MS = 1400;
 const ACTIVE_GOAL_STATES = new Set(["planning", "running", "merging", "needs_input"]);
 
@@ -138,6 +141,7 @@ export function PlaneOfficeTab({ planeName }) {
             after = first.last_seq || 0;
             setError("");
           }
+          const asked = Date.now();
           const batch = await fetchJson(
             officeApiPath(planeName, `events?after=${after}&wait_ms=${EVENT_WAIT_MS}`),
             { signal: controller.signal },
@@ -146,7 +150,10 @@ export function PlaneOfficeTab({ planeName }) {
           const events = batch.events || [];
           after = batch.last_seq ?? after;
           setError("");
-          if (events.length === 0) continue;
+          if (events.length === 0) {
+            if (Date.now() - asked < QUICK_POLL_PAUSE_MS) await wait(QUICK_POLL_PAUSE_MS);
+            continue;
+          }
           setLog((current) => mergeLog(current, events));
           if (!prefersReducedMotion()) {
             const { layout: currentLayout, positions: currentPositions, agents: currentAgents } = view.current;

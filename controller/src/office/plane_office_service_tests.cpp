@@ -29,6 +29,10 @@ void UpstreamPaths() {
              "/events", {{"after", "41"}, {"wait_ms", "20000"}, {"limit", "50"}}) ==
              "/v1/office/events?after=41&limit=50&wait_ms=20000",
          "the office query parameters must go to the office");
+  Expect(PlaneOfficeService::BuildUpstreamPath(
+             "/events", {{"after", "41"}, {"wait_ms", "20000"}}, false) ==
+             "/v1/office/events?after=41",
+         "a request through hostd must not hold the event stream");
   for (const auto& suffix : {"goals", "/goals/../../health", "//goals", "/goals?x=1",
                              "/goals%2F1"}) {
     Expect(!PlaneOfficeService::BuildUpstreamPath(suffix, {}).has_value(),
