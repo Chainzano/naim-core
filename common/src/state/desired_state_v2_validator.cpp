@@ -42,7 +42,11 @@ bool IsSupportedDistributedBackend(
     const std::string& engine,
     const std::string& distributed_backend) {
   if (engine == "llama.cpp") {
-    return distributed_backend == "llama_rpc" || distributed_backend == "local";
+    // llama.cpp planes are replicas: each replica runs llama-server on the GPUs
+    // of its workers. Desired states stored before 2026-12-05 can still carry
+    // the old values llama_rpc or local; they have no effect.
+    return distributed_backend.empty() || distributed_backend == "llama_rpc" ||
+           distributed_backend == "local";
   }
   if (engine == "vllm") {
     return distributed_backend == "mp" || distributed_backend == "ray" ||
@@ -672,17 +676,10 @@ void DesiredStateV2Validator::ValidateFeatures() const {
             "flavor");
       }
       const std::string engine = runtime.value("engine", std::string{});
-      const std::string distributed_backend =
-          runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
-                                                                      : std::string("local"));
-      const bool llama_turboquant =
-          engine == "llama.cpp" && distributed_backend == "llama_rpc";
-      const bool vllm_turboquant = engine == "vllm";
-      if (plane_mode != "llm" || (!llama_turboquant && !vllm_turboquant)) {
+      if (plane_mode != "llm" || (engine != "llama.cpp" && engine != "vllm")) {
         throw std::runtime_error(
             "desired-state v2 features.turboquant requires plane_mode=llm with "
-            "runtime.engine=llama.cpp/runtime.distributed_backend=llama_rpc or "
-            "runtime.engine=vllm");
+            "runtime.engine=llama.cpp or runtime.engine=vllm");
       }
       const std::string cache_type_k = turboquant.value(
           "cache_type_k",
@@ -955,7 +952,7 @@ void DesiredStateV2Validator::ValidateRuntime() const {
         "Vulkan inference requires the llama.cpp GGUF runtime");
   const std::string data_parallel_mode = runtime.value("data_parallel_mode", std::string("off"));
   const std::string distributed_backend =
-      runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
+      runtime.value("distributed_backend", engine == "llama.cpp" ? std::string{}
                                                                   : std::string("mp"));
   if (plane_mode == "llm" && !IsSupportedRuntimeEngine(engine)) {
     throw std::runtime_error(
@@ -968,22 +965,16 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   if (data_parallel_mode != "off") {
     throw std::runtime_error(
         "desired-state v2 no longer supports data_parallel_mode; use infer.replicas with "
-        "llama.cpp/runtime.distributed_backend=llama_rpc or vllm tensor/pipeline parallelism");
+        "llama.cpp or vllm tensor/pipeline parallelism");
   }
   if (runtime.contains("data_parallel_lb_mode")) {
     throw std::runtime_error(
         "desired-state v2 no longer supports data_parallel_lb_mode; use infer.replicas with "
-        "llama.cpp runtime.distributed_backend=llama_rpc");
+        "llama.cpp");
   }
-  if (engine == "llama.cpp" && distributed_backend == "llama_rpc" &&
-      runtime.at("workers").get<int>() <= 0) {
+  if (engine == "llama.cpp" && runtime.at("workers").get<int>() <= 0) {
     throw std::runtime_error(
-        "desired-state v2 llama_rpc runtime requires at least one worker");
-  }
-  if (engine == "llama.cpp" && distributed_backend == "llama_rpc" &&
-      runtime.contains("data_parallel_lb_mode")) {
-    throw std::runtime_error(
-        "desired-state v2 llama_rpc runtime does not use data_parallel_lb_mode");
+        "desired-state v2 llama.cpp runtime requires at least one worker");
   }
   if (runtime.contains("tensor_parallel_size") &&
       (!runtime.at("tensor_parallel_size").is_number_integer() ||
@@ -1155,9 +1146,11 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       throw std::runtime_error(
           "desired-state v2 runtime.speculative_config must be an object");
     }
-    if (engine != "vllm" && !speculative.empty()) {
+    const bool llama_server = engine == "llama.cpp";
+    if (engine != "vllm" && !llama_server && !speculative.empty()) {
       throw std::runtime_error(
-          "desired-state v2 runtime.speculative_config is supported only for vLLM");
+          "desired-state v2 runtime.speculative_config is supported only for vLLM and "
+          "llama.cpp");
     }
     if (!speculative.empty()) {
       const auto method = speculative.value("method", std::string{});
@@ -1165,6 +1158,10 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       if (method.empty() || token_count < 1) {
         throw std::runtime_error(
             "desired-state v2 runtime.speculative_config requires method and positive num_speculative_tokens");
+      }
+      if (llama_server && method != "mtp") {
+        throw std::runtime_error(
+            "desired-state v2 llama.cpp runtime.speculative_config supports only method mtp");
       }
     }
   }
@@ -1506,9 +1503,6 @@ void DesiredStateV2Validator::ValidateInfer() const {
   const std::string plane_mode = value_.value("plane_mode", std::string("llm"));
   const auto& runtime = value_.at("runtime");
   const std::string engine = runtime.value("engine", std::string{});
-  const std::string distributed_backend =
-      runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
-                                                                  : std::string("mp"));
   if (plane_mode == "llm" && engine == "llama.cpp") {
     if (!value_.contains("infer") || !value_.at("infer").is_object()) {
       throw std::runtime_error(
@@ -1536,19 +1530,36 @@ void DesiredStateV2Validator::ValidateInfer() const {
     }
     const int workers = runtime.at("workers").get<int>();
     const int replicas = infer.at("replicas").get<int>();
-    if (!(engine == "llama.cpp" &&
-          (distributed_backend == "llama_rpc" ||
-           (distributed_backend == "local" && workers == 1 && replicas == 1)))) {
-      throw std::runtime_error(
-          "desired-state v2 infer.replicas requires llama.cpp with llama_rpc, or local "
-          "with one worker and one replica");
+    if (engine != "llama.cpp") {
+      throw std::runtime_error("desired-state v2 infer.replicas requires llama.cpp");
     }
     if (workers % replicas != 0) {
       throw std::runtime_error(
           "desired-state v2 infer.replicas requires runtime.workers to be divisible by replicas");
     }
+    ValidateReplicaWorkerNodes(workers / replicas);
   }
   ValidateStartBlock(infer, "infer");
+}
+
+// A llama.cpp replica runs one llama-server on the GPUs of its workers, so all
+// workers of one replica must be on one node.
+void DesiredStateV2Validator::ValidateReplicaWorkerNodes(int workers_per_replica) const {
+  if (workers_per_replica <= 1 || !value_.contains("worker") ||
+      !value_.at("worker").is_object() || !value_.at("worker").contains("assignments") ||
+      !value_.at("worker").at("assignments").is_array()) {
+    return;
+  }
+  const auto& assignments = value_.at("worker").at("assignments");
+  for (std::size_t index = 0; index < assignments.size(); ++index) {
+    const std::size_t leader = index - index % static_cast<std::size_t>(workers_per_replica);
+    const auto node = assignments.at(index).value("node", std::string{});
+    if (node != assignments.at(leader).value("node", std::string{})) {
+      throw std::runtime_error(
+          "desired-state v2 llama.cpp replica workers must be on one node: worker.assignments[" +
+          std::to_string(index) + "].node differs from its replica");
+    }
+  }
 }
 
 void DesiredStateV2Validator::ValidateWorker() const {

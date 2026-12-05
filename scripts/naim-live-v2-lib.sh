@@ -150,7 +150,6 @@ state = {
     },
     "runtime": {
         "engine": "llama.cpp",
-        "distributed_backend": "llama_rpc",
         "workers": 1,
         "max_model_len": 1024,
         "max_num_seqs": 1,

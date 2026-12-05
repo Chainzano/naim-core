@@ -250,9 +250,8 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
   runtime.data_parallel_lb_mode = desired_state.inference.data_parallel_lb_mode;
   runtime.data_parallel_size = replica_summary.data_parallel_size;
   runtime.data_parallel_size_local_max = replica_summary.data_parallel_size_local_max;
-  if (desired_state.inference.runtime_engine == "llama.cpp" &&
-      desired_state.inference.distributed_backend == "llama_rpc") {
-    runtime.runtime_backend = "llama-rpc-head";
+  if (desired_state.inference.runtime_engine == "llama.cpp") {
+    runtime.runtime_backend = "llama-server";
   } else {
     runtime.runtime_backend = desired_state.inference.runtime_engine;
   }
@@ -326,8 +325,7 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
           desired_state.inference.runtime_engine,
           desired_state.inference.distributed_backend, has_external_replicas) ||
       replica_summary.expected_replica_groups == 0 ||
-      (desired_state.inference.runtime_engine == "llama.cpp" &&
-               desired_state.inference.distributed_backend == "llama_rpc"
+      (desired_state.inference.runtime_engine == "llama.cpp"
            ? replica_summary.ready_worker_members >=
                  replica_summary.expected_worker_members
            : replica_summary.ready_replica_groups >=

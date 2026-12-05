@@ -179,12 +179,36 @@ void TestSanitizers() {
          "expected normalized reasoning_content for a requested trace");
 }
 
+void TestSpeculativeLaunchArgs() {
+  std::vector<std::string> args = {"--parallel", "4"};
+  ModelAdapter::AppendSpeculativeLaunchArgs(&args, json::object());
+  Expect(args.size() == 2, "expected no speculative args without a config");
+
+  ModelAdapter::AppendSpeculativeLaunchArgs(
+      &args, json{{"method", "mtp"}, {"num_speculative_tokens", 2}});
+  const std::vector<std::string> expected = {
+      "--parallel", "4", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"};
+  Expect(args == expected, "expected llama-server MTP draft args");
+
+  for (const json& invalid : {json{{"method", "eagle"}, {"num_speculative_tokens", 2}},
+                              json{{"method", "mtp"}, {"num_speculative_tokens", 0}}}) {
+    bool rejected = false;
+    try {
+      ModelAdapter::AppendSpeculativeLaunchArgs(&args, invalid);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    Expect(rejected, "expected an unsupported speculative config to be rejected");
+  }
+}
+
 }  // namespace
 
 int model_adapter_tests() {
   TestFamilyDetection();
   TestGemmaLaunchArgs();
   TestQwen4LaunchArgs();
+  TestSpeculativeLaunchArgs();
   TestInteractionPayloadAdaptation();
   TestPromptBuilder();
   TestSanitizers();

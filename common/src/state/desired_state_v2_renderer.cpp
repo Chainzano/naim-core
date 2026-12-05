@@ -725,10 +725,11 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("data_parallel_mode", state_.inference.data_parallel_mode);
   state_.inference.data_parallel_lb_mode =
       runtime_json.value("data_parallel_lb_mode", state_.inference.data_parallel_lb_mode);
-  state_.inference.distributed_backend = runtime_json.value(
-      "distributed_backend",
-      state_.inference.runtime_engine == "llama.cpp" ? std::string("llama_rpc")
-                                                     : std::string("mp"));
+  // llama.cpp planes are replicas and have no distributed backend.
+  state_.inference.distributed_backend =
+      state_.inference.runtime_engine == "llama.cpp"
+          ? std::string{}
+          : runtime_json.value("distributed_backend", std::string("mp"));
   state_.inference.worker_selection_policy = "prefer-free-then-share";
   state_.inference.net_if = "eth0";
   state_.inference.models_root = "/naim/shared/models";
@@ -911,11 +912,9 @@ void DesiredStateV2Renderer::RenderInferInstance() {
     return;
   }
 
+  // llama.cpp: one gateway infer and one llama-server infer for each replica.
   const int infer_count =
-      state_.inference.runtime_engine == "llama.cpp" &&
-              state_.inference.distributed_backend == "llama_rpc"
-          ? InferReplicaCount() + 1
-          : 1;
+      state_.inference.runtime_engine == "llama.cpp" ? InferReplicaCount() + 1 : 1;
   std::vector<InstanceSpec> rendered_infers;
   rendered_infers.reserve(infer_count);
 
@@ -1061,14 +1060,8 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
         {"NAIM_PRIVATE_DISK_PATH", "/naim/private"},
         {"NAIM_WORKER_RUNTIME_STATUS_PATH", "/naim/private/worker-runtime-status.json"},
     };
-    if (state_.inference.distributed_backend == "llama_rpc") {
-      const int rpc_port = StableLlamaRpcWorkerPort(state_.plane_name, worker.name);
-      worker.environment["NAIM_WORKER_RPC_PORT"] = std::to_string(rpc_port);
-      worker.environment["NAIM_WORKER_RPC_HOST"] = "0.0.0.0";
-      worker.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-          worker.name + ":" + std::to_string(rpc_port);
-    } else if (state_.inference.runtime_engine == "vllm" &&
-               state_.inference.distributed_backend == "ray") {
+    if (state_.inference.runtime_engine == "vllm" &&
+        state_.inference.distributed_backend == "ray") {
       worker.environment["NAIM_VLLM_RAY_ADDRESS"] =
           BuildInferInstanceName() + ":" + std::to_string(state_.inference.rendezvous_port);
       worker.environment["NAIM_VLLM_RAY_PORT"] =
@@ -1085,9 +1078,8 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
         {"naim.role", "worker"},
         {"naim.node", worker.node_name},
     };
-    if (state_.inference.runtime_engine == "vllm") {
-      worker.labels["naim.resource.role"] = "gpu-slot";
-    }
+    // The worker holds the GPU of the plane; the infer process uses it.
+    worker.labels["naim.resource.role"] = "gpu-slot";
     if (worker_json_.contains("publish") && worker_json_.at("publish").is_array()) {
       for (const auto& port_json : worker_json_.at("publish")) {
         worker.published_ports.push_back(PublishedPort{
@@ -1099,17 +1091,13 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
     }
     state_.instances.push_back(worker);
 
-    if (state_.inference.distributed_backend == "llama_rpc" ||
+    if (state_.inference.runtime_engine == "llama.cpp" ||
         state_.inference.runtime_engine == "vllm") {
       WorkerGroupMemberSpec member;
       member.name = worker.name;
       member.infer_instance_name = InferInstanceNameForWorker(worker_index);
       member.node_name = worker.node_name;
       member.gpu_device = worker.gpu_device.value_or("");
-      member.rpc_port =
-          state_.inference.distributed_backend == "llama_rpc"
-              ? std::stoi(worker.environment.at("NAIM_WORKER_RPC_PORT"))
-              : 0;
       member.rank = worker_index;
       member.replica_group_id = member.infer_instance_name.empty() ? worker.name : member.infer_instance_name;
       const int replica_groups = std::max(1, InferReplicaCount());
@@ -1911,8 +1899,7 @@ bool DesiredStateV2Renderer::InferEnabled() const {
 }
 
 int DesiredStateV2Renderer::InferReplicaCount() const {
-  if (!(state_.inference.runtime_engine == "llama.cpp" &&
-        state_.inference.distributed_backend == "llama_rpc")) {
+  if (state_.inference.runtime_engine != "llama.cpp") {
     return 1;
   }
   return std::max(1, infer_json_.value("replicas", 1));
@@ -1999,7 +1986,9 @@ std::string DesiredStateV2Renderer::ResolveInferNodeName(int infer_index) const 
       return *legacy_node_name;
     }
   }
-  if (InferReplicaCount() > 1 && infer_index > 0) {
+  // A llama.cpp replica infer runs on the node of its workers, because it uses
+  // their GPUs directly.
+  if (infer_index > 0) {
     const int replica_index = infer_index - 1;
     const int workers_per_replica = std::max(1, WorkerCount() / InferReplicaCount());
     const int worker_index = std::min(WorkerCount() - 1, replica_index * workers_per_replica);
@@ -2377,9 +2366,8 @@ std::string DesiredStateV2Renderer::DefaultInferRuntimeBackend() const {
   if (state_.inference.runtime_engine == "vllm") {
     return "vllm";
   }
-  if (state_.inference.runtime_engine == "llama.cpp" &&
-      state_.inference.distributed_backend == "llama_rpc") {
-    return "llama-rpc-head";
+  if (state_.inference.runtime_engine == "llama.cpp") {
+    return "llama-server";
   }
   return "auto";
 }
@@ -2387,10 +2375,6 @@ std::string DesiredStateV2Renderer::DefaultInferRuntimeBackend() const {
 std::string DesiredStateV2Renderer::DefaultWorkerBootMode() const {
   if (state_.inference.runtime_engine == "vllm") {
     return state_.inference.distributed_backend == "ray" ? "vllm-ray" : "vllm-slot";
-  }
-  if (state_.inference.runtime_engine == "llama.cpp" &&
-      state_.inference.distributed_backend == "llama_rpc") {
-    return "llama-rpc";
   }
   return "llama-idle";
 }
@@ -2548,9 +2532,10 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
   if (settings.worker_group_id.empty()) {
     settings.worker_group_id = "default-worker-group";
   }
-  if (settings.distributed_backend.empty()) {
-    settings.distributed_backend =
-        settings.runtime_engine == "llama.cpp" ? "llama_rpc" : "mp";
+  if (settings.runtime_engine == "llama.cpp") {
+    settings.distributed_backend.clear();
+  } else if (settings.distributed_backend.empty()) {
+    settings.distributed_backend = "mp";
   }
   if (settings.runtime_engine == "vllm" && settings.kv_cache_dtype == "auto" &&
       state_.turboquant.has_value() && state_.turboquant->enabled) {

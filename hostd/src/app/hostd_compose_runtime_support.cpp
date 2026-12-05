@@ -276,10 +276,6 @@ bool HostdComposeRuntimeSupport::TurboQuantRuntimeBinaryExists(
     return std::filesystem::exists(
         repo_root / "build-turboquant" / "linux" / "x64" / "bin" / "llama-server");
   }
-  if (image == "naim/worker-runtime:dev") {
-    return std::filesystem::exists(
-        repo_root / "build-turboquant" / "linux" / "x64" / "bin" / "rpc-server");
-  }
   return true;
 }
 

@@ -14,7 +14,7 @@ EOF
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
 
-plane_name="v2-llama-rpc-backend"
+plane_name="v2-llama-backend"
 desired_state_path=""
 controller_url="http://127.0.0.1:18080"
 artifacts_root="/var/lib/naim-node/artifacts"

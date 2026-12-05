@@ -41,7 +41,7 @@ naim::DesiredState BuildState(
                                                      {"served_model_name", "qwen-test"},
                                                      }},
                                                    {"runtime",
-                                                    {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+                                                    {{"engine", "llama.cpp"}, {"workers", 1}}},
                                                    {"topology",
                                                     {{"nodes",
                                                       json::array(

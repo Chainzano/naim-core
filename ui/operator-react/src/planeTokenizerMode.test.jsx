@@ -32,7 +32,7 @@ describe("plane vLLM tokenizer mode", () => {
 
   it("does not send a tokenizer mode for llama.cpp", () => {
     const state = buildDesiredStateV2FromForm(vllmForm({
-      runtimeEngine: "llama.cpp", distributedBackend: "llama_rpc", vllmTokenizerMode: "inkling",
+      runtimeEngine: "llama.cpp", vllmTokenizerMode: "inkling",
     }));
     expect(state.runtime.tokenizer_mode).toBeUndefined();
   });

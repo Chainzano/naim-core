@@ -170,7 +170,7 @@ struct World {
          {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
           {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
           {"served_model_name", "qwen"}}},
-        {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+        {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
         {"infer", {{"replicas", 1}}},
         {"skills", {{"enabled", true}, {"factory_skill_ids", kPlaneSkills}}},
         {"app", {{"enabled", false}}},

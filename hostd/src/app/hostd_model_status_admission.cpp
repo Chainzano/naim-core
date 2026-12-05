@@ -72,7 +72,6 @@ RuntimeStatus HostdModelStatusAdmission::Admit(
   status.primary_infer_node = state.inference.primary_infer_node;
   status.control_root = state.control_root;
   status.controller_url.clear();
-  status.rpc_endpoint.clear();
   status.upstream_models_url.clear();
   status.inference_health_url.clear();
   status.gateway_health_url.clear();
@@ -105,9 +104,6 @@ RuntimeStatus HostdModelStatusAdmission::Admit(
     status.upstream_models_url = api + "/v1/models";
     status.gateway_health_url = gateway + "/health";
     status.gateway_listen = gateway;
-  } else if (const auto found = instance.environment.find("NAIM_WORKER_RPC_ENDPOINT");
-             found != instance.environment.end()) {
-    status.rpc_endpoint = found->second;
   }
   return status;
 }

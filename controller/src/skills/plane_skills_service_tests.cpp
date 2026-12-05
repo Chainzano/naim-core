@@ -1485,7 +1485,7 @@ naim::DesiredState BuildStoredDesiredState(
      {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
       {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
       {"served_model_name", plane_name + "-model"}}},
-    {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+    {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
     {"infer", {{"replicas", 1}}},
     {"skills", {{"enabled", true}, {"factory_skill_ids", factory_skill_ids}}},
     {"app", {{"enabled", false}}},

@@ -47,7 +47,6 @@ naim::DesiredState BuildRenderedState(int max_num_seqs, bool enable_knowledge_sk
                         {"runtime",
                          {
                           {"engine", "llama.cpp"},
-                          {"distributed_backend", "llama_rpc"},
                           {"workers", 1},
                           {"max_model_len", 4096},
                           {"llama_ctx_size", 4096},

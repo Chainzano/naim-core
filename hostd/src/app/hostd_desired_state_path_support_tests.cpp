@@ -208,7 +208,6 @@ int hostd_desired_state_path_support_tests() {
     planted.controller_url = "https://unrelated.invalid/controller";
     planted.upstream_models_url = "https://unrelated.invalid/models";
     planted.gateway_listen = "https://unrelated.invalid/gateway";
-    planted.rpc_endpoint = "unrelated.invalid:1234";
     planted.active_model_id = "unrelated-model";
     planted.model_path = "/etc/naim/synthetic-key";
     planted.cached_local_model_path = planted.model_path;
@@ -218,7 +217,7 @@ int hostd_desired_state_path_support_tests() {
     planted.supervisor_pid = 123458;
     planted.ready = true;
     const auto admitted = naim::hostd::HostdModelStatusAdmission{}.Admit(planted, state, state.instances.front());
-    Expect(admitted.controller_url.empty() && admitted.rpc_endpoint.empty() &&
+    Expect(admitted.controller_url.empty() &&
                admitted.upstream_models_url.starts_with("http://127.0.0.1:") &&
                admitted.gateway_listen.starts_with("http://127.0.0.1:") &&
                admitted.model_path == *state.bootstrap_model->local_path &&

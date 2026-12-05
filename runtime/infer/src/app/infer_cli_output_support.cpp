@@ -194,7 +194,7 @@ void PrintLaunchPlan(const RuntimeConfig& config) {
   }
   if (worker_group.is_object()) {
     std::cout << "  worker-group=id:" << worker_group.value("group_id", std::string{})
-              << " backend:" << worker_group.value("distributed_backend", std::string{"llama_rpc"})
+              << " backend:" << worker_group.value("distributed_backend", std::string{})
               << " expected_workers:" << worker_group.value("expected_workers", 0)
               << " rendezvous_port:" << worker_group.value("rendezvous_port", 29500) << "\n";
   }

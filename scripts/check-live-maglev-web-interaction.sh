@@ -127,7 +127,6 @@ cat >"${desired_state_path}" <<EOF
   },
   "runtime": {
     "engine": "llama.cpp",
-    "distributed_backend": "llama_rpc",
     "workers": 1
   },
   "topology": {
@@ -405,7 +404,7 @@ runtime_status = {
     "instance_name": "infer-maglev",
     "instance_role": "infer",
     "node_name": "local-hostd",
-    "runtime_backend": "llama-rpc-head",
+    "runtime_backend": "llama-server",
     "active_model_id": "/models/qwen",
     "active_served_model_name": "qwen-maglev",
     "cached_local_model_path": "/models/qwen",

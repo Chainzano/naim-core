@@ -35,7 +35,7 @@ export function ModelEngineSection() {
                   updatePlaneDialogForm(setDialog, (current) => ({
                     ...current,
                     runtimeEngine: event.target.value,
-                    distributedBackend: event.target.value === "vllm" ? "mp" : "llama_rpc",
+                    distributedBackend: "mp",
                     inferReplicas: event.target.value === "vllm" ? 1 : current.inferReplicas,
                   }))
                 }
@@ -44,25 +44,20 @@ export function ModelEngineSection() {
                 <option value="vllm">vLLM</option>
               </select>
             </label>
-            <label className="field-label">
-              <InfoLabel info={FIELD_INFO.distributedBackend}>Backend</InfoLabel>
-              <select
-                className="text-input"
-                value={form.runtimeEngine === "vllm" ? form.distributedBackend : "llama_rpc"}
-                onChange={bindText("distributedBackend")}
-                disabled={form.runtimeEngine !== "vllm"}
-              >
-                {form.runtimeEngine === "vllm" ? (
-                  <>
-                    <option value="mp">mp</option>
-                    <option value="ray">ray</option>
-                    <option value="local">local</option>
-                  </>
-                ) : (
-                  <option value="llama_rpc">llama_rpc</option>
-                )}
-              </select>
-            </label>
+            {form.runtimeEngine === "vllm" ? (
+              <label className="field-label">
+                <InfoLabel info={FIELD_INFO.distributedBackend}>Backend</InfoLabel>
+                <select
+                  className="text-input"
+                  value={form.distributedBackend}
+                  onChange={bindText("distributedBackend")}
+                >
+                  <option value="mp">mp</option>
+                  <option value="ray">ray</option>
+                  <option value="local">local</option>
+                </select>
+              </label>
+            ) : null}
           </>
         ) : null}
         <label className="field-label">

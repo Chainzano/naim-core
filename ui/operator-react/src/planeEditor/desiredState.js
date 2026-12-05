@@ -1,6 +1,6 @@
 import { buildSkillProgramsState } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, DEFAULT_SUPPORTED_RESPONSE_LANGUAGES, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_ENGINE, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_LANGUAGES, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
-import { reasoningControlsAvailable } from "./validation.js";
+import { mtpControlsAvailable, reasoningControlsAvailable } from "./validation.js";
 import { buildDesiredStateAppFromEntry, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, parseEnvText, parseGpuMemoryText, parseNumber } from "./formHelpers.js";
 
 export function buildDesiredStateV2FromForm(form) {
@@ -55,14 +55,12 @@ export function buildDesiredStateV2FromForm(form) {
       engine: form.planeMode === "compute" ? "custom" : form.runtimeEngine || "llama.cpp",
       gpu_backend: form.gpuBackend || "cuda",
       workers: parseNumber(form.workers, 1),
-      ...(form.planeMode === "llm"
+      ...(form.planeMode === "llm" && form.runtimeEngine === "vllm"
         ? {
             distributed_backend:
-              form.runtimeEngine === "vllm"
-                ? (form.distributedBackend === "ray" || form.distributedBackend === "local"
-                    ? form.distributedBackend
-                    : "mp")
-                : form.distributedBackend === "local" ? "local" : "llama_rpc",
+              form.distributedBackend === "ray" || form.distributedBackend === "local"
+                ? form.distributedBackend
+                : "mp",
           }
         : {}),
       max_model_len: parseNumber(form.maxModelLen, 8192),
@@ -179,12 +177,12 @@ export function buildDesiredStateV2FromForm(form) {
         desiredState.runtime.vllm_tuned_config_folder =
           String(form.vllmTunedConfigFolder || "").trim();
       }
-      if (form.vllmMtpEnabled) {
-        desiredState.runtime.speculative_config = {
-          method: "mtp",
-          num_speculative_tokens: parseNumber(form.vllmMtpTokens, 1),
-        };
-      }
+    }
+    if (mtpControlsAvailable(form) && form.mtpEnabled) {
+      desiredState.runtime.speculative_config = {
+        method: "mtp",
+        num_speculative_tokens: parseNumber(form.mtpTokens, 1),
+      };
     }
     desiredState.model = {
       source,

@@ -31,14 +31,13 @@ int InteractionReplicaGroupSummaryBuilder::CountExpectedHybridApiEndpoints(
 InteractionReplicaGroupSummary InteractionReplicaGroupSummaryBuilder::Build(
     const naim::DesiredState& desired_state,
     const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
-  const bool llama_rpc_runtime =
-      desired_state.inference.runtime_engine == "llama.cpp" &&
-      desired_state.inference.distributed_backend == "llama_rpc";
+  const bool llama_replica_runtime =
+      desired_state.inference.runtime_engine == "llama.cpp";
   const bool hybrid_data_parallel =
       naim::DataParallelEnabled(desired_state.inference) &&
       desired_state.inference.data_parallel_lb_mode == naim::kDataParallelLbModeHybrid;
   InteractionReplicaGroupSummary summary;
-  if (llama_rpc_runtime) {
+  if (llama_replica_runtime) {
     std::map<std::string, std::pair<int, int>> groups;
     for (const auto& member : desired_state.worker_group.members) {
       if (!member.enabled) {

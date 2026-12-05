@@ -10,7 +10,8 @@ namespace naim::infer {
 inline bool RuntimeStatusRequiresReplicaTopologyReady(
     const RuntimeConfig& config,
     const std::string& backend) {
-  if (backend == "llama-rpc-head" && config.replica_upstreams.empty()) {
+  if ((backend == "llama-server" || backend == "llama-rpc-head") &&
+      config.replica_upstreams.empty()) {
     return false;
   }
   return naim::RuntimeRequiresWorkerTopology(config.runtime_engine,

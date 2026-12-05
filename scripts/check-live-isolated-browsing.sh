@@ -112,7 +112,6 @@ cat >"${desired_state_path}" <<EOF
   },
   "runtime": {
     "engine": "llama.cpp",
-    "distributed_backend": "llama_rpc",
     "workers": 1
   },
   "topology": {

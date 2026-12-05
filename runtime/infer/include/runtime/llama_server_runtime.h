@@ -14,22 +14,22 @@
 
 namespace naim::infer {
 
-class LlamaRpcRuntime final {
+// Runs llama-server on the GPUs of this infer container and serves the
+// NAIM infer API in front of it. One instance is one llama.cpp replica.
+class LlamaServerRuntime final {
  public:
-  LlamaRpcRuntime(
+  LlamaServerRuntime(
       const RuntimeConfig& config,
       std::string started_at,
       InferSignalService& signal_service);
 
-  LlamaRpcRuntime(const LlamaRpcRuntime&) = delete;
-  LlamaRpcRuntime& operator=(const LlamaRpcRuntime&) = delete;
+  LlamaServerRuntime(const LlamaServerRuntime&) = delete;
+  LlamaServerRuntime& operator=(const LlamaServerRuntime&) = delete;
 
   int Run();
 
  private:
   std::string ResolveModelPath() const;
-  std::string BuildRpcServerList() const;
-  bool WaitForRpcServersReady(const std::string& rpc_servers, int timeout_sec);
   bool EnsureLocalServerReady(int timeout_sec);
   void StartServerLogPump(int read_fd);
   void StopServerLogPump();

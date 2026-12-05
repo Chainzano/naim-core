@@ -98,9 +98,9 @@ Current plane deployment contract:
 - workers may share GPUs; the allocation is soft rather than exclusive
 
 The current implementation keeps worker count and infer topology tightly coupled, but the hard
-validator guarantee today is narrower: for replica-parallel `llama.cpp + llama_rpc`, `runtime.workers`
-must be divisible by `infer.replicas`. Documentation should not overstate this as a universal
-`worker_count == infer_count` invariant.
+validator guarantee today is narrower: for replica-parallel `llama.cpp`, `runtime.workers`
+must be divisible by `infer.replicas`, and the workers of one replica must be on one node.
+Documentation should not overstate this as a universal `worker_count == infer_count` invariant.
 
 ## Runtime And Data Flow
 

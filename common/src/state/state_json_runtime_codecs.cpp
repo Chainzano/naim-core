@@ -114,7 +114,6 @@ json StateJsonRuntimeCodecs::ToJson(const WorkerGroupMemberSpec& member) {
       {"data_parallel_api_endpoint", member.data_parallel_api_endpoint},
       {"data_parallel_head_address", member.data_parallel_head_address},
       {"data_parallel_rpc_port", member.data_parallel_rpc_port},
-      {"rpc_port", member.rpc_port},
       {"gpu_fraction", member.gpu_fraction},
       {"share_mode", naim::ToString(member.share_mode)},
       {"priority", member.priority},
@@ -277,7 +276,6 @@ WorkerGroupMemberSpec StateJsonRuntimeCodecs::WorkerGroupMemberSpecFromJson(
   member.data_parallel_head_address =
       value.value("data_parallel_head_address", std::string{});
   member.data_parallel_rpc_port = value.value("data_parallel_rpc_port", 0);
-  member.rpc_port = value.value("rpc_port", member.data_parallel_rpc_port);
   member.gpu_fraction = value.value("gpu_fraction", 0.0);
   member.share_mode =
       ParseGpuShareMode(value.value("share_mode", std::string("exclusive")));
@@ -296,8 +294,10 @@ WorkerGroupSpec StateJsonRuntimeCodecs::WorkerGroupSpecFromJson(
   WorkerGroupSpec group;
   group.group_id = value.value("group_id", std::string{});
   group.infer_instance_name = value.value("infer_instance_name", std::string{});
-  group.distributed_backend =
-      value.value("distributed_backend", std::string("llama_rpc"));
+  group.distributed_backend = value.value("distributed_backend", std::string{});
+  if (group.distributed_backend == "llama_rpc") {
+    group.distributed_backend.clear();
+  }
   group.rendezvous_host = value.value("rendezvous_host", std::string{});
   group.rendezvous_port = value.value("rendezvous_port", 29500);
   group.expected_workers = value.value("expected_workers", 0);

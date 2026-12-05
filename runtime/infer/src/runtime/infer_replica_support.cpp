@@ -77,8 +77,7 @@ ReplicaTopology InspectReplicaTopology(const RuntimeConfig& config) {
   topology.data_parallel_mode = config.data_parallel_mode.empty() ? "off" : config.data_parallel_mode;
   topology.data_parallel_lb_mode =
       config.data_parallel_lb_mode.empty() ? "external" : config.data_parallel_lb_mode;
-  const bool llama_rpc_runtime =
-      config.runtime_engine == "llama.cpp" && config.distributed_backend == "llama_rpc";
+  const bool llama_replica_runtime = config.runtime_engine == "llama.cpp";
   const bool hybrid_mode = false;
 
   const json configured_members = config.worker_group.value("members", json::array());
@@ -99,7 +98,7 @@ ReplicaTopology InspectReplicaTopology(const RuntimeConfig& config) {
     return topology;
   }
 
-  if (llama_rpc_runtime) {
+  if (llama_replica_runtime) {
     int expected_workers = 0;
     for (const auto& member : configured_members) {
       if (!member.is_object() || !member.value("enabled", true)) {
@@ -125,9 +124,9 @@ ReplicaTopology InspectReplicaTopology(const RuntimeConfig& config) {
     topology.data_parallel_size = 0;
     topology.data_parallel_size_local_max = 0;
     if (topology.replica_groups_degraded > 0) {
-      AddUniqueReason(&topology.degraded_reasons, "rpc_worker_group_partial");
+      AddUniqueReason(&topology.degraded_reasons, "worker_group_partial");
       if (topology.ready_worker_members == 0) {
-        AddUniqueReason(&topology.degraded_reasons, "no_ready_rpc_workers");
+        AddUniqueReason(&topology.degraded_reasons, "no_ready_workers");
       }
     }
     return topology;

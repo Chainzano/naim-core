@@ -8,6 +8,8 @@ echo "[naim-worker] control_root=${NAIM_CONTROL_ROOT:-unknown}"
 echo "[naim-worker] boot_mode=${boot_mode}"
 
 case "${boot_mode}" in
+  # llama-rpc is the old boot mode of stored llama.cpp planes; the worker now
+  # only holds the GPU slot.
   llama-load|llama-idle|llama-rpc)
     exec /runtime/bin/naim-workerd
     ;;

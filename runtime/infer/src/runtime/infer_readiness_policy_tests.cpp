@@ -13,27 +13,26 @@ void Expect(bool condition, const std::string &message) {
   }
 }
 
-void LlamaRpcLeafDoesNotRequireReplicaTopology() {
+void LlamaReplicaDoesNotRequireReplicaTopology() {
   naim::infer::RuntimeConfig config;
   config.runtime_engine = "llama.cpp";
-  config.distributed_backend = "llama_rpc";
 
-  Expect(!naim::infer::RuntimeStatusRequiresReplicaTopologyReady(
-             config, "llama-rpc-head"),
-         "llama-rpc leaf should not gate its own status on replica topology");
-  std::cout << "ok: infer-readiness-llama-rpc-leaf\n";
+  for (const auto* backend : {"llama-server", "llama-rpc-head"}) {
+    Expect(!naim::infer::RuntimeStatusRequiresReplicaTopologyReady(config, backend),
+           "a llama.cpp replica should not gate its own status on replica topology");
+  }
+  std::cout << "ok: infer-readiness-llama-replica\n";
 }
 
-void LlamaRpcGatewayRequiresReplicaTopology() {
+void LlamaGatewayRequiresReplicaTopology() {
   naim::infer::RuntimeConfig config;
   config.runtime_engine = "llama.cpp";
-  config.distributed_backend = "llama_rpc";
   config.replica_upstreams.push_back("http://infer-a:18087");
 
   Expect(naim::infer::RuntimeStatusRequiresReplicaTopologyReady(
-             config, "llama-rpc-gateway"),
-         "llama-rpc gateway should gate status on replica topology");
-  std::cout << "ok: infer-readiness-llama-rpc-gateway\n";
+             config, "llama-gateway"),
+         "the llama.cpp gateway should gate status on replica topology");
+  std::cout << "ok: infer-readiness-llama-gateway\n";
 }
 
 void LocalRuntimeRequiresReplicaTopologyByDefault() {
@@ -256,8 +255,8 @@ void UpstreamHealthWatchStopsAfterFailuresInARow() {
 }
 
 int infer_readiness_policy_tests() {
-  LlamaRpcLeafDoesNotRequireReplicaTopology();
-  LlamaRpcGatewayRequiresReplicaTopology();
+  LlamaReplicaDoesNotRequireReplicaTopology();
+  LlamaGatewayRequiresReplicaTopology();
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();

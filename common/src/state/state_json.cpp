@@ -38,9 +38,11 @@ void NormalizeInferenceSettings(InferenceRuntimeSettings* settings) {
   if (settings->worker_group_id.empty()) {
     settings->worker_group_id = "default-worker-group";
   }
-  if (settings->distributed_backend.empty()) {
-    settings->distributed_backend =
-        settings->runtime_engine == "llama.cpp" ? "llama_rpc" : "mp";
+  if (settings->runtime_engine == "llama.cpp") {
+    // llama.cpp planes are replicas; stored states can carry the old llama_rpc or local.
+    settings->distributed_backend.clear();
+  } else if (settings->distributed_backend.empty()) {
+    settings->distributed_backend = "mp";
   }
   if (settings->data_parallel_mode.empty()) {
     settings->data_parallel_mode = kDataParallelModeOff;
@@ -904,10 +906,6 @@ DesiredState DesiredStateFromJson(const json& value) {
         member.name = instance.name;
         member.node_name = instance.node_name;
         member.gpu_device = instance.gpu_device.value_or("");
-        if (const auto rpc_port_it = instance.environment.find("NAIM_WORKER_RPC_PORT");
-            rpc_port_it != instance.environment.end() && !rpc_port_it->second.empty()) {
-          member.rpc_port = std::stoi(rpc_port_it->second);
-        }
         member.rank = next_rank++;
         member.gpu_fraction = instance.gpu_fraction;
         member.share_mode = instance.share_mode;

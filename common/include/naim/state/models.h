@@ -194,7 +194,8 @@ struct InferenceRuntimeSettings {
   std::string data_parallel_lb_mode = "external";
   int api_server_count = 0;
   std::string worker_group_id;
-  std::string distributed_backend = "llama_rpc";
+  // vLLM: mp, ray or local. llama.cpp planes are replicas and leave it empty.
+  std::string distributed_backend;
   std::string worker_selection_policy = "prefer-free-then-share";
   std::string net_if = "eth0";
   std::string models_root = "/naim/shared/models";
@@ -253,7 +254,6 @@ struct WorkerGroupMemberSpec {
   std::string infer_instance_name;
   std::string node_name;
   std::string gpu_device;
-  int rpc_port = 0;
   int rank = 0;
   std::string replica_group_id;
   int replica_index = 0;
@@ -278,7 +278,7 @@ struct WorkerGroupMemberSpec {
 struct WorkerGroupSpec {
   std::string group_id;
   std::string infer_instance_name;
-  std::string distributed_backend = "llama_rpc";
+  std::string distributed_backend;
   std::string rendezvous_host;
   int rendezvous_port = 29500;
   int expected_workers = 0;

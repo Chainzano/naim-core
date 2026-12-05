@@ -587,117 +587,6 @@ void CommandRewriteInferRuntimeConfig(const std::map<std::string, std::string>& 
   WriteJsonFile(RequireValue(options, "output"), payload);
 }
 
-void CommandPrepareLlamaRpcReplicas(const std::map<std::string, std::string>& options) {
-  const std::filesystem::path bench_root = RequireValue(options, "bench-root");
-  const std::string model_path = RequireValue(options, "model-path");
-  const std::string served_model = RequireValue(options, "served-model");
-  const int ctx_size = ParseInt(RequireValue(options, "ctx-size"));
-  const int threads = ParseInt(RequireValue(options, "threads"));
-  const int gpu_layers = ParseInt(RequireValue(options, "gpu-layers"));
-  const int replica_count = ParseInt(RequireValue(options, "replica-count"));
-  const int base_port = ParseInt(RequireValue(options, "base-port"));
-  const int rpc_base_port = ParseInt(RequireValue(options, "rpc-base-port"));
-  const int max_num_seqs = ParseInt(RequireValue(options, "max-num-seqs"));
-  const double gpu_memory_utilization =
-      ParseDouble(RequireValue(options, "gpu-memory-utilization"));
-
-  for (int index = 0; index < replica_count; ++index) {
-    const std::filesystem::path replica_root = bench_root / ("replica-" + std::to_string(index));
-    const std::filesystem::path control_root = replica_root / "control";
-    std::filesystem::create_directories(control_root / "worker-group");
-    std::filesystem::create_directories(replica_root / "worker-private");
-    std::filesystem::create_directories(replica_root / "infer-logs");
-
-    const json active_model = {
-        {"model_id", "Qwen/Qwen3.5-9B"},
-        {"served_model_name", served_model},
-        {"cached_runtime_model_path", model_path},
-        {"cached_local_model_path", model_path},
-        {"runtime_model_path", model_path},
-        {"model_path", model_path},
-    };
-    WriteJsonFile(control_root / "active-model.json", active_model);
-    WriteJsonFile(control_root / "gateway-plan.json", json{{"version", 1}, {"status", "applied"}});
-
-    const int gateway_port = base_port + index * 100;
-    const int llama_port = gateway_port + 1;
-    const int api_port = gateway_port + 2;
-    const int rpc_port = rpc_base_port + index * 100;
-    const int rendezvous_port = 29500 + index;
-
-    const json config = {
-        {"plane", {{"name", "llama-rpc-replica-" + std::to_string(index)}, {"control_root", control_root.string()}}},
-        {"control", {{"root", control_root.string()}, {"controller_url", "http://127.0.0.1:18080"}}},
-        {"gpu_nodes", json::array()},
-        {"serving_workers", json::array()},
-        {"inference",
-         {{"primary_infer_node", "local-hostd"},
-          {"runtime_engine", "llama.cpp"},
-          {"distributed_backend", "llama_rpc"},
-          {"data_parallel_mode", "off"},
-          {"data_parallel_lb_mode", "external"},
-          {"api_server_count", 1},
-          {"worker_group_id", "llama-rpc-group-" + std::to_string(index)},
-          {"worker_selection_policy", "prefer-free-then-share"},
-          {"net_if", "lo"},
-          {"models_root", (replica_root / "models").string()},
-          {"model_cache_dir", (replica_root / "models" / "cache").string()},
-          {"gguf_cache_dir", std::filesystem::path(model_path).parent_path().string()},
-          {"infer_log_dir", (replica_root / "infer-logs").string()},
-          {"api_port", api_port},
-          {"llama_port", llama_port},
-          {"max_model_len", ctx_size},
-          {"max_num_seqs", max_num_seqs},
-          {"gpu_memory_utilization", gpu_memory_utilization},
-          {"llama_ctx_size", ctx_size},
-          {"llama_threads", threads},
-          {"llama_gpu_layers", gpu_layers},
-          {"rendezvous_port", rendezvous_port}}},
-        {"worker_group",
-         {{"group_id", "llama-rpc-group-" + std::to_string(index)},
-          {"infer_instance_name", "infer-llama-rpc-replica-" + std::to_string(index)},
-          {"distributed_backend", "llama_rpc"},
-          {"rendezvous_host", "infer-llama-rpc-replica-" + std::to_string(index)},
-          {"rendezvous_port", rendezvous_port},
-          {"expected_workers", 1},
-          {"worker_selection_policy", "prefer-free-then-share"},
-          {"members",
-           json::array({{
-               {"name", "worker-" + std::to_string(index)},
-               {"instance_name", "worker-" + std::to_string(index)},
-               {"node_name", "local-hostd"},
-               {"gpu_device", ""},
-               {"rank", 0},
-               {"replica_group_id", "llama-rpc-group-" + std::to_string(index)},
-               {"replica_index", 0},
-               {"replica_size", 1},
-               {"replica_leader", true},
-               {"data_parallel_rank", 0},
-               {"data_parallel_size", 1},
-               {"data_parallel_size_local", 1},
-               {"data_parallel_start_rank", 0},
-               {"data_parallel_api_endpoint", false},
-               {"data_parallel_head_address", ""},
-               {"data_parallel_rpc_port", rpc_port},
-               {"rpc_port", rpc_port},
-               {"rpc_endpoint", "127.0.0.1:" + std::to_string(rpc_port)},
-               {"colocated_with_primary_infer", true},
-               {"gpu_fraction", 1.0},
-               {"share_mode", "exclusive"},
-               {"priority", 100},
-               {"preemptible", false},
-               {"enabled", true},
-               {"leader", true},
-           }})}}},
-        {"gateway",
-         {{"listen_host", "127.0.0.1"},
-          {"listen_port", gateway_port},
-          {"server_name", "llama-rpc-replica-" + std::to_string(index) + ".local"}}},
-    };
-    WriteJsonFile(replica_root / "infer-runtime.json", config);
-  }
-}
-
 void CommandBenchmarkOpenAiMultiBase(const std::map<std::string, std::string>& options) {
   ExecuteBenchmark(
       ParseList(RequireValue(options, "base-urls")),
@@ -986,10 +875,6 @@ int main(int argc, char** argv) {
     }
     if (command == "rewrite-infer-runtime-config") {
       CommandRewriteInferRuntimeConfig(options);
-      return 0;
-    }
-    if (command == "prepare-llama-rpc-replicas") {
-      CommandPrepareLlamaRpcReplicas(options);
       return 0;
     }
     if (command == "benchmark-openai-multi-base") {

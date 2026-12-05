@@ -13,8 +13,6 @@ namespace naim {
 inline constexpr const char* kDataParallelModeOff = "off";
 inline constexpr const char* kDataParallelLbModeExternal = "external";
 inline constexpr const char* kDataParallelLbModeHybrid = "hybrid";
-inline constexpr int kLlamaRpcWorkerPublishedPortBase = 40000;
-inline constexpr int kLlamaRpcWorkerPublishedPortSpan = 20000;
 
 inline uint32_t StablePortHash(const std::string& value) {
   uint32_t hash = 2166136261u;
@@ -23,15 +21,6 @@ inline uint32_t StablePortHash(const std::string& value) {
     hash *= 16777619u;
   }
   return hash;
-}
-
-inline int StableLlamaRpcWorkerPort(
-    const std::string& plane_name,
-    const std::string& worker_name) {
-  const uint32_t offset =
-      StablePortHash(plane_name + ":" + worker_name + ":llama-rpc") %
-      kLlamaRpcWorkerPublishedPortSpan;
-  return kLlamaRpcWorkerPublishedPortBase + static_cast<int>(offset);
 }
 
 inline std::string CanonicalDataParallelMode(const InferenceRuntimeSettings& inference) {

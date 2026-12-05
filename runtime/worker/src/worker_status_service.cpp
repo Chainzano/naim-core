@@ -111,8 +111,7 @@ naim::RuntimeStatus WorkerStatusService::BuildStatus(
   status.instance_name = config.instance_name;
   status.instance_role = config.instance_role;
   status.node_name = config.node_name;
-  status.runtime_backend =
-      config.boot_mode == "llama-rpc" ? "llama-rpc-worker" : "naim-worker";
+  status.runtime_backend = "naim-worker";
   status.runtime_phase = phase;
   status.runtime_pid = static_cast<int>(getpid());
   status.engine_pid = static_cast<int>(getpid());
@@ -122,7 +121,6 @@ naim::RuntimeStatus WorkerStatusService::BuildStatus(
   status.cached_local_model_path = model_path;
   status.gpu_device = config.gpu_device;
   status.enabled_gpu_nodes = config.gpu_device.empty() ? 0 : 1;
-  status.rpc_endpoint = config.rpc_endpoint;
   status.ready = ready;
   status.inference_ready = ready;
   status.launch_ready = ready;

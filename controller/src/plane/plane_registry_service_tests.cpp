@@ -147,7 +147,6 @@ void TestExecutionNodeRegistryPayload() {
   model.local_path = std::string("/models/qwen-placement");
   state.bootstrap_model = model;
   state.inference.runtime_engine = "llama.cpp";
-  state.inference.distributed_backend = "llama_rpc";
 
   naim::NodeInventory node;
   node.name = "worker-a";

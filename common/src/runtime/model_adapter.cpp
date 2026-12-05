@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <stdexcept>
 
 namespace naim::runtime {
 
@@ -345,6 +346,23 @@ void ModelAdapter::AdaptLaunchArgs(
     args->push_back("--reasoning-format");
     args->push_back("none");
   }
+}
+
+void ModelAdapter::AppendSpeculativeLaunchArgs(
+    std::vector<std::string>* args,
+    const json& speculative_config) {
+  if (args == nullptr || !speculative_config.is_object() || speculative_config.empty()) {
+    return;
+  }
+  const std::string method = speculative_config.value("method", std::string{});
+  const int draft_tokens = speculative_config.value("num_speculative_tokens", 0);
+  if (method != "mtp" || draft_tokens < 1) {
+    throw std::invalid_argument(
+        "llama.cpp speculative_config requires method mtp and positive num_speculative_tokens");
+  }
+  args->insert(
+      args->end(),
+      {"--spec-type", "draft-mtp", "--spec-draft-n-max", std::to_string(draft_tokens)});
 }
 
 std::string ModelAdapter::BuildLegacyChatPrompt(

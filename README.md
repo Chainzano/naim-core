@@ -11,10 +11,16 @@ This repository currently contains both sides of that split through `naim-contro
 model workflows, telemetry, and authenticated interaction endpoints for both application-backed
 planes and external clients such as Maglev.
 
-The current primary runtime path is `llama.cpp + llama_rpc` with support for:
+NAIM runs LLM planes on two engines:
+
+- `llama.cpp`: each replica runs `llama-server` directly on the GPUs of its workers, on one node.
+  More replicas give more throughput. A gateway infer sends requests to the replicas.
+- `vLLM`: one model instance can use tensor parallelism over several workers (`mp` or `ray`).
+
+Supported plane shapes:
 
 - single-replica LLM planes
-- replica-parallel LLM planes with an aggregator head and leaf infer replicas
+- replica-parallel LLM planes with a gateway infer and one infer per replica
 - backend-only inference planes for external clients
 - application-attached LLM planes
 - GPU worker planes without an infer service
@@ -34,7 +40,7 @@ The current primary runtime path is `llama.cpp + llama_rpc` with support for:
   or firewalls without needing a permanent public IP
 - node inventory scans on connect plus periodic rescans, with controller-derived `Storage` /
   `Worker` role assignment
-- `llama.cpp + llama_rpc` orchestration for co-located, same-host, and split-host GPU layouts
+- `llama.cpp` replica orchestration: each replica on one node, replicas on one or more nodes
 - controller-owned interaction endpoints:
   - `/api/v1/planes/<plane>/interaction/status`
   - `/api/v1/planes/<plane>/interaction/models`
@@ -63,7 +69,7 @@ At a high level:
   split
 - co-locating `naim` and `naim-node` on the same machine is a supported normal deployment shape
 - runtime containers are materialized from rendered compose artifacts and per-instance runtime configs
-- LLM planes use `llama.cpp` as the inference runtime and `llama_rpc` as the distributed backend by default
+- LLM planes use `llama.cpp` replicas or `vLLM` tensor parallelism
 
 Canonical node-role rules are currently:
 
@@ -77,12 +83,12 @@ role is enabled.
 Nodes that do not meet either rule stay connected and observable, but they are not eligible for
 role-dependent placement until a later scan changes their inventory classification.
 
-For replica-parallel `llama_rpc`, the effective instance topology is:
+For replica-parallel `llama.cpp`, the effective instance topology is:
 
 - `app` (optional)
-- `aggregator`
-- `infer` leaf replicas
-- `worker` GPU containers
+- `infer` gateway, without a GPU
+- one `infer` per replica, which runs `llama-server` on the GPUs of its workers
+- `worker` GPU slot containers, which hold the GPUs of a replica
 
 ## Repository Layout
 
@@ -103,8 +109,8 @@ Shipped examples live under [`config/`](./config):
 
 - [`v2-llm-backend-only`](./config/v2-llm-backend-only)
 - [`v2-llm-with-app`](./config/v2-llm-with-app)
-- [`v2-llama-rpc-backend`](./config/v2-llama-rpc-backend)
-- [`v2-llama-rpc-replicas`](./config/v2-llama-rpc-replicas)
+- [`v2-llama-backend`](./config/v2-llama-backend)
+- [`v2-llama-replicas`](./config/v2-llama-replicas)
 - [`v2-maglev-35b-2gpu`](./config/v2-maglev-35b-2gpu)
 - [`v2-gpu-worker`](./config/v2-gpu-worker)
 
@@ -247,7 +253,7 @@ Initialize a local controller DB:
 Validate a `desired-state.v2.json` bundle:
 
 ```bash
-"${BUILD_DIR}/naim-controller" validate-bundle --bundle config/v2-llama-rpc-backend
+"${BUILD_DIR}/naim-controller" validate-bundle --bundle config/v2-llama-backend
 ```
 
 Apply a v2 plane state directly:
@@ -256,21 +262,21 @@ Apply a v2 plane state directly:
 "${BUILD_DIR}/naim-controller" apply-state-file \
   --db var/controller.sqlite \
   --artifacts-root var/artifacts \
-  --state config/v2-llama-rpc-backend/desired-state.v2.json
+  --state config/v2-llama-backend/desired-state.v2.json
 ```
 
 Import a bundle directory that contains `desired-state.v2.json`:
 
 ```bash
 "${BUILD_DIR}/naim-controller" import-bundle \
-  --bundle config/v2-llama-rpc-backend \
+  --bundle config/v2-llama-backend \
   --db var/controller.sqlite
 ```
 
 Run a plane and wait for interaction readiness:
 
 ```bash
-./scripts/run-plane.sh v2-llama-rpc-backend
+./scripts/run-plane.sh v2-llama-backend
 ```
 
 That helper applies the plane, starts it through the controller, and waits until
@@ -362,12 +368,8 @@ Host telemetry includes CPU, memory, GPU, disk, and network summaries when avail
 
 Useful current scripts:
 
-- [`scripts/llama-rpc-smoke.sh`](./scripts/llama-rpc-smoke.sh)
-- [`scripts/llama-rpc-replica-benchmark.sh`](./scripts/llama-rpc-replica-benchmark.sh)
 - [`scripts/benchmark-data-parallel-throughput.sh`](./scripts/benchmark-data-parallel-throughput.sh)
 - [`scripts/check-external-inference-contract.sh`](./scripts/check-external-inference-contract.sh)
-
-These are the preferred paths for validating the active `llama_rpc` contract.
 
 ## Notes On Legacy Material
 
@@ -378,6 +380,6 @@ primary path anymore.
 For new work:
 
 - use `desired-state.v2.json`
-- prefer `llama.cpp + llama_rpc`
+- use `llama.cpp` replicas for GGUF models and `vLLM` for tensor parallelism
 - prefer controller-owned interaction endpoints
 - treat the operator UI, node registry, and model library as first-class project surfaces

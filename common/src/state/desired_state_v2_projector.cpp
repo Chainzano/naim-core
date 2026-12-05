@@ -383,12 +383,15 @@ void DesiredStateV2Projector::ProjectRuntime() {
       {"engine", state_.inference.runtime_engine},
       {"gpu_backend", state_.inference.gpu_backend},
       {"workers", std::max(1, static_cast<int>(worker_instances_.size()))},
-      {"distributed_backend", state_.inference.distributed_backend},
       {"max_model_len", state_.inference.max_model_len},
       {"llama_ctx_size", state_.inference.llama_ctx_size},
       {"max_num_seqs", state_.inference.max_num_seqs},
       {"gpu_memory_utilization", state_.inference.gpu_memory_utilization},
   };
+  // llama.cpp planes are replicas and have no distributed backend.
+  if (!state_.inference.distributed_backend.empty()) {
+    runtime["distributed_backend"] = state_.inference.distributed_backend;
+  }
   if (state_.inference.max_num_batched_tokens > 0) {
     runtime["max_num_batched_tokens"] =
         state_.inference.max_num_batched_tokens;

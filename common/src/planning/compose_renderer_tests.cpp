@@ -177,7 +177,7 @@ int compose_renderer_tests() {
   naim::ComposeService infer_service;
   infer_service.name = "infer-a";
   infer_service.image = "example/infer:dev";
-  infer_service.command = "/runtime/bin/naim-inferctl container-boot --backend llama-rpc-head";
+  infer_service.command = "/runtime/bin/naim-inferctl container-boot --backend llama-server";
   infer_service.healthcheck = "NONE";
   infer_service.healthcheck_interval_sec = 7;
   infer_service.healthcheck_timeout_sec = 3;
@@ -199,7 +199,7 @@ int compose_renderer_tests() {
     "compose renderer should bound logs for every service by default");
   Expect(
     yaml_with_infer.find(
-      R"(command: ["/runtime/bin/naim-inferctl", "container-boot", "--backend", "llama-rpc-head"])") !=
+      R"(command: ["/runtime/bin/naim-inferctl", "container-boot", "--backend", "llama-server"])") !=
       std::string::npos,
     "compose renderer should split command strings with arguments into compose array tokens");
   Expect(
@@ -270,41 +270,40 @@ int compose_renderer_tests() {
               "controller.internal:host-gateway") != local_controller_hosts.end(),
     "planner should map a host-local controller through the container host gateway");
 
-  auto llama_rpc_state = naim::BuildDemoState();
-  llama_rpc_state.inference.runtime_engine = "llama.cpp";
-  llama_rpc_state.inference.distributed_backend = "llama_rpc";
-  const auto llama_rpc_plans = naim::BuildNodeComposePlans(llama_rpc_state);
-  Expect(!llama_rpc_plans.empty(),
-         "planner should render a compose plan for llama-rpc demo state");
+  auto llama_state = naim::BuildDemoState();
+  llama_state.inference.runtime_engine = "llama.cpp";
+  const auto llama_plans = naim::BuildNodeComposePlans(llama_state);
+  Expect(!llama_plans.empty(),
+         "planner should render a compose plan for llama.cpp demo state");
   const auto infer_it = std::find_if(
-    llama_rpc_plans.front().services.begin(),
-    llama_rpc_plans.front().services.end(),
+    llama_plans.front().services.begin(),
+    llama_plans.front().services.end(),
     [](const naim::ComposeService& compose_service) {
       return compose_service.name == "infer-main";
     });
-  Expect(infer_it != llama_rpc_plans.front().services.end(),
-         "planner should include infer service in llama-rpc compose plan");
+  Expect(infer_it != llama_plans.front().services.end(),
+         "planner should include infer service in llama.cpp compose plan");
   Expect(infer_it->gpu_devices.size() == 1 && infer_it->gpu_devices.front() == "0",
-         "planner should inherit local worker gpu devices for llama-rpc infer");
+         "planner should inherit local worker gpu devices for llama.cpp infer");
   const auto visible_devices = infer_it->environment.find("NVIDIA_VISIBLE_DEVICES");
   Expect(
     visible_devices != infer_it->environment.end() && visible_devices->second == "0",
     "planner should expose inherited gpu devices through NVIDIA_VISIBLE_DEVICES");
   const auto worker_it = std::find_if(
-    llama_rpc_plans.front().services.begin(),
-    llama_rpc_plans.front().services.end(),
+    llama_plans.front().services.begin(),
+    llama_plans.front().services.end(),
     [](const naim::ComposeService& compose_service) {
       return compose_service.name == "worker-a";
     });
-  Expect(worker_it != llama_rpc_plans.front().services.end(),
-         "planner should include worker service in llama-rpc compose plan");
+  Expect(worker_it != llama_plans.front().services.end(),
+         "planner should include worker service in llama.cpp compose plan");
   const auto assigned_gpu = worker_it->environment.find("NAIM_GPU_DEVICE");
   Expect(
     assigned_gpu != worker_it->environment.end() && assigned_gpu->second == "0",
     "planner should preserve assigned host gpu through NAIM_GPU_DEVICE");
 
   constexpr std::string_view direct_model_path = "/models/reference.gguf";
-  auto reference_state = llama_rpc_state;
+  auto reference_state = llama_state;
   reference_state.bootstrap_model = naim::BootstrapModelSpec{};
   reference_state.bootstrap_model->model_id = "reference-model";
   reference_state.bootstrap_model->materialization_mode = "reference";
