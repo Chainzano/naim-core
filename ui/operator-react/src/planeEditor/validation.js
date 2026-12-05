@@ -241,6 +241,9 @@ export function validatePlaneV2Form(form) {
   if (!String(form?.executionNode || "").trim()) {
     errors.push("Execution node is required.");
   }
+  if (form?.appHostEnabled && String(form?.appNode || "").trim()) {
+    errors.push("Use the app node or the external app host, not both.");
+  }
   if (form?.appHostEnabled && !form?.appEnabled) {
     errors.push("External app host requires the app container to be enabled.");
   }

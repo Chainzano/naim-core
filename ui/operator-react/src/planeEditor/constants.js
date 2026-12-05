@@ -68,6 +68,16 @@ export function normalizeTurboQuantCacheType(value, fallback) {
   return TURBOQUANT_CACHE_TYPES.includes(normalized) ? normalized : fallback;
 }
 
+// placement.services: the plane services that can run on their own node. Skills
+// and the web gateway follow the app; the others follow the execution node.
+export const SERVICE_NODE_FIELDS = [
+  { service: "app", field: "appNode", label: "App node", follows: "execution node" },
+  { service: "skills", field: "skillsNode", label: "Skills node", follows: "app node" },
+  { service: "webgateway", field: "webgatewayNode", label: "Web gateway node", follows: "app node" },
+  { service: "interaction", field: "interactionNode", label: "Interaction node", follows: "execution node" },
+  { service: "office", field: "officeNode", label: "Office node", follows: "execution node" },
+];
+
 export const FIELD_INFO = {
   planeName: "Unique plane identifier used by the controller, runtime artifacts, and API paths.",
   skillsEnabled: "Enable a dedicated plane-scoped Skills service for storing and resolving reusable skills.",
@@ -171,6 +181,8 @@ export const FIELD_INFO = {
   appHostPassword: "SSH password for the external app host.",
   workerNodes:
     "Node of each worker, in worker order (gpu-a, gpu-b). Empty: all workers run on the execution node.",
+  serviceNodes:
+    "Node of a plane service. Put the services that keep data on the storage node. Empty: the default node.",
   placementMode: "Scheduler placement strategy for workers.",
   shareMode: "Whether workers expect exclusive or shared GPU access.",
   gpuFraction: "Fraction of one GPU reserved per worker when shared placement is used.",

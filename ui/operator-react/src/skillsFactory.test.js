@@ -1003,6 +1003,33 @@ describe("planeV2Form SkillsFactory mapping", () => {
     );
   });
 
+  it("puts plane services on their own nodes", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "service-nodes-plane";
+    form.modelPath = "/models/qwen";
+    form.executionNode = "buildhost";
+    form.appEnabled = true;
+    form.appImage = "example/app:dev";
+    form.appNode = "store01";
+    form.officeNode = " store01 ";
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.placement).toEqual({
+      execution_node: "buildhost",
+      services: { app: "store01", office: "store01" },
+    });
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.appNode).toBe("store01");
+    expect(reparsed.officeNode).toBe("store01");
+    expect(reparsed.skillsNode).toBe("");
+
+    form.appHostEnabled = true;
+    form.appHostAddress = "app.example";
+    expect(validatePlaneV2Form(form).errors).toContain(
+      "Use the app node or the external app host, not both.",
+    );
+  });
+
   it("serializes and reparses worker-prepared library model selection", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "ux-plane-smoke";
