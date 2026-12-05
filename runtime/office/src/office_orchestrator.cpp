@@ -174,6 +174,8 @@ void OfficeOrchestrator::Plan(const json& goal) {
       "without dependencies run at the same time, so split independent work.\n"
       "- Give each task a role from the catalog. Propose a new role only when no role fits; "
       "the user must approve it first.\n"
+      "- When the answer depends on facts (numbers, specifications, versions, sources), the "
+      "last task is a check of these facts by a reviewer, with the corrected result.\n"
       "- Write each task so that one agent can do it alone with the results of its "
       "dependencies. Give clear acceptance criteria.";
   const json input{{"goal", goal.at("text")},
