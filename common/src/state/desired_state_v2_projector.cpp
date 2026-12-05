@@ -428,8 +428,13 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.calculate_kv_scales) {
     runtime["calculate_kv_scales"] = true;
   }
-  if (state_.inference.runtime_engine == "vllm") {
+  // Managed inference needs the explicit value for both engines: a projection
+  // without it renders the default (true) again.
+  if (state_.inference.runtime_engine == "vllm" ||
+      state_.inference.runtime_engine == "llama.cpp") {
     runtime["enable_prefix_caching"] = state_.inference.enable_prefix_caching;
+  }
+  if (state_.inference.runtime_engine == "vllm") {
     if (state_.inference.prefix_match_unit > 0) {
       runtime["prefix_match_unit"] = state_.inference.prefix_match_unit;
     }

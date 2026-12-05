@@ -454,6 +454,25 @@ int desired_state_v2_projector_tests() {
     ExpectRoundTrip(
         json{
             {"version", 2},
+            {"plane_name", "llama-prefix-cache-disabled"},
+            {"plane_mode", "llm"},
+            {"model",
+             {
+                 {"source", {{"type", "local"}, {"path", "/models/qwen.gguf"}}},
+                 {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen.gguf"}}},
+                 {"served_model_name", "qwen-llama"},
+             }},
+            {"runtime",
+             {{"engine", "llama.cpp"}, {"workers", 1}, {"max_num_seqs", 1},
+              {"enable_prefix_caching", false}}},
+            {"infer", {{"replicas", 1}}},
+            {"app", {{"enabled", false}}},
+        },
+        "llama-prefix-cache-disabled");
+
+    ExpectRoundTrip(
+        json{
+            {"version", 2},
             {"plane_name", "vllm-prefix-match-unit"},
             {"plane_mode", "llm"},
             {"model",
