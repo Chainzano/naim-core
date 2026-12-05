@@ -1,21 +1,26 @@
 // View model of the plane agent office: a building section with floors, a
-// stair shaft on the left, and one shared Rest room for all free agents. It
-// gives the place of each person, the walking route between two places,
-// message flights, the office alarms, and the shared log.
+// stair shaft on the left, one shared Rest room for all free agents, and work
+// offices with desks. It gives the place of each person, the walking route
+// between two places, the office alarms, and the shared log.
 
 export const OFFICE_VIEW_WIDTH = 820;
 export const REST_ROOM_ID = "rest";
+// The office service puts an agent in this room while the agent calls the
+// model. The view shows it as the work offices: the agent sits at a desk.
+export const WORK_ROOM_ID = "infer";
+export const ORCHESTRATOR_ROOM_ID = "orchestrator";
 export const BUILDING_LEFT = 40;
 export const SHAFT_RIGHT = 130;
 export const BUILDING_RIGHT = 780;
 export const ROOF_HEIGHT = 56;
 export const FLOOR_HEIGHT = 120;
-const BASEMENT_GAP = 30;
 const ROOMS_PER_FLOOR = 4;
 const TOP_FLOOR_OFFICES = 2;
+const DESKS_PER_OFFICE = 2;
 const STAIR_X = [120, 50];
 const SLOT = 34;
-const FIGURE_MIDDLE = 26;
+// The seat of a desk is this far from the left side of its part of the room.
+const SEAT_OFFSET = 22;
 export const OFFICE_LOG_LIMIT = 200;
 
 export function officeApiPath(planeName, suffix = "") {
@@ -37,30 +42,67 @@ export function isAgentRoom(id) {
   return String(id || "").startsWith("agent:");
 }
 
+// The places of the Rest room, in the order that free agents take them: two
+// seats on the sofa, the coffee machine, the water cooler, then standing
+// places. `x` is from the left wall; a negative `x` is from the right wall.
+const REST_SPOTS = [
+  { x: -92, pose: "sit", activity: "sofa" },
+  { x: -60, pose: "sit", activity: "sofa" },
+  { x: 76, pose: "stand", activity: "coffee" },
+  { x: 128, pose: "stand", activity: "cooler" },
+  { x: 156, pose: "stand", activity: "idle" },
+  { x: 184, pose: "stand", activity: "idle" },
+  { x: 212, pose: "stand", activity: "idle" },
+];
+// More free agents than places stand between the standing places.
+const REST_CROWD_X = 170;
+const REST_CROWD_STEP = 28;
+
+// The seats of a room: the desks of a work office, the desk of the
+// orchestrator, and the places of the Rest room.
+function roomSeats(room) {
+  const seat = (index, x, pose, activity) => ({ id: `${room.id}:${index}`, room: room.id, x, pose, activity });
+  if (room.kind === "work") {
+    const part = room.width / DESKS_PER_OFFICE;
+    return Array.from({ length: DESKS_PER_OFFICE }, (_, index) => seat(index, room.x + index * part + SEAT_OFFSET, "sit", "desk"));
+  }
+  if (room.id === ORCHESTRATOR_ROOM_ID) {
+    return [seat(0, room.x + SEAT_OFFSET + 8, "sit", "desk")];
+  }
+  if (room.id === REST_ROOM_ID) {
+    return REST_SPOTS.map((spot, index) =>
+      seat(index, spot.x < 0 ? room.x + room.width + spot.x : room.x + spot.x, spot.pose, spot.activity),
+    );
+  }
+  return [];
+}
+
 // The floors from the top: the Rest room and the management rooms, the
-// modules, the plane rooms, and the Infer machine hall in the basement.
-export function buildOfficeLayout(rooms = []) {
+// modules, the plane rooms, and the work offices. `desks` is the number of
+// agent desks; each work office has two.
+export function buildOfficeLayout(rooms = [], desks = 0) {
   const rest = { id: REST_ROOM_ID, name: "Rest room", kind: "rest", weight: 2 };
   const offices = rooms.filter((room) => room.kind === "office");
-  const infer = rooms.filter((room) => room.id === "infer");
-  const modules = rooms.filter((room) => room.kind === "module" && room.id !== "infer");
+  const hasWork = rooms.some((room) => room.id === WORK_ROOM_ID);
+  const modules = rooms.filter((room) => room.kind === "module" && room.id !== WORK_ROOM_ID);
   const planeRooms = rooms.filter((room) => room.kind === "plane");
+  const workCount = hasWork ? Math.ceil(Math.max(desks, DESKS_PER_OFFICE) / DESKS_PER_OFFICE) : 0;
+  const workOffices = Array.from({ length: workCount }, (_, index) => ({ id: `work-${index + 1}`, name: `Work office ${index + 1}`, kind: "work" }));
   const floors = [
     { name: "Management", rooms: [rest, ...offices.slice(0, TOP_FLOOR_OFFICES)] },
     ...chunk([...offices.slice(TOP_FLOOR_OFFICES), ...modules], ROOMS_PER_FLOOR).map((items) => ({ name: "Modules", rooms: items })),
     ...chunk(planeRooms, ROOMS_PER_FLOOR).map((items) => ({ name: "Plane rooms", rooms: items })),
-    ...(infer.length ? [{ name: "Machine hall", rooms: infer, basement: true }] : []),
+    ...chunk(workOffices, ROOMS_PER_FLOOR).map((items) => ({ name: "Work offices", rooms: items })),
   ];
 
   const roomsWidth = BUILDING_RIGHT - SHAFT_RIGHT;
   const placed = floors.map((floor, index) => {
-    const y = ROOF_HEIGHT + index * FLOOR_HEIGHT + (floor.basement ? BASEMENT_GAP : 0);
+    const y = ROOF_HEIGHT + index * FLOOR_HEIGHT;
     const totalWeight = floor.rooms.reduce((sum, room) => sum + (room.weight || 1), 0);
     let x = SHAFT_RIGHT;
     return {
       index,
       name: floor.name,
-      basement: Boolean(floor.basement),
       y,
       height: FLOOR_HEIGHT,
       level: y + FLOOR_HEIGHT - 4,
@@ -68,6 +110,7 @@ export function buildOfficeLayout(rooms = []) {
       rooms: floor.rooms.map((room) => {
         const width = (roomsWidth * (room.weight || 1)) / totalWeight;
         const placedRoom = { id: room.id, name: room.name, kind: room.kind, floor: index, x, y, width, height: FLOOR_HEIGHT };
+        placedRoom.seats = roomSeats(placedRoom);
         x += width;
         return placedRoom;
       }),
@@ -77,8 +120,10 @@ export function buildOfficeLayout(rooms = []) {
   for (const room of rooms) {
     if (isAgentRoom(room.id)) roomsById[room.id] = roomsById[REST_ROOM_ID];
   }
+  const desksOfAgents = workOffices.flatMap((office) => roomsById[office.id].seats);
+  if (desksOfAgents.length) roomsById[WORK_ROOM_ID] = { ...roomsById["work-1"], name: "Work offices" };
   const last = placed[placed.length - 1];
-  return { floors: placed, roomsById, width: OFFICE_VIEW_WIDTH, height: last.y + FLOOR_HEIGHT + 8 };
+  return { floors: placed, roomsById, desks: desksOfAgents, width: OFFICE_VIEW_WIDTH, height: last.y + FLOOR_HEIGHT + 8 };
 }
 
 // The zigzag steps of the stair flight from one floor down to the next.
@@ -101,23 +146,49 @@ export function stairFlights(layout) {
   });
 }
 
+function seatPosition(layout, seat) {
+  const room = layout.roomsById[seat.room];
+  return { x: seat.x, y: layout.floors[room.floor].level, floor: room.floor, room: room.id, pose: seat.pose, activity: seat.activity, seat: seat.id };
+}
+
 // Positions of the orchestrator and of each agent: the feet of the figure on
-// the floor of its room. A person in an unknown room waits in the Rest room.
+// the floor of its room. An agent that calls the model sits at its own desk in
+// the work offices; the orchestrator works at its own desk in its office. Free
+// agents take the places of the Rest room. A person in an unknown room waits
+// in the Rest room.
 export function placePeople(layout, agents = [], orchestrator = {}) {
   const fallback = layout.roomsById[REST_ROOM_ID];
-  const people = [{ id: "orchestrator", room: orchestrator.room || "orchestrator" }, ...agents];
-  const byRoom = new Map();
-  for (const person of people) {
-    const room = layout.roomsById[person.room] || fallback;
-    byRoom.set(room.id, [...(byRoom.get(room.id) || []), person.id]);
-  }
   const positions = {};
+  const orchestratorDesk = layout.roomsById[ORCHESTRATOR_ROOM_ID]?.seats?.[0];
+  const orchestratorRoom = orchestrator.room || ORCHESTRATOR_ROOM_ID;
+  const byRoom = new Map();
+  if (orchestratorDesk && (orchestratorRoom === ORCHESTRATOR_ROOM_ID || orchestratorRoom === WORK_ROOM_ID)) {
+    positions.orchestrator = seatPosition(layout, orchestratorDesk);
+  } else {
+    byRoom.set((layout.roomsById[orchestratorRoom] || fallback).id, ["orchestrator"]);
+  }
+  agents.forEach((agent, index) => {
+    if (agent.room === WORK_ROOM_ID && layout.desks.length) {
+      positions[agent.id] = seatPosition(layout, layout.desks[index % layout.desks.length]);
+      return;
+    }
+    const room = layout.roomsById[agent.room] || fallback;
+    byRoom.set(room.id, [...(byRoom.get(room.id) || []), agent.id]);
+  });
   for (const [roomId, ids] of byRoom) {
     const room = layout.roomsById[roomId];
     const floor = layout.floors[room.floor];
-    const spacing = Math.min(SLOT, (room.width - 44) / Math.max(ids.length - 1, 1));
-    ids.forEach((id, index) => {
-      positions[id] = { x: room.x + 26 + index * spacing, y: floor.level, floor: room.floor, room: room.id };
+    const spots = room.id === REST_ROOM_ID ? room.seats : [];
+    const standing = ids.slice(spots.length);
+    ids.slice(0, spots.length).forEach((id, index) => {
+      positions[id] = seatPosition(layout, spots[index]);
+    });
+    // In the Rest room the people without a place stand in a group at the clock.
+    const rest = room.id === REST_ROOM_ID;
+    const left = rest ? REST_CROWD_X : 26;
+    const spacing = rest ? REST_CROWD_STEP : Math.min(SLOT, (room.width - 44) / Math.max(standing.length - 1, 1));
+    standing.forEach((id, index) => {
+      positions[id] = { x: room.x + left + index * spacing, y: floor.level, floor: room.floor, room: room.id, pose: "stand", activity: rest ? "idle" : "" };
     });
   }
   return positions;
@@ -163,31 +234,6 @@ export function pointAlong(points, distance) {
   }
   const [x, y] = points[points.length - 1];
   return { x, y, done: true, stairs: false };
-}
-
-// The point that a message goes from or to: the middle of a figure. A role
-// name means the first agent with that role; the user is in the orchestrator
-// office (one identity).
-export function messageEndpoint(name, positions, agents = [], layout) {
-  const middle = (position) => ({ x: position.x, y: position.y - FIGURE_MIDDLE });
-  if (positions[name]) return middle(positions[name]);
-  if (name === "user" && positions.orchestrator) return middle(positions.orchestrator);
-  const agent = agents.find((item) => item.role === name);
-  if (agent && positions[agent.id]) return middle(positions[agent.id]);
-  const board = layout.roomsById["task-board"];
-  return board ? { x: board.x + board.width / 2, y: board.y + board.height / 2 } : null;
-}
-
-// One message flight for each message event that has both ends.
-export function messageFlights(events, positions, agents, layout) {
-  return events
-    .filter((event) => event.kind === "message")
-    .map((event) => {
-      const from = messageEndpoint(event.payload?.from, positions, agents, layout);
-      const to = messageEndpoint(event.payload?.to, positions, agents, layout);
-      return from && to ? { id: event.seq, from, to, kind: event.payload?.kind || "note" } : null;
-    })
-    .filter(Boolean);
 }
 
 const LOOK_BACK = 20;
