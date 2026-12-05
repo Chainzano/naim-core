@@ -1,0 +1,743 @@
+/* Control board look of the operator UI: an enamel board with black name
+   plates, push buttons, annunciator windows, a mimic diagram, dial gauges,
+   a chart recorder, and paper forms. Tokens are in styles.css. */
+
+body {
+  background: #2b302c;
+}
+
+.starfield {
+  display: none;
+}
+
+.app-shell {
+  margin-block: 16px;
+  border-radius: 6px;
+  background: var(--bg-0);
+  box-shadow: inset 0 0 0 3px var(--enamel-edge), 0 20px 40px #0007;
+}
+
+.panel::before {
+  clip-path: none;
+  border-radius: 4px;
+  background: var(--panel-strong);
+  box-shadow: inset 0 0 0 2px var(--enamel-edge);
+}
+
+.subpanel {
+  border-block-start-color: var(--enamel-edge);
+}
+
+.hero {
+  border-bottom: 0;
+}
+
+.hero::after {
+  display: none;
+}
+
+.hero-copy {
+  padding: 10px 18px;
+  border-radius: 3px;
+  background: var(--plate);
+  color: var(--plate-text);
+  box-shadow: inset 0 0 0 2px #3a3a3a;
+}
+
+.hero h1 {
+  font-family: var(--font-head);
+  font-size: 1.6rem;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+
+.hero-text {
+  color: var(--plate-text-dim);
+  font-family: var(--font-head);
+  letter-spacing: .2em;
+  text-transform: uppercase;
+}
+
+.section-label {
+  color: var(--text-dim);
+  font-family: var(--font-head);
+  font-size: .8rem;
+  letter-spacing: .18em;
+}
+
+.panel h2,
+.subpanel h3 {
+  font-family: var(--font-head);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.panel h2 {
+  font-size: 1.5rem;
+}
+
+.subpanel h3 {
+  font-size: 1.1rem;
+}
+
+/* Section buttons: engraved push buttons. The active one is a black plate
+   with an amber legend. */
+.side-menu-item {
+  margin-block-end: 4px;
+  border: 0;
+  border-radius: 3px;
+  background: #e8ece4;
+  box-shadow: inset 0 0 0 1px var(--control-border), 0 2px 0 var(--control-border);
+}
+
+.side-menu-item:hover {
+  background: #f1f4ee;
+}
+
+.side-menu-item.is-active {
+  background: var(--plate);
+  box-shadow: inset 0 0 0 2px #3a3a3a;
+}
+
+.side-menu-item.is-active .side-menu-title {
+  color: var(--lamp-amber);
+}
+
+.side-menu-item.is-active .side-menu-meta {
+  color: var(--plate-text-dim);
+}
+
+/* On the black plate the status lamp gives the state; the text stays light. */
+.side-menu-item.is-active .tag,
+.side-menu-item.is-active .side-menu-symbol {
+  color: var(--plate-text);
+}
+
+.side-menu-item.is-active .tag {
+  background: #ffffff1a;
+}
+
+.side-menu-title {
+  font-family: var(--font-head);
+  font-size: 1rem;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.ghost-button,
+.primary-button {
+  font-family: var(--font-head);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.ghost-button {
+  background: #e8ece4;
+  border-color: var(--control-border);
+  box-shadow: 0 2px 0 var(--control-border);
+}
+
+.ghost-button:hover:not(:disabled) {
+  background: #f1f4ee;
+}
+
+.ghost-button:active:not(:disabled),
+.primary-button:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+.primary-button {
+  border-color: var(--plate);
+  background: var(--plate);
+  color: var(--lamp-amber);
+}
+
+.primary-button:hover:not(:disabled) {
+  border-color: #3a3a3a;
+  background: #2a2a2a;
+  color: var(--lamp-amber);
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+textarea,
+select {
+  background-color: var(--paper);
+}
+
+.error-banner {
+  border-radius: 2px;
+  background: var(--lamp-red);
+  color: #fff;
+  font-weight: 700;
+}
+
+/* A recessed area of the board with an engraved title. */
+.shield-section {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 4px;
+  background: var(--panel-strong);
+  box-shadow: inset 0 0 0 2px var(--enamel-edge);
+}
+
+.shield-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.shield-title small {
+  color: var(--text-dim);
+  font-size: .85rem;
+  font-weight: 400;
+  letter-spacing: .04em;
+  text-transform: none;
+}
+
+/* Annunciator panel: each window lights when its alarm is on. */
+.annunciator {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 10px;
+  border-radius: 4px;
+  background: #1c1f1c;
+  list-style: none;
+}
+
+.annunciator-window {
+  display: grid;
+  place-content: center;
+  min-height: 52px;
+  padding: 8px 6px;
+  background: var(--lamp-off);
+  color: var(--lamp-off-text);
+  font-family: var(--font-head);
+  font-size: .9rem;
+  line-height: 1.15;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.annunciator-window small {
+  font-size: .8rem;
+  text-transform: none;
+}
+
+a.annunciator-window {
+  text-decoration: none;
+}
+
+.annunciator-window.is-amber {
+  background: var(--lamp-amber);
+  color: #1a1200;
+  font-weight: 700;
+  box-shadow: 0 0 14px #ffb0008c;
+}
+
+.annunciator-window.is-red {
+  background: var(--lamp-red);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 0 14px #e0392b99;
+  animation: annunciator-blink 1s steps(2, start) infinite;
+}
+
+@keyframes annunciator-blink {
+  50% {
+    background: #5a1612;
+    color: #f5c6c0;
+  }
+}
+
+/* Mimic diagram of nodes, the bus, and planes. */
+.mimic {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--font-head);
+}
+
+.mimic-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  contain: inline-size;
+}
+
+.mimic-scroll:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.mimic-scroll .mimic {
+  min-width: 720px;
+}
+
+.mimic-bus {
+  stroke: var(--blue);
+}
+
+.mimic-plate {
+  fill: var(--plate);
+}
+
+.mimic-plate-text {
+  fill: var(--plate-text);
+}
+
+.mimic-plate-meta {
+  fill: var(--plate-text-dim);
+}
+
+.mimic-feeder.is-live {
+  stroke-dasharray: 10 8;
+  animation: mimic-flow 1.2s linear infinite;
+}
+
+@keyframes mimic-flow {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+.mimic-readout {
+  fill: var(--readout-bg);
+}
+
+.mimic-readout-text {
+  fill: var(--readout);
+  font-family: var(--font-mono);
+}
+
+.mimic a:focus-visible {
+  outline: 2px solid var(--blue);
+}
+
+.mimic-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--enamel-edge);
+  color: var(--text-dim);
+  font-size: .9rem;
+  list-style: none;
+}
+
+/* Dial gauges. */
+.gauge-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.gauge {
+  display: grid;
+  justify-items: center;
+  margin: 0;
+  padding: 6px 4px 8px;
+  border: 0;
+  border-radius: 50% 50% 6px 6px;
+  background: #f4f6f1;
+  box-shadow: inset 0 0 0 3px var(--plate);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.gauge:hover {
+  background: #fff;
+}
+
+.gauge:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.gauge svg {
+  width: 100%;
+  max-width: 150px;
+  height: auto;
+}
+
+.gauge-label {
+  font-family: var(--font-head);
+  font-size: .9rem;
+  letter-spacing: .06em;
+}
+
+.gauge-meta {
+  color: var(--text-dim);
+  font-size: .8rem;
+}
+
+/* Chart recorder paper with sprocket holes. */
+.recorder-paper {
+  background: #f4efe2;
+  box-shadow: inset 0 0 0 1px var(--paper-edge);
+}
+
+.recorder-holes {
+  height: 12px;
+  background-image: radial-gradient(circle, #2b302c 3px, transparent 3.5px);
+  background-position: 6px 0;
+  background-repeat: repeat-x;
+  background-size: 22px 12px;
+}
+
+.recorder-paper svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.recorder-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  font-size: .9rem;
+  list-style: none;
+}
+
+.recorder-legend button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+/* Paper forms: the logbook and the permit or switching order. */
+.logbook {
+  min-width: 0;
+  padding: 14px 18px 14px 64px;
+  background-color: var(--paper);
+  background-image: repeating-linear-gradient(var(--paper) 0 27px, var(--paper-line) 27px 28px);
+  box-shadow: inset 0 0 0 1px var(--paper-edge), inset 52px 0 0 -50px var(--paper-margin);
+  color: var(--text);
+}
+
+.logbook-title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 1rem;
+  letter-spacing: .12em;
+  line-height: 28px;
+  text-transform: uppercase;
+}
+
+.logbook-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.logbook-lines li {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: .88rem;
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logbook-time {
+  color: var(--blue);
+}
+
+.logbook-kind {
+  padding: 0 4px;
+  background: #dbe6f3;
+}
+
+.logbook-kind.is-attention {
+  background: #ffe8a3;
+}
+
+.logbook-kind.is-danger {
+  background: #f5c6c0;
+}
+
+.logbook-empty {
+  margin: 0;
+  line-height: 28px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+}
+
+.paper-form {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 18px;
+  background: var(--paper);
+  box-shadow: 0 6px 14px #0003, inset 0 0 0 1px var(--paper-edge);
+  color: var(--text);
+}
+
+.paper-form-number {
+  color: var(--text-dim);
+  font-family: var(--font-head);
+  font-size: .85rem;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+
+.paper-form-lines {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: .85rem;
+  line-height: 1.7;
+}
+
+.paper-form-lines .is-pending {
+  background: #ffe8a3;
+  font-weight: 700;
+}
+
+.paper-stamp {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline-end: 16px;
+  padding: 4px 8px;
+  border: 3px solid currentColor;
+  color: var(--blue);
+  font-family: var(--font-head);
+  font-size: .85rem;
+  font-weight: 700;
+  letter-spacing: .1em;
+  line-height: 1.1;
+  text-align: center;
+  text-transform: uppercase;
+  transform: rotate(-10deg);
+  opacity: .85;
+  pointer-events: none;
+}
+
+.paper-stamp.is-red {
+  color: var(--red);
+}
+
+/* Overview board layout. */
+.shield-stack {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.shield-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+
+.annunciator-cell {
+  display: grid;
+}
+
+.mimic-caption {
+  fill: var(--text-dim);
+  font-size: 13px;
+  letter-spacing: .14em;
+}
+
+.mimic-breaker {
+  fill: var(--panel-strong);
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.mimic-breaker.is-closed {
+  fill: var(--text);
+}
+
+.mimic-feeder-meta {
+  fill: var(--text-dim);
+}
+
+.mimic a {
+  cursor: pointer;
+}
+
+.mimic a:hover .mimic-plate {
+  fill: #2a2a2a;
+}
+
+.mimic a:focus {
+  outline: none;
+}
+
+.mimic a:focus-visible .mimic-plate {
+  stroke: var(--lamp-amber);
+  stroke-width: 3;
+}
+
+.mimic-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-breaker {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--text);
+  background: var(--panel-strong);
+}
+
+.legend-breaker.is-closed {
+  background: var(--text);
+}
+
+.legend-line {
+  display: inline-block;
+  width: 22px;
+  height: 4px;
+}
+
+.gauge-needle {
+  transition: transform .6s ease;
+}
+
+.gauge-value {
+  fill: var(--text);
+  font-family: var(--font-mono);
+}
+
+.counter-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.counter {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--readout-bg);
+  color: var(--plate-text-dim);
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.shield-board a.counter,
+.shield-board a.counter:hover {
+  color: var(--plate-text-dim);
+}
+
+.mimic-scroll-hint {
+  display: none;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: .85rem;
+}
+
+@media (max-width: 760px) {
+  .mimic-scroll-hint {
+    display: block;
+  }
+
+  .logbook {
+    padding-inline-start: 18px;
+    box-shadow: inset 0 0 0 1px var(--paper-edge);
+  }
+
+  .logbook-lines li {
+    white-space: normal;
+  }
+}
+
+.counter:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.counter-label {
+  font-family: var(--font-head);
+  font-size: .8rem;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.counter-value {
+  color: var(--readout);
+  font-family: var(--font-mono);
+  font-size: 1.15rem;
+}
+
+.counter-meta {
+  overflow: hidden;
+  font-size: .8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recorder {
+  display: grid;
+  gap: 10px;
+}
+
+.recorder-grid {
+  stroke: var(--paper-line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.recorder-empty {
+  padding: 40px 16px;
+  text-align: center;
+}
+
+.recorder-legend li {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.recorder-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 4px;
+}
+
+.recorder-value {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .annunciator-window.is-red,
+  .mimic-feeder.is-live {
+    animation: none;
+  }
+
+  .gauge-needle {
+    transition: none;
+  }
+}

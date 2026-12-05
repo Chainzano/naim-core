@@ -1,10 +1,12 @@
-/* Plane agent office: the building view and its panels. */
+/* Plane agent office: a building section with stairs, pictogram figures,
+   a key board, a red phone, work permits, a time-card rack, and the shared
+   log of the pneumatic post station. Board tokens are in styles.css. */
 
-.office-building-panel {
-  margin-bottom: 14px;
-}
-
-.office-building-panel {
+.office-plan-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+  gap: 16px;
+  align-items: start;
   min-width: 0;
 }
 
@@ -16,115 +18,142 @@
 }
 
 .office-building-scroll:focus-visible {
-  outline: 1px solid var(--blue);
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
 }
 
 .office-building {
   display: block;
   width: 100%;
-  min-width: 760px;
+  min-width: 640px;
   height: auto;
-  font-family: var(--font-body);
+  font-family: var(--font-head);
 }
 
 .office-roof {
-  fill: color-mix(in srgb, var(--panel-strong), var(--blue) 22%);
+  fill: var(--plate);
+}
+
+.office-roof-label {
+  fill: var(--plate-text);
+  font-size: 14px;
+  letter-spacing: .2em;
+  text-anchor: middle;
+}
+
+.office-earth-line {
+  stroke: #8a7d6a;
+  stroke-width: 2;
 }
 
 .office-floor {
-  fill: var(--card-surface);
-  stroke: var(--panel-border);
-  stroke-width: 1;
+  fill: #f4f6f1;
+  stroke: var(--text);
+  stroke-width: 3;
 }
 
-.office-floor-label {
-  fill: var(--text-muted);
+.office-floor.is-basement {
+  fill: #e3e6df;
+}
+
+.office-floor-number {
+  fill: var(--text);
   font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 700;
+  text-anchor: end;
 }
 
-.office-room {
-  fill: color-mix(in srgb, var(--bg-0), var(--panel-strong) 75%);
-  stroke: var(--control-border);
-  stroke-width: 1;
+.office-wall {
+  stroke: var(--text);
+  stroke-width: 3;
 }
 
-.office-room-office {
-  fill: color-mix(in srgb, var(--panel-strong), var(--blue) 14%);
-}
-
-.office-room-module {
-  fill: color-mix(in srgb, var(--panel-strong), var(--green) 9%);
-}
-
-.office-room-plane {
-  fill: color-mix(in srgb, var(--panel-strong), var(--yellow) 10%);
+.office-partition {
+  stroke: var(--text);
+  stroke-width: 2;
 }
 
 .office-room-label {
-  fill: var(--text-dim);
+  fill: var(--text);
   font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
 }
 
-.office-person {
-  transition: transform 0.8s ease-in-out;
+.office-room-note {
+  fill: var(--text-dim);
+  font-size: 11px;
 }
 
-.office-person circle,
-.office-person rect {
-  stroke: var(--bg-0);
+.office-sofa rect {
+  fill: #a86f48;
+}
+
+.office-door-lamp {
+  fill: var(--panel-strong);
+  stroke: var(--text);
+  stroke-width: 1;
+}
+
+.office-door-lamp.is-lit {
+  fill: var(--lamp-amber);
+}
+
+.office-stairs-label {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-anchor: middle;
+}
+
+.office-stair {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 3;
+}
+
+.office-stair-rail {
+  fill: none;
+  stroke: var(--line-off);
   stroke-width: 2;
 }
 
-.office-person text {
-  fill: var(--bg-0);
-  font-size: 11px;
+.office-person-label {
+  fill: var(--text);
+  font-family: var(--font-head);
+  font-size: 12px;
   font-weight: 700;
-  text-anchor: middle;
+  text-anchor: start;
   pointer-events: none;
 }
 
-.office-orchestrator rect {
-  fill: var(--yellow);
+.office-head-lamp {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
 }
 
-.office-agent circle {
-  fill: var(--blue);
+.office-head-lamp.is-lit {
+  fill: var(--lamp-amber);
 }
 
-.office-agent.is-working circle {
-  fill: var(--green);
-}
-
-.office-agent.is-waiting circle {
-  fill: var(--yellow);
-}
-
-.office-agent.is-blocked circle,
-.office-agent.is-stopped circle {
-  fill: var(--red);
-}
-
-.office-agent.is-idle circle {
-  fill: var(--text-muted);
-}
-
+/* A message is a pneumatic post capsule that flies to its addressee. */
 .office-flight {
-  fill: var(--text);
-  stroke: var(--blue);
-  stroke-width: 2;
+  fill: #c98a00;
+  stroke: var(--text);
+  stroke-width: 1.5;
   animation: office-flight 1.2s ease-in-out forwards;
   pointer-events: none;
 }
 
 .office-flight.is-question {
-  stroke: var(--yellow);
+  fill: var(--lamp-red);
 }
 
 .office-flight.is-result {
-  stroke: var(--green);
+  fill: var(--line-knowledge);
 }
 
 @keyframes office-flight {
@@ -141,19 +170,237 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .office-person {
-    transition: none;
-  }
-
-  .office-flight {
-    display: none;
-  }
+.office-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--enamel-edge);
+  color: var(--text-dim);
+  font-size: .9rem;
+  list-style: none;
 }
 
-.office-grid {
+.office-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.office-legend-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+}
+
+/* Counters of the office: drum digits on a black plate. */
+.office-counters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.office-counter {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 3px;
+  background: var(--readout-bg);
+  color: var(--plate-text-dim);
+}
+
+.office-counter-digits {
+  display: flex;
+  gap: 2px;
+}
+
+.office-counter-digits span {
+  width: 22px;
+  background: #262626;
+  color: var(--plate-text);
+  font-family: var(--font-mono);
+  font-size: 1.3rem;
+  line-height: 32px;
+  text-align: center;
+}
+
+/* Key board: wood with hooks; a tag shows where an agent went. */
+.office-keyboard {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 4px;
+  background: #6e4a2c;
+  background-image: repeating-linear-gradient(90deg, #0000000f 0 3px, transparent 3px 14px);
+  box-shadow: inset 0 0 0 3px #3e2a18;
+  color: #f5ecdc;
+}
+
+.office-keyboard-title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 1rem;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.office-keys {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 10px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.office-key {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+
+.office-key-hook {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #c9b48a;
+  box-shadow: 0 1px 0 #2a1a0c;
+}
+
+.office-key-cord {
+  width: 2px;
+  height: 10px;
+  background: transparent;
+}
+
+.office-key.is-home .office-key-cord {
+  background: #c9b48a;
+}
+
+.office-key-tag {
+  display: grid;
+  width: 100%;
+  padding: 4px 4px 6px;
+  border-radius: 3px 3px 10px 10px;
+  color: #fff;
+  font-size: .8rem;
+  line-height: 1.2;
+}
+
+.office-key-tag strong {
+  font-size: 1rem;
+}
+
+.office-key-tag small {
+  overflow-wrap: anywhere;
+}
+
+.office-keyboard-note {
+  margin: 0;
+  color: #f0e4cf;
+  font-size: .85rem;
+}
+
+/* Red phone: a direct line from the orchestrator when a goal needs input. */
+.office-phone {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 4px;
+  background: #1c1f1c;
+  color: var(--plate-text);
+}
+
+.office-phone-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.office-phone-head h3 {
+  margin: 0;
+  color: var(--lamp-amber);
+  font-family: var(--font-head);
+  font-size: 1rem;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.office-phone-head span {
+  color: var(--plate-text-dim);
+  font-size: .9rem;
+}
+
+.office-phone-base {
+  fill: #c4302b;
+}
+
+.office-phone-handset {
+  fill: var(--lamp-red);
+  stroke: var(--text);
+}
+
+.office-phone-dial {
+  fill: #1c1f1c;
+}
+
+.office-phone-question {
+  font-size: 1.1rem;
+  line-height: 1.35;
+}
+
+.office-phone-row {
+  display: flex;
+  gap: 8px;
+}
+
+.office-phone-row .text-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.office-phone-button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  background: var(--lamp-amber);
+  color: #1a1200;
+  font-family: var(--font-head);
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.office-phone-button:disabled {
+  opacity: .6;
+  cursor: default;
+}
+
+.office-phone-button:focus-visible {
+  outline: 3px solid var(--plate-text);
+  outline-offset: 2px;
+}
+
+/* Paper forms: the work permits and the goal order. */
+.office-papers {
+  display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-  margin-bottom: 14px;
+  gap: 16px;
+  align-items: start;
+}
+
+.office-permit h3,
+.office-order h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+.office-permit h3 {
+  padding-inline-end: 110px;
 }
 
 .office-goal-form,
@@ -167,17 +414,14 @@
   font-family: var(--font-body);
 }
 
-.office-goal-form .ghost-button {
+.office-goal-form .primary-button {
   justify-self: start;
 }
 
-.office-answer-form {
-  margin: 8px 0;
-}
-
-.office-list {
+/* Time-card rack: one card for each goal. */
+.office-cards {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -185,15 +429,66 @@
   overflow-y: auto;
 }
 
-.office-list li > .ghost-button,
-.office-answer-form .ghost-button {
-  justify-self: start;
-  width: auto;
+.office-card {
+  display: flex;
+  align-items: stretch;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--paper-edge);
 }
 
-.office-list p {
-  margin: 6px 0;
+.office-card.is-running,
+.office-card.is-planning,
+.office-card.is-merging {
+  background: #fff3cc;
+}
+
+.office-card.is-needs_input {
+  background: #ffe8a3;
+}
+
+.office-card.is-failed {
+  background: #f5dcd8;
+}
+
+.office-card-band {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  padding: 4px;
+  background: var(--blue);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: .8rem;
   overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.office-card.is-done .office-card-band {
+  background: var(--green);
+}
+
+.office-card.is-failed .office-card-band,
+.office-card.is-cancelled .office-card-band {
+  background: var(--red);
+}
+
+.office-card.is-needs_input .office-card-band {
+  background: #7a5200;
+}
+
+.office-card-body {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.office-card-body .ghost-button {
+  justify-self: start;
+  width: auto;
 }
 
 .office-item-head {
@@ -204,111 +499,79 @@
   gap: 8px;
 }
 
+.office-item-head strong {
+  overflow-wrap: anywhere;
+}
+
 .office-tag {
   border: 1px solid var(--control-border);
   padding: 1px 8px;
   color: var(--text-dim);
-  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: .8rem;
   white-space: nowrap;
 }
 
-.office-tag.is-done,
-.office-tag.is-working {
+.office-tag.is-done {
   border-color: var(--green);
   color: var(--green);
 }
 
 .office-tag.is-needs_input,
-.office-tag.is-waiting,
 .office-tag.is-merging {
-  border-color: var(--yellow);
-  color: var(--yellow);
+  border-color: #7a5200;
+  color: #7a5200;
 }
 
 .office-tag.is-failed,
-.office-tag.is-blocked,
-.office-tag.is-stopped,
 .office-tag.is-cancelled {
   border-color: var(--red);
   color: var(--red);
 }
 
 .office-result {
-  border-left: 2px solid var(--green);
+  margin: 0;
+  border-left: 3px solid var(--green);
   padding-left: 8px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .office-muted,
 .office-empty {
-  color: var(--text-muted);
-}
-
-.office-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.9rem;
-}
-
-.office-table th,
-.office-table td {
-  border-bottom: 1px solid var(--panel-border);
-  padding: 6px 8px;
-  text-align: left;
-  overflow-wrap: break-word;
-}
-
-.office-table th {
-  color: var(--text-muted);
-  font-weight: 600;
+  margin: 0;
+  color: var(--text-dim);
 }
 
 .office-log {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 360px;
+  max-height: 420px;
   overflow-y: auto;
-  font-size: 0.88rem;
 }
 
-.office-log-entry {
-  display: grid;
-  grid-template-columns: minmax(120px, 220px) minmax(0, 1fr);
-  gap: 10px;
-  border-left: 2px solid var(--blue);
-  padding: 4px 8px;
-  background: var(--card-surface);
+/* The key board goes under the plan until the plan has its full width. */
+@media (max-width: 1600px) {
+  .office-plan-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
-.office-log-entry.is-attention {
-  border-left-color: var(--yellow);
-}
-
-.office-log-entry.is-danger {
-  border-left-color: var(--red);
-}
-
-.office-log-who {
-  color: var(--text-dim);
-  font-family: var(--font-mono);
-  overflow-wrap: anywhere;
-}
-
-.office-log-text {
-  overflow-wrap: anywhere;
+.office-permit .paper-stamp {
+  inset-block-start: 44px;
 }
 
 @media (max-width: 640px) {
-  .office-log-entry {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
+  .office-phone-row {
+    flex-direction: column;
   }
 
-  .office-table th:nth-child(5),
-  .office-table td:nth-child(5) {
+  .office-permit h3 {
+    padding-inline-end: 0;
+    padding-block-start: 48px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .office-flight {
     display: none;
   }
 }

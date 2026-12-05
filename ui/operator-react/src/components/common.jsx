@@ -77,8 +77,8 @@ export function MetricSparklineButton({ label, history, onOpen }) {
         <Area
           type="monotone"
           dataKey="value"
-          stroke="rgba(255, 213, 94, 0.96)"
-          fill="rgba(120, 190, 255, 0.18)"
+          stroke="var(--blue)"
+          fill="var(--yellow-soft)"
           strokeWidth={1.8}
           isAnimationActive={false}
         />
