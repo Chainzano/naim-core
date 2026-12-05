@@ -112,7 +112,9 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(page.locator(".office-orchestrator")).toHaveCount(1);
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("device_action refused — the policies do not permit garage_door");
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("agent-1 → reviewer");
-  await expect(page.getByRole("cell", { name: "Hands" })).toBeVisible();
+  await expect(page.locator(".office-key", { hasText: "A2" })).toContainText("Hands");
+  await expect(page.locator(".office-key.is-home", { hasText: "A4" })).toContainText("Rest room");
+  await expect(page.getByRole("list", { name: "Office annunciator" }).locator(".annunciator-window.is-red")).toHaveCount(1);
   await expect(page.getByText("Orchestrator check: The files are older")).toBeVisible();
   if (reviewDir) {
     await page.screenshot({ path: `${reviewDir}/office-${testInfo.project.name}.png`, fullPage: true });
@@ -186,4 +188,46 @@ test("a plane without an office has no office tab", async ({ page }, testInfo) =
   if (reviewDir) {
     await page.screenshot({ path: `${reviewDir}/no-office-${testInfo.project.name}.png`, fullPage: true });
   }
+});
+
+test("an agent walks from the Rest room down the stairs to its new room", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  let stateCalls = 0;
+  let eventCalls = 0;
+  const moved = {
+    ...officeState,
+    agents: officeState.agents.map((agent) => (agent.id === "agent-4" ? { ...agent, state: "working", room: "infer" } : agent)),
+  };
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({ name: "alpha", plane_name: "alpha", state: "running", desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } } });
+    }
+    if (path === "/api/v1/planes/alpha/office") {
+      stateCalls += 1;
+      return json(stateCalls === 1 ? officeState : moved);
+    }
+    if (path === "/api/v1/planes/alpha/office/log") return json({ log: officeLog });
+    if (path === "/api/v1/planes/alpha/office/events") {
+      eventCalls += 1;
+      if (eventCalls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return json({ events: [{ seq: 41, kind: "agent", payload: { id: "agent-4", room: "infer" } }], last_seq: 41 });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 41 });
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  const walker = page.locator(".office-agent", { hasText: "A4" }).locator(".office-person-label");
+  await expect(walker).toContainText("A4 →");
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/office-walking-${testInfo.project.name}.png`, fullPage: true });
+  }
+  await expect(walker).toHaveText(/^A4$/, { timeout: 15_000 });
+  await expect(page.locator(".office-key", { hasText: "A4" })).toContainText("Infer");
 });
