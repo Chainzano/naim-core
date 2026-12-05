@@ -331,8 +331,8 @@ export function OverviewPage() {
     delegationEnabled,
     delegationTasks,
     globalObservationSummary: summary,
-    knowledgeGraphSummary,
     knowledgeVaultNavClass,
+    knowledgeVaultNavMeta,
     knowledgeVaultStatusText,
     openPlaneEditor,
     openTelemetryChart,
@@ -381,6 +381,7 @@ export function OverviewPage() {
       label: "Memory used",
       color: "var(--line-llm)",
       history: serverMemoryHistory,
+      scaleMax: summary.totalMemoryBytes,
       value: `${formatDashboardBytesMbGb(summary.usedMemoryBytes)} of ${formatDashboardBytesMbGb(summary.totalMemoryBytes)}`,
       onOpen: () => openMemoryChart("RAM"),
     },
@@ -389,13 +390,14 @@ export function OverviewPage() {
       label: "GPU VRAM used",
       color: "var(--red)",
       history: serverGpuVramHistory,
+      scaleMax: summary.totalGpuVramMb,
       value:
         summary.totalGpuVramMb > 0
           ? `${formatDashboardMegabytesMbGb(summary.usedGpuVramMb)} of ${formatDashboardMegabytesMbGb(summary.totalGpuVramMb)}`
           : "no GPU telemetry",
       onOpen: () => openMemoryChart("VRAM"),
     },
-  ].map((pen) => ({ ...pen, points: recorderPoints(pen.history) }));
+  ].map((pen) => ({ ...pen, points: recorderPoints(pen.history, pen.scaleMax) }));
   const counters = [
     {
       key: "network",
@@ -503,15 +505,17 @@ export function OverviewPage() {
               </Link>
               <Link className="counter" to={pagePath("knowledge")}>
                 <span className="counter-label">Knowledge</span>
-                <span className="counter-value">{knowledgeGraphSummary.nodeCount}</span>
-                <span className="counter-meta">{knowledgeVaultStatusText}</span>
+                {/* The status has no record count, and the graph loads only on
+                    the Knowledge page: show the state of the vault. */}
+                <span className="counter-value">{knowledgeVaultStatusText}</span>
+                <span className="counter-meta">{knowledgeVaultNavMeta}</span>
               </Link>
             </div>
           </section>
 
           <section className="shield-section" aria-labelledby="overview-recorder-title">
             <h3 className="shield-title" id="overview-recorder-title">
-              Chart recorder <small>Each pen has its own scale</small>
+              Chart recorder <small>Memory and VRAM: 0 to the total; CPU load: 0 to the highest load</small>
             </h3>
             <Recorder pens={pens} />
           </section>
