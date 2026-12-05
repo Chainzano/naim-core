@@ -11,6 +11,7 @@
 #include "http/controller_http_server_support.h"
 #include "infra/controller_network_manager.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/state/plane_runtime_token.h"
 #include "office/office_api_error.h"
 
 namespace naim::office {
@@ -149,6 +150,15 @@ HttpResponse OfficeServer::HandleRequest(const HttpRequest& request) {
     }
     if (parts.size() < 2 || parts[0] != "v1" || parts[1] != "office") {
       throw OfficeApiError(404, "not_found", "route not found");
+    }
+    // The published port is open on the node. Only the controller and hostd
+    // know the plane runtime token.
+    const auto authorization =
+        naim::controller::ControllerHttpServerSupport::FindHeaderString(request, "authorization");
+    if (!authorization.has_value() || !authorization->starts_with("Bearer ") ||
+        !naim::PlaneRuntimeTokenMatches(std::string_view(*authorization).substr(7),
+                                        config_.plane_runtime_token)) {
+      throw OfficeApiError(401, "unauthorized", "the plane runtime token is required");
     }
     if (request.method == "GET") {
       return HandleGet(parts, request);

@@ -519,6 +519,7 @@ configure_file(controller/include/skills/mcp_common_skill.h.in
 #   |   ├─ naim-server-connector-core > naim-server-connector (exe)
 #   |   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
 #   |   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
+#   |   ├─ naim-office-runtime      ─> naim-officed (exe)
 #   |   └─ naim-skills-runtime      ─> naim-skillsd (exe)
 #   ├─ naim-hostd-core
 #   |   ├─ naim-hostd (exe)

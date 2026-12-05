@@ -22,6 +22,7 @@
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/worker_group_topology.h"
 
 namespace {
@@ -186,6 +187,103 @@ int desired_state_v2_validator_tests() {
     invalid = dispatched;
     invalid["interaction"]["profiles"] = {{"assistant", {{"dispatch", dispatch}}}};
     ExpectInvalid(invalid, "dispatch-in-profile");
+  }
+  {
+    const json office{
+        {"enabled", true},
+        {"orchestrator", {{"prompt", "Speak for the house."}}},
+        {"limits", {{"max_agents", 6}, {"max_active_workers", 4}}},
+        {"tools",
+         {{"device_action", {{"effect", "external"}, {"description", "Switch a device."}}},
+          {"web_search", {{"effect", "read"}}}}},
+        {"policies",
+         {{"external",
+           {{"allow", json::array({{{"tool", "device_action"},
+                                    {"arguments", {{"device", {"kitchen_light"}}}}}})}}}}},
+        {"roles", json::array({{{"name", "operator"},
+                                {"prompt", "You run device actions."},
+                                {"tools", {"device_action"}}}})},
+        {"rooms", json::array({{{"name", "Hands"}, {"tools", {"device_action"}}}})}};
+    auto with_office = llama_state;
+    with_office["office"] = office;
+    const auto state = RenderValid(with_office, "office");
+    const auto found = std::find_if(state.instances.begin(), state.instances.end(),
+                                    [](const naim::InstanceSpec& instance) {
+                                      return instance.role == naim::InstanceRole::Office;
+                                    });
+    Expect(found != state.instances.end() && found->name == "office-llama-plane" &&
+               found->command == "/runtime/bin/naim-officed" &&
+               found->image == "naim/skills-runtime:dev" &&
+               found->depends_on == std::vector<std::string>{"interaction-llama-plane"} &&
+               found->environment.at("NAIM_OFFICE_MODULES") == "infer,interaction" &&
+               found->published_ports.size() == 1 &&
+               found->published_ports.front().container_port == 18160,
+           "the office instance was not rendered");
+    const auto config = json::parse(found->environment.at("NAIM_OFFICE_CONFIG_JSON"));
+    Expect(!config.contains("enabled") && config.at("roles") == office.at("roles") &&
+               config.at("policies") == office.at("policies"),
+           "the office service did not get the office settings");
+    Expect(std::any_of(state.disks.begin(), state.disks.end(),
+                       [](const naim::DiskSpec& disk) {
+                         return disk.kind == naim::DiskKind::OfficePrivate &&
+                                disk.owner_name == "office-llama-plane";
+                       }),
+           "the office private disk was not rendered");
+    Expect(naim::UsesPlaneRuntimeToken(naim::InstanceRole::Office),
+           "the office must get the plane runtime token");
+    Expect(naim::DesiredStateV2Projector::Project(state)["office"] == office,
+           "the office section was not projected");
+    const auto round_trip =
+        naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(state));
+    Expect(json::parse(round_trip.office_json) == office &&
+               std::any_of(round_trip.instances.begin(), round_trip.instances.end(),
+                           [](const naim::InstanceSpec& instance) {
+                             return instance.role == naim::InstanceRole::Office;
+                           }),
+           "the office did not survive the state JSON round trip");
+    const auto plans = naim::BuildNodeComposePlans(state);
+    Expect(std::any_of(plans.front().services.begin(), plans.front().services.end(),
+                       [](const auto& service) { return service.name == "office-llama-plane"; }),
+           "the office service was not planned");
+
+    auto disabled = with_office;
+    disabled["office"]["enabled"] = false;
+    const auto disabled_state = RenderValid(disabled, "office-disabled");
+    Expect(std::none_of(disabled_state.instances.begin(), disabled_state.instances.end(),
+                        [](const naim::InstanceSpec& instance) {
+                          return instance.role == naim::InstanceRole::Office;
+                        }) &&
+               naim::DesiredStateV2Projector::Project(disabled_state)["office"]["enabled"] ==
+                   false,
+           "a disabled office must keep its settings and have no service");
+
+    const auto expect_invalid_office = [&](const char* name, auto change) {
+      auto invalid = with_office;
+      change(invalid["office"]);
+      ExpectInvalid(invalid, name);
+    };
+    expect_invalid_office("office-unknown-field", [](json& o) { o["extra"] = 1; });
+    expect_invalid_office("office-limit-range", [](json& o) { o["limits"]["max_agents"] = 0; });
+    expect_invalid_office("office-workers-over-agents",
+                          [](json& o) { o["limits"]["max_active_workers"] = 7; });
+    expect_invalid_office("office-unknown-limit", [](json& o) { o["limits"]["speed"] = 1; });
+    expect_invalid_office("office-unknown-effect",
+                          [](json& o) { o["tools"]["web_search"]["effect"] = "maybe"; });
+    expect_invalid_office("office-role-unknown-tool",
+                          [](json& o) { o["roles"][0]["tools"] = {"file_delete"}; });
+    expect_invalid_office("office-role-name", [](json& o) { o["roles"][0]["name"] = "Bad Name"; });
+    expect_invalid_office("office-room-unknown-tool",
+                          [](json& o) { o["rooms"][0]["tools"] = {"nothing"}; });
+    expect_invalid_office("office-policy-not-external", [](json& o) {
+      o["policies"]["external"]["allow"][0]["tool"] = "web_search";
+    });
+    expect_invalid_office("office-policy-arguments", [](json& o) {
+      o["policies"]["external"]["allow"][0]["arguments"]["device"] = json::array();
+    });
+    auto compute = with_office;
+    compute["plane_mode"] = "compute";
+    compute.erase("model");
+    ExpectInvalid(compute, "office-on-compute-plane");
   }
   {
     auto vulkan = llama_state;

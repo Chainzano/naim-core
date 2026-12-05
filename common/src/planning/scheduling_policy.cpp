@@ -45,6 +45,8 @@ std::string GpuConsumerKind(InstanceRole role) {
       return "interaction";
     case InstanceRole::SkillRunner:
       return "skill-runner";
+    case InstanceRole::Office:
+      return "office";
   }
   return "instance";
 }

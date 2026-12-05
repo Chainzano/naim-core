@@ -87,6 +87,8 @@ void DesiredStateV2Projector::ProjectIdentity() {
   }
   if (!state_.model_members_json.empty())
     value_["models"] = nlohmann::json::parse(state_.model_members_json);
+  if (!state_.office_json.empty())
+    value_["office"] = nlohmann::json::parse(state_.office_json);
   if (!state_.parent_plane.empty())
     value_["parent_plane"] = state_.parent_plane;
 }

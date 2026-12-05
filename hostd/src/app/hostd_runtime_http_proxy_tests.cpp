@@ -248,6 +248,35 @@ void TestRuntimeProxyDrainPolicy() {
       "state-changing assignment should stop the runtime proxy drain");
 }
 
+void TestOfficePolicyUsesTheAppliedToken() {
+  using naim::hostd::HostdRuntimeHttpProxy;
+  using naim::hostd::HostdRuntimeProxyPolicy;
+  const auto allowed = [](const std::string& method, const std::string& path) {
+    return HostdRuntimeHttpProxy::IsAllowedProxyPath(HostdRuntimeProxyPolicy::Office, method,
+                                                     path);
+  };
+  Expect(allowed("GET", "/health") && allowed("GET", "/v1/office") &&
+             allowed("GET", "/v1/office/events?after=3&wait_ms=20000") &&
+             allowed("POST", "/v1/office/goals") && allowed("POST", "/v1/office/approvals/4"),
+         "office policy must allow health and the office API");
+  Expect(!allowed("DELETE", "/v1/office/goals/1") && !allowed("GET", "/v1/officer") &&
+             !allowed("POST", "/v1/run") && !allowed("POST", "/health"),
+         "office policy must allow only GET and POST on the office API");
+
+  naim::DesiredState applied;
+  naim::InstanceSpec runner;
+  runner.role = naim::InstanceRole::SkillRunner;
+  runner.environment["NAIM_SKILL_RUNNER_TOKEN"] = "runner-token";
+  naim::InstanceSpec office;
+  office.role = naim::InstanceRole::Office;
+  office.environment["NAIM_PLANE_RUNTIME_TOKEN"] = "office-token";
+  applied.instances = {runner, office};
+  const auto headers = HostdRuntimeHttpProxy::WithPlaneRuntimeToken(
+      {{"Authorization", "Bearer caller-token"}}, applied, naim::InstanceRole::Office);
+  Expect(headers.size() == 1 && headers.at("Authorization") == "Bearer office-token",
+         "hostd must send the applied office token to the office");
+}
+
 void TestSkillRunnerPolicyUsesTheAppliedToken() {
   using naim::hostd::HostdRuntimeHttpProxy;
   using naim::hostd::HostdRuntimeProxyPolicy;
@@ -277,9 +306,9 @@ void TestSkillRunnerPolicyUsesTheAppliedToken() {
   runner.role = naim::InstanceRole::SkillRunner;
   runner.environment["NAIM_SKILL_RUNNER_TOKEN"] = "synthetic-plane-runtime-token";
   applied.instances.push_back(runner);
-  const auto headers = HostdRuntimeHttpProxy::WithSkillRunnerToken(
+  const auto headers = HostdRuntimeHttpProxy::WithPlaneRuntimeToken(
       {{"authorization", "Bearer caller-token"}, {"Content-Type", "application/json"}},
-      applied);
+      applied, naim::InstanceRole::SkillRunner);
   Expect(headers.size() == 2 &&
              headers.at("Authorization") == "Bearer synthetic-plane-runtime-token" &&
              headers.count("authorization") == 0,
@@ -288,7 +317,8 @@ void TestSkillRunnerPolicyUsesTheAppliedToken() {
        {std::optional<naim::DesiredState>(), std::optional<naim::DesiredState>(naim::DesiredState{})}) {
     bool refused = false;
     try {
-      HostdRuntimeHttpProxy::WithSkillRunnerToken({}, local_state);
+      HostdRuntimeHttpProxy::WithPlaneRuntimeToken({}, local_state,
+                                                   naim::InstanceRole::SkillRunner);
     } catch (const std::runtime_error&) {
       refused = true;
     }
@@ -445,6 +475,7 @@ int hostd_runtime_http_proxy_tests() {
   TestRuntimeProxyDrainPolicy();
   TestWebGatewayWaitsBeyondThirtySeconds();
   TestSkillRunnerPolicyUsesTheAppliedToken();
+  TestOfficePolicyUsesTheAppliedToken();
   TestRuntimeFailureEventHasRequestScope();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
   return 0;

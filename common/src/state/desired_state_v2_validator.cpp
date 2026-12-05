@@ -343,6 +343,7 @@ void DesiredStateV2Validator::Validate() {
   ValidateApp();
   ValidateSkills();
   ValidateInteraction();
+  ValidateOffice();
   ValidateBrowsing();
   ValidateHooks();
   ValidateModelMembers();
@@ -1787,6 +1788,155 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
       }
       if (model.contains("required") && !model.at("required").is_boolean()) {
         throw std::runtime_error(std::string("desired-state v2 ") + field_name + ".models[].required must be a boolean");
+      }
+    }
+  }
+}
+
+void DesiredStateV2Validator::ValidateOffice() const {
+  if (!value_.contains("office")) return;
+  RequireObject("office");
+  const auto& office = value_.at("office");
+  const auto fail = [](const std::string& message) {
+    throw std::runtime_error("desired-state v2 office: " + message);
+  };
+  const auto require_keys = [&](const nlohmann::json& object, const std::set<std::string>& keys,
+                                const std::string& where) {
+    if (!object.is_object()) fail(where + " must be an object");
+    for (const auto& item : object.items()) {
+      if (!keys.contains(item.key())) fail(where + " has unsupported field '" + item.key() + "'");
+    }
+  };
+  const auto text_field = [&](const nlohmann::json& object, const char* key, std::size_t max_size,
+                              const std::string& where) {
+    if (object.contains(key) &&
+        (!object.at(key).is_string() || object.at(key).get<std::string>().size() > max_size))
+      fail(where + "." + key + " must be a string of at most " + std::to_string(max_size) +
+           " characters");
+  };
+  static const std::regex kName(R"(^[a-z0-9][a-z0-9_-]{0,47}$)");
+  static const std::regex kRoomName(R"(^[A-Za-z0-9][A-Za-z0-9 _-]{0,31}$)");
+  static const std::set<std::string> kEffects{"read", "internal", "knowledge_write", "external",
+                                              "dangerous"};
+  require_keys(office,
+               {"enabled", "image", "orchestrator", "limits", "policies", "roles", "rooms", "tools"},
+               "office");
+  if (office.contains("enabled") && !office.at("enabled").is_boolean())
+    fail("enabled must be a boolean");
+  if (office.value("enabled", false) && value_.value("plane_mode", std::string("llm")) != "llm")
+    fail("an office needs plane_mode=llm");
+  if (office.contains("image") &&
+      (!office.at("image").is_string() || office.at("image").get<std::string>().empty()))
+    fail("image must be a non-empty string");
+  if (office.contains("orchestrator")) {
+    require_keys(office.at("orchestrator"), {"prompt"}, "orchestrator");
+    text_field(office.at("orchestrator"), "prompt", 8000, "orchestrator");
+  }
+
+  if (office.contains("limits")) {
+    static const std::map<std::string, std::pair<int, int>> kLimits{
+        {"max_agents", {1, 32}},           {"max_active_workers", {1, 16}},
+        {"goal_token_budget", {1000, 10000000}}, {"lease_seconds", {30, 3600}},
+        {"max_turns", {1, 64}},            {"max_messages_per_task", {1, 500}},
+        {"loop_message_limit", {2, 100}},  {"max_tasks_per_goal", {1, 32}},
+        {"max_rounds", {1, 8}},            {"max_output_tokens", {64, 32768}},
+    };
+    const auto& limits = office.at("limits");
+    if (!limits.is_object()) fail("limits must be an object");
+    for (const auto& item : limits.items()) {
+      const auto range = kLimits.find(item.key());
+      if (range == kLimits.end()) fail("limits has unsupported field '" + item.key() + "'");
+      if (!item.value().is_number_integer() || item.value().get<int>() < range->second.first ||
+          item.value().get<int>() > range->second.second)
+        fail("limits." + item.key() + " must be an integer from " +
+             std::to_string(range->second.first) + " to " + std::to_string(range->second.second));
+    }
+    if (limits.value("max_active_workers", 4) > limits.value("max_agents", 8))
+      fail("limits.max_active_workers must not exceed limits.max_agents");
+  }
+
+  std::map<std::string, std::string> tool_effects;
+  if (office.contains("tools")) {
+    const auto& tools = office.at("tools");
+    if (!tools.is_object() || tools.size() > 64) fail("tools must be an object of at most 64 tools");
+    for (const auto& item : tools.items()) {
+      const auto where = "tools." + item.key();
+      if (!std::regex_match(item.key(), kName)) fail(where + " has an invalid name");
+      require_keys(item.value(), {"effect", "description", "parameters"}, where);
+      const auto effect = item.value().value("effect", std::string());
+      if (!kEffects.contains(effect))
+        fail(where + ".effect must be read, internal, knowledge_write, external or dangerous");
+      text_field(item.value(), "description", 1000, where);
+      if (item.value().contains("parameters") && !item.value().at("parameters").is_object())
+        fail(where + ".parameters must be an object");
+      tool_effects[item.key()] = effect;
+    }
+  }
+  const auto require_tools = [&](const nlohmann::json& object, const std::string& where) {
+    if (!object.contains("tools")) return;
+    const auto& tools = object.at("tools");
+    if (!tools.is_array()) fail(where + ".tools must be an array");
+    for (const auto& tool : tools) {
+      if (!tool.is_string() || !tool_effects.contains(tool.get<std::string>()))
+        fail(where + ".tools must name tools of office.tools");
+    }
+  };
+
+  if (office.contains("roles")) {
+    const auto& roles = office.at("roles");
+    if (!roles.is_array() || roles.size() > 16) fail("roles must be an array of at most 16 roles");
+    std::set<std::string> names;
+    for (const auto& role : roles) {
+      require_keys(role, {"name", "prompt", "tools"}, "roles entry");
+      const auto name = role.value("name", std::string());
+      if (!std::regex_match(name, kName) || !names.insert(name).second)
+        fail("roles entry needs a unique name that matches [a-z0-9][a-z0-9_-]{0,47}");
+      if (!role.contains("prompt") || !role.at("prompt").is_string() ||
+          role.at("prompt").get<std::string>().empty())
+        fail("roles." + name + ".prompt must be a non-empty string");
+      text_field(role, "prompt", 8000, "roles." + name);
+      require_tools(role, "roles." + name);
+    }
+  }
+
+  if (office.contains("rooms")) {
+    const auto& rooms = office.at("rooms");
+    if (!rooms.is_array() || rooms.size() > 16) fail("rooms must be an array of at most 16 rooms");
+    std::set<std::string> names;
+    for (const auto& room : rooms) {
+      require_keys(room, {"name", "tools"}, "rooms entry");
+      const auto name = room.value("name", std::string());
+      if (!std::regex_match(name, kRoomName) || !names.insert(name).second)
+        fail("rooms entry needs a unique name of letters, digits, spaces, '_' or '-'");
+      require_tools(room, "rooms." + name);
+    }
+  }
+
+  if (office.contains("policies")) {
+    require_keys(office.at("policies"), {"external"}, "policies");
+    if (office.at("policies").contains("external")) {
+      const auto& external = office.at("policies").at("external");
+      require_keys(external, {"allow"}, "policies.external");
+      const auto allow = external.value("allow", nlohmann::json::array());
+      if (!allow.is_array() || allow.size() > 64)
+        fail("policies.external.allow must be an array of at most 64 rules");
+      for (const auto& rule : allow) {
+        require_keys(rule, {"tool", "arguments"}, "policies.external.allow entry");
+        const auto tool = rule.value("tool", std::string());
+        const auto effect = tool_effects.find(tool);
+        if (effect == tool_effects.end() || effect->second != "external")
+          fail("policies.external.allow entry must name a tool with effect external");
+        if (!rule.contains("arguments")) continue;
+        const auto& arguments = rule.at("arguments");
+        if (!arguments.is_object()) fail("policies.external.allow arguments must be an object");
+        for (const auto& argument : arguments.items()) {
+          if (!argument.value().is_array() || argument.value().empty())
+            fail("policies.external.allow arguments must map names to non-empty string arrays");
+          for (const auto& allowed : argument.value()) {
+            if (!allowed.is_string())
+              fail("policies.external.allow arguments must map names to non-empty string arrays");
+          }
+        }
       }
     }
   }

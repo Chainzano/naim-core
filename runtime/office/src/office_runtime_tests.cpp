@@ -294,10 +294,16 @@ class ScriptedModel final : public naim::office::OfficeModel {
   std::atomic<int> peak_{0};
 };
 
+constexpr const char* kTestToken = "office-test-token";
+
 json Call(naim::office::OfficeServer& server, const std::string& method, const std::string& path,
-          const json& body = nullptr, int expected = 200) {
+          const json& body = nullptr, int expected = 200,
+          const std::string& token = kTestToken) {
   HttpRequest request;
   request.method = method;
+  if (!token.empty()) {
+    request.headers["authorization"] = "Bearer " + token;
+  }
   request.path = path.substr(0, path.find('?'));
   if (const auto query = path.find('?'); query != std::string::npos) {
     std::stringstream stream(path.substr(query + 1));
@@ -325,6 +331,7 @@ void FullCycle() {
   const auto path = TempDb("cycle");
   naim::office::OfficeRuntimeConfig config;
   config.plane_name = "office-test";
+  config.plane_runtime_token = kTestToken;
   config.db_path = path;
   config.office = TestConfig();
   auto model = std::make_unique<ScriptedModel>();
@@ -332,6 +339,9 @@ void FullCycle() {
   naim::office::OfficeServer server(std::move(config), std::move(model));
   server.scheduler().Start();
 
+  Call(server, "GET", "/health", nullptr, 200, "");
+  Call(server, "GET", "/v1/office", nullptr, 401, "");
+  Call(server, "GET", "/v1/office", nullptr, 401, "wrong-token");
   Call(server, "POST", "/v1/office/goals", json::object(), 400);
   const auto goal = Call(server, "POST", "/v1/office/goals",
                          {{"text", "Switch on the light and collect facts"}}, 201);

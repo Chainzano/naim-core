@@ -258,7 +258,8 @@ bool HostdComposeRuntimeSupport::LocalRuntimeBinaryExists(
            TurboQuantRuntimeBinaryExists(repo_root, image);
   }
   if (image == "naim/skills-runtime:dev") {
-    return std::filesystem::exists(repo_root / "build" / "linux" / "x64" / "naim-skillsd");
+    return std::filesystem::exists(repo_root / "build" / "linux" / "x64" / "naim-skillsd") &&
+           std::filesystem::exists(repo_root / "build" / "linux" / "x64" / "naim-officed");
   }
   if (image == "naim/webgateway-runtime:dev") {
     return std::filesystem::exists(repo_root / "build" / "linux" / "x64" / "naim-webgatewayd");

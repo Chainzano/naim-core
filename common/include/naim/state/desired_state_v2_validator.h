@@ -33,6 +33,7 @@ class DesiredStateV2Validator final {
       bool require_name) const;
   void ValidateSkills() const;
   void ValidateInteraction() const;
+  void ValidateOffice() const;
   void ValidateBrowsing() const;
   void ValidateHooks() const;
   void ValidateModelMembers() const;

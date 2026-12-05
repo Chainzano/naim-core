@@ -252,7 +252,7 @@ overlay_generated_runtime_dockerfiles() {
 overlay_generated_runtime_dockerfiles
 binaries=(naim-controller naim-hostd naim-node naim-inferctl naim-workerd)
 if [[ "${inference_only}" != yes ]]; then
-  binaries+=(naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond naim-voice-moduled)
+  binaries+=(naim-skillsd naim-officed naim-knowledged naim-webgatewayd naim-interactiond naim-voice-moduled)
 fi
 unicode_binaries=()
 for binary in "${binaries[@]}"; do

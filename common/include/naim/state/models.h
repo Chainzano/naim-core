@@ -18,6 +18,7 @@ enum class InstanceRole {
   VoiceModule,
   VoiceMaker,
   SkillRunner,
+  Office,
 };
 
 enum class DiskKind {
@@ -30,6 +31,7 @@ enum class DiskKind {
   InteractionPrivate,
   VoiceModulePrivate,
   VoiceMakerPrivate,
+  OfficePrivate,
 };
 
 inline bool IsPrivateDiskKind(DiskKind kind) {
@@ -40,7 +42,8 @@ inline bool IsPrivateDiskKind(DiskKind kind) {
          kind == DiskKind::BrowsingPrivate ||
          kind == DiskKind::InteractionPrivate ||
          kind == DiskKind::VoiceModulePrivate ||
-         kind == DiskKind::VoiceMakerPrivate;
+         kind == DiskKind::VoiceMakerPrivate ||
+         kind == DiskKind::OfficePrivate;
 }
 
 inline bool IsNodeLocalDiskKind(DiskKind kind) {
@@ -65,7 +68,8 @@ inline bool InstanceNeedsPrivateDisk(InstanceRole role) {
          role == InstanceRole::Browsing ||
          role == InstanceRole::Interaction ||
          role == InstanceRole::VoiceModule ||
-         role == InstanceRole::VoiceMaker;
+         role == InstanceRole::VoiceMaker ||
+         role == InstanceRole::Office;
 }
 
 struct PublishedPort {
@@ -501,6 +505,9 @@ struct DesiredState {
   // named `<parent>--<model>`. A member plane names its parent.
   std::string model_members_json;
   std::string parent_plane;
+  // The desired-state v2 `office` section as JSON text. The office service
+  // reads it; the projection returns it unchanged.
+  std::string office_json;
   std::optional<std::string> post_deploy_script;
   std::optional<std::string> placement_target;
   std::optional<BootstrapModelSpec> bootstrap_model;

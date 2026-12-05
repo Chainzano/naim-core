@@ -32,6 +32,7 @@ class DesiredStateV2Renderer final {
   void RenderSkillRunnerInstance();
   void RenderWebGatewayInstance();
   void RenderInteractionInstance();
+  void RenderOfficeInstance();
   void RenderVoiceModuleInstance();
   void RenderVoiceMakerInstance();
   void NormalizeVllmParallelismWithTopology();
@@ -72,6 +73,7 @@ class DesiredStateV2Renderer final {
   std::string BuildSkillRunnerInstanceName() const;
   std::string BuildWebGatewayInstanceName() const;
   std::string BuildInteractionInstanceName() const;
+  std::string BuildOfficeInstanceName() const;
   std::string BuildVoiceModuleInstanceName() const;
   std::string BuildVoiceMakerInstanceName() const;
   int BuildInferApiPort(int infer_index) const;
@@ -81,6 +83,7 @@ class DesiredStateV2Renderer final {
   int BuildSkillRunnerHostPort() const;
   int BuildWebGatewayHostPort() const;
   int BuildInteractionHostPort() const;
+  int BuildOfficeHostPort() const;
   int BuildVoiceModuleHostPort() const;
   int BuildVoiceMakerHostPort() const;
   std::string BuildReplicaUpstreams(const std::vector<InstanceSpec>& infer_instances) const;

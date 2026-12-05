@@ -411,6 +411,8 @@ json DesiredStateToJson(const DesiredState& state) {
   };
   if (!state.model_members_json.empty())
     result["models"] = json::parse(state.model_members_json);
+  if (!state.office_json.empty())
+    result["office"] = json::parse(state.office_json);
   if (!state.parent_plane.empty())
     result["parent_plane"] = state.parent_plane;
   if (state.post_deploy_script.has_value()) {
@@ -493,6 +495,8 @@ DesiredState DesiredStateFromJson(const json& value) {
   state.protected_plane = value.value("protected", state.protected_plane);
   if (value.contains("models") && value.at("models").is_array() && !value.at("models").empty())
     state.model_members_json = value.at("models").dump();
+  if (value.contains("office") && value.at("office").is_object())
+    state.office_json = value.at("office").dump();
   state.parent_plane = value.value("parent_plane", std::string{});
   if (value.contains("post_deploy_script") && !value.at("post_deploy_script").is_null()) {
     state.post_deploy_script = value.at("post_deploy_script").get<std::string>();
@@ -958,6 +962,7 @@ DesiredState SliceDesiredStateForNode(
   result.plane_mode = state.plane_mode;
   result.protected_plane = state.protected_plane;
   result.model_members_json = state.model_members_json;
+  result.office_json = state.office_json;
   result.parent_plane = state.parent_plane;
   result.post_deploy_script = state.post_deploy_script;
   result.placement_target = state.placement_target;

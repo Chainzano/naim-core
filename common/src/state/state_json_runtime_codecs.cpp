@@ -41,6 +41,9 @@ DiskKind StateJsonRuntimeCodecs::ParseDiskKind(const std::string& value) {
   if (value == "voice-maker-private") {
     return DiskKind::VoiceMakerPrivate;
   }
+  if (value == "office-private") {
+    return DiskKind::OfficePrivate;
+  }
   throw std::runtime_error("unknown disk kind '" + value + "'");
 }
 
@@ -75,6 +78,9 @@ InstanceRole StateJsonRuntimeCodecs::ParseInstanceRole(
   }
   if (value == "skill-runner") {
     return InstanceRole::SkillRunner;
+  }
+  if (value == "office") {
+    return InstanceRole::Office;
   }
   throw std::runtime_error("unknown instance role '" + value + "'");
 }

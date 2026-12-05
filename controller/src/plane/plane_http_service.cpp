@@ -15,6 +15,7 @@
 #include "plane/plane_desired_state_update_handler.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "office/plane_office_service.h"
 #include "skills/plane_skill_catalog_service.h"
 #include "skills/plane_skills_service.h"
 #include "voice/plane_voice_service.h"
@@ -362,6 +363,17 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
       request.path.substr(std::string("/api/v1/planes/").size());
   if (remainder.empty()) {
     return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+  }
+
+  const std::string office_marker = "/office";
+  if (const auto office_pos = remainder.find(office_marker);
+      office_pos != std::string::npos && office_pos > 0 &&
+      remainder.find('/') == office_pos &&
+      (office_pos + office_marker.size() == remainder.size() ||
+       remainder.at(office_pos + office_marker.size()) == '/')) {
+    return naim::controller::PlaneOfficeService().Proxy(
+        db_path, remainder.substr(0, office_pos), request,
+        remainder.substr(office_pos + office_marker.size()));
   }
 
   const auto start_pos = remainder.find("/start");

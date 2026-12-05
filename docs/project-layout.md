@@ -20,6 +20,7 @@ naim-node/
 │   ├── skills/             naim-skillsd — skills factory
 │   ├── skill-runner/       naim_skill_runner — program skill executor (Python, bubblewrap)
 │   ├── interaction/        naim-interactiond — interaction service
+│   ├── office/             naim-officed — plane agent office
 │   ├── infer/              naim-inferctl — llama.cpp inference
 │   ├── worker/             naim-workerd — worker on llama.cpp
 │   ├── voice/              naim-voice-moduled — whisper (separate ExternalProject, own CMake)
