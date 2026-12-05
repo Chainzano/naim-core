@@ -1798,6 +1798,29 @@ void TestManagedProgramSkills() {
   std::cout << "ok: plane-tools-managed-program-skills" << '\n';
 }
 
+// A client that asks for a JSON answer (for example the agent office) gets no
+// plane tools, so llama.cpp gets no response_format together with tools.
+void TestJsonAnswerWithoutPlaneTools() {
+  World world("json-answer", true, true);
+  InteractionRequestContext context;
+  context.request_id = "request-1";
+  context.owner_kind = "user";
+  context.payload = {{"messages", json::array({{{"role", "user"}, {"content", "plan"}}})},
+                     {"response_format", {{"type", "json_object"}}}};
+  context.structured_output_json = true;
+  std::optional<InteractionValidationError> error;
+  context.plane_tools = world.Prepare(&context, &error);
+  Expect(!error && context.plane_tools, "the plane has tools for this request");
+  FakeModel model;
+  model.replies = {Text(R"({"tasks":[]})")};
+  const auto result = model.Executor().Execute(world.resolution, context);
+  Expect(model.requests.size() == 1 && !model.requests.at(0).contains("tools") &&
+             model.requests.at(0).contains("response_format") && model.structured.at(0),
+         "a JSON answer request has the response format and no tools");
+  Expect(result.content == R"({"tasks":[]})", "the answer is the JSON of the model");
+  std::cout << "ok: plane-tools-json-answer" << '\n';
+}
+
 int plane_tools_service_tests() {
   TestAvailability();
   TestRequestValidation();
@@ -1823,5 +1846,6 @@ int plane_tools_service_tests() {
   TestPublicProgressScanThisTurn();
   TestPublicRetryAfterPlaneRound();
   TestManagedProgramSkills();
+  TestJsonAnswerWithoutPlaneTools();
   return 0;
 }
