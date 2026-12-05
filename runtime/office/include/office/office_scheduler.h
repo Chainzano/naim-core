@@ -1,0 +1,71 @@
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "office/office_agent_runner.h"
+#include "office/office_config.h"
+#include "office/office_model.h"
+#include "office/office_orchestrator.h"
+#include "office/office_policy.h"
+#include "office/office_store.h"
+
+namespace naim::office {
+
+// Runs the office: one orchestrator job at a time and at most
+// `limits.max_active_workers` worker agents at the same time. It returns
+// expired leases to the board and moves waiting tasks to ready.
+class OfficeScheduler final {
+ public:
+  OfficeScheduler(OfficeStore& store, OfficeModel& model, const OfficeConfig& config,
+                  const std::string& plane_name);
+  ~OfficeScheduler();
+
+  OfficeScheduler(const OfficeScheduler&) = delete;
+  OfficeScheduler& operator=(const OfficeScheduler&) = delete;
+
+  void Start();
+  // Stops new work and waits a short time for running turns.
+  void Stop();
+  void Wake();
+  int ActiveWorkers() const;
+  bool OrchestratorBusy() const;
+
+  // An approved action that no application runs in this time fails.
+  static constexpr auto kActionTimeout = std::chrono::minutes(15);
+
+ private:
+  struct Worker {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+  };
+
+  void Loop();
+  void Tick();
+  void Launch(std::function<void()> work);
+  void JoinFinished();
+
+  OfficeStore& store_;
+  const OfficeConfig& config_;
+  OfficePolicy policy_;
+  OfficeOrchestrator orchestrator_;
+  OfficeAgentRunner runner_;
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  bool stop_ = false;
+  bool woken_ = false;
+  std::thread loop_thread_;
+  std::list<Worker> workers_;
+  std::atomic<int> active_workers_{0};
+  std::atomic<bool> orchestrator_busy_{false};
+  std::chrono::steady_clock::time_point last_reap_{};
+};
+
+}  // namespace naim::office

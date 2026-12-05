@@ -1,0 +1,156 @@
+#include "office/office_scheduler.h"
+
+#include <iostream>
+#include <utility>
+
+namespace naim::office {
+
+namespace {
+
+constexpr auto kTickInterval = std::chrono::milliseconds(500);
+constexpr auto kReapInterval = std::chrono::seconds(5);
+constexpr auto kStopWait = std::chrono::seconds(5);
+
+}  // namespace
+
+OfficeScheduler::OfficeScheduler(OfficeStore& store, OfficeModel& model,
+                                 const OfficeConfig& config, const std::string& plane_name)
+    : store_(store),
+      config_(config),
+      policy_(config),
+      orchestrator_(store, model, config, plane_name),
+      runner_(store, model, config, policy_) {}
+
+OfficeScheduler::~OfficeScheduler() { Stop(); }
+
+void OfficeScheduler::Start() {
+  if (loop_thread_.joinable()) {
+    return;
+  }
+  loop_thread_ = std::thread([this] { Loop(); });
+}
+
+void OfficeScheduler::Stop() {
+  {
+    std::lock_guard lock(mutex_);
+    stop_ = true;
+  }
+  wake_.notify_all();
+  if (loop_thread_.joinable()) {
+    loop_thread_.join();
+  }
+  const auto until = std::chrono::steady_clock::now() + kStopWait;
+  while (std::chrono::steady_clock::now() < until) {
+    JoinFinished();
+    if (workers_.empty()) {
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  // A model call can last minutes. Its lease returns the task after a
+  // restart, so the process does not wait for it.
+  for (auto& worker : workers_) {
+    worker.thread.detach();
+  }
+  workers_.clear();
+}
+
+void OfficeScheduler::Wake() {
+  {
+    std::lock_guard lock(mutex_);
+    woken_ = true;
+  }
+  wake_.notify_all();
+}
+
+int OfficeScheduler::ActiveWorkers() const { return active_workers_.load(); }
+
+bool OfficeScheduler::OrchestratorBusy() const { return orchestrator_busy_.load(); }
+
+void OfficeScheduler::Loop() {
+  for (;;) {
+    {
+      std::unique_lock lock(mutex_);
+      wake_.wait_for(lock, kTickInterval, [this] { return stop_ || woken_; });
+      if (stop_) {
+        return;
+      }
+      woken_ = false;
+    }
+    try {
+      Tick();
+    } catch (const std::exception& error) {
+      std::cerr << "[naim-office] scheduler tick failed: " << error.what() << "\n";
+    }
+  }
+}
+
+void OfficeScheduler::Launch(std::function<void()> work) {
+  auto done = std::make_shared<std::atomic<bool>>(false);
+  workers_.push_back(Worker{std::thread([work = std::move(work), done, this] {
+                              try {
+                                work();
+                              } catch (const std::exception& error) {
+                                std::cerr << "[naim-office] office work failed: " << error.what()
+                                          << "\n";
+                              }
+                              done->store(true);
+                              Wake();
+                            }),
+                            done});
+}
+
+void OfficeScheduler::JoinFinished() {
+  for (auto it = workers_.begin(); it != workers_.end();) {
+    if (it->done->load()) {
+      it->thread.join();
+      it = workers_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void OfficeScheduler::Tick() {
+  JoinFinished();
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last_reap_ >= kReapInterval) {
+    last_reap_ = now;
+    store_.ReapExpiredLeases();
+    store_.ExpireActions(std::chrono::duration_cast<std::chrono::milliseconds>(kActionTimeout)
+                             .count());
+  }
+  store_.RefreshTasks();
+  if (!orchestrator_busy_.load()) {
+    if (auto job = store_.NextOrchestratorJob()) {
+      orchestrator_busy_ = true;
+      Launch([this, job = std::move(*job)] {
+        try {
+          orchestrator_.Run(job);
+        } catch (...) {
+          orchestrator_busy_ = false;
+          throw;
+        }
+        orchestrator_busy_ = false;
+      });
+    }
+  }
+  while (active_workers_.load() < config_.limits.max_active_workers) {
+    auto lease = store_.LeaseNextTask(config_.limits.max_agents, config_.limits.lease_seconds);
+    if (!lease) {
+      break;
+    }
+    ++active_workers_;
+    Launch([this, lease = std::move(*lease)] {
+      try {
+        runner_.Run(lease);
+      } catch (...) {
+        --active_workers_;
+        throw;
+      }
+      --active_workers_;
+    });
+  }
+}
+
+}  // namespace naim::office

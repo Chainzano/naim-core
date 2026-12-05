@@ -1,0 +1,73 @@
+#pragma once
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace naim::office {
+
+// The `office` section of the plane desired state, as the office service
+// reads it. The controller validator has checked the section.
+class OfficeConfig final {
+ public:
+  struct Limits {
+    int max_agents = 8;
+    int max_active_workers = 4;
+    int goal_token_budget = 200000;
+    int lease_seconds = 300;
+    int max_turns = 8;
+    int max_messages_per_task = 40;
+    int loop_message_limit = 8;
+    int max_tasks_per_goal = 8;
+    int max_rounds = 2;
+    int max_output_tokens = 1500;
+    int max_message_chars = 4000;
+  };
+  struct Role {
+    std::string name;
+    std::string prompt;
+    std::vector<std::string> tools;
+  };
+  struct Tool {
+    std::string name;
+    // read, internal, knowledge_write, external or dangerous.
+    std::string effect;
+    std::string description;
+    nlohmann::json parameters = nlohmann::json::object();
+  };
+  // An `office.policies.external.allow` entry. An action of `tool` is
+  // permitted when each listed argument has one of the listed values.
+  struct ExternalRule {
+    std::string tool;
+    std::map<std::string, std::vector<std::string>> arguments;
+  };
+  struct Room {
+    std::string name;
+    std::vector<std::string> tools;
+  };
+
+  // `modules` are the NAIM modules of the plane (infer, knowledge, skills,
+  // webgateway, voice, interaction); each gets a room.
+  static OfficeConfig FromJson(const nlohmann::json& office,
+                               const std::vector<std::string>& modules);
+
+  // The base roles of NAIM and then the configured roles.
+  std::vector<Role> CatalogRoles() const;
+  // The room of a tool: the `office.rooms` room that lists it, else the task
+  // board.
+  std::string RoomOfTool(const std::string& tool) const;
+  // Settings for the office API and the prompts.
+  nlohmann::json ToJson() const;
+
+  std::string orchestrator_prompt;
+  Limits limits;
+  std::vector<Role> roles;
+  std::map<std::string, Tool> tools;
+  std::vector<ExternalRule> external_rules;
+  std::vector<Room> rooms;
+  std::vector<std::string> modules;
+};
+
+}  // namespace naim::office

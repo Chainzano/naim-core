@@ -7,15 +7,21 @@
 #include <string_view>
 
 namespace naim::controller {
+// Sets the dispatch class and the dispatch timeout of a request. A person
+// (a web or a secured session) is interactive. Only an authenticated,
+// plane-scoped service can classify its model work with
+// X-Naim-Request-Class: interactive, orchestrator or background; without the
+// header its work is background. A caller's prose, body fields or ordinary
+// user headers grant no priority.
 inline std::optional<InteractionValidationError>
 ConfigureInteractionDispatch(const std::map<std::string, std::string> &headers,
                              InteractionRequestContext &context) {
-  context.interactive_dispatch = false;
   context.dispatch_timeout_ms = 90000;
-  // Only an authenticated, plane-scoped service can classify model work.
-  // A caller's prose, body fields or ordinary user headers grant no priority.
-  if (!context.owner_kind.starts_with("service_account:") &&
-      !context.owner_kind.starts_with("external_subject:"))
+  const bool service = context.owner_kind.starts_with("service_account:") ||
+                       context.owner_kind.starts_with("external_subject:");
+  context.dispatch_class = service ? InteractionRequestClass::Background
+                                   : InteractionRequestClass::Interactive;
+  if (!service)
     return std::nullopt;
   std::string kind, timeout;
   unsigned classes = 0, timeouts = 0;
@@ -34,10 +40,14 @@ ConfigureInteractionDispatch(const std::map<std::string, std::string> &headers,
     }
   }
   if (classes > 1 || timeouts > 1 ||
-      (classes && kind != "interactive" && kind != "background"))
+      (classes && kind != "interactive" && kind != "orchestrator" &&
+       kind != "background"))
     return InteractionValidationError{"invalid_request_class",
                                       "Invalid model request class", false};
-  context.interactive_dispatch = kind == "interactive";
+  if (kind == "interactive")
+    context.dispatch_class = InteractionRequestClass::Interactive;
+  else if (kind == "orchestrator")
+    context.dispatch_class = InteractionRequestClass::Orchestrator;
   if (timeouts) {
     std::uint64_t ms = 0;
     const auto parsed =

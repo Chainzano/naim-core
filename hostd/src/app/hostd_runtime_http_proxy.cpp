@@ -17,6 +17,7 @@
 #include "naim/core/platform_compat.h"
 #include "naim/core/runtime_http_policy.h"
 #include "naim/security/operator_service_token_reader.h"
+#include "naim/state/plane_runtime_token.h"
 
 namespace naim::hostd {
 
@@ -37,6 +38,10 @@ int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy,
   }
   if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
     return 120;
+  }
+  // The office event stream holds a request for at most 25 seconds.
+  if (policy == HostdRuntimeProxyPolicy::Office) {
+    return 35;
   }
   if (policy == HostdRuntimeProxyPolicy::Voice) {
     return 90;
@@ -99,23 +104,28 @@ std::map<std::string, std::string> HostdRuntimeHttpProxy::ParseProxyHeaders(
   return headers;
 }
 
-std::map<std::string, std::string> HostdRuntimeHttpProxy::WithSkillRunnerToken(
+std::map<std::string, std::string> HostdRuntimeHttpProxy::WithPlaneRuntimeToken(
     std::map<std::string, std::string> headers,
-    const std::optional<naim::DesiredState>& local_state) {
+    const std::optional<naim::DesiredState>& local_state,
+    naim::InstanceRole role) {
+  const std::string environment(role == naim::InstanceRole::SkillRunner
+                                    ? naim::kSkillRunnerTokenEnvironment
+                                    : naim::kPlaneRuntimeTokenEnvironment);
   std::erase_if(headers, [](const auto& header) {
     return LowercaseAscii(header.first) == "authorization";
   });
   if (local_state.has_value()) {
     for (const auto& instance : local_state->instances) {
-      if (instance.role != naim::InstanceRole::SkillRunner) continue;
-      const auto token = instance.environment.find("NAIM_SKILL_RUNNER_TOKEN");
+      if (instance.role != role) continue;
+      const auto token = instance.environment.find(environment);
       if (token != instance.environment.end() && !token->second.empty()) {
         headers["Authorization"] = "Bearer " + token->second;
         return headers;
       }
     }
   }
-  throw std::runtime_error("skill-runner-http has no applied skill runner token on this node");
+  throw std::runtime_error("the runtime proxy has no applied " + std::string(naim::ToString(role)) +
+                           " token on this node");
 }
 
 HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
@@ -363,9 +373,17 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
     return false;
   }
   if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
-    // hostd adds the Authorization header itself (WithSkillRunnerToken).
+    // hostd adds the Authorization header itself (WithPlaneRuntimeToken).
     return (method == "GET" && route == "/v1/health") ||
            (method == "POST" && route == "/v1/run");
+  }
+  if (policy == HostdRuntimeProxyPolicy::Office) {
+    // hostd adds the Authorization header itself (WithPlaneRuntimeToken).
+    if (method == "GET" && route == "/health") {
+      return true;
+    }
+    return (method == "GET" || method == "POST") &&
+           (route == "/v1/office" || route.rfind("/v1/office/", 0) == 0);
   }
   if (policy == HostdRuntimeProxyPolicy::App) {
     if (method == "GET" && route == "/health") {
@@ -407,6 +425,9 @@ std::string HostdRuntimeHttpProxy::PolicyLabel(HostdRuntimeProxyPolicy policy) {
   }
   if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
     return "skill-runner-http";
+  }
+  if (policy == HostdRuntimeProxyPolicy::Office) {
+    return "office-runtime-http";
   }
   return "runtime-direct-http";
 }

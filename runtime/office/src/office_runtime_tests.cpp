@@ -1,0 +1,412 @@
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+#include "office/office_config.h"
+#include "office/office_controller_model.h"
+#include "office/office_policy.h"
+#include "office/office_server.h"
+#include "office/office_store.h"
+
+namespace {
+
+using nlohmann::json;
+using naim::office::OfficeConfig;
+using naim::office::OfficeModelReply;
+using naim::office::OfficeStore;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error("office_runtime_tests: " + message);
+  }
+}
+
+std::filesystem::path TempDb(const std::string& name) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("naim-office-" + name + "-" + std::to_string(std::random_device{}()) +
+                     ".sqlite");
+  std::filesystem::remove(path);
+  return path;
+}
+
+void WaitFor(const std::function<bool()>& condition, const std::string& message) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (std::chrono::steady_clock::now() < until) {
+    if (condition()) {
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  throw std::runtime_error("office_runtime_tests: timeout: " + message);
+}
+
+OfficeConfig TestConfig() {
+  return OfficeConfig::FromJson(
+      json{{"limits", {{"max_agents", 4}, {"max_active_workers", 2}, {"lease_seconds", 30}}},
+           {"tools",
+            {{"web_search", {{"effect", "read"}, {"description", "search"}}},
+             {"device_action", {{"effect", "external"}, {"description", "switch a device"}}},
+             {"file_delete", {{"effect", "dangerous"}, {"description", "delete a file"}}}}},
+           {"policies",
+            {{"external",
+              {{"allow", json::array({{{"tool", "device_action"},
+                                       {"arguments", {{"device", {"kitchen_light"}}}}}})}}}}},
+           {"roles",
+            json::array({{{"name", "operator"},
+                          {"prompt", "You control devices."},
+                          {"tools", {"device_action", "file_delete"}}}})},
+           {"rooms", json::array({{{"name", "Hands"}, {"tools", {"device_action"}}}})}},
+      {"infer", "skills"});
+}
+
+std::string TaskId(OfficeStore& store, const std::string& goal_id, const std::string& key) {
+  const auto goal = store.Goal(goal_id);
+  for (const auto& task : goal->at("tasks")) {
+    if (task.at("key") == key) {
+      return task.at("id").get<std::string>();
+    }
+  }
+  throw std::runtime_error("office_runtime_tests: no task " + key);
+}
+
+std::string TaskState(OfficeStore& store, const std::string& task_id) {
+  return store.Task(task_id)->at("state").get<std::string>();
+}
+
+// Stage 1: the board, leases, agents and the restart.
+void LeasesAndRestart() {
+  const auto path = TempDb("leases");
+  const auto config = TestConfig();
+  std::string goal_id;
+  std::string first;
+  std::string second;
+  {
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.RecoverAfterRestart();
+    goal_id = store.CreateGoal("Test goal", "test").at("id").get<std::string>();
+    store.AddTasks(goal_id, json::array({{{"key", "a"}, {"title", "A"}, {"goal", "do a"},
+                                          {"role", "researcher"}},
+                                         {{"key", "b"}, {"title", "B"}, {"goal", "do b"},
+                                          {"role", "writer"}, {"depends_on", {"a"}}}}));
+    first = TaskId(store, goal_id, "a");
+    second = TaskId(store, goal_id, "b");
+    Expect(TaskState(store, first) == "ready", "a task without dependencies is not ready");
+    Expect(TaskState(store, second) == "waiting", "a dependent task did not wait");
+    const auto lease = store.LeaseNextTask(4, 30);
+    Expect(lease && lease->task.at("id") == first, "the ready task was not leased");
+    Expect(lease->agent.at("state") == "working", "the agent did not start working");
+    Expect(!store.LeaseNextTask(4, 30), "a waiting task was leased");
+  }
+  {
+    // A restart: the agent and the board stay; the lease returns the task.
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.RecoverAfterRestart();
+    const auto agents = store.Agents();
+    Expect(agents.size() == 1 && agents.at(0).at("state") == "idle",
+           "the agent did not survive the restart");
+    Expect(TaskState(store, first) == "ready", "the restart did not return the leased task");
+    const auto lease = store.LeaseNextTask(4, 30);
+    Expect(lease && lease->agent.at("id") == agents.at(0).at("id"),
+           "the task did not go back to its agent");
+    // An expired lease returns the task to the board and stops the agent.
+    Expect(store.RenewLease(first, lease->lease_id, -1), "the lease was not renewed");
+    Expect(store.ReapExpiredLeases() == 1, "the expired lease was not reaped");
+    Expect(TaskState(store, first) == "ready", "the expired lease did not return the task");
+    Expect(store.Agent(agents.at(0).at("id").get<std::string>())->at("state") == "stopped",
+           "the agent without heartbeat did not stop");
+    Expect(!store.FinishLease(first, lease->lease_id, "done", "late"),
+           "a lost lease changed the task");
+    const auto again = store.LeaseNextTask(4, 30);
+    Expect(again.has_value(), "a stopped agent did not take the task again");
+    Expect(store.FinishLease(first, again->lease_id, "done", "result a"), "finish failed");
+    store.RefreshTasks();
+    Expect(TaskState(store, second) == "ready", "the dependent task did not become ready");
+    // The writer role differs: a free agent takes the new role.
+    const auto writer = store.LeaseNextTask(1, 30);
+    Expect(writer && writer->agent.at("role") == "writer", "the role of the agent did not change");
+  }
+  std::filesystem::remove(path);
+}
+
+// Stage 2: mailboxes, the shared log, and loop detection.
+void MessagesAndLoops() {
+  const auto path = TempDb("messages");
+  const auto config = TestConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.RecoverAfterRestart();
+  const auto goal_id = store.CreateGoal("Loop goal", "test").at("id").get<std::string>();
+  store.AddTasks(goal_id, json::array({{{"key", "a"}, {"title", "A"}, {"goal", "a"},
+                                        {"role", "writer"}},
+                                       {{"key", "b"}, {"title", "B"}, {"goal", "b"},
+                                        {"role", "writer"}}}));
+  const auto a = store.LeaseNextTask(4, 30);
+  const auto b = store.LeaseNextTask(4, 30);
+  Expect(a && b, "two agents did not take the tasks");
+  const auto agent_a = a->agent.at("id").get<std::string>();
+  const auto agent_b = b->agent.at("id").get<std::string>();
+  Expect(store.PostMessage(goal_id, a->task.at("id").get<std::string>(), agent_a, agent_b, "note", "hello",
+                           config.limits)
+             .delivered,
+         "a direct message was not delivered");
+  const auto mailbox = store.TakeMailbox(agent_b);
+  Expect(mailbox.size() == 1 && mailbox.at(0).at("text") == "hello",
+         "the mailbox lost the message");
+  Expect(store.TakeMailbox(agent_b).empty(), "a read message stayed unread");
+  bool in_log = false;
+  for (const auto& entry : store.Log(50)) {
+    in_log = in_log || (entry.at("kind") == "message" && entry.at("payload").at("text") == "hello");
+  }
+  Expect(in_log, "the direct message is not in the shared log");
+  Expect(!store.PostMessage(goal_id, a->task.at("id").get<std::string>(), agent_a, "agent-99", "note", "x",
+                            config.limits)
+              .delivered,
+         "a message to an unknown agent was delivered");
+  bool stopped = false;
+  for (int i = 0; i < 20 && !stopped; ++i) {
+    const bool forward = i % 2 == 0;
+    const auto result = store.PostMessage(
+        goal_id, forward ? b->task.at("id").get<std::string>() : a->task.at("id").get<std::string>(),
+        forward ? agent_b : agent_a, forward ? agent_a : agent_b, "note", "again", config.limits);
+    stopped = !result.delivered;
+  }
+  Expect(stopped, "loop detection did not stop the loop");
+  Expect(TaskState(store, a->task.at("id").get<std::string>()) == "blocked" &&
+             TaskState(store, b->task.at("id").get<std::string>()) == "blocked",
+         "the loop did not block both tasks");
+  bool loop_event = false;
+  for (const auto& event : store.Events(0, 1000)) {
+    loop_event = loop_event || event.at("kind") == "loop";
+  }
+  Expect(loop_event, "the loop is not in the event stream");
+  std::filesystem::remove(path);
+}
+
+void EffectRules() {
+  const auto config = TestConfig();
+  const naim::office::OfficePolicy policy(config);
+  const json researcher = json::array({"web_search"});
+  const json operator_tools = json::array({"device_action", "file_delete"});
+  Expect(policy.Decide(researcher, "web_search", json::object()).state == "approved",
+         "a read action did not run automatically");
+  Expect(policy.Decide(researcher, "device_action", {{"device", "kitchen_light"}}).state ==
+             "refused",
+         "a tool outside the role was permitted");
+  const auto allowed = policy.Decide(operator_tools, "device_action", {{"device", "kitchen_light"}});
+  Expect(allowed.state == "approved" && allowed.policy.find("allow[0]") != std::string::npos,
+         "a permitted external action did not run with its policy");
+  const auto refused = policy.Decide(operator_tools, "device_action", {{"device", "front_door"}});
+  Expect(refused.state == "refused" && !refused.reason.empty(),
+         "an external action without permission was not refused with a reason");
+  Expect(policy.Decide(operator_tools, "file_delete", {{"path", "/x"}}).state == "checking",
+         "a dangerous action did not go to the orchestrator check");
+  Expect(policy.Decide(operator_tools, "missing", json::object()).state == "refused",
+         "an unknown tool was permitted");
+  Expect(naim::office::OfficeControllerModel::ExtractObject("```json\n{\"a\": 1}\n```")
+                 .value("a", 0) == 1,
+         "a fenced JSON answer was not read");
+  Expect(naim::office::OfficeControllerModel::ExtractObject("no json").is_null(),
+         "text without JSON gave an object");
+}
+
+// A scripted plane model for the full office cycle.
+class ScriptedModel final : public naim::office::OfficeModel {
+ public:
+  OfficeModelReply Complete(const json& messages, const std::string& request_class,
+                            int) override {
+    const auto system = messages.at(0).at("content").get<std::string>();
+    const auto user = messages.at(1).at("content").get<std::string>();
+    if (request_class == "orchestrator") {
+      return Reply(Orchestrator(user));
+    }
+    const int now = ++active_;
+    int peak = peak_.load();
+    while (now > peak && !peak_.compare_exchange_weak(peak, now)) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    --active_;
+    return Reply(Worker(system, user));
+  }
+
+  int peak() const { return peak_.load(); }
+
+ private:
+  static OfficeModelReply Reply(const json& object) {
+    return OfficeModelReply{object, object.dump(), 100};
+  }
+
+  static json Orchestrator(const std::string& user) {
+    if (user.starts_with("A new goal")) {
+      return {{"answer", nullptr},
+              {"tasks",
+               json::array({{{"key", "light"}, {"title", "Switch light"},
+                             {"goal", "Switch on the kitchen light"}, {"role", "operator"}},
+                            {{"key", "facts"}, {"title", "Collect facts"},
+                             {"goal", "Collect facts"}, {"role", "researcher"}},
+                            {{"key", "review"}, {"title", "Review"}, {"goal", "Check results"},
+                             {"role", "reviewer"}, {"depends_on", {"light", "facts"}}}})}};
+    }
+    if (user.starts_with("A worker agent asks")) {
+      return {{"ask_user", "Which source must I use?"}};
+    }
+    if (user.starts_with("All tasks of the goal ended")) {
+      return {{"status", "done"}, {"result", "Light is on. Facts collected. Review passed."}};
+    }
+    return {{"decision", "refuse"}, {"reason", "not needed"}};
+  }
+
+  static json Worker(const std::string& system, const std::string& user) {
+    if (user.find("Your task: Switch light") != std::string::npos) {
+      if (user.find("\"state\":\"done\"") != std::string::npos) {
+        return {{"status", "done"}, {"result", "The light is on."}};
+      }
+      return {{"thought", "switch"},
+              {"actions", json::array({{{"tool", "device_action"},
+                                        {"arguments", {{"device", "kitchen_light"}}}}})},
+              {"status", "continue"}};
+    }
+    if (user.find("Your task: Collect facts") != std::string::npos) {
+      if (user.find("Answer of the user") != std::string::npos) {
+        return {{"status", "done"}, {"result", "Facts from the manual."}};
+      }
+      return {{"messages", json::array({{{"to", "orchestrator"}, {"kind", "question"},
+                                          {"text", "Which source?"}}})},
+              {"status", "continue"}};
+    }
+    if (system.find("role: reviewer") != std::string::npos ||
+        user.find("Your task: Review") != std::string::npos) {
+      return {{"status", "done"}, {"result", "Review passed."}};
+    }
+    return {{"status", "blocked"}, {"reason", "unknown task"}};
+  }
+
+  std::atomic<int> active_{0};
+  std::atomic<int> peak_{0};
+};
+
+constexpr const char* kTestToken = "office-test-token";
+
+json Call(naim::office::OfficeServer& server, const std::string& method, const std::string& path,
+          const json& body = nullptr, int expected = 200,
+          const std::string& token = kTestToken) {
+  HttpRequest request;
+  request.method = method;
+  if (!token.empty()) {
+    request.headers["authorization"] = "Bearer " + token;
+  }
+  request.path = path.substr(0, path.find('?'));
+  if (const auto query = path.find('?'); query != std::string::npos) {
+    std::stringstream stream(path.substr(query + 1));
+    std::string item;
+    while (std::getline(stream, item, '&')) {
+      const auto equals = item.find('=');
+      request.query_params[item.substr(0, equals)] =
+          equals == std::string::npos ? std::string() : item.substr(equals + 1);
+    }
+  }
+  if (!body.is_null()) {
+    request.body = body.dump();
+  }
+  const auto response = server.HandleRequest(request);
+  Expect(response.status_code == expected,
+         method + " " + path + " returned " + std::to_string(response.status_code) + ": " +
+             response.body);
+  return json::parse(response.body);
+}
+
+// Stage 3: the orchestrator plans, agents work in parallel, an external
+// action runs through the application, a question goes to the user, and the
+// orchestrator merges the results.
+void FullCycle() {
+  const auto path = TempDb("cycle");
+  naim::office::OfficeRuntimeConfig config;
+  config.plane_name = "office-test";
+  config.plane_runtime_token = kTestToken;
+  config.db_path = path;
+  config.office = TestConfig();
+  auto model = std::make_unique<ScriptedModel>();
+  auto* scripted = model.get();
+  naim::office::OfficeServer server(std::move(config), std::move(model));
+  server.scheduler().Start();
+
+  Call(server, "GET", "/health", nullptr, 200, "");
+  Call(server, "GET", "/v1/office", nullptr, 401, "");
+  Call(server, "GET", "/v1/office", nullptr, 401, "wrong-token");
+  Call(server, "POST", "/v1/office/goals", json::object(), 400);
+  const auto goal = Call(server, "POST", "/v1/office/goals",
+                         {{"text", "Switch on the light and collect facts"}}, 201);
+  const auto goal_id = goal.at("id").get<std::string>();
+  const auto goal_path = "/v1/office/goals/" + goal_id;
+
+  WaitFor([&] { return !Call(server, "GET", "/v1/office/actions?state=approved")
+                            .at("actions").empty(); },
+          "the external action was not approved");
+  const auto action = Call(server, "GET", "/v1/office/actions?state=approved").at("actions").at(0);
+  Expect(action.at("tool") == "device_action" &&
+             action.at("policy").get<std::string>().find("allow[0]") != std::string::npos,
+         "the permitted action has no policy record");
+  Call(server, "POST", "/v1/office/actions/" + action.at("id").get<std::string>() + "/result",
+       {{"ok", true}, {"result", {{"state", "on"}}}});
+
+  WaitFor([&] { return Call(server, "GET", goal_path).at("state") == "needs_input"; },
+          "the worker question did not reach the user");
+  Expect(Call(server, "GET", goal_path).at("question") == "Which source must I use?",
+         "the orchestrator did not ask the user");
+  Call(server, "POST", goal_path + "/answer", {{"text", "Use the manual"}});
+
+  WaitFor([&] { return Call(server, "GET", goal_path).at("state") == "done"; },
+          "the goal did not finish");
+  const auto done = Call(server, "GET", goal_path);
+  Expect(done.at("result") == "Light is on. Facts collected. Review passed.",
+         "the orchestrator did not merge the result");
+  Expect(done.at("tasks").size() == 3, "the plan did not make three tasks");
+  for (const auto& task : done.at("tasks")) {
+    Expect(task.at("state") == "done", "a task did not finish: " + task.dump());
+  }
+  Expect(scripted->peak() == 2, "two workers did not run at the same time (peak " +
+                                    std::to_string(scripted->peak()) + ")");
+  const auto state = Call(server, "GET", "/v1/office");
+  bool hands = false;
+  for (const auto& room : state.at("rooms")) {
+    hands = hands || room.at("id") == "room:Hands";
+  }
+  Expect(hands && state.at("agents").size() >= 2, "the office state lost rooms or agents");
+  // The orchestrator writes its idle state after the goal result.
+  WaitFor([&] {
+    const auto office = Call(server, "GET", "/v1/office");
+    return office.at("orchestrator").at("state") == "idle" && office.at("active_workers") == 0;
+  }, "the office did not become idle");
+  const auto events = Call(server, "GET", "/v1/office/events?after=0&limit=1000");
+  Expect(events.at("events").size() > 10 && events.at("last_seq").get<int>() > 10,
+         "the event stream is empty");
+  Expect(Call(server, "GET", "/v1/office/events?after=" +
+                                 std::to_string(events.at("last_seq").get<int>()) + "&wait_ms=50")
+             .at("events")
+             .empty(),
+         "the long poll returned old events");
+  Call(server, "POST", goal_path + "/cancel", json::object(), 409);
+  server.scheduler().Stop();
+  std::filesystem::remove(path);
+}
+
+}  // namespace
+
+int office_runtime_tests() {
+  LeasesAndRestart();
+  MessagesAndLoops();
+  EffectRules();
+  FullCycle();
+  std::cout << "Office runtime: leases, restart, mailboxes, loop detection, effect rules and "
+               "the orchestrator cycle passed\n";
+  return 0;
+}

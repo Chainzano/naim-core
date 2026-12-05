@@ -15,7 +15,7 @@ std::string TokenEnvironmentName(InstanceRole role) {
 
 bool UsesPlaneRuntimeToken(InstanceRole role) {
   return role == InstanceRole::Skills || role == InstanceRole::SkillRunner ||
-         role == InstanceRole::Interaction;
+         role == InstanceRole::Interaction || role == InstanceRole::Office;
 }
 
 std::optional<std::string> FindPlaneRuntimeToken(const DesiredState& state) {

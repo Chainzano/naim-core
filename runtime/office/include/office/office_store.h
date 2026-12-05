@@ -1,0 +1,161 @@
+#pragma once
+
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "office/office_config.h"
+#include "office/office_database.h"
+
+namespace naim::office {
+
+// A task that an agent took from the board. Each write of the runner names
+// the lease; a write with a lost lease changes nothing.
+struct OfficeLease {
+  nlohmann::json task;
+  nlohmann::json agent;
+  std::string lease_id;
+};
+
+struct OfficeMessageResult {
+  bool delivered = false;
+  std::string reason;
+};
+
+// The office state of one plane in SQLite: roles, agents, goals, tasks with
+// leases, mailboxes, actions, approvals, and the event stream. The event
+// stream is also the shared log. All methods are thread-safe.
+//
+// Task states: waiting (dependencies or role approval), ready, leased,
+// waiting_action, waiting_answer, done, failed, blocked, cancelled.
+// Goal states: planning, running, merging, needs_input, done, failed,
+// cancelled. Agent states: idle, working, waiting, stopped.
+class OfficeStore final {
+ public:
+  explicit OfficeStore(const std::filesystem::path& db_path);
+
+  OfficeStore(const OfficeStore&) = delete;
+  OfficeStore& operator=(const OfficeStore&) = delete;
+
+  static std::int64_t NowMs();
+
+  // Writes the base and configured roles as approved roles.
+  void SyncRoles(const std::vector<OfficeConfig::Role>& catalog);
+  // Returns leased tasks to the board and sets working agents idle.
+  void RecoverAfterRestart();
+
+  nlohmann::json Roles();
+  std::optional<nlohmann::json> Role(const std::string& name);
+  // A role from the orchestrator: it waits for approval before first use.
+  void ProposeRole(const std::string& goal_id, const std::string& name,
+                   const std::string& prompt, const std::vector<std::string>& tools);
+
+  nlohmann::json CreateGoal(const std::string& text, const std::string& origin);
+  std::optional<nlohmann::json> Goal(const std::string& id);
+  nlohmann::json Goals(int limit);
+  void SetGoalState(const std::string& id, const std::string& state,
+                    const std::optional<std::string>& result = std::nullopt);
+  void CountGoalFailure(const std::string& id, int max_failures);
+  void NextGoalRound(const std::string& id);
+  // The orchestrator forwards a question of a task to the user.
+  void AskUser(const std::string& goal_id, const std::string& task_id,
+               const std::string& question);
+  bool AnswerGoal(const std::string& goal_id, const std::string& text);
+  bool CancelGoal(const std::string& id);
+  // Adds tokens. Returns false and fails the goal when the budget is spent.
+  bool AddGoalTokens(const std::string& goal_id, std::int64_t tokens, std::int64_t budget);
+
+  // `tasks`: objects with key, title, goal, acceptance, role, depends_on.
+  void AddTasks(const std::string& goal_id, const nlohmann::json& tasks);
+  // Moves tasks whose wait ended to ready and cancels tasks that cannot run.
+  void RefreshTasks();
+  std::optional<OfficeLease> LeaseNextTask(int max_agents, int lease_seconds);
+  bool RenewLease(const std::string& task_id, const std::string& lease_id, int lease_seconds);
+  bool HoldsLease(const std::string& task_id, const std::string& lease_id);
+  bool RecordTurn(const std::string& task_id, const std::string& lease_id,
+                  const nlohmann::json& entry);
+  // Ends the lease with a new task state and frees or parks the agent.
+  bool FinishLease(const std::string& task_id, const std::string& lease_id,
+                   const std::string& state, const std::string& result = {});
+  int ReapExpiredLeases();
+  std::optional<nlohmann::json> Task(const std::string& id);
+
+  nlohmann::json Agents();
+  std::optional<nlohmann::json> Agent(const std::string& id);
+  void SetAgentRoom(const std::string& id, const std::string& room);
+  void AddAgentTokens(const std::string& id, std::int64_t tokens);
+  void SetOrchestrator(const std::string& state, const std::string& room,
+                       const std::string& goal_id);
+  nlohmann::json Orchestrator();
+
+  // A direct message. It goes into the mailbox of the recipient and into
+  // the shared log in one transaction. A message loop between two agents
+  // blocks their tasks.
+  OfficeMessageResult PostMessage(const std::string& goal_id, const std::string& task_id,
+                                  const std::string& sender, const std::string& recipient,
+                                  const std::string& kind, const std::string& text,
+                                  const OfficeConfig::Limits& limits);
+  // Unread messages of an agent; they become read.
+  nlohmann::json TakeMailbox(const std::string& agent_id);
+  // Questions of workers to the orchestrator.
+  void MarkQuestionsAnswered(const std::string& task_id);
+
+  nlohmann::json CreateAction(const nlohmann::json& task, const std::string& agent_id,
+                              const std::string& tool, const std::string& effect,
+                              const nlohmann::json& arguments, const std::string& state,
+                              const std::string& reason, const std::string& policy);
+  nlohmann::json Actions(const std::string& state, int limit);
+  std::optional<nlohmann::json> Action(const std::string& id);
+  nlohmann::json TaskActions(const std::string& task_id);
+  bool CompleteAction(const std::string& id, bool ok, const nlohmann::json& result);
+  void SetActionState(const std::string& id, const std::string& state, const std::string& reason,
+                      const std::string& policy = {});
+  void CountActionFailure(const std::string& id);
+  // Approved actions that no application ran in `max_age_ms` fail.
+  int ExpireActions(std::int64_t max_age_ms);
+
+  nlohmann::json CreateApproval(const std::string& kind, const std::string& ref_id,
+                                const std::string& goal_id, const std::string& summary,
+                                const std::string& check_reason);
+  nlohmann::json Approvals(bool pending_only);
+  nlohmann::json DecideApproval(const std::string& id, const std::string& decision);
+
+  // The next orchestrator job: check (dangerous action), question, plan, or
+  // merge.
+  std::optional<nlohmann::json> NextOrchestratorJob();
+
+  nlohmann::json Events(std::int64_t after, int limit);
+  std::int64_t LastSeq();
+  // Waits until an event after `after` exists or the time ends.
+  void WaitForEvents(std::int64_t after, int wait_ms);
+  nlohmann::json Log(int limit);
+  void Note(const std::string& kind, const nlohmann::json& payload);
+
+ private:
+  void InitializeSchema();
+  template <typename Body>
+  auto Transaction(Body&& body);
+  std::int64_t AppendEventLocked(const std::string& kind, const nlohmann::json& payload);
+  void SetTaskStateLocked(const nlohmann::json& task, const std::string& state,
+                          const std::string& result = {});
+  void SetAgentLocked(const std::string& id, const std::string& state,
+                      const std::optional<std::string>& task_id, const std::string& room);
+  void FailGoalLocked(const std::string& id, const std::string& reason);
+  std::string NextIdLocked(const std::string& prefix);
+  nlohmann::json GoalLocked(const std::string& id);
+  std::optional<nlohmann::json> TaskLocked(const std::string& id);
+  std::optional<nlohmann::json> AgentLocked(const std::string& id);
+  static nlohmann::json Decode(nlohmann::json row);
+
+  OfficeDatabase db_;
+  std::mutex mutex_;
+  std::condition_variable events_changed_;
+};
+
+}  // namespace naim::office

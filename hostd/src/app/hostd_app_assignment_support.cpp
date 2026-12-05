@@ -2247,18 +2247,23 @@ void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
     policy = HostdRuntimeProxyPolicy::App;
   } else if (policy_name == "skill-runner") {
     policy = HostdRuntimeProxyPolicy::SkillRunner;
+  } else if (policy_name == "office") {
+    policy = HostdRuntimeProxyPolicy::Office;
   }
   auto headers = runtime_http_proxy_.ParseProxyHeaders(
       payload.value("headers", nlohmann::json::array()));
-  if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
+  if (policy == HostdRuntimeProxyPolicy::SkillRunner ||
+      policy == HostdRuntimeProxyPolicy::Office) {
     // The controller names the plane; an empty name must not select another
     // plane of this node.
     const auto plane_name = payload.value("plane_name", std::string{});
-    headers = HostdRuntimeHttpProxy::WithSkillRunnerToken(
+    headers = HostdRuntimeHttpProxy::WithPlaneRuntimeToken(
         std::move(headers),
         plane_name.empty() ? std::nullopt
                            : local_state_repository_.LoadLocalAppliedState(
-                                 state_root, node_name, plane_name));
+                                 state_root, node_name, plane_name),
+        policy == HostdRuntimeProxyPolicy::Office ? naim::InstanceRole::Office
+                                                  : naim::InstanceRole::SkillRunner);
   }
 
   backend->UpdateHostAssignmentProgress(

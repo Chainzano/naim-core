@@ -3,6 +3,7 @@
 #include "http/controller_http_server.h"
 #include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_dispatch_policy.h"
+#include "interaction/interaction_dispatch_registry.h"
 #include "interaction/interaction_prompt_budget.h"
 #include "naim/security/crypto_utils.h"
 #include "skills/plane_skills_target_resolver.h"
@@ -28,7 +29,12 @@ int DispatchServer(int port) {
     std::shared_ptr<InteractionDispatchQueue> queue;
   };
   const auto state = std::make_shared<FixtureState>();
-  state->queue = InteractionDispatchForPlane("synthetic");
+  naim::DesiredState synthetic;
+  synthetic.plane_name = "synthetic";
+  synthetic.interaction = naim::InteractionSettings{};
+  synthetic.interaction->dispatch =
+      naim::InteractionSettings::Dispatch{"interactive_priority", 1};
+  state->queue = InteractionDispatchRegistry::Instance().ForPlane(synthetic);
   if (!state->queue)
     throw std::runtime_error("Configure the isolated dispatch fixture");
   ControllerHttpServer::Deps deps;
@@ -59,10 +65,10 @@ int DispatchServer(int port) {
     } else if (const auto plane =
                    InteractionDispatchJsonPlane(request.method, request.path)) {
       try {
-        const auto selected = InteractionDispatchForPlane(*plane);
+        const auto selected = InteractionDispatchRegistry::Instance().Find(*plane);
         const auto permit =
             selected ? selected->Acquire(
-                           false,
+                           InteractionRequestClass::Background,
                            std::chrono::steady_clock::now() +
                                std::chrono::seconds(10),
                            [] { ScopedInteractionClientCancellation::Check(); })

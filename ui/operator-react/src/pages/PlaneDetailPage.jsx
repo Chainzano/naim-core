@@ -7,6 +7,7 @@ import { pagePath } from "../app/routes.js";
 import { alertSeverityClass, browsingIndicatorCompact, browsingTraceCompact, compactSkillList, eventSeverityClass, instanceRole, interactionReasonMessage, runtimeIndicatorClass } from "../app/planeView.js";
 import { EmptyState, SummaryCard, statusDot } from "../components/common.jsx";
 import { PlaneKnowledgeTab } from "./plane/PlaneKnowledgeTab.jsx";
+import { PlaneOfficeTab } from "./plane/PlaneOfficeTab.jsx";
 
 export function PlaneDetailPage() {
   const { planeName: routePlaneName = "" } = useParams();
@@ -52,6 +53,7 @@ export function PlaneDetailPage() {
     observationItems,
     observedInstances,
     observedRuntime,
+    officeEnabled,
     openPlaneEditor,
     navigate,
     openTelemetryChart,
@@ -204,6 +206,18 @@ export function PlaneDetailPage() {
             >
               <span className="tab-button-title">Knowledge</span>
               <span className="tab-button-meta">Vault graph and enrichment</span>
+            </button>
+          ) : null}
+          {officeEnabled ? (
+            <button
+              className={`tab-button ${selectedTab === "office" ? "is-active" : ""}`}
+              type="button"
+              role="tab"
+              aria-selected={selectedTab === "office"}
+              onClick={() => setSelectedTab("office")}
+            >
+              <span className="tab-button-title">Office</span>
+              <span className="tab-button-meta">Agents, goals and approvals</span>
             </button>
           ) : null}
         </div>
@@ -637,6 +651,8 @@ export function PlaneDetailPage() {
           </div>
         ) : selectedTab === "knowledge" ? (
           <PlaneKnowledgeTab />
+        ) : selectedTab === "office" ? (
+          <PlaneOfficeTab key={selectedPlane} planeName={selectedPlane} />
         ) : (
           <div className="dashboard-plane-detail-scroll">
             <div

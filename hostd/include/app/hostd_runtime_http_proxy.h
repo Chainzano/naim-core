@@ -19,6 +19,7 @@ enum class HostdRuntimeProxyPolicy {
   VoiceMaker,
   App,
   SkillRunner,
+  Office,
 };
 
 struct HostdRuntimeHttpResponse {
@@ -32,12 +33,14 @@ class HostdRuntimeHttpProxy final {
  public:
   std::map<std::string, std::string> ParseProxyHeaders(
       const nlohmann::json& headers_json) const;
-  // The skill runner token never travels in the controller assignment: hostd
+  // The runtime token never travels in the controller assignment: hostd
   // drops any Authorization header of the request and adds the token of the
-  // skill-runner instance from the locally applied plane state.
-  static std::map<std::string, std::string> WithSkillRunnerToken(
+  // `role` instance (skill runner or office) from the locally applied plane
+  // state.
+  static std::map<std::string, std::string> WithPlaneRuntimeToken(
       std::map<std::string, std::string> headers,
-      const std::optional<naim::DesiredState>& local_state);
+      const std::optional<naim::DesiredState>& local_state,
+      naim::InstanceRole role);
   HostdRuntimeHttpResponse Send(
       const std::string& host, int port, const std::string& method,
       const std::string& path, const std::string& body,

@@ -1,0 +1,1175 @@
+#include "office/office_store.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <map>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <type_traits>
+
+namespace naim::office {
+
+namespace {
+
+using nlohmann::json;
+using V = OfficeDatabase::Value;
+
+constexpr std::int64_t kEventsKept = 20000;
+const std::set<std::string> kTerminalTaskStates{"done", "failed", "blocked", "cancelled"};
+const std::set<std::string> kTerminalGoalStates{"done", "failed", "cancelled"};
+
+V I(std::int64_t value) { return value; }
+
+std::string RandomHex(std::size_t bytes) {
+  static thread_local std::mt19937_64 engine{std::random_device{}()};
+  static constexpr std::array<char, 16> kHex{'0', '1', '2', '3', '4', '5', '6', '7',
+                                             '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+  std::string result;
+  for (std::size_t i = 0; i < bytes; ++i) {
+    const auto value = static_cast<unsigned>(engine() & 0xFFU);
+    result.push_back(kHex[value >> 4U]);
+    result.push_back(kHex[value & 0x0FU]);
+  }
+  return result;
+}
+
+std::string Clip(const std::string& text, std::size_t limit) {
+  return text.size() <= limit ? text : text.substr(0, limit) + "...";
+}
+
+}  // namespace
+
+OfficeStore::OfficeStore(const std::filesystem::path& db_path) : db_(db_path) {
+  InitializeSchema();
+}
+
+std::int64_t OfficeStore::NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+void OfficeStore::InitializeSchema() {
+  db_.ExecScript(R"SQL(
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS roles(
+  name TEXT PRIMARY KEY, prompt TEXT NOT NULL, tools_json TEXT NOT NULL,
+  source TEXT NOT NULL, approved INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS agents(
+  id TEXT PRIMARY KEY, role TEXT NOT NULL, state TEXT NOT NULL, task_id TEXT,
+  room TEXT NOT NULL, heartbeat_at INTEGER NOT NULL, tokens INTEGER NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS goals(
+  id TEXT PRIMARY KEY, text TEXT NOT NULL, origin TEXT NOT NULL, state TEXT NOT NULL,
+  result TEXT, question TEXT, question_task TEXT, tokens INTEGER NOT NULL DEFAULT 0,
+  rounds INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks(
+  id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+  goal TEXT NOT NULL, acceptance TEXT NOT NULL, role TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL, state TEXT NOT NULL, owner TEXT, lease_id TEXT,
+  lease_until INTEGER, turns INTEGER NOT NULL DEFAULT 0, result TEXT,
+  history_json TEXT NOT NULL DEFAULT '[]', changed_seq INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS tasks_goal ON tasks(goal_id);
+CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state);
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, goal_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  sender TEXT NOT NULL, recipient TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+  event_seq INTEGER NOT NULL, read_at INTEGER, handled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient, read_at);
+CREATE INDEX IF NOT EXISTS messages_goal ON messages(goal_id, event_seq);
+CREATE TABLE IF NOT EXISTS actions(
+  id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, task_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+  tool TEXT NOT NULL, effect TEXT NOT NULL, arguments_json TEXT NOT NULL, state TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '', policy TEXT NOT NULL DEFAULT '', result_json TEXT,
+  failures INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS actions_state ON actions(state);
+CREATE INDEX IF NOT EXISTS actions_task ON actions(task_id);
+CREATE TABLE IF NOT EXISTS approvals(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT NOT NULL, goal_id TEXT NOT NULL,
+  summary TEXT NOT NULL, check_reason TEXT NOT NULL, state TEXT NOT NULL,
+  created_at INTEGER NOT NULL, decided_at INTEGER);
+CREATE TABLE IF NOT EXISTS events(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+)SQL");
+}
+
+template <typename Body>
+auto OfficeStore::Transaction(Body&& body) {
+  std::lock_guard lock(mutex_);
+  db_.ExecScript("BEGIN IMMEDIATE");
+  try {
+    if constexpr (std::is_void_v<decltype(body())>) {
+      body();
+      db_.ExecScript("COMMIT");
+      events_changed_.notify_all();
+    } else {
+      auto result = body();
+      db_.ExecScript("COMMIT");
+      events_changed_.notify_all();
+      return result;
+    }
+  } catch (...) {
+    db_.ExecScript("ROLLBACK");
+    throw;
+  }
+}
+
+json OfficeStore::Decode(json row) {
+  json result = json::object();
+  for (auto& [key, value] : row.items()) {
+    constexpr std::string_view kSuffix = "_json";
+    if (key.size() > kSuffix.size() && key.ends_with(kSuffix)) {
+      const auto name = key.substr(0, key.size() - kSuffix.size());
+      result[name] = value.is_string() ? json::parse(value.get<std::string>(), nullptr, false)
+                                       : json(nullptr);
+      continue;
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+std::int64_t OfficeStore::AppendEventLocked(const std::string& kind, const json& payload) {
+  db_.Exec("INSERT INTO events(kind, payload_json, created_at) VALUES(?, ?, ?)",
+           {kind, payload.dump(), I(NowMs())});
+  const auto seq = db_.LastInsertId();
+  if (seq % 1000 == 0) {
+    db_.Exec("DELETE FROM events WHERE seq < ?", {I(seq - kEventsKept)});
+  }
+  return seq;
+}
+
+std::string OfficeStore::NextIdLocked(const std::string& prefix) {
+  const std::string key = "next_" + prefix;
+  const auto row = db_.QueryOne("SELECT value FROM meta WHERE key = ?", {key});
+  const std::int64_t next = row ? std::stoll(row->at("value").get<std::string>()) : 1;
+  db_.Exec("INSERT INTO meta(key, value) VALUES(?, ?) "
+           "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+           {key, std::to_string(next + 1)});
+  return prefix + "-" + std::to_string(next);
+}
+
+void OfficeStore::SyncRoles(const std::vector<OfficeConfig::Role>& catalog) {
+  Transaction([&] {
+    // A configured role that the operator removed is not in the catalog.
+    db_.Exec("DELETE FROM roles WHERE source = 'config'");
+    for (const auto& role : catalog) {
+      db_.Exec("INSERT INTO roles(name, prompt, tools_json, source, approved, created_at) "
+               "VALUES(?, ?, ?, 'config', 1, ?) ON CONFLICT(name) DO UPDATE SET "
+               "prompt = excluded.prompt, tools_json = excluded.tools_json, "
+               "source = 'config', approved = 1",
+               {role.name, role.prompt, json(role.tools).dump(), I(NowMs())});
+    }
+  });
+}
+
+void OfficeStore::RecoverAfterRestart() {
+  Transaction([&] {
+    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE state = 'leased'")) {
+      SetTaskStateLocked(task, "ready");
+    }
+    for (const auto& agent : db_.Query("SELECT * FROM agents WHERE state = 'working'")) {
+      const auto id = agent.at("id").get<std::string>();
+      SetAgentLocked(id, "idle", std::nullopt, "agent:" + id);
+    }
+    db_.Exec("UPDATE goals SET state = 'running', updated_at = ? WHERE state = 'merging'",
+             {I(NowMs())});
+    db_.Exec("INSERT INTO meta(key, value) VALUES('orchestrator', ?) "
+             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             {json{{"state", "idle"}, {"room", "orchestrator"}, {"goal_id", ""}}.dump()});
+    AppendEventLocked("office", {{"state", "started"}});
+  });
+}
+
+json OfficeStore::Roles() {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row : db_.Query("SELECT * FROM roles ORDER BY created_at, name")) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+std::optional<json> OfficeStore::Role(const std::string& name) {
+  std::lock_guard lock(mutex_);
+  auto row = db_.QueryOne("SELECT * FROM roles WHERE name = ?", {name});
+  if (!row) {
+    return std::nullopt;
+  }
+  return Decode(std::move(*row));
+}
+
+void OfficeStore::ProposeRole(const std::string& goal_id, const std::string& name,
+                              const std::string& prompt, const std::vector<std::string>& tools) {
+  Transaction([&] {
+    if (db_.QueryOne("SELECT name FROM roles WHERE name = ?", {name})) {
+      return;
+    }
+    db_.Exec("INSERT INTO roles(name, prompt, tools_json, source, approved, created_at) "
+             "VALUES(?, ?, ?, 'orchestrator', 0, ?)",
+             {name, prompt, json(tools).dump(), I(NowMs())});
+    const auto id = NextIdLocked("approval");
+    const std::string summary = "New role '" + name + "': " + Clip(prompt, 400) +
+                                (tools.empty() ? "" : " Tools: " + json(tools).dump());
+    db_.Exec("INSERT INTO approvals(id, kind, ref_id, goal_id, summary, check_reason, state, "
+             "created_at) VALUES(?, 'role', ?, ?, ?, '', 'pending', ?)",
+             {id, name, goal_id, summary, I(NowMs())});
+    AppendEventLocked("approval", {{"id", id},
+                                   {"kind", "role"},
+                                   {"ref_id", name},
+                                   {"goal_id", goal_id},
+                                   {"state", "pending"},
+                                   {"summary", summary}});
+  });
+}
+
+json OfficeStore::CreateGoal(const std::string& text, const std::string& origin) {
+  return Transaction([&] {
+    const auto id = NextIdLocked("goal");
+    const auto now = NowMs();
+    db_.Exec("INSERT INTO goals(id, text, origin, state, created_at, updated_at) "
+             "VALUES(?, ?, ?, 'planning', ?, ?)",
+             {id, text, origin, I(now), I(now)});
+    AppendEventLocked("goal", {{"id", id},
+                               {"state", "planning"},
+                               {"text", Clip(text, 400)},
+                               {"origin", origin}});
+    return GoalLocked(id);
+  });
+}
+
+json OfficeStore::GoalLocked(const std::string& id) {
+  auto row = db_.QueryOne("SELECT * FROM goals WHERE id = ?", {id});
+  if (!row) {
+    return nullptr;
+  }
+  json goal = Decode(std::move(*row));
+  goal["tasks"] = json::array();
+  for (auto& task :
+       db_.Query("SELECT * FROM tasks WHERE goal_id = ? ORDER BY created_at, id", {id})) {
+    goal["tasks"].push_back(Decode(std::move(task)));
+  }
+  return goal;
+}
+
+std::optional<json> OfficeStore::Goal(const std::string& id) {
+  std::lock_guard lock(mutex_);
+  auto goal = GoalLocked(id);
+  if (goal.is_null()) {
+    return std::nullopt;
+  }
+  return goal;
+}
+
+json OfficeStore::Goals(int limit) {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row : db_.Query(
+           "SELECT g.*, (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id) AS task_count, "
+           "(SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id AND t.state = 'done') "
+           "AS done_count FROM goals g ORDER BY g.created_at DESC LIMIT ?",
+           {I(limit)})) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+void OfficeStore::SetGoalState(const std::string& id, const std::string& state,
+                               const std::optional<std::string>& result) {
+  Transaction([&] {
+    if (result) {
+      db_.Exec("UPDATE goals SET state = ?, result = ?, updated_at = ? WHERE id = ?",
+               {state, *result, I(NowMs()), id});
+    } else {
+      db_.Exec("UPDATE goals SET state = ?, updated_at = ? WHERE id = ?",
+               {state, I(NowMs()), id});
+    }
+    json payload{{"id", id}, {"state", state}};
+    if (result) {
+      payload["result"] = Clip(*result, 2000);
+    }
+    AppendEventLocked("goal", payload);
+  });
+}
+
+void OfficeStore::FailGoalLocked(const std::string& id, const std::string& reason) {
+  db_.Exec("UPDATE goals SET state = 'failed', result = ?, updated_at = ? WHERE id = ?",
+           {reason, I(NowMs()), id});
+  for (const auto& task : db_.Query("SELECT * FROM tasks WHERE goal_id = ?", {id})) {
+    if (!kTerminalTaskStates.contains(task.at("state").get<std::string>())) {
+      SetTaskStateLocked(task, "cancelled", reason);
+    }
+  }
+  AppendEventLocked("goal", {{"id", id}, {"state", "failed"}, {"result", reason}});
+}
+
+void OfficeStore::CountGoalFailure(const std::string& id, int max_failures) {
+  Transaction([&] {
+    db_.Exec("UPDATE goals SET failures = failures + 1, updated_at = ? WHERE id = ?",
+             {I(NowMs()), id});
+    const auto row = db_.QueryOne("SELECT failures, state FROM goals WHERE id = ?", {id});
+    if (row && row->at("failures").get<int>() >= max_failures &&
+        !kTerminalGoalStates.contains(row->at("state").get<std::string>())) {
+      FailGoalLocked(id, "The orchestrator could not process the goal.");
+    }
+  });
+}
+
+void OfficeStore::NextGoalRound(const std::string& id) {
+  Transaction([&] {
+    db_.Exec("UPDATE goals SET rounds = rounds + 1, state = 'running', updated_at = ? "
+             "WHERE id = ?",
+             {I(NowMs()), id});
+    AppendEventLocked("goal", {{"id", id}, {"state", "running"}});
+  });
+}
+
+void OfficeStore::AskUser(const std::string& goal_id, const std::string& task_id,
+                          const std::string& question) {
+  Transaction([&] {
+    db_.Exec("UPDATE goals SET state = 'needs_input', question = ?, question_task = ?, "
+             "updated_at = ? WHERE id = ?",
+             {question, task_id, I(NowMs()), goal_id});
+    // 2: the orchestrator gave the question to the user.
+    db_.Exec("UPDATE messages SET handled = 2 WHERE task_id = ? AND recipient = 'orchestrator' "
+             "AND kind = 'question' AND handled = 0",
+             {task_id});
+    AppendEventLocked("goal", {{"id", goal_id},
+                               {"state", "needs_input"},
+                               {"question", question},
+                               {"task_id", task_id}});
+  });
+}
+
+bool OfficeStore::AnswerGoal(const std::string& goal_id, const std::string& text) {
+  const auto answered = Transaction([&] {
+    const auto goal = db_.QueryOne("SELECT * FROM goals WHERE id = ?", {goal_id});
+    if (!goal || goal->at("state") != "needs_input") {
+      return false;
+    }
+    const auto task_id = goal->at("question_task").is_string()
+                             ? goal->at("question_task").get<std::string>()
+                             : std::string();
+    const auto task = TaskLocked(task_id);
+    db_.Exec("UPDATE goals SET state = 'running', question = NULL, question_task = NULL, "
+             "updated_at = ? WHERE id = ?",
+             {I(NowMs()), goal_id});
+    AppendEventLocked("goal", {{"id", goal_id}, {"state", "running"}, {"answered", true}});
+    if (task && task->at("owner").is_string()) {
+      const auto owner = task->at("owner").get<std::string>();
+      const std::string message = "Answer of the user: " + text;
+      const auto seq = AppendEventLocked("message", {{"goal_id", goal_id},
+                                                     {"task_id", task_id},
+                                                     {"from", "orchestrator"},
+                                                     {"to", owner},
+                                                     {"kind", "answer"},
+                                                     {"text", message}});
+      db_.Exec("INSERT INTO messages(goal_id, task_id, sender, recipient, kind, text, event_seq, "
+               "created_at) VALUES(?, ?, 'orchestrator', ?, 'answer', ?, ?, ?)",
+               {goal_id, task_id, owner, message, I(seq), I(NowMs())});
+    }
+    db_.Exec("UPDATE messages SET handled = 1 WHERE task_id = ? AND recipient = 'orchestrator' "
+             "AND kind = 'question' AND handled = 2",
+             {task_id});
+    return true;
+  });
+  if (answered) {
+    RefreshTasks();
+  }
+  return answered;
+}
+
+bool OfficeStore::CancelGoal(const std::string& id) {
+  return Transaction([&] {
+    const auto goal = db_.QueryOne("SELECT state FROM goals WHERE id = ?", {id});
+    if (!goal || kTerminalGoalStates.contains(goal->at("state").get<std::string>())) {
+      return false;
+    }
+    db_.Exec("UPDATE goals SET state = 'cancelled', updated_at = ? WHERE id = ?",
+             {I(NowMs()), id});
+    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE goal_id = ?", {id})) {
+      if (!kTerminalTaskStates.contains(task.at("state").get<std::string>())) {
+        SetTaskStateLocked(task, "cancelled", "The goal was cancelled.");
+        if (task.at("owner").is_string()) {
+          const auto owner = task.at("owner").get<std::string>();
+          const auto agent = AgentLocked(owner);
+          if (agent && agent->at("task_id") == task.at("id")) {
+            SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
+          }
+        }
+      }
+    }
+    db_.Exec("UPDATE actions SET state = 'cancelled', updated_at = ? WHERE goal_id = ? AND "
+             "state IN ('approved', 'checking', 'awaiting_user')",
+             {I(NowMs()), id});
+    db_.Exec("UPDATE approvals SET state = 'cancelled', decided_at = ? WHERE goal_id = ? AND "
+             "state = 'pending'",
+             {I(NowMs()), id});
+    AppendEventLocked("goal", {{"id", id}, {"state", "cancelled"}});
+    return true;
+  });
+}
+
+bool OfficeStore::AddGoalTokens(const std::string& goal_id, std::int64_t tokens,
+                                std::int64_t budget) {
+  return Transaction([&] {
+    db_.Exec("UPDATE goals SET tokens = tokens + ? WHERE id = ?", {I(tokens), goal_id});
+    const auto row = db_.QueryOne("SELECT tokens, state FROM goals WHERE id = ?", {goal_id});
+    if (!row) {
+      return false;
+    }
+    if (row->at("tokens").get<std::int64_t>() <= budget) {
+      return true;
+    }
+    if (!kTerminalGoalStates.contains(row->at("state").get<std::string>())) {
+      FailGoalLocked(goal_id, "The goal used its token budget.");
+    }
+    return false;
+  });
+}
+
+void OfficeStore::AddTasks(const std::string& goal_id, const json& tasks) {
+  Transaction([&] {
+    std::map<std::string, std::string> ids;
+    for (const auto& existing :
+         db_.Query("SELECT id, key FROM tasks WHERE goal_id = ?", {goal_id})) {
+      ids[existing.at("key").get<std::string>()] = existing.at("id").get<std::string>();
+    }
+    std::vector<std::pair<std::string, json>> created;
+    for (const auto& task : tasks) {
+      auto key = task.value("key", std::string());
+      if (key.empty() || ids.contains(key)) {
+        key = "t" + std::to_string(ids.size() + 1);
+      }
+      ids[key] = NextIdLocked("task");
+      created.emplace_back(key, task);
+    }
+    for (const auto& [key, task] : created) {
+      json depends = json::array();
+      for (const auto& dependency : task.value("depends_on", json::array())) {
+        if (dependency.is_string() && ids.contains(dependency.get<std::string>()) &&
+            dependency.get<std::string>() != key) {
+          depends.push_back(ids.at(dependency.get<std::string>()));
+        }
+      }
+      const auto now = NowMs();
+      const auto& id = ids.at(key);
+      const auto title = Clip(task.value("title", key), 200);
+      const auto role = task.value("role", std::string("writer"));
+      db_.Exec("INSERT INTO tasks(id, goal_id, key, title, goal, acceptance, role, "
+               "depends_on_json, state, created_at, updated_at) "
+               "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+               {id, goal_id, key, title, task.value("goal", std::string()),
+                task.value("acceptance", std::string()), role, depends.dump(), I(now), I(now)});
+      AppendEventLocked("task", {{"id", id},
+                                 {"goal_id", goal_id},
+                                 {"state", "waiting"},
+                                 {"title", title},
+                                 {"role", role},
+                                 {"depends_on", depends}});
+    }
+  });
+  RefreshTasks();
+}
+
+void OfficeStore::SetTaskStateLocked(const json& task, const std::string& state,
+                                     const std::string& result) {
+  const auto seq = AppendEventLocked("task", {{"id", task.at("id")},
+                                              {"goal_id", task.at("goal_id")},
+                                              {"state", state},
+                                              {"owner", task.value("owner", json(nullptr))},
+                                              {"role", task.value("role", std::string())},
+                                              {"title", task.value("title", std::string())},
+                                              {"result", Clip(result, 1000)}});
+  const bool keep_lease = state == "leased";
+  const auto id = task.at("id").get<std::string>();
+  const std::string sql =
+      std::string("UPDATE tasks SET state = ?, changed_seq = ?, updated_at = ?") +
+      (result.empty() ? "" : ", result = ?") +
+      (keep_lease ? "" : ", lease_id = NULL, lease_until = NULL") + " WHERE id = ?";
+  if (result.empty()) {
+    db_.Exec(sql, {state, I(seq), I(NowMs()), id});
+  } else {
+    db_.Exec(sql, {state, I(seq), I(NowMs()), result, id});
+  }
+}
+
+void OfficeStore::SetAgentLocked(const std::string& id, const std::string& state,
+                                 const std::optional<std::string>& task_id,
+                                 const std::string& room) {
+  db_.Exec("UPDATE agents SET state = ?, task_id = ?, room = ?, heartbeat_at = ? WHERE id = ?",
+           {state, task_id ? V(*task_id) : V(nullptr), room, I(NowMs()), id});
+  const auto agent = db_.QueryOne("SELECT role FROM agents WHERE id = ?", {id});
+  AppendEventLocked("agent", {{"id", id},
+                              {"state", state},
+                              {"task_id", task_id ? json(*task_id) : json(nullptr)},
+                              {"room", room},
+                              {"role", agent ? agent->at("role") : json(nullptr)}});
+}
+
+void OfficeStore::RefreshTasks() {
+  Transaction([&] {
+    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE state = 'waiting'")) {
+      const auto role = db_.QueryOne("SELECT approved FROM roles WHERE name = ?",
+                                     {task.at("role").get<std::string>()});
+      if (!role || role->at("approved").get<int>() < 0) {
+        SetTaskStateLocked(task, "cancelled", "The role of the task is not available.");
+        continue;
+      }
+      bool ready = role->at("approved").get<int>() > 0;
+      bool cancelled = false;
+      for (const auto& dependency :
+           json::parse(task.at("depends_on_json").get<std::string>())) {
+        const auto row =
+            db_.QueryOne("SELECT state FROM tasks WHERE id = ?", {dependency.get<std::string>()});
+        const auto state = row ? row->at("state").get<std::string>() : std::string("cancelled");
+        if (state != "done") {
+          ready = false;
+        }
+        if (kTerminalTaskStates.contains(state) && state != "done") {
+          cancelled = true;
+        }
+      }
+      if (cancelled) {
+        SetTaskStateLocked(task, "cancelled", "A task that this task needs did not finish.");
+      } else if (ready) {
+        SetTaskStateLocked(task, "ready");
+      }
+    }
+    const auto resume = [&](const json& task) {
+      SetTaskStateLocked(task, "ready");
+      if (task.at("owner").is_string()) {
+        const auto owner = task.at("owner").get<std::string>();
+        const auto agent = AgentLocked(owner);
+        if (agent && agent->at("state") == "waiting" && agent->at("task_id") == task.at("id")) {
+          SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
+        }
+      }
+    };
+    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE state = 'waiting_action'")) {
+      const auto open = db_.QueryOne(
+          "SELECT COUNT(*) AS n FROM actions WHERE task_id = ? AND "
+          "state IN ('approved', 'checking', 'awaiting_user')",
+          {task.at("id").get<std::string>()});
+      if (open && open->at("n").get<int>() == 0) {
+        resume(task);
+      }
+    }
+    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE state = 'waiting_answer'")) {
+      const auto open = db_.QueryOne(
+          "SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND recipient = 'orchestrator' "
+          "AND kind = 'question' AND handled IN (0, 2)",
+          {task.at("id").get<std::string>()});
+      if (open && open->at("n").get<int>() == 0) {
+        resume(task);
+      }
+    }
+  });
+}
+
+std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_seconds) {
+  return Transaction([&]() -> std::optional<OfficeLease> {
+    const auto tasks =
+        db_.Query("SELECT * FROM tasks WHERE state = 'ready' ORDER BY created_at, id LIMIT 64");
+    for (const auto& task : tasks) {
+      const auto role = task.at("role").get<std::string>();
+      const auto task_id = task.at("id").get<std::string>();
+      std::optional<json> agent;
+      if (task.at("owner").is_string()) {
+        agent = db_.QueryOne("SELECT * FROM agents WHERE id = ? AND state IN ('idle', 'stopped')",
+                             {task.at("owner").get<std::string>()});
+      }
+      if (!agent) {
+        agent = db_.QueryOne(
+            "SELECT * FROM agents WHERE role = ? AND state IN ('idle', 'stopped') "
+            "ORDER BY created_at LIMIT 1",
+            {role});
+      }
+      if (!agent) {
+        const auto count = db_.QueryOne("SELECT COUNT(*) AS n FROM agents");
+        if (count && count->at("n").get<int>() < max_agents) {
+          const auto id = NextIdLocked("agent");
+          const auto now = NowMs();
+          db_.Exec("INSERT INTO agents(id, role, state, room, heartbeat_at, created_at) "
+                   "VALUES(?, ?, 'idle', ?, ?, ?)",
+                   {id, role, "agent:" + id, I(now), I(now)});
+          AppendEventLocked("agent", {{"id", id},
+                                      {"role", role},
+                                      {"state", "idle"},
+                                      {"room", "agent:" + id},
+                                      {"created", true}});
+          agent = db_.QueryOne("SELECT * FROM agents WHERE id = ?", {id});
+        }
+      }
+      if (!agent) {
+        // A free agent of another role takes the role of the task.
+        agent = db_.QueryOne(
+            "SELECT * FROM agents WHERE state IN ('idle', 'stopped') ORDER BY created_at LIMIT 1");
+      }
+      if (!agent) {
+        return std::nullopt;
+      }
+      const auto agent_id = agent->at("id").get<std::string>();
+      if (agent->at("role") != role) {
+        db_.Exec("UPDATE agents SET role = ? WHERE id = ?", {role, agent_id});
+      }
+      const auto lease_id = RandomHex(8);
+      db_.Exec("UPDATE tasks SET owner = ?, lease_id = ?, lease_until = ? WHERE id = ?",
+               {agent_id, lease_id, I(NowMs() + lease_seconds * 1000LL), task_id});
+      SetTaskStateLocked(*TaskLocked(task_id), "leased");
+      SetAgentLocked(agent_id, "working", task_id, "task-board");
+      return OfficeLease{*TaskLocked(task_id), *AgentLocked(agent_id), lease_id};
+    }
+    return std::nullopt;
+  });
+}
+
+bool OfficeStore::RenewLease(const std::string& task_id, const std::string& lease_id,
+                             int lease_seconds) {
+  std::lock_guard lock(mutex_);
+  const auto changed = db_.Exec(
+      "UPDATE tasks SET lease_until = ? WHERE id = ? AND lease_id = ? AND state = 'leased'",
+      {I(NowMs() + lease_seconds * 1000LL), task_id, lease_id});
+  if (changed > 0) {
+    db_.Exec("UPDATE agents SET heartbeat_at = ? WHERE task_id = ?", {I(NowMs()), task_id});
+  }
+  return changed > 0;
+}
+
+bool OfficeStore::HoldsLease(const std::string& task_id, const std::string& lease_id) {
+  std::lock_guard lock(mutex_);
+  return db_
+      .QueryOne("SELECT id FROM tasks WHERE id = ? AND lease_id = ? AND state = 'leased'",
+                {task_id, lease_id})
+      .has_value();
+}
+
+bool OfficeStore::RecordTurn(const std::string& task_id, const std::string& lease_id,
+                             const json& entry) {
+  return Transaction([&] {
+    const auto task = db_.QueryOne(
+        "SELECT history_json FROM tasks WHERE id = ? AND lease_id = ? AND state = 'leased'",
+        {task_id, lease_id});
+    if (!task) {
+      return false;
+    }
+    auto history = json::parse(task->at("history_json").get<std::string>());
+    history.push_back(entry);
+    // The prompt uses only the last turns; the shared log keeps all of them.
+    while (history.size() > 12) {
+      history.erase(history.begin());
+    }
+    db_.Exec("UPDATE tasks SET history_json = ?, turns = turns + 1, updated_at = ? WHERE id = ?",
+             {history.dump(), I(NowMs()), task_id});
+    db_.Exec("UPDATE agents SET turns = turns + 1, heartbeat_at = ? WHERE task_id = ?",
+             {I(NowMs()), task_id});
+    return true;
+  });
+}
+
+bool OfficeStore::FinishLease(const std::string& task_id, const std::string& lease_id,
+                              const std::string& state, const std::string& result) {
+  return Transaction([&] {
+    const auto task = db_.QueryOne(
+        "SELECT * FROM tasks WHERE id = ? AND lease_id = ? AND state = 'leased'",
+        {task_id, lease_id});
+    if (!task) {
+      return false;
+    }
+    SetTaskStateLocked(*task, state, result);
+    const auto owner = task->at("owner").get<std::string>();
+    if (state == "waiting_action" || state == "waiting_answer") {
+      const auto agent = AgentLocked(owner);
+      SetAgentLocked(owner, "waiting", task_id,
+                     agent ? agent->at("room").get<std::string>() : std::string("task-board"));
+    } else {
+      SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
+    }
+    return true;
+  });
+}
+
+int OfficeStore::ReapExpiredLeases() {
+  return Transaction([&] {
+    int count = 0;
+    for (const auto& task :
+         db_.Query("SELECT * FROM tasks WHERE state = 'leased' AND lease_until < ?",
+                   {I(NowMs())})) {
+      SetTaskStateLocked(task, "ready");
+      if (task.at("owner").is_string()) {
+        const auto owner = task.at("owner").get<std::string>();
+        SetAgentLocked(owner, "stopped", std::nullopt, "agent:" + owner);
+        AppendEventLocked("lease_expired", {{"task_id", task.at("id")},
+                                            {"agent_id", owner},
+                                            {"goal_id", task.at("goal_id")}});
+      }
+      ++count;
+    }
+    return count;
+  });
+}
+
+std::optional<json> OfficeStore::TaskLocked(const std::string& id) {
+  auto row = db_.QueryOne("SELECT * FROM tasks WHERE id = ?", {id});
+  if (!row) {
+    return std::nullopt;
+  }
+  return Decode(std::move(*row));
+}
+
+std::optional<json> OfficeStore::Task(const std::string& id) {
+  std::lock_guard lock(mutex_);
+  return TaskLocked(id);
+}
+
+std::optional<json> OfficeStore::AgentLocked(const std::string& id) {
+  auto row = db_.QueryOne("SELECT * FROM agents WHERE id = ?", {id});
+  if (!row) {
+    return std::nullopt;
+  }
+  return Decode(std::move(*row));
+}
+
+json OfficeStore::Agents() {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row : db_.Query("SELECT * FROM agents ORDER BY created_at, id")) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+std::optional<json> OfficeStore::Agent(const std::string& id) {
+  std::lock_guard lock(mutex_);
+  auto agent = AgentLocked(id);
+  if (!agent) {
+    return std::nullopt;
+  }
+  (*agent)["messages"] = json::array();
+  for (auto& row : db_.Query("SELECT * FROM messages WHERE sender = ? OR recipient = ? "
+                             "ORDER BY id DESC LIMIT 20",
+                             {id, id})) {
+    (*agent)["messages"].push_back(Decode(std::move(row)));
+  }
+  if (agent->at("task_id").is_string()) {
+    const auto task = TaskLocked(agent->at("task_id").get<std::string>());
+    (*agent)["task"] = task ? *task : json(nullptr);
+  }
+  return agent;
+}
+
+void OfficeStore::SetAgentRoom(const std::string& id, const std::string& room) {
+  Transaction([&] {
+    const auto agent = AgentLocked(id);
+    if (!agent || agent->at("room") == room) {
+      return;
+    }
+    db_.Exec("UPDATE agents SET room = ?, heartbeat_at = ? WHERE id = ?",
+             {room, I(NowMs()), id});
+    AppendEventLocked("agent", {{"id", id},
+                                {"state", agent->at("state")},
+                                {"task_id", agent->at("task_id")},
+                                {"room", room},
+                                {"role", agent->at("role")}});
+  });
+}
+
+void OfficeStore::AddAgentTokens(const std::string& id, std::int64_t tokens) {
+  std::lock_guard lock(mutex_);
+  db_.Exec("UPDATE agents SET tokens = tokens + ? WHERE id = ?", {I(tokens), id});
+}
+
+void OfficeStore::SetOrchestrator(const std::string& state, const std::string& room,
+                                  const std::string& goal_id) {
+  Transaction([&] {
+    const json value{{"state", state}, {"room", room}, {"goal_id", goal_id}};
+    db_.Exec("INSERT INTO meta(key, value) VALUES('orchestrator', ?) "
+             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             {value.dump()});
+    AppendEventLocked("orchestrator", value);
+  });
+}
+
+json OfficeStore::Orchestrator() {
+  std::lock_guard lock(mutex_);
+  const auto row = db_.QueryOne("SELECT value FROM meta WHERE key = 'orchestrator'");
+  return row ? json::parse(row->at("value").get<std::string>())
+             : json{{"state", "idle"}, {"room", "orchestrator"}, {"goal_id", ""}};
+}
+
+OfficeMessageResult OfficeStore::PostMessage(const std::string& goal_id,
+                                             const std::string& task_id,
+                                             const std::string& sender,
+                                             const std::string& recipient,
+                                             const std::string& kind, const std::string& text,
+                                             const OfficeConfig::Limits& limits) {
+  return Transaction([&]() -> OfficeMessageResult {
+    if (recipient != "orchestrator" && !AgentLocked(recipient)) {
+      return {false, "There is no agent '" + recipient + "'."};
+    }
+    if (recipient == sender) {
+      return {false, "An agent cannot send a message to itself."};
+    }
+    const auto per_task = db_.QueryOne(
+        "SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND sender = ?", {task_id, sender});
+    if (per_task && per_task->at("n").get<int>() >= limits.max_messages_per_task) {
+      return {false, "The task used its message limit."};
+    }
+    if (recipient != "orchestrator" && sender != "orchestrator") {
+      // A loop: two agents exchange many messages and no task of the goal
+      // changes its state.
+      const auto last_change = db_.QueryOne(
+          "SELECT COALESCE(MAX(changed_seq), 0) AS seq FROM tasks WHERE goal_id = ?", {goal_id});
+      const auto pair = db_.QueryOne(
+          "SELECT COUNT(*) AS n FROM messages WHERE goal_id = ? AND event_seq > ? AND "
+          "((sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?))",
+          {goal_id, I(last_change->at("seq").get<std::int64_t>()), sender, recipient, recipient,
+           sender});
+      if (pair && pair->at("n").get<int>() + 1 > limits.loop_message_limit) {
+        AppendEventLocked("loop", {{"goal_id", goal_id},
+                                   {"agents", {sender, recipient}},
+                                   {"messages", pair->at("n")}});
+        for (const auto& task : db_.Query(
+                 "SELECT * FROM tasks WHERE goal_id = ? AND owner IN (?, ?) AND state NOT IN "
+                 "('done', 'failed', 'blocked', 'cancelled')",
+                 {goal_id, sender, recipient})) {
+          SetTaskStateLocked(task, "blocked",
+                             "Message loop: the agents sent many messages without progress.");
+          const auto owner = task.at("owner").get<std::string>();
+          SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
+        }
+        return {false, "Message loop detected. The tasks are blocked."};
+      }
+    }
+    const auto clipped = Clip(text, static_cast<std::size_t>(limits.max_message_chars));
+    const auto seq = AppendEventLocked("message", {{"goal_id", goal_id},
+                                                   {"task_id", task_id},
+                                                   {"from", sender},
+                                                   {"to", recipient},
+                                                   {"kind", kind},
+                                                   {"text", clipped}});
+    db_.Exec("INSERT INTO messages(goal_id, task_id, sender, recipient, kind, text, event_seq, "
+             "created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+             {goal_id, task_id, sender, recipient, kind, clipped, I(seq), I(NowMs())});
+    return {true, ""};
+  });
+}
+
+json OfficeStore::TakeMailbox(const std::string& agent_id) {
+  return Transaction([&] {
+    json result = json::array();
+    std::int64_t last = 0;
+    for (auto& row : db_.Query("SELECT * FROM messages WHERE recipient = ? AND read_at IS NULL "
+                               "ORDER BY id LIMIT 20",
+                               {agent_id})) {
+      last = row.at("id").get<std::int64_t>();
+      result.push_back(Decode(std::move(row)));
+    }
+    db_.Exec("UPDATE messages SET read_at = ? WHERE recipient = ? AND read_at IS NULL AND id <= ?",
+             {I(NowMs()), agent_id, I(last)});
+    return result;
+  });
+}
+
+void OfficeStore::MarkQuestionsAnswered(const std::string& task_id) {
+  std::lock_guard lock(mutex_);
+  db_.Exec("UPDATE messages SET handled = 1 WHERE task_id = ? AND recipient = 'orchestrator' "
+           "AND kind = 'question' AND handled = 0",
+           {task_id});
+}
+
+json OfficeStore::CreateAction(const json& task, const std::string& agent_id,
+                               const std::string& tool, const std::string& effect,
+                               const json& arguments, const std::string& state,
+                               const std::string& reason, const std::string& policy) {
+  return Transaction([&] {
+    const auto id = NextIdLocked("action");
+    const auto now = NowMs();
+    db_.Exec("INSERT INTO actions(id, goal_id, task_id, agent_id, tool, effect, arguments_json, "
+             "state, reason, policy, created_at, updated_at) "
+             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             {id, task.at("goal_id").get<std::string>(), task.at("id").get<std::string>(),
+              agent_id, tool, effect, arguments.dump(), state, reason, policy, I(now), I(now)});
+    AppendEventLocked("action", {{"id", id},
+                                 {"goal_id", task.at("goal_id")},
+                                 {"task_id", task.at("id")},
+                                 {"agent_id", agent_id},
+                                 {"tool", tool},
+                                 {"effect", effect},
+                                 {"arguments", arguments},
+                                 {"state", state},
+                                 {"reason", reason},
+                                 {"policy", policy}});
+    return Decode(*db_.QueryOne("SELECT * FROM actions WHERE id = ?", {id}));
+  });
+}
+
+json OfficeStore::Actions(const std::string& state, int limit) {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  auto rows =
+      state.empty()
+          ? db_.Query("SELECT * FROM actions ORDER BY created_at DESC LIMIT ?", {I(limit)})
+          : db_.Query("SELECT * FROM actions WHERE state = ? ORDER BY created_at LIMIT ?",
+                      {state, I(limit)});
+  for (auto& row : rows) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+std::optional<json> OfficeStore::Action(const std::string& id) {
+  std::lock_guard lock(mutex_);
+  auto row = db_.QueryOne("SELECT * FROM actions WHERE id = ?", {id});
+  if (!row) {
+    return std::nullopt;
+  }
+  return Decode(std::move(*row));
+}
+
+json OfficeStore::TaskActions(const std::string& task_id) {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row :
+       db_.Query("SELECT * FROM actions WHERE task_id = ? ORDER BY created_at", {task_id})) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& result) {
+  const auto completed = Transaction([&] {
+    const auto action = db_.QueryOne("SELECT * FROM actions WHERE id = ?", {id});
+    if (!action || action->at("state") != "approved") {
+      return false;
+    }
+    auto text = result.dump();
+    if (text.size() > 16000) {
+      text = json(Clip(text, 16000)).dump();
+    }
+    const std::string state = ok ? "done" : "failed";
+    db_.Exec("UPDATE actions SET state = ?, result_json = ?, updated_at = ? WHERE id = ?",
+             {state, text, I(NowMs()), id});
+    AppendEventLocked("action", {{"id", id},
+                                 {"goal_id", action->at("goal_id")},
+                                 {"task_id", action->at("task_id")},
+                                 {"agent_id", action->at("agent_id")},
+                                 {"tool", action->at("tool")},
+                                 {"effect", action->at("effect")},
+                                 {"state", state},
+                                 {"result", json::parse(text, nullptr, false)}});
+    return true;
+  });
+  if (completed) {
+    RefreshTasks();
+  }
+  return completed;
+}
+
+void OfficeStore::SetActionState(const std::string& id, const std::string& state,
+                                 const std::string& reason, const std::string& policy) {
+  Transaction([&] {
+    const auto action = db_.QueryOne("SELECT * FROM actions WHERE id = ?", {id});
+    if (!action) {
+      return;
+    }
+    const auto applied_policy = policy.empty() ? action->at("policy").get<std::string>() : policy;
+    db_.Exec("UPDATE actions SET state = ?, reason = ?, policy = ?, updated_at = ? WHERE id = ?",
+             {state, reason, applied_policy, I(NowMs()), id});
+    AppendEventLocked("action", {{"id", id},
+                                 {"goal_id", action->at("goal_id")},
+                                 {"task_id", action->at("task_id")},
+                                 {"agent_id", action->at("agent_id")},
+                                 {"tool", action->at("tool")},
+                                 {"effect", action->at("effect")},
+                                 {"state", state},
+                                 {"reason", reason},
+                                 {"policy", applied_policy}});
+  });
+  RefreshTasks();
+}
+
+void OfficeStore::CountActionFailure(const std::string& id) {
+  std::lock_guard lock(mutex_);
+  db_.Exec("UPDATE actions SET failures = failures + 1 WHERE id = ?", {id});
+}
+
+int OfficeStore::ExpireActions(std::int64_t max_age_ms) {
+  const int count = Transaction([&] {
+    int expired = 0;
+    for (const auto& action :
+         db_.Query("SELECT * FROM actions WHERE state = 'approved' AND updated_at < ?",
+                   {I(NowMs() - max_age_ms)})) {
+      const std::string reason = "No application ran the action in time.";
+      db_.Exec("UPDATE actions SET state = 'failed', reason = ?, updated_at = ? WHERE id = ?",
+               {reason, I(NowMs()), action.at("id").get<std::string>()});
+      AppendEventLocked("action", {{"id", action.at("id")},
+                                   {"goal_id", action.at("goal_id")},
+                                   {"task_id", action.at("task_id")},
+                                   {"agent_id", action.at("agent_id")},
+                                   {"tool", action.at("tool")},
+                                   {"effect", action.at("effect")},
+                                   {"state", "failed"},
+                                   {"reason", reason}});
+      ++expired;
+    }
+    return expired;
+  });
+  if (count > 0) {
+    RefreshTasks();
+  }
+  return count;
+}
+
+json OfficeStore::CreateApproval(const std::string& kind, const std::string& ref_id,
+                                 const std::string& goal_id, const std::string& summary,
+                                 const std::string& check_reason) {
+  return Transaction([&] {
+    const auto id = NextIdLocked("approval");
+    db_.Exec("INSERT INTO approvals(id, kind, ref_id, goal_id, summary, check_reason, state, "
+             "created_at) VALUES(?, ?, ?, ?, ?, ?, 'pending', ?)",
+             {id, kind, ref_id, goal_id, summary, check_reason, I(NowMs())});
+    AppendEventLocked("approval", {{"id", id},
+                                   {"kind", kind},
+                                   {"ref_id", ref_id},
+                                   {"goal_id", goal_id},
+                                   {"state", "pending"},
+                                   {"summary", summary},
+                                   {"check_reason", check_reason}});
+    return Decode(*db_.QueryOne("SELECT * FROM approvals WHERE id = ?", {id}));
+  });
+}
+
+json OfficeStore::Approvals(bool pending_only) {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  auto rows =
+      pending_only
+          ? db_.Query("SELECT * FROM approvals WHERE state = 'pending' ORDER BY created_at")
+          : db_.Query("SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100");
+  for (auto& row : rows) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+json OfficeStore::DecideApproval(const std::string& id, const std::string& decision) {
+  if (decision != "approve" && decision != "reject") {
+    throw std::invalid_argument("decision must be approve or reject");
+  }
+  auto approval = Transaction([&]() -> json {
+    const auto row = db_.QueryOne("SELECT * FROM approvals WHERE id = ?", {id});
+    if (!row || row->at("state") != "pending") {
+      return nullptr;
+    }
+    const bool approve = decision == "approve";
+    const std::string state = approve ? "approved" : "rejected";
+    db_.Exec("UPDATE approvals SET state = ?, decided_at = ? WHERE id = ?",
+             {state, I(NowMs()), id});
+    const auto ref_id = row->at("ref_id").get<std::string>();
+    if (row->at("kind") == "role") {
+      db_.Exec("UPDATE roles SET approved = ? WHERE name = ?", {I(approve ? 1 : -1), ref_id});
+    } else {
+      const auto action = db_.QueryOne("SELECT * FROM actions WHERE id = ?", {ref_id});
+      if (action && action->at("state") == "awaiting_user") {
+        const std::string action_state = approve ? "approved" : "refused";
+        const std::string reason = approve ? "" : "The user rejected the action.";
+        db_.Exec("UPDATE actions SET state = ?, reason = ?, policy = 'user approval', "
+                 "updated_at = ? WHERE id = ?",
+                 {action_state, reason, I(NowMs()), ref_id});
+        AppendEventLocked("action", {{"id", ref_id},
+                                     {"goal_id", action->at("goal_id")},
+                                     {"task_id", action->at("task_id")},
+                                     {"agent_id", action->at("agent_id")},
+                                     {"tool", action->at("tool")},
+                                     {"effect", action->at("effect")},
+                                     {"state", action_state},
+                                     {"reason", reason},
+                                     {"policy", "user approval"}});
+      }
+    }
+    AppendEventLocked("approval", {{"id", id},
+                                   {"kind", row->at("kind")},
+                                   {"ref_id", ref_id},
+                                   {"goal_id", row->at("goal_id")},
+                                   {"state", state}});
+    return Decode(*db_.QueryOne("SELECT * FROM approvals WHERE id = ?", {id}));
+  });
+  RefreshTasks();
+  return approval;
+}
+
+std::optional<json> OfficeStore::NextOrchestratorJob() {
+  std::lock_guard lock(mutex_);
+  if (auto action = db_.QueryOne(
+          "SELECT a.* FROM actions a JOIN goals g ON g.id = a.goal_id WHERE a.state = 'checking' "
+          "AND g.state NOT IN ('done', 'failed', 'cancelled') ORDER BY a.created_at LIMIT 1")) {
+    return json{{"kind", "check"}, {"action", Decode(std::move(*action))}};
+  }
+  if (auto question = db_.QueryOne(
+          "SELECT m.* FROM messages m JOIN goals g ON g.id = m.goal_id WHERE "
+          "m.recipient = 'orchestrator' AND m.kind = 'question' AND m.handled = 0 AND "
+          "g.state = 'running' ORDER BY m.id LIMIT 1")) {
+    return json{{"kind", "question"}, {"message", Decode(std::move(*question))}};
+  }
+  if (auto goal = db_.QueryOne(
+          "SELECT id FROM goals WHERE state = 'planning' ORDER BY created_at LIMIT 1")) {
+    return json{{"kind", "plan"}, {"goal", GoalLocked(goal->at("id").get<std::string>())}};
+  }
+  if (auto goal = db_.QueryOne(
+          "SELECT g.id FROM goals g WHERE g.state = 'running' AND NOT EXISTS ("
+          "SELECT 1 FROM tasks t WHERE t.goal_id = g.id AND t.state NOT IN "
+          "('done', 'failed', 'blocked', 'cancelled')) ORDER BY g.updated_at LIMIT 1")) {
+    return json{{"kind", "merge"}, {"goal", GoalLocked(goal->at("id").get<std::string>())}};
+  }
+  return std::nullopt;
+}
+
+json OfficeStore::Events(std::int64_t after, int limit) {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row : db_.Query("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+                             {I(after), I(limit)})) {
+    result.push_back(Decode(std::move(row)));
+  }
+  return result;
+}
+
+std::int64_t OfficeStore::LastSeq() {
+  std::lock_guard lock(mutex_);
+  const auto row = db_.QueryOne("SELECT COALESCE(MAX(seq), 0) AS seq FROM events");
+  return row ? row->at("seq").get<std::int64_t>() : 0;
+}
+
+void OfficeStore::WaitForEvents(std::int64_t after, int wait_ms) {
+  std::unique_lock lock(mutex_);
+  events_changed_.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] {
+    const auto row = db_.QueryOne("SELECT COALESCE(MAX(seq), 0) AS seq FROM events");
+    return row && row->at("seq").get<std::int64_t>() > after;
+  });
+}
+
+json OfficeStore::Log(int limit) {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row : db_.Query(
+           "SELECT * FROM events WHERE kind IN ('message', 'action', 'approval', 'loop', 'goal', "
+           "'lease_expired') ORDER BY seq DESC LIMIT ?",
+           {I(limit)})) {
+    result.push_back(Decode(std::move(row)));
+  }
+  std::reverse(result.begin(), result.end());
+  return result;
+}
+
+void OfficeStore::Note(const std::string& kind, const json& payload) {
+  Transaction([&] { AppendEventLocked(kind, payload); });
+}
+
+}  // namespace naim::office

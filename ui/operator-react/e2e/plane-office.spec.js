@@ -1,0 +1,189 @@
+import { expect, test } from "@playwright/test";
+import { installApiFixtures } from "./apiFixtures.js";
+
+// Screens of the office for the design review, when OFFICE_REVIEW_DIR is set.
+const reviewDir = process.env.OFFICE_REVIEW_DIR || "";
+
+const officeState = {
+  plane: "alpha",
+  instance: "office-alpha",
+  settings: { limits: { max_agents: 6, max_active_workers: 4 } },
+  orchestrator: { state: "merging", room: "orchestrator", goal_id: "goal-1" },
+  rooms: [
+    { id: "orchestrator", name: "Orchestrator office", kind: "office", occupants: ["orchestrator"] },
+    { id: "task-board", name: "Task board", kind: "office", occupants: ["agent-3"] },
+    { id: "infer", name: "Infer", kind: "module", occupants: ["agent-1"] },
+    { id: "knowledge", name: "Knowledge Vault", kind: "module", occupants: [] },
+    { id: "skills", name: "Skills", kind: "module", occupants: [] },
+    { id: "interaction", name: "Interaction", kind: "module", occupants: [] },
+    { id: "room:Hands", name: "Hands", kind: "plane", occupants: ["agent-2"] },
+    { id: "agent:agent-1", name: "agent-1", kind: "agent", occupants: [] },
+    { id: "agent:agent-2", name: "agent-2", kind: "agent", occupants: [] },
+    { id: "agent:agent-3", name: "agent-3", kind: "agent", occupants: [] },
+    { id: "agent:agent-4", name: "agent-4", kind: "agent", occupants: ["agent-4"] },
+  ],
+  agents: [
+    { id: "agent-1", role: "researcher", state: "working", room: "infer", task_id: "task-1", tokens: 1840 },
+    { id: "agent-2", role: "operator", state: "waiting", room: "room:Hands", task_id: "task-2", tokens: 920 },
+    { id: "agent-3", role: "reviewer", state: "working", room: "task-board", task_id: "task-3", tokens: 410 },
+    { id: "agent-4", role: "writer", state: "idle", room: "agent:agent-4", task_id: null, tokens: 2300 },
+  ],
+  goals: [
+    { id: "goal-1", state: "running", text: "Prepare the evening scene and report the open defects of the release." },
+    { id: "goal-2", state: "needs_input", text: "Order new filters for the air cleaner.", question: "Which shop do you use for filters?" },
+    { id: "goal-3", state: "done", text: "Collect the weather for tomorrow.", result: "Tomorrow: 4 °C, light rain after 15:00." },
+  ],
+  tasks: [],
+  approvals: [
+    {
+      id: "approval-1",
+      kind: "action",
+      goal_id: "goal-1",
+      state: "pending",
+      summary: "agent-2 wants to run file_delete on /data/old-reports",
+      check_reason: "The files are older than one year and have a copy in the Knowledge Vault.",
+    },
+  ],
+  active_workers: 3,
+  last_seq: 40,
+};
+
+const officeLog = [
+  { seq: 31, kind: "goal", payload: { id: "goal-1", state: "planning", text: "Prepare the evening scene" } },
+  { seq: 33, kind: "message", payload: { from: "orchestrator", to: "agent-1", kind: "handoff", text: "Find the open defects of release 47." } },
+  { seq: 35, kind: "action", payload: { agent_id: "agent-2", tool: "device_action", state: "approved", policy: "office.policies.external.allow[0]" } },
+  { seq: 36, kind: "action", payload: { agent_id: "agent-2", tool: "device_action", state: "refused", reason: "the policies do not permit garage_door" } },
+  { seq: 38, kind: "message", payload: { from: "agent-3", to: "user", kind: "question", text: "Which shop do you use for filters?" } },
+  { seq: 40, kind: "approval", payload: { id: "approval-1", kind: "action", state: "pending", summary: "agent-2 wants to run file_delete" } },
+];
+
+async function mockOffice(page, posts) {
+  await installApiFixtures(page);
+  let eventCalls = 0;
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const json = (payload, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") {
+      return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm", generation: 3, applied_generation: 3 }] });
+    }
+    if (path === "/api/v1/planes/alpha") {
+      return json({
+        name: "alpha",
+        plane_name: "alpha",
+        state: "running",
+        desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } },
+      });
+    }
+    if (path === "/api/v1/planes/alpha/office") return json(officeState);
+    if (path === "/api/v1/planes/alpha/office/log") return json({ log: officeLog });
+    if (path === "/api/v1/planes/alpha/office/events") {
+      eventCalls += 1;
+      if (eventCalls === 1) {
+        return json({
+          events: [
+            { seq: 41, kind: "message", payload: { from: "agent-1", to: "reviewer", kind: "result", text: "Three defects are open." } },
+          ],
+          last_seq: 41,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 41 });
+    }
+    if (path.startsWith("/api/v1/planes/alpha/office/") && request.method() === "POST") {
+      posts.push({ path, body: request.postDataJSON() });
+      return json({ ok: true }, path.endsWith("/goals") ? 201 : 200);
+    }
+    return route.fallback();
+  });
+}
+
+test("the plane office shows the building, goals, approvals and the shared log", async ({ page }, testInfo) => {
+  const posts = [];
+  await mockOffice(page, posts);
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+
+  const building = page.getByRole("img", { name: /Agent office building/ });
+  await expect(building).toBeVisible();
+  await expect(page.locator(".office-room-label", { hasText: "Hands" })).toBeVisible();
+  await expect(page.locator(".office-agent")).toHaveCount(4);
+  await expect(page.locator(".office-orchestrator")).toHaveCount(1);
+  await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("device_action refused — the policies do not permit garage_door");
+  await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("agent-1 → reviewer");
+  await expect(page.getByRole("cell", { name: "Hands" })).toBeVisible();
+  await expect(page.getByText("Orchestrator check: The files are older")).toBeVisible();
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/office-${testInfo.project.name}.png`, fullPage: true });
+  }
+
+  await page.getByLabel("Goal", { exact: true }).fill("Check the doors and report which are open.");
+  await page.getByRole("button", { name: "Give goal" }).click();
+  await expect.poll(() => posts.find((item) => item.path.endsWith("/office/goals"))?.body).toEqual({
+    text: "Check the doors and report which are open.",
+    origin: "operator",
+  });
+
+  await page.getByLabel("Which shop do you use for filters?").fill("The shop on Main Street.");
+  await page.getByRole("button", { name: "Answer" }).click();
+  await expect.poll(() => posts.find((item) => item.path.endsWith("/goals/goal-2/answer"))?.body).toEqual({
+    text: "The shop on Main Street.",
+  });
+
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect.poll(() => posts.find((item) => item.path.endsWith("/approvals/approval-1"))?.body).toEqual({
+    decision: "approve",
+  });
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test("the office tab tells when the office does not answer", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  await page.route("**/api/v1/planes**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({
+        name: "alpha",
+        plane_name: "alpha",
+        state: "running",
+        desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } },
+      });
+    }
+    if (path.startsWith("/api/v1/planes/alpha/office")) {
+      return json({ status: "error", error: { code: "office_unavailable", message: "the office did not answer" } }, 503);
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  await expect(page.getByText("Office not available")).toBeVisible();
+  await expect(page.getByRole("alert")).toBeVisible();
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/office-unavailable-${testInfo.project.name}.png`, fullPage: true });
+  }
+});
+
+test("a plane without an office has no office tab", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  await page.route("**/api/v1/planes**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "beta", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/beta") {
+      return json({ name: "beta", plane_name: "beta", state: "running", desired_state_v2: { version: 2, plane_name: "beta", plane_mode: "llm" } });
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/beta");
+  await expect(page.getByRole("tab", { name: /Status/ })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /Office/ })).toHaveCount(0);
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/no-office-${testInfo.project.name}.png`, fullPage: true });
+  }
+});

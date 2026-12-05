@@ -148,8 +148,9 @@ std::optional<std::string> FindBearerToken(const HttpRequest &request) {
 
 // The interaction runtime of a plane forwards a direct client request to the
 // controller with the plane runtime token, so the request gets the plane skill
-// index and plane tools. The token is accepted only on the interaction chat
-// routes of its plane and only for an interaction instance of that plane.
+// index and plane tools. The office service of the plane calls the model with
+// the same token. The token is accepted only on the interaction chat routes of
+// its plane and only for an interaction or office instance of that plane.
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
                                  const HttpRequest &request,
@@ -165,7 +166,9 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
   const auto header_plane = FindHeaderString(request, "x-naim-plane-runtime-plane");
   const auto instance_name = FindHeaderString(request, "x-naim-plane-runtime-instance");
   const auto node_name = FindHeaderString(request, "x-naim-plane-runtime-node");
-  if (!bearer.has_value() || !role.has_value() || *role != "interaction" ||
+  // The office service of the plane calls the same route with its own role.
+  const bool office = role.has_value() && *role == "office";
+  if (!bearer.has_value() || !role.has_value() || (*role != "interaction" && !office) ||
       !header_plane.has_value() || *header_plane != plane_name ||
       !instance_name.has_value() || !node_name.has_value()) {
     return std::nullopt;
@@ -178,7 +181,8 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
   if (!state.has_value() ||
       std::none_of(state->instances.begin(), state->instances.end(),
                    [&](const naim::InstanceSpec &instance) {
-                     return instance.role == naim::InstanceRole::Interaction &&
+                     return instance.role == (office ? naim::InstanceRole::Office
+                                                     : naim::InstanceRole::Interaction) &&
                             instance.plane_name == plane_name &&
                             instance.name == *instance_name &&
                             instance.node_name == *node_name;
@@ -187,14 +191,15 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
   }
   naim::UserRecord user;
   user.id = 0;
-  user.username = "plane-runtime:" + plane_name;
+  const std::string principal = (office ? "plane-office:" : "plane-runtime:") + plane_name;
+  user.username = principal;
   user.role = "service";
   naim::AuthSessionRecord session;
   session.token_hash = naim::ComputeSha256Hex(*bearer);
   session.user_id = 0;
   session.session_kind = "service";
   session.plane_name = plane_name;
-  session.principal_id = "plane-runtime:" + plane_name;
+  session.principal_id = principal;
   return std::make_pair(std::move(user), std::move(session));
 }
 

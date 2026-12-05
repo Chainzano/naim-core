@@ -1,0 +1,162 @@
+#include "office/office_config.h"
+
+#include <algorithm>
+
+namespace naim::office {
+
+namespace {
+
+using nlohmann::json;
+
+std::vector<std::string> StringList(const json& value) {
+  std::vector<std::string> result;
+  if (!value.is_array()) {
+    return result;
+  }
+  for (const auto& item : value) {
+    if (item.is_string()) {
+      result.push_back(item.get<std::string>());
+    }
+  }
+  return result;
+}
+
+int LimitValue(const json& limits, const char* name, int fallback) {
+  return limits.contains(name) && limits.at(name).is_number_integer() ? limits.at(name).get<int>()
+                                                                     : fallback;
+}
+
+}  // namespace
+
+OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::string>& modules) {
+  OfficeConfig config;
+  config.modules = modules;
+  const json section = office.is_object() ? office : json::object();
+  config.orchestrator_prompt =
+      section.value("orchestrator", json::object()).value("prompt", std::string());
+  const auto limits = section.value("limits", json::object());
+  auto& l = config.limits;
+  l.max_agents = LimitValue(limits, "max_agents", l.max_agents);
+  l.max_active_workers = LimitValue(limits, "max_active_workers", l.max_active_workers);
+  l.goal_token_budget = LimitValue(limits, "goal_token_budget", l.goal_token_budget);
+  l.lease_seconds = LimitValue(limits, "lease_seconds", l.lease_seconds);
+  l.max_turns = LimitValue(limits, "max_turns", l.max_turns);
+  l.max_messages_per_task = LimitValue(limits, "max_messages_per_task", l.max_messages_per_task);
+  l.loop_message_limit = LimitValue(limits, "loop_message_limit", l.loop_message_limit);
+  l.max_tasks_per_goal = LimitValue(limits, "max_tasks_per_goal", l.max_tasks_per_goal);
+  l.max_rounds = LimitValue(limits, "max_rounds", l.max_rounds);
+  l.max_output_tokens = LimitValue(limits, "max_output_tokens", l.max_output_tokens);
+
+  // items() refers to its object, so the object must outlive the loop.
+  const auto tools = section.value("tools", json::object());
+  for (const auto& [name, tool] : tools.items()) {
+    if (!tool.is_object()) {
+      continue;
+    }
+    config.tools[name] = Tool{name, tool.value("effect", std::string("dangerous")),
+                              tool.value("description", std::string()),
+                              tool.value("parameters", json::object())};
+  }
+  for (const auto& role : section.value("roles", json::array())) {
+    if (role.is_object()) {
+      config.roles.push_back(Role{role.value("name", std::string()),
+                                  role.value("prompt", std::string()),
+                                  StringList(role.value("tools", json::array()))});
+    }
+  }
+  const auto external =
+      section.value("policies", json::object()).value("external", json::object());
+  for (const auto& rule : external.value("allow", json::array())) {
+    if (!rule.is_object()) {
+      continue;
+    }
+    ExternalRule parsed{rule.value("tool", std::string()), {}};
+    const auto arguments = rule.value("arguments", json::object());
+    for (const auto& [key, values] : arguments.items()) {
+      parsed.arguments[key] = StringList(values);
+    }
+    config.external_rules.push_back(std::move(parsed));
+  }
+  for (const auto& room : section.value("rooms", json::array())) {
+    if (room.is_object()) {
+      config.rooms.push_back(
+          Room{room.value("name", std::string()), StringList(room.value("tools", json::array()))});
+    }
+  }
+  return config;
+}
+
+std::vector<OfficeConfig::Role> OfficeConfig::CatalogRoles() const {
+  std::vector<std::string> read_tools;
+  for (const auto& [name, tool] : tools) {
+    if (tool.effect == "read") {
+      read_tools.push_back(name);
+    }
+  }
+  std::vector<Role> catalog{
+      {"researcher",
+       "You find facts and data for the task. Use the read tools when they help. "
+       "Give sources and say what is not certain.",
+       read_tools},
+      {"writer", "You write clear text, code or plans from the task and the given material.", {}},
+      {"reviewer",
+       "You check the work of other agents against the acceptance criteria. "
+       "Give a list of defects and a short verdict.",
+       {}},
+  };
+  for (const auto& role : roles) {
+    const auto existing = std::find_if(catalog.begin(), catalog.end(),
+                                       [&](const Role& item) { return item.name == role.name; });
+    if (existing != catalog.end()) {
+      *existing = role;
+    } else {
+      catalog.push_back(role);
+    }
+  }
+  return catalog;
+}
+
+std::string OfficeConfig::RoomOfTool(const std::string& tool) const {
+  for (const auto& room : rooms) {
+    if (std::find(room.tools.begin(), room.tools.end(), tool) != room.tools.end()) {
+      return "room:" + room.name;
+    }
+  }
+  return "task-board";
+}
+
+json OfficeConfig::ToJson() const {
+  json tool_items = json::object();
+  for (const auto& [name, tool] : tools) {
+    tool_items[name] = {{"effect", tool.effect},
+                        {"description", tool.description},
+                        {"parameters", tool.parameters},
+                        {"room", RoomOfTool(name)}};
+  }
+  json rules = json::array();
+  for (const auto& rule : external_rules) {
+    rules.push_back({{"tool", rule.tool}, {"arguments", rule.arguments}});
+  }
+  json room_items = json::array();
+  for (const auto& room : rooms) {
+    room_items.push_back({{"name", room.name}, {"tools", room.tools}});
+  }
+  return {{"orchestrator_prompt", orchestrator_prompt},
+          {"limits",
+           {{"max_agents", limits.max_agents},
+            {"max_active_workers", limits.max_active_workers},
+            {"goal_token_budget", limits.goal_token_budget},
+            {"lease_seconds", limits.lease_seconds},
+            {"max_turns", limits.max_turns},
+            {"max_messages_per_task", limits.max_messages_per_task},
+            {"loop_message_limit", limits.loop_message_limit},
+            {"max_tasks_per_goal", limits.max_tasks_per_goal},
+            {"max_rounds", limits.max_rounds},
+            {"max_output_tokens", limits.max_output_tokens}}},
+          {"tools", tool_items},
+          {"policies", {{"external", {{"allow", rules}}}}},
+          {"rooms", room_items},
+          {"modules", modules}};
+}
+
+}  // namespace naim::office

@@ -611,6 +611,8 @@ std::string ToString(InstanceRole role) {
       return "voice-maker";
     case InstanceRole::SkillRunner:
       return "skill-runner";
+    case InstanceRole::Office:
+      return "office";
   }
   return "unknown";
 }
@@ -635,6 +637,8 @@ std::string ToString(DiskKind kind) {
       return "voice-module-private";
     case DiskKind::VoiceMakerPrivate:
       return "voice-maker-private";
+    case DiskKind::OfficePrivate:
+      return "office-private";
   }
   return "unknown";
 }

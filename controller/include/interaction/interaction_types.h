@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "interaction/interaction_dispatch_queue.h"
+
 #include <nlohmann/json.hpp>
 
 #include "interaction/interaction_reasoning_trace.h"
@@ -203,7 +205,7 @@ struct InteractionRequestContext {
   nlohmann::json session_context_state = nlohmann::json::object();
   bool session_restored_from_archive = false;
   bool persist_conversation = true;
-  bool interactive_dispatch = false;
+  InteractionRequestClass dispatch_class = InteractionRequestClass::Background;
   int dispatch_timeout_ms = 90000;
   // naim_ctx.capabilities: the context operations that the client does.
   std::vector<std::string> naim_ctx_capabilities;

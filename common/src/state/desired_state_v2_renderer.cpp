@@ -46,6 +46,11 @@ constexpr int kWebGatewayPublishedPortSpan = 10000;
 constexpr int kInteractionContainerPort = 18110;
 constexpr int kInteractionPublishedPortBase = 44000;
 constexpr int kInteractionPublishedPortSpan = 10000;
+constexpr int kDefaultOfficePrivateDiskSizeGb = 1;
+constexpr int kOfficeContainerPort = 18160;
+// Below the skill runner range and above the usual model server ports.
+constexpr int kOfficePublishedPortBase = 22000;
+constexpr int kOfficePublishedPortSpan = 1000;
 constexpr int kVoiceModuleContainerPort = 18140;
 constexpr int kVoiceModulePublishedPortBase = 54000;
 constexpr int kVoiceModulePublishedPortSpan = 10000;
@@ -299,6 +304,7 @@ DesiredState DesiredStateV2Renderer::RenderState() {
   RenderInteractionInstance();
   RenderVoiceModuleInstance();
   RenderVoiceMakerInstance();
+  RenderOfficeInstance();
   NormalizeGpuResourceSharing();
   return state_;
 }
@@ -313,6 +319,8 @@ void DesiredStateV2Renderer::RenderIdentity() {
   // plane keeps the list so that the v2 projection returns it unchanged.
   if (value_.contains("models") && !value_.at("models").empty())
     state_.model_members_json = value_.at("models").dump();
+  if (value_.contains("office") && value_.at("office").is_object())
+    state_.office_json = value_.at("office").dump();
   state_.parent_plane = value_.value("parent_plane", std::string{});
   if (skills_json_.value("enabled", false)) {
     // The validator has checked the fields; the state JSON codec reads them.
@@ -1892,6 +1900,86 @@ void DesiredStateV2Renderer::RenderInteractionInstance() {
   state_.disks.push_back(std::move(interaction_private_disk));
 }
 
+void DesiredStateV2Renderer::RenderOfficeInstance() {
+  if (state_.plane_mode != PlaneMode::Llm || state_.office_json.empty()) {
+    return;
+  }
+  auto office_json = nlohmann::json::parse(state_.office_json);
+  if (!office_json.value("enabled", false)) {
+    return;
+  }
+  // The office shows a room for each module of the plane.
+  std::vector<std::string> modules{"infer", "interaction"};
+  for (const auto& instance : state_.instances) {
+    const char* module = instance.role == InstanceRole::Skills        ? "skills"
+                         : instance.role == InstanceRole::Browsing    ? "webgateway"
+                         : instance.role == InstanceRole::VoiceModule ? "voice"
+                         : instance.role == InstanceRole::VoiceMaker  ? "voice"
+                                                                      : nullptr;
+    if (module != nullptr &&
+        std::find(modules.begin(), modules.end(), module) == modules.end()) {
+      modules.emplace_back(module);
+    }
+  }
+  if (state_.knowledge.has_value() && state_.knowledge->enabled) {
+    modules.emplace_back("knowledge");
+  }
+  std::string module_list;
+  for (const auto& module : modules) {
+    module_list += (module_list.empty() ? "" : ",") + module;
+  }
+
+  InstanceSpec office;
+  office.name = BuildOfficeInstanceName();
+  office.role = InstanceRole::Office;
+  office.plane_name = state_.plane_name;
+  office.node_name = ResolveInferNodeName();
+  office.image = office_json.value("image", std::string("naim/skills-runtime:dev"));
+  office.command = "/runtime/bin/naim-officed";
+  office.private_disk_name = office.name + "-private";
+  office.private_disk_size_gb = kDefaultOfficePrivateDiskSizeGb;
+  office.depends_on.push_back(BuildInteractionInstanceName());
+  // The service reads only the agent settings; the image is a plane setting.
+  office_json.erase("image");
+  office_json.erase("enabled");
+  office.environment = {
+      {"NAIM_PLANE_NAME", state_.plane_name},
+      {"NAIM_INSTANCE_NAME", office.name},
+      {"NAIM_INSTANCE_ROLE", "office"},
+      {"NAIM_NODE_NAME", office.node_name},
+      {"NAIM_PRIVATE_DISK_PATH", "/naim/private"},
+      {"NAIM_OFFICE_PORT", std::to_string(kOfficeContainerPort)},
+      {"NAIM_OFFICE_DB_PATH", "/naim/private/office.sqlite"},
+      {"NAIM_OFFICE_RUNTIME_STATUS_PATH", "/naim/private/office-runtime-status.json"},
+      {"NAIM_OFFICE_CONFIG_JSON", office_json.dump()},
+      {"NAIM_OFFICE_MODULES", module_list},
+      {"NAIM_CONTROLLER_URL", "http://controller.internal:18080"},
+      {"NAIM_CONTROL_ROOT", state_.control_root},
+  };
+  office.labels = {
+      {"naim.plane", state_.plane_name},
+      {"naim.role", "office"},
+      {"naim.node", office.node_name},
+  };
+  office.published_ports.push_back(PublishedPort{
+      "0.0.0.0",
+      BuildOfficeHostPort(),
+      kOfficeContainerPort,
+  });
+  state_.instances.push_back(office);
+
+  DiskSpec office_private_disk;
+  office_private_disk.name = office.private_disk_name;
+  office_private_disk.kind = DiskKind::OfficePrivate;
+  office_private_disk.plane_name = state_.plane_name;
+  office_private_disk.owner_name = office.name;
+  office_private_disk.node_name = office.node_name;
+  office_private_disk.host_path = BuildInstancePrivateHostPath(office.name);
+  office_private_disk.container_path = "/naim/private";
+  office_private_disk.size_gb = office.private_disk_size_gb;
+  state_.disks.push_back(std::move(office_private_disk));
+}
+
 bool DesiredStateV2Renderer::InferEnabled() const {
   return infer_json_.value(
       "enabled",
@@ -2218,6 +2306,10 @@ std::string DesiredStateV2Renderer::BuildInteractionInstanceName() const {
   return "interaction-" + state_.plane_name;
 }
 
+std::string DesiredStateV2Renderer::BuildOfficeInstanceName() const {
+  return "office-" + state_.plane_name;
+}
+
 std::string DesiredStateV2Renderer::BuildVoiceModuleInstanceName() const {
   return "voice-module-" + state_.plane_name;
 }
@@ -2346,6 +2438,13 @@ int DesiredStateV2Renderer::BuildInteractionHostPort() const {
       StablePortHash(state_.plane_name + ":" + BuildInteractionInstanceName()) %
       kInteractionPublishedPortSpan;
   return kInteractionPublishedPortBase + static_cast<int>(offset);
+}
+
+int DesiredStateV2Renderer::BuildOfficeHostPort() const {
+  const uint32_t offset =
+      StablePortHash(state_.plane_name + ":" + BuildOfficeInstanceName()) %
+      kOfficePublishedPortSpan;
+  return kOfficePublishedPortBase + static_cast<int>(offset);
 }
 
 int DesiredStateV2Renderer::BuildVoiceModuleHostPort() const {

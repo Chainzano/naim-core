@@ -50,8 +50,9 @@ def finish(connection):
     connection.close()
 
 
-environment = dict(os.environ,
-                   NAIM_INTERACTION_DISPATCH_POLICY='{"synthetic":"interactive_priority","off-plane":"off"}')
+# The probe server gives the plane "synthetic" a dispatch queue; other planes
+# have none.
+environment = dict(os.environ)
 with tempfile.TemporaryDirectory(prefix="naim-dispatch-http-") as root:
     with (Path(root) / "server.log").open("wb") as log:
         process = subprocess.Popen([sys.argv[1], base, "dispatch-server"],

@@ -135,6 +135,10 @@ bool IsPlaneVoiceMakerRequest(const std::string &path) {
   return ExtractPlaneFeatureRequestName(path, "/voice-maker").has_value();
 }
 
+bool IsPlaneOfficeRequest(const std::string &path) {
+  return ExtractPlaneFeatureRequestName(path, "/office").has_value();
+}
+
 bool IsPlaneAppRequest(const std::string &path) {
   return ExtractPlaneFeatureRequestName(path, "/apps").has_value();
 }
@@ -1631,6 +1635,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     const bool voice_request = IsPlaneVoiceRequest(request.path);
     const bool voice_maker_request = IsPlaneVoiceMakerRequest(request.path);
     const bool app_request = IsPlaneAppRequest(request.path);
+    const bool office_request = IsPlaneOfficeRequest(request.path);
     const bool webgateway_routes_enabled =
         request.listener_host.empty()
             ? webgateway_routes_enabled_
@@ -1644,7 +1649,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                        {});
     }
     if (!interaction_request && !skills_request && !browsing_request &&
-        !voice_request && !voice_maker_request && !app_request) {
+        !voice_request && !voice_maker_request && !app_request &&
+        !office_request) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -1686,7 +1692,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                          {});
       }
     } else if (skills_request || browsing_request || voice_request ||
-               voice_maker_request || app_request) {
+               voice_maker_request || app_request || office_request) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -1702,6 +1708,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         } else if (voice_maker_request) {
           plane_name =
               ExtractPlaneFeatureRequestName(request.path, "/voice-maker");
+        } else if (office_request) {
+          plane_name = ExtractPlaneFeatureRequestName(request.path, "/office");
         } else {
           plane_name = ExtractPlaneFeatureRequestName(request.path, "/apps");
         }

@@ -358,6 +358,8 @@ void TestPlaneApiAlwaysNeedsCredential() {
       {"GET", base + "/voice-listener/status"},
       {"GET", base + "/voice-maker/voices"},
       {"GET", base + "/apps/chat/"},
+      {"GET", base + "/office"},
+      {"POST", base + "/office/goals"},
   };
   for (const auto &[method, path] : routes) {
     for (const auto *credential : {"", "naim_key_other_plane", "naim_key_no_plane_scope"}) {
@@ -462,6 +464,32 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
       "Bearer " + store.LoadOrCreatePlaneRuntimeToken("other-plane");
   Expect(!auth.AuthenticatePlaneRequest(store, wrong_token, plane).has_value(),
          "the runtime token of another plane is not a credential");
+  auto office_request = runtime_request("POST", route);
+  office_request.headers["x-naim-plane-runtime-role"] = "office";
+  Expect(!auth.AuthenticatePlaneRequest(store, office_request, plane).has_value(),
+         "the office role needs an office instance");
+  // The store keeps the v2 projection and renders the office from it.
+  auto with_office = *desired;
+  with_office.office_json = R"({"enabled":true})";
+  store.ReplaceDesiredState(with_office, 2);
+  const auto rendered = store.LoadDesiredState(plane);
+  const auto office = std::find_if(
+      rendered->instances.begin(), rendered->instances.end(),
+      [](const naim::InstanceSpec &instance) {
+        return instance.role == naim::InstanceRole::Office;
+      });
+  Expect(office != rendered->instances.end(), "the plane renders its office");
+  office_request.headers["x-naim-plane-runtime-instance"] = office->name;
+  office_request.headers["x-naim-plane-runtime-node"] = office->node_name;
+  const auto office_principal = auth.AuthenticatePlaneRequest(store, office_request, plane);
+  Expect(office_principal.has_value() &&
+             office_principal->second.principal_id == "plane-office:" + plane &&
+             office_principal->second.session_kind == "service",
+         "the office calls the model of its plane with the plane token");
+  auto office_read = office_request;
+  office_read.path = "/api/v1/planes/" + plane + "/office";
+  Expect(!auth.AuthenticatePlaneRequest(store, office_read, plane).has_value(),
+         "the office token allows only the chat routes");
   std::cout << "ok: interaction-runtime-forwards-with-plane-token" << '\n';
 }
 

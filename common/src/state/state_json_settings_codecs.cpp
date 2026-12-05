@@ -146,6 +146,9 @@ json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
         {"standard_budget", interaction.reasoning->standard}};
   if (interaction.reasoning_trace)
     result["reasoning_trace"] = true;
+  if (interaction.dispatch)
+    result["dispatch"] = {{"mode", interaction.dispatch->mode},
+                          {"active_generations", interaction.dispatch->active_generations}};
   for (const auto& [name, profile] : interaction.profiles)
     result["profiles"][name] = ToJson(profile);
   if (interaction.image.has_value()) {
@@ -435,6 +438,17 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
   interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
   interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
   interaction.reasoning_trace = value.value("reasoning_trace", false);
+  if (value.contains("dispatch") && !value.at("dispatch").is_null()) {
+    const auto& dispatch = value.at("dispatch");
+    InteractionSettings::Dispatch parsed;
+    parsed.mode = dispatch.value("mode", std::string("off"));
+    parsed.active_generations = dispatch.value("active_generations", 1);
+    if ((parsed.mode != "off" && parsed.mode != "fifo" &&
+         parsed.mode != "interactive_priority") ||
+        parsed.active_generations < 1 || parsed.active_generations > 64)
+      throw std::invalid_argument("invalid interaction.dispatch");
+    interaction.dispatch = parsed;
+  }
   interaction.intermediate_output_enabled = value.value(
       "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&
