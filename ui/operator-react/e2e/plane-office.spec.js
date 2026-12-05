@@ -110,6 +110,14 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(page.locator(".office-room-label", { hasText: "Hands" })).toBeVisible();
   await expect(page.locator(".office-agent")).toHaveCount(4);
   await expect(page.locator(".office-orchestrator")).toHaveCount(1);
+  // The model call of agent-1 and the work of the orchestrator happen at desks
+  // with a lit screen; the free agent-4 sits on the sofa of the Rest room.
+  await expect(page.locator(".office-orchestrator .office-pose.is-desk")).toHaveCount(1);
+  await expect(page.locator(".office-agent", { hasText: "A1" }).locator(".office-pose.is-desk")).toHaveCount(1);
+  await expect(page.locator(".office-screen.is-lit")).toHaveCount(2);
+  await expect(page.locator(".office-agent", { hasText: "A4" }).locator(".office-pose.is-sofa")).toHaveCount(1);
+  await expect(page.locator(".office-key", { hasText: "A1" })).toContainText("Work office 1");
+  await expect(page.locator(".office-room-label", { hasText: /Machine|Infer/ })).toHaveCount(0);
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("device_action refused — the policies do not permit garage_door");
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("agent-1 → reviewer");
   await expect(page.locator(".office-key", { hasText: "A2" })).toContainText("Hands");
@@ -229,5 +237,61 @@ test("an agent walks from the Rest room down the stairs to its new room", async 
     await page.screenshot({ path: `${reviewDir}/office-walking-${testInfo.project.name}.png`, fullPage: true });
   }
   await expect(walker).toHaveText(/^A4$/, { timeout: 15_000 });
-  await expect(page.locator(".office-key", { hasText: "A4" })).toContainText("Infer");
+  await expect(page.locator(".office-agent", { hasText: "A4" }).locator(".office-pose.is-desk.is-working")).toHaveCount(1);
+  await expect(page.locator(".office-key", { hasText: "A4" })).toContainText("Work office 2");
+  if (reviewDir) {
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-seated-${testInfo.project.name}.png` });
+  }
+});
+
+test("reduced motion stops the idle motion of the office", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await mockOffice(page, []);
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  const names = await page.locator(".office-building").evaluate((svg) =>
+    [".office-clock-hand", ".office-steam", ".office-pose.is-desk.is-working .office-arm-type"].map(
+      (selector) => getComputedStyle(svg.querySelector(selector)).animationName,
+    ),
+  );
+  expect(names).toEqual(["none", "none", "none"]);
+});
+
+test("free agents take the sofa, the coffee machine, the cooler and stand at the clock", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  const roles = ["researcher", "writer", "reviewer", "operator", "researcher", "writer", "reviewer"];
+  const idle = {
+    ...officeState,
+    settings: { limits: { max_agents: 8, max_active_workers: 4 } },
+    approvals: [],
+    goals: [],
+    agents: roles.map((role, index) => ({ id: `agent-${index + 1}`, role, state: "idle", room: `agent:agent-${index + 1}`, task_id: null, tokens: 0 })),
+  };
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({ name: "alpha", plane_name: "alpha", state: "running", desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } } });
+    }
+    if (path === "/api/v1/planes/alpha/office") return json(idle);
+    if (path === "/api/v1/planes/alpha/office/log") return json({ log: [] });
+    if (path === "/api/v1/planes/alpha/office/events") {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 40 });
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  const poses = page.locator(".office-agent .office-pose");
+  await expect(poses).toHaveCount(7);
+  await expect(page.locator(".office-agent .office-pose.is-sofa")).toHaveCount(2);
+  await expect(page.locator(".office-agent .office-pose.is-coffee")).toHaveCount(1);
+  await expect(page.locator(".office-agent .office-pose.is-cooler")).toHaveCount(1);
+  await expect(page.locator(".office-agent .office-pose.is-idle")).toHaveCount(3);
+  await expect(page.locator(".office-key.is-home")).toHaveCount(7);
+  if (reviewDir) {
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-rest-room-${testInfo.project.name}.png` });
+  }
 });

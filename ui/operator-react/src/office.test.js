@@ -4,7 +4,6 @@ import {
   describeEvent,
   eventsChangeState,
   mergeLog,
-  messageFlights,
   officeAlarms,
   officeApiPath,
   officeKeys,
@@ -28,13 +27,17 @@ const rooms = [
 ];
 
 describe("office view model", () => {
-  it("builds floors from the top with one shared Rest room and Infer in the basement", () => {
-    const layout = buildOfficeLayout(rooms);
-    expect(layout.floors.map((floor) => floor.name)).toEqual(["Management", "Modules", "Plane rooms", "Machine hall"]);
+  it("builds floors from the top with one shared Rest room and work offices at the bottom", () => {
+    const layout = buildOfficeLayout(rooms, 6);
+    expect(layout.floors.map((floor) => floor.name)).toEqual(["Management", "Modules", "Plane rooms", "Work offices"]);
     expect(layout.floors[0].rooms.map((room) => room.id)).toEqual([REST_ROOM_ID, "orchestrator", "task-board"]);
     expect(layout.floors[0].rooms[0].width).toBeCloseTo(layout.floors[0].rooms[1].width * 2);
-    expect(layout.floors[3].basement).toBe(true);
-    expect(layout.floors[3].rooms.map((room) => room.id)).toEqual(["infer"]);
+    expect(layout.floors[3].rooms.map((room) => room.id)).toEqual(["work-1", "work-2", "work-3"]);
+    expect(layout.desks).toHaveLength(6);
+    expect(layout.roomsById.infer.name).toBe("Work offices");
+    expect(layout.roomsById.orchestrator.seats).toHaveLength(1);
+    expect(layout.roomsById[REST_ROOM_ID].seats.map((seat) => seat.activity)).toEqual(["sofa", "sofa", "coffee", "cooler", "idle", "idle", "idle"]);
+    expect(buildOfficeLayout(rooms).desks).toHaveLength(2);
     expect(layout.roomsById["agent:agent-4"]).toBe(layout.roomsById[REST_ROOM_ID]);
     for (const room of Object.values(layout.roomsById)) {
       expect(room.x + room.width).toBeLessThanOrEqual(layout.width);
@@ -44,30 +47,42 @@ describe("office view model", () => {
     expect(stairFlights(layout)).toHaveLength(3);
   });
 
-  it("places free agents in the Rest room and unknown rooms there too", () => {
-    const layout = buildOfficeLayout(rooms);
+  it("seats model calls at desks and free agents in the Rest room", () => {
+    const layout = buildOfficeLayout(rooms, 4);
     const positions = placePeople(
       layout,
       [
         { id: "agent-1", room: "infer" },
-        { id: "agent-2", room: "infer" },
-        { id: "agent-3", room: "room:Missing" },
+        { id: "agent-2", room: "room:Missing" },
+        { id: "agent-3", room: "infer" },
         { id: "agent-4", room: "agent:agent-4" },
       ],
-      { room: "orchestrator" },
+      { room: "infer" },
     );
-    expect(positions.orchestrator.room).toBe("orchestrator");
-    expect(positions["agent-1"].room).toBe("infer");
-    expect(positions["agent-2"].x).toBeGreaterThan(positions["agent-1"].x);
-    expect(positions["agent-3"].room).toBe(REST_ROOM_ID);
-    expect(positions["agent-4"].room).toBe(REST_ROOM_ID);
-    const infer = layout.roomsById.infer;
-    expect(positions["agent-1"].x).toBeGreaterThan(infer.x);
-    expect(positions["agent-1"].y).toBe(layout.floors[infer.floor].level);
+    expect(positions.orchestrator).toMatchObject({ room: "orchestrator", pose: "sit", activity: "desk", seat: "orchestrator:0" });
+    expect(positions["agent-1"]).toMatchObject({ room: "work-1", pose: "sit", activity: "desk", seat: "work-1:0" });
+    expect(positions["agent-3"]).toMatchObject({ room: "work-2", seat: "work-2:0" });
+    expect(positions["agent-1"].y).toBe(layout.floors[3].level);
+    expect(positions["agent-2"]).toMatchObject({ room: REST_ROOM_ID, pose: "sit", activity: "sofa" });
+    expect(positions["agent-4"]).toMatchObject({ room: REST_ROOM_ID, pose: "sit", activity: "sofa" });
+    expect(positions["agent-4"].x).toBeGreaterThan(positions["agent-2"].x);
+    expect(placePeople(layout, [], { room: "task-board" }).orchestrator).toMatchObject({ room: "task-board", pose: "stand" });
+  });
+
+  it("gives free agents the Rest room places and lets the others stand", () => {
+    const layout = buildOfficeLayout(rooms, 8);
+    const agents = Array.from({ length: 8 }, (_, index) => ({ id: `agent-${index + 1}`, room: `agent:agent-${index + 1}` }));
+    const positions = placePeople(layout, agents, {});
+    expect(agents.map((agent) => positions[agent.id].activity)).toEqual(["sofa", "sofa", "coffee", "cooler", "idle", "idle", "idle", "idle"]);
+    const rest = layout.roomsById[REST_ROOM_ID];
+    for (const agent of agents) {
+      expect(positions[agent.id].x).toBeGreaterThan(rest.x);
+      expect(positions[agent.id].x).toBeLessThan(rest.x + rest.width);
+    }
   });
 
   it("walks along the floor, down the stairs, and along the next floor", () => {
-    const layout = buildOfficeLayout(rooms);
+    const layout = buildOfficeLayout(rooms, 2);
     const start = placePeople(layout, [{ id: "agent-1", room: "agent:agent-1" }], {})["agent-1"];
     const target = placePeople(layout, [{ id: "agent-1", room: "infer" }], {})["agent-1"];
     const route = officeRoute(layout, start, target);
@@ -90,29 +105,13 @@ describe("office view model", () => {
     const oldLoop = [{ seq: 1, kind: "loop", payload: {} }, ...Array.from({ length: 20 }, (_, index) => ({ seq: index + 2, kind: "message" }))];
     expect(officeAlarms({}, oldLoop).find((alarm) => alarm.key === "loop").tone).toBe("off");
     const layout = buildOfficeLayout(rooms);
-    const agents = [{ id: "agent-1", role: "researcher", state: "idle", room: "agent:agent-1" }, { id: "agent-2", role: "writer", state: "working", room: "room:Hands" }];
+    const agents = [
+      { id: "agent-1", role: "researcher", state: "idle", room: "agent:agent-1" },
+      { id: "agent-2", role: "writer", state: "working", room: "room:Hands" },
+      { id: "agent-3", role: "reviewer", state: "working", room: "infer" },
+    ];
     const keys = officeKeys(layout, agents, placePeople(layout, agents, {}));
-    expect(keys.map((key) => [key.id, key.home, key.where])).toEqual([["agent-1", true, "Rest room"], ["agent-2", false, "Hands"]]);
-  });
-
-  it("makes message flights between people, roles and the user", () => {
-    const layout = buildOfficeLayout(rooms);
-    const agents = [{ id: "agent-1", role: "researcher", room: "infer" }, { id: "agent-2", role: "writer", room: "task-board" }];
-    const positions = placePeople(layout, agents, { room: "orchestrator" });
-    const flights = messageFlights(
-      [
-        { seq: 1, kind: "message", payload: { from: "agent-1", to: "writer", kind: "handoff" } },
-        { seq: 2, kind: "message", payload: { from: "agent-2", to: "user", kind: "question" } },
-        { seq: 3, kind: "agent", payload: { id: "agent-1", room: "infer" } },
-      ],
-      positions,
-      agents,
-      layout,
-    );
-    expect(flights.map((flight) => flight.id)).toEqual([1, 2]);
-    expect(flights[0].to).toEqual({ x: positions["agent-2"].x, y: positions["agent-2"].y - 26 });
-    expect(flights[1].to).toEqual({ x: positions.orchestrator.x, y: positions.orchestrator.y - 26 });
-    expect(flights[1].kind).toBe("question");
+    expect(keys.map((key) => [key.id, key.home, key.where])).toEqual([["agent-1", true, "Rest room"], ["agent-2", false, "Hands"], ["agent-3", false, "Work office 1"]]);
   });
 
   it("describes log events and keeps the newest entries", () => {
