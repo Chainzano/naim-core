@@ -363,6 +363,14 @@ struct InteractionSettings {
   std::optional<CompletionPolicy> long_completion_policy;
   std::optional<CompletionPolicy> analysis_completion_policy;
   std::optional<CompletionPolicy> analysis_long_completion_policy;
+  // interaction.dispatch: the controller admits at most active_generations
+  // model generations of the plane at the same time. Mode off (the default)
+  // sends each request to the plane at once.
+  struct Dispatch {
+    std::string mode = "off";
+    int active_generations = 1;
+  };
+  std::optional<Dispatch> dispatch;
 };
 
 struct SkillsSettings {

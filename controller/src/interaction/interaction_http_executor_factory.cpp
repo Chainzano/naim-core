@@ -4,7 +4,7 @@
 #include "http/scoped_interaction_client_cancellation.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_continuation_payload_builder.h"
-#include "interaction/interaction_dispatch_policy.h"
+#include "interaction/interaction_dispatch_registry.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
 
@@ -16,8 +16,9 @@ using nlohmann::json;
 namespace naim::controller {
 
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
-    const ::InteractionHttpSupport &support, bool interactive, int timeout_ms)
-    : support_(support), interactive_(interactive),
+    const ::InteractionHttpSupport &support, InteractionRequestClass request_class,
+    int timeout_ms)
+    : support_(support), request_class_(request_class),
       deadline_(std::chrono::steady_clock::now() +
                 std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))),
       timeout_ms_(std::clamp(timeout_ms, 1, 180000)) {}
@@ -25,7 +26,7 @@ InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
 InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
     const ::InteractionHttpSupport &support, int timeout_ms,
     std::chrono::steady_clock::time_point job_deadline)
-    : InteractionHttpExecutorFactory(support, false, timeout_ms) {
+    : InteractionHttpExecutorFactory(support, InteractionRequestClass::Background, timeout_ms) {
   job_deadline_ = job_deadline;
 }
 
@@ -38,12 +39,13 @@ InteractionHttpExecutorFactory::DispatchDeadline() const {
 
 namespace {
 std::shared_ptr<InteractionDispatchQueue::Permit>
-AcquireDispatch(const PlaneInteractionResolution &resolution, bool interactive,
+AcquireDispatch(const PlaneInteractionResolution &resolution,
+                InteractionRequestClass request_class,
                 std::chrono::steady_clock::time_point deadline) {
   const auto queue =
-      InteractionDispatchForPlane(resolution.desired_state.plane_name);
+      InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
   return queue ? queue->Acquire(
-                     interactive, deadline,
+                     request_class, deadline,
                      [] { ScopedInteractionClientCancellation::Check(); })
                : nullptr;
 }
@@ -64,7 +66,7 @@ HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
   try {
     const auto permit =
         method == "POST" && path == "/v1/chat/completions"
-            ? AcquireDispatch(resolution, interactive_, DispatchDeadline())
+            ? AcquireDispatch(resolution, request_class_, DispatchDeadline())
             : nullptr;
     auto response = support_.SendRuntimeHttpRequest(
         resolution, target, method, path, body, request_id, headers);
@@ -84,7 +86,7 @@ InteractionHttpExecutorFactory::OpenWithDispatch(
     const std::string &body) const {
   std::shared_ptr<InteractionDispatchQueue::Permit> permit;
   try {
-    permit = AcquireDispatch(resolution, interactive_, DispatchDeadline());
+    permit = AcquireDispatch(resolution, request_class_, DispatchDeadline());
   } catch (const InteractionDispatchError &error) {
     throw InteractionUpstreamHttpError(error.status,
                                        DispatchErrorPayload(error).dump());

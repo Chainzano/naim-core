@@ -24,7 +24,8 @@ void WaitPending(const InteractionDispatchQueue &queue, std::size_t count) {
 void Ordering(InteractionDispatchMode mode) {
   InteractionDispatchQueue queue(mode);
   std::vector<std::jthread> threads;
-  auto running = queue.Acquire(false, Clock::now() + std::chrono::seconds(30));
+  auto running = queue.Acquire(InteractionRequestClass::Background,
+                               Clock::now() + std::chrono::seconds(30));
   std::mutex result_mutex;
   std::vector<std::string> order;
   std::exception_ptr failure;
@@ -34,8 +35,10 @@ void Ordering(InteractionDispatchMode mode) {
   for (const auto &[id, interactive] : requests) {
     threads.emplace_back([&, id, interactive] {
       try {
-        auto permit =
-            queue.Acquire(interactive, Clock::now() + std::chrono::seconds(30));
+        auto permit = queue.Acquire(interactive
+                                        ? InteractionRequestClass::Interactive
+                                        : InteractionRequestClass::Background,
+                                    Clock::now() + std::chrono::seconds(30));
         std::lock_guard lock(result_mutex);
         order.push_back(id);
       } catch (...) {
@@ -63,11 +66,13 @@ void Ordering(InteractionDispatchMode mode) {
 void CancellationAndBounds() {
   InteractionDispatchQueue queue(InteractionDispatchMode::InteractivePriority);
   std::vector<std::jthread> threads;
-  auto running = queue.Acquire(false, Clock::now() + std::chrono::seconds(30));
+  auto running = queue.Acquire(InteractionRequestClass::Background,
+                               Clock::now() + std::chrono::seconds(30));
   std::atomic<bool> cancel = false, cancelled = false;
   std::jthread pending([&] {
     try {
-      (void)queue.Acquire(true, Clock::now() + std::chrono::seconds(30), [&] {
+      (void)queue.Acquire(InteractionRequestClass::Interactive,
+                          Clock::now() + std::chrono::seconds(30), [&] {
         if (cancel)
           throw std::runtime_error("cancelled");
       });
@@ -82,7 +87,8 @@ void CancellationAndBounds() {
          "Cancellation left a queued generation");
   bool expired = false;
   try {
-    (void)queue.Acquire(true, Clock::now() + std::chrono::milliseconds(10));
+    (void)queue.Acquire(InteractionRequestClass::Interactive,
+                        Clock::now() + std::chrono::milliseconds(10));
   } catch (const InteractionDispatchError &error) {
     expired = error.code == "interaction_queue_timeout";
   }
@@ -91,15 +97,16 @@ void CancellationAndBounds() {
   std::atomic<unsigned> completed = 0;
   for (unsigned i = 0; i < 32; ++i) {
     threads.emplace_back([&] {
-      auto permit =
-          queue.Acquire(false, Clock::now() + std::chrono::seconds(30));
+      auto permit = queue.Acquire(InteractionRequestClass::Background,
+                                  Clock::now() + std::chrono::seconds(30));
       ++completed;
     });
     WaitPending(queue, i + 1);
   }
   bool full = false;
   try {
-    (void)queue.Acquire(true, Clock::now() + std::chrono::seconds(1));
+    (void)queue.Acquire(InteractionRequestClass::Interactive,
+                        Clock::now() + std::chrono::seconds(1));
   } catch (const InteractionDispatchError &error) {
     full = error.status == 429;
   }
@@ -109,6 +116,39 @@ void CancellationAndBounds() {
   for (auto &thread : threads)
     thread.join();
   Expect(completed == 32 && queue.Pending() == 0, "Queued work was lost");
+}
+void CapacityAndReserve() {
+  InteractionDispatchQueue queue(InteractionDispatchMode::InteractivePriority, 4);
+  const auto deadline = [] { return Clock::now() + std::chrono::seconds(30); };
+  std::vector<std::shared_ptr<InteractionDispatchQueue::Permit>> held;
+  for (int i = 0; i < 3; ++i)
+    held.push_back(queue.Acquire(InteractionRequestClass::Background, deadline()));
+  Expect(queue.Active() == 3 && queue.Pending() == 0,
+         "Three background generations did not run at the same time");
+  std::atomic<bool> fourth_started = false;
+  std::jthread fourth([&] {
+    auto permit = queue.Acquire(InteractionRequestClass::Orchestrator, deadline());
+    fourth_started = true;
+  });
+  WaitPending(queue, 1);
+  Expect(!fourth_started, "Background work used the interactive slot");
+  const auto started = Clock::now();
+  auto user = queue.Acquire(InteractionRequestClass::Interactive, deadline());
+  Expect(user && user->wait_ms() < 1000 &&
+             Clock::now() - started < std::chrono::seconds(1) &&
+             queue.Active() == 4,
+         "An interactive request waited for background work");
+  held.front()->Release();
+  fourth.join();
+  Expect(fourth_started && queue.Pending() == 0,
+         "A waiting request did not take a released slot");
+  InteractionDispatchQueue fifo(InteractionDispatchMode::Fifo, 2);
+  auto first = fifo.Acquire(InteractionRequestClass::Background, deadline());
+  auto second = fifo.Acquire(InteractionRequestClass::Background, deadline());
+  Expect(fifo.Active() == 2, "A FIFO queue kept a reserved slot");
+  InteractionDispatchQueue off(InteractionDispatchMode::Off, 4);
+  Expect(!off.Acquire(InteractionRequestClass::Background, deadline()),
+         "A disabled queue admitted work");
 }
 void IdentityAndPolicy() {
   HttpRequest managed;
@@ -140,36 +180,30 @@ void IdentityAndPolicy() {
   Expect(!InteractionDispatchJsonPlane(
              "GET", "/api/v1/planes/synthetic/interaction/chat/completions"),
          "A read-only route selected model dispatch");
-  const auto modes = ParseInteractionDispatchPolicy(
-      R"({"maglev-service":"interactive_priority"})");
-  Expect(modes.size() == 1 && !modes.contains("other-plane"),
-         "Dispatch changed another plane");
-  for (const auto &invalid : {"[]", "null", R"({"maglev-service":true})",
-                              R"({"maglev-service":"guess"})"}) {
-    bool denied = false;
-    try {
-      (void)ParseInteractionDispatchPolicy(invalid);
-    } catch (const std::exception &) {
-      denied = true;
-    }
-    Expect(denied, "Invalid dispatch policy was repaired silently");
-  }
   InteractionRequestContext user;
   user.owner_kind = "user";
-  user.interactive_dispatch = true;
+  user.dispatch_class = InteractionRequestClass::Background;
   user.dispatch_timeout_ms = 1;
   Expect(!ConfigureInteractionDispatch(
-             {{"X-Naim-Request-Class", "interactive"}}, user) &&
-             !user.interactive_dispatch && user.dispatch_timeout_ms == 90000,
-         "An ordinary caller retained priority from a previous request");
+             {{"X-Naim-Request-Class", "background"}}, user) &&
+             user.dispatch_class == InteractionRequestClass::Interactive &&
+             user.dispatch_timeout_ms == 90000,
+         "A user request lost its interactive class or kept an old deadline");
   InteractionRequestContext service;
   service.owner_kind = "external_subject:scoped-service:subject";
   Expect(!ConfigureInteractionDispatch({{"X-Naim-Request-Class", "interactive"},
                                         {"X-Naim-Request-Timeout-Ms", "4000"}},
                                        service) &&
-             service.interactive_dispatch &&
+             service.dispatch_class == InteractionRequestClass::Interactive &&
              service.dispatch_timeout_ms == 4000,
          "The trusted request class or remaining budget was lost");
+  Expect(!ConfigureInteractionDispatch({{"x-naim-request-class", "orchestrator"}},
+                                       service) &&
+             service.dispatch_class == InteractionRequestClass::Orchestrator,
+         "The orchestrator class was lost");
+  Expect(!ConfigureInteractionDispatch({}, service) &&
+             service.dispatch_class == InteractionRequestClass::Background,
+         "A service request without a class did not become background");
   Expect(ConfigureInteractionDispatch({{"x-naim-request-class", "unknown"}},
                                       service)
              .has_value(),
@@ -185,7 +219,8 @@ int interaction_dispatch_tests() {
   Ordering(naim::controller::InteractionDispatchMode::Fifo);
   Ordering(naim::controller::InteractionDispatchMode::InteractivePriority);
   CancellationAndBounds();
+  CapacityAndReserve();
   std::cout << "Interaction dispatch: scope, authority, FIFO, fairness, "
-               "cancellation, deadline and bounds passed\n";
+               "cancellation, deadline, capacity and bounds passed\n";
   return 0;
 }

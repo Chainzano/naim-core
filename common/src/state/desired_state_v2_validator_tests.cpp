@@ -160,6 +160,34 @@ int desired_state_v2_validator_tests() {
     ExpectInvalid(llama_mtp, "llama-non-mtp-speculative");
   }
   {
+    const json dispatch{{"mode", "interactive_priority"}, {"active_generations", 4}};
+    auto dispatched = llama_state;
+    dispatched["runtime"]["max_num_seqs"] = 4;
+    dispatched["interaction"]["dispatch"] = dispatch;
+    const auto state = RenderValid(dispatched, "interaction-dispatch");
+    Expect(state.interaction.has_value() && state.interaction->dispatch.has_value() &&
+               state.interaction->dispatch->active_generations == 4 &&
+               state.interaction->dispatch->mode == "interactive_priority",
+           "interaction.dispatch was not rendered");
+    Expect(naim::DesiredStateV2Projector::Project(state)["interaction"]["dispatch"] == dispatch,
+           "interaction.dispatch was not projected");
+    auto invalid = dispatched;
+    invalid["interaction"]["dispatch"]["active_generations"] = 5;
+    ExpectInvalid(invalid, "dispatch-more-than-model-slots");
+    invalid = dispatched;
+    invalid["interaction"]["dispatch"]["active_generations"] = 0;
+    ExpectInvalid(invalid, "dispatch-zero-generations");
+    invalid = dispatched;
+    invalid["interaction"]["dispatch"]["mode"] = "guess";
+    ExpectInvalid(invalid, "dispatch-unknown-mode");
+    invalid = dispatched;
+    invalid["interaction"]["dispatch"]["extra"] = true;
+    ExpectInvalid(invalid, "dispatch-unknown-field");
+    invalid = dispatched;
+    invalid["interaction"]["profiles"] = {{"assistant", {{"dispatch", dispatch}}}};
+    ExpectInvalid(invalid, "dispatch-in-profile");
+  }
+  {
     auto vulkan = llama_state;
     vulkan["runtime"]["gpu_backend"] = "vulkan";
     const auto state = RenderValid(vulkan, "local-vulkan-backend");

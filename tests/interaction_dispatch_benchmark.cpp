@@ -72,16 +72,16 @@ void WaitPending(const InteractionDispatchQueue &queue, std::size_t count) {
 }
 Json Trial(InteractionDispatchMode mode) {
   InteractionDispatchQueue queue(mode);
-  auto active = queue.Acquire(false, Clock::now() + std::chrono::seconds(180));
+  auto active = queue.Acquire(InteractionRequestClass::Background, Clock::now() + std::chrono::seconds(180));
   auto background = std::async(std::launch::async, [&] {
     auto permit =
-        queue.Acquire(false, Clock::now() + std::chrono::seconds(180));
+        queue.Acquire(InteractionRequestClass::Background, Clock::now() + std::chrono::seconds(180));
     Generate(false);
   });
   WaitPending(queue, 1);
   auto interactive = std::async(std::launch::async, [&] {
     const auto start = Clock::now();
-    auto permit = queue.Acquire(true, start + std::chrono::seconds(180));
+    auto permit = queue.Acquire(InteractionRequestClass::Interactive, start + std::chrono::seconds(180));
     Generate(true);
     return Json{
         {"queueWaitMs", permit->wait_ms()},

@@ -1817,6 +1817,38 @@ void DesiredStateV2Validator::ValidateInteraction() const {
           "interaction.reasoning needs instant_budget and standard_budget "
           "from 64 to 65536, and instant_budget not above standard_budget");
   }
+  if (interaction.contains("dispatch")) {
+    const auto& dispatch = interaction.at("dispatch");
+    const auto mode = dispatch.is_object() ? dispatch.value("mode", nlohmann::json{})
+                                           : nlohmann::json{};
+    const auto generations = dispatch.is_object()
+                                 ? dispatch.value("active_generations", nlohmann::json{1})
+                                 : nlohmann::json{};
+    bool unknown_field = false;
+    if (dispatch.is_object()) {
+      for (const auto& item : dispatch.items()) {
+        unknown_field = unknown_field ||
+                        (item.key() != "mode" && item.key() != "active_generations");
+      }
+    }
+    if (!dispatch.is_object() || unknown_field ||
+        (mode != "off" && mode != "fifo" && mode != "interactive_priority") ||
+        !generations.is_number_integer() || generations.get<int>() < 1 ||
+        generations.get<int>() > 64)
+      throw std::runtime_error(
+          "interaction.dispatch needs mode off, fifo or interactive_priority and "
+          "active_generations from 1 to 64");
+    // More active generations than model slots only move the wait into the
+    // model server, where the controller cannot give priority.
+    const auto runtime = value_.value("runtime", nlohmann::json::object());
+    const int slots = runtime.value("max_num_seqs", 0) *
+                      std::max(1, value_.value("infer", nlohmann::json::object())
+                                      .value("replicas", 1));
+    if (slots > 0 && generations.get<int>() > slots)
+      throw std::runtime_error(
+          "interaction.dispatch.active_generations must not exceed the model slots "
+          "of the plane (runtime.max_num_seqs times infer.replicas)");
+  }
   if (interaction.contains("profiles")) {
     const auto& profiles = interaction.at("profiles");
     if (!profiles.is_object() || profiles.size() > 8)
@@ -1827,6 +1859,7 @@ void DesiredStateV2Validator::ValidateInteraction() const {
           name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
               std::string::npos ||
           !profile.is_object() || profile.contains("profiles") ||
+          profile.contains("dispatch") ||
           !profile.contains("completion_policy") ||
           !profile.at("completion_policy").is_object() ||
           !profile.contains("max_prompt_tokens") ||
