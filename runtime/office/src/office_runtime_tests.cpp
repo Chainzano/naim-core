@@ -16,6 +16,7 @@
 #include "office/office_policy.h"
 #include "office/office_server.h"
 #include "office/office_store.h"
+#include "office/office_text.h"
 
 namespace {
 
@@ -218,6 +219,11 @@ void EffectRules() {
          "a fenced JSON answer was not read");
   Expect(naim::office::OfficeControllerModel::ExtractObject("no json").is_null(),
          "text without JSON gave an object");
+  // A clip in a two-byte character keeps valid UTF-8, so the JSON of a task
+  // result can be written.
+  const auto clipped = naim::office::Clip("абв", 3);
+  Expect(clipped == "а..." && !json(clipped).dump().empty(),
+         "a clip cut a UTF-8 character");
   // The controller refuses a provided-only request that does not turn off
   // the stored conversation and the web lookup.
   naim::controller::ProvidedContextPolicy().Validate(

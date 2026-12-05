@@ -5,6 +5,8 @@
 #include <set>
 #include <thread>
 
+#include "office/office_text.h"
+
 namespace naim::office {
 
 namespace {
@@ -12,10 +14,6 @@ namespace {
 using nlohmann::json;
 
 const std::set<std::string> kTerminalGoalStates{"done", "failed", "cancelled"};
-
-std::string Clip(const std::string& text, std::size_t limit) {
-  return text.size() <= limit ? text : text.substr(0, limit) + "...";
-}
 
 std::string AsText(const json& value) {
   if (value.is_string()) {

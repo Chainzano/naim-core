@@ -6,6 +6,8 @@
 #include <set>
 #include <utility>
 
+#include "office/office_text.h"
+
 namespace naim::office {
 
 namespace {
@@ -15,10 +17,6 @@ using nlohmann::json;
 constexpr const char* kTaskFormat =
     R"({"key": "t1", "title": "short title", "goal": "what the agent must do",)"
     R"( "acceptance": "how to check the result", "role": "role name", "depends_on": ["key"]})";
-
-std::string Clip(const std::string& text, std::size_t limit) {
-  return text.size() <= limit ? text : text.substr(0, limit) + "...";
-}
 
 std::string AsText(const json& value) {
   if (value.is_string()) {
@@ -176,6 +174,8 @@ void OfficeOrchestrator::Plan(const json& goal) {
       "without dependencies run at the same time, so split independent work.\n"
       "- Give each task a role from the catalog. Propose a new role only when no role fits; "
       "the user must approve it first.\n"
+      "- When the answer depends on facts (numbers, specifications, versions, sources), the "
+      "last task is a check of these facts by a reviewer, with the corrected result.\n"
       "- Write each task so that one agent can do it alone with the results of its "
       "dependencies. Give clear acceptance criteria.";
   const json input{{"goal", goal.at("text")},

@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "office/office_text.h"
+
 namespace naim::office {
 
 namespace {
@@ -33,10 +35,6 @@ std::string RandomHex(std::size_t bytes) {
     result.push_back(kHex[value & 0x0FU]);
   }
   return result;
-}
-
-std::string Clip(const std::string& text, std::size_t limit) {
-  return text.size() <= limit ? text : text.substr(0, limit) + "...";
 }
 
 }  // namespace

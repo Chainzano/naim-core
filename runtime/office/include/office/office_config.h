@@ -22,7 +22,8 @@ class OfficeConfig final {
     int loop_message_limit = 8;
     int max_tasks_per_goal = 8;
     int max_rounds = 2;
-    int max_output_tokens = 1500;
+    // A reasoning model uses part of it before the JSON answer.
+    int max_output_tokens = 4096;
     int max_message_chars = 4000;
   };
   struct Role {
