@@ -14,8 +14,16 @@ export const SHAFT_RIGHT = 130;
 export const BUILDING_RIGHT = 780;
 export const ROOF_HEIGHT = 56;
 export const FLOOR_HEIGHT = 120;
+export const KNOWLEDGE_ROOM_ID = "knowledge";
+// The plane room of the bottom floor when the plane has no rooms of its own.
+export const HANDS_ROOM_ID = "room:Hands";
+// The rooms of the Knowledge floor, from the left: the archive is two rooms wide.
+const KNOWLEDGE_FLOOR = [
+  [KNOWLEDGE_ROOM_ID, "Knowledge Vault"],
+  ["skills", "Skills"],
+  ["interaction", "Interaction"],
+];
 const ROOMS_PER_FLOOR = 4;
-const TOP_FLOOR_OFFICES = 2;
 const DESKS_PER_OFFICE = 2;
 const STAIR_X = [120, 50];
 const SLOT = 34;
@@ -95,22 +103,35 @@ function roomSeats(room) {
   return [];
 }
 
-// The floors from the top: the Rest room and the management rooms, the
-// modules, the plane rooms, and the work offices. `desks` is the number of
-// agent desks; each work office has two.
+// The floors from the top:
+// - Management: Task board, the Rest room, the Orchestrator office;
+// - Knowledge: the Knowledge Vault archive, Skills, Interaction;
+// - Modules: other offices and modules of the plane, only when the plane has them;
+// - Work offices: the desks of the agents, two in each office (`desks` is the number of desks);
+// - Hands: the plane rooms with the machines.
 export function buildOfficeLayout(rooms = [], desks = 0) {
-  const rest = { id: REST_ROOM_ID, name: "Rest room", kind: "rest", weight: 2 };
-  const offices = rooms.filter((room) => room.kind === "office");
-  const hasWork = rooms.some((room) => room.id === WORK_ROOM_ID);
-  const modules = rooms.filter((room) => room.kind === "module" && room.id !== WORK_ROOM_ID);
+  const byId = new Map(rooms.map((room) => [room.id, room]));
+  const fixed = (id, name, kind, weight = 1) => ({ id, name: byId.get(id)?.name || name, kind, weight });
+  const management = [
+    fixed(TASK_BOARD_ROOM_ID, "Task board", "office"),
+    { id: REST_ROOM_ID, name: "Rest room", kind: "rest", weight: 2 },
+    fixed(ORCHESTRATOR_ROOM_ID, "Orchestrator office", "office"),
+  ];
+  const knowledge = KNOWLEDGE_FLOOR.map(([id, name], index) => fixed(id, name, "module", index === 0 ? 2 : 1));
+  const placedIds = new Set([...management, ...knowledge].map((room) => room.id));
+  const others = rooms.filter(
+    (room) => (room.kind === "office" || room.kind === "module") && room.id !== WORK_ROOM_ID && !placedIds.has(room.id),
+  );
   const planeRooms = rooms.filter((room) => room.kind === "plane");
-  const workCount = hasWork ? Math.ceil(Math.max(desks, DESKS_PER_OFFICE) / DESKS_PER_OFFICE) : 0;
+  const handsRooms = planeRooms.length ? planeRooms : [{ id: HANDS_ROOM_ID, name: "Hands", kind: "plane" }];
+  const workCount = Math.ceil(Math.max(desks, DESKS_PER_OFFICE) / DESKS_PER_OFFICE);
   const workOffices = Array.from({ length: workCount }, (_, index) => ({ id: `work-${index + 1}`, name: `Work office ${index + 1}`, kind: "work" }));
   const floors = [
-    { name: "Management", rooms: [rest, ...offices.slice(0, TOP_FLOOR_OFFICES)] },
-    ...chunk([...offices.slice(TOP_FLOOR_OFFICES), ...modules], ROOMS_PER_FLOOR).map((items) => ({ name: "Modules", rooms: items })),
-    ...chunk(planeRooms, ROOMS_PER_FLOOR).map((items) => ({ name: "Plane rooms", rooms: items })),
+    { name: "Management", rooms: management },
+    { name: "Knowledge", rooms: knowledge },
+    ...chunk(others, ROOMS_PER_FLOOR).map((items) => ({ name: "Modules", rooms: items })),
     ...chunk(workOffices, ROOMS_PER_FLOOR).map((items) => ({ name: "Work offices", rooms: items })),
+    ...chunk(handsRooms, ROOMS_PER_FLOOR).map((items) => ({ name: "Hands", rooms: items })),
   ];
 
   const roomsWidth = BUILDING_RIGHT - SHAFT_RIGHT;
@@ -139,7 +160,7 @@ export function buildOfficeLayout(rooms = [], desks = 0) {
     if (isAgentRoom(room.id)) roomsById[room.id] = roomsById[REST_ROOM_ID];
   }
   const desksOfAgents = workOffices.flatMap((office) => roomsById[office.id].seats);
-  if (desksOfAgents.length) roomsById[WORK_ROOM_ID] = { ...roomsById["work-1"], name: "Work offices" };
+  roomsById[WORK_ROOM_ID] = { ...roomsById["work-1"], name: "Work offices" };
   const last = placed[placed.length - 1];
   return { floors: placed, roomsById, desks: desksOfAgents, width: OFFICE_VIEW_WIDTH, height: last.y + FLOOR_HEIGHT + 8 };
 }

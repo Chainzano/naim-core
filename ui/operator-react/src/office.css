@@ -175,6 +175,142 @@
   stroke: #2f7d4f;
 }
 
+/* Knowledge Vault archive: bookshelves, a card index and storage servers. */
+.office-shelf-body {
+  fill: #7a5536;
+}
+
+.office-shelf-board {
+  fill: #5b3e26;
+}
+
+.office-cabinet-drawer {
+  fill: #8d948a;
+  stroke: #1c1f1c;
+  stroke-width: 1;
+}
+
+.office-cabinet-handle {
+  fill: #1c1f1c;
+}
+
+.office-rack-body {
+  fill: #23272a;
+}
+
+.office-rack-unit {
+  fill: #3a4045;
+}
+
+.office-led {
+  fill: #3fbf6f;
+  animation: office-blink 1.6s steps(2, jump-none) infinite;
+  animation-delay: var(--office-delay, 0s);
+}
+
+/* Hands floor machines. */
+.office-metal {
+  fill: #8d948a;
+}
+
+.office-metal-dark {
+  fill: #4a5257;
+}
+
+.office-gripper {
+  fill: none;
+  stroke: #4a5257;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.office-robot-arm {
+  animation: office-robot 4s ease-in-out infinite alternate;
+}
+
+.office-roller {
+  fill: #8d948a;
+}
+
+.office-crate {
+  fill: #c4943c;
+  stroke: #6e4a2c;
+  stroke-width: 1;
+}
+
+.office-conveyor .office-crate {
+  opacity: 0;
+  animation: office-belt 6s linear infinite;
+  animation-delay: var(--office-delay, 0s);
+}
+
+.office-gear-teeth {
+  fill: none;
+  stroke: #4a5257;
+  stroke-width: 6;
+}
+
+.office-gear {
+  animation: office-spin 8s linear infinite;
+}
+
+.office-gear.is-reverse {
+  animation-direction: reverse;
+  animation-duration: 5.6s;
+}
+
+.office-piston {
+  animation: office-press 2.4s ease-in-out infinite;
+}
+
+.office-machine-light-plate {
+  fill: var(--lamp-amber);
+}
+
+@keyframes office-blink {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: .25;
+  }
+}
+
+@keyframes office-robot {
+  from {
+    transform: rotate(-25deg);
+  }
+  to {
+    transform: rotate(20deg);
+  }
+}
+
+@keyframes office-belt {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+  8%,
+  92% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(var(--office-belt, 120px));
+  }
+}
+
+@keyframes office-press {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+  }
+  75% {
+    transform: translateY(14px);
+  }
+}
+
 /* Rest room furniture. */
 .office-counter-top {
   fill: #6e4a2c;
@@ -956,7 +1092,8 @@
     animation: none !important;
   }
 
-  .office-steam {
+  .office-steam,
+  .office-conveyor .office-crate {
     opacity: .6;
   }
 }

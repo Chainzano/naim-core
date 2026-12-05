@@ -8,6 +8,7 @@ import {
   REST_ROOM_ID,
   ROOF_HEIGHT,
   SHAFT_RIGHT,
+  KNOWLEDGE_ROOM_ID,
   TASK_BOARD_ROOM_ID,
   buildOfficeLayout,
   describeEvent,
@@ -302,6 +303,199 @@ function RestRoomFurniture({ room, level }) {
   );
 }
 
+// A server rack with rows of lamps that blink at different times.
+function ServerRack({ x, level, height = 80 }) {
+  const units = Math.floor((height - 8) / 12);
+  return (
+    <g className="office-rack">
+      <rect className="office-rack-body" x={x} y={level - height} width="26" height={height} rx="2" />
+      {Array.from({ length: units }, (_, index) => (
+        <g key={index}>
+          <rect className="office-rack-unit" x={x + 3} y={level - height + 5 + index * 12} width="20" height="9" rx="1" />
+          <circle
+            className="office-led"
+            style={{ "--office-delay": `${-((index * 0.37) % 1.6).toFixed(2)}s` }}
+            cx={x + 18}
+            cy={level - height + 9.5 + index * 12}
+            r="1.6"
+          />
+        </g>
+      ))}
+    </g>
+  );
+}
+
+const BOOK_WIDTHS = [5, 4, 6, 3, 5, 4, 6, 4, 5];
+const BOOK_HEIGHTS = [14, 12, 15, 11, 13, 15, 12, 14, 13];
+const BOOK_COLORS = ["#8c3b2f", "#2f5d7c", "#c4943c", "#3f6b46", "#6b4a7c", "#a3553a", "#41586b"];
+
+// A bookshelf with four boards of books.
+function Bookshelf({ x, level, seed }) {
+  const width = 50;
+  const height = 78;
+  return (
+    <g className="office-shelf">
+      <rect className="office-shelf-body" x={x} y={level - height} width={width} height={height} rx="1" />
+      {[0, 1, 2, 3].map((row) => {
+        const board = level - height + 19 * (row + 1);
+        let bookX = x + 4;
+        const books = [];
+        for (let index = 0; bookX < x + width - 8; index += 1) {
+          const key = seed + row * 3 + index;
+          const bookWidth = BOOK_WIDTHS[key % BOOK_WIDTHS.length];
+          const bookHeight = BOOK_HEIGHTS[(key * 5) % BOOK_HEIGHTS.length];
+          books.push(
+            <rect
+              key={index}
+              x={bookX}
+              y={board - bookHeight}
+              width={bookWidth}
+              height={bookHeight}
+              fill={BOOK_COLORS[(key * 3) % BOOK_COLORS.length]}
+            />,
+          );
+          bookX += bookWidth + 1;
+        }
+        return (
+          <g key={row}>
+            {books}
+            <rect className="office-shelf-board" x={x} y={board} width={width} height="3" />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+// The Knowledge Vault is the archive of the plane: bookshelves, a card index
+// and the storage servers.
+function KnowledgeArchive({ room, level }) {
+  const right = room.x + room.width;
+  const shelves = Math.max(1, Math.min(3, Math.floor((room.width - 130) / 54)));
+  const cabinetX = room.x + 16 + shelves * 54 + 6;
+  return (
+    <g aria-hidden="true">
+      {Array.from({ length: shelves }, (_, index) => (
+        <Bookshelf key={index} x={room.x + 16 + index * 54} level={level} seed={index * 7} />
+      ))}
+      {cabinetX + 34 < right - 72 ? (
+        <g className="office-cabinet">
+          {[0, 1, 2].map((drawer) => (
+            <g key={drawer}>
+              <rect className="office-cabinet-drawer" x={cabinetX} y={level - 48 + drawer * 16} width="34" height="15" rx="1" />
+              <rect className="office-cabinet-handle" x={cabinetX + 12} y={level - 42 + drawer * 16} width="10" height="3" rx="1" />
+            </g>
+          ))}
+        </g>
+      ) : null}
+      <ServerRack x={right - 70} level={level} />
+      <ServerRack x={right - 40} level={level} />
+    </g>
+  );
+}
+
+// A robot arm on a base. The arm turns at the shoulder.
+function RobotArm({ x, level }) {
+  const shoulderX = x + 30;
+  const shoulderY = level - 40;
+  return (
+    <g className="office-robot">
+      <rect className="office-metal-dark" x={x + 14} y={level - 10} width="32" height="10" rx="2" />
+      <rect className="office-metal" x={x + 26} y={level - 40} width="8" height="30" />
+      <g className="office-robot-arm" style={{ transformOrigin: `${shoulderX}px ${shoulderY}px` }}>
+        <rect className="office-metal" x={shoulderX - 3} y={shoulderY - 30} width="6" height="32" rx="3" transform={`rotate(35 ${shoulderX} ${shoulderY})`} />
+        <circle className="office-metal-dark" cx={shoulderX} cy={shoulderY} r="5" />
+        <path className="office-gripper" d={`M ${shoulderX + 18} ${shoulderY - 25} l 6 -4 M ${shoulderX + 18} ${shoulderY - 25} l 7 2`} />
+      </g>
+    </g>
+  );
+}
+
+// A conveyor belt with rollers and crates that move along it.
+function Conveyor({ x, level, width }) {
+  const top = level - 24;
+  return (
+    <g className="office-conveyor" style={{ "--office-belt": `${width - 22}px` }}>
+      <rect className="office-metal-dark" x={x} y={top} width={width} height="8" rx="4" />
+      {Array.from({ length: Math.floor(width / 18) }, (_, index) => (
+        <circle key={index} className="office-roller" cx={x + 9 + index * 18} cy={top + 4} r="2.5" />
+      ))}
+      <rect className="office-metal" x={x + 8} y={top + 8} width="4" height="16" />
+      <rect className="office-metal" x={x + width - 12} y={top + 8} width="4" height="16" />
+      {[0, 1, 2].map((index) => (
+        <rect
+          key={index}
+          className="office-crate"
+          style={{ "--office-delay": `${-index * 2}s` }}
+          x={x + 4}
+          y={top - 14}
+          width="14"
+          height="14"
+          rx="1"
+        />
+      ))}
+    </g>
+  );
+}
+
+// Two gears that turn against each other.
+function Gears({ x, level }) {
+  const gear = (cx, cy, r, reverse) => (
+    <g className={reverse ? "office-gear is-reverse" : "office-gear"} style={{ transformOrigin: `${cx}px ${cy}px` }}>
+      <circle className="office-gear-teeth" cx={cx} cy={cy} r={r} strokeDasharray="4 3" />
+      <circle className="office-metal" cx={cx} cy={cy} r={r - 4} />
+      <circle className="office-metal-dark" cx={cx} cy={cy} r="3" />
+    </g>
+  );
+  return (
+    <g>
+      {gear(x + 16, level - 52, 14, false)}
+      {gear(x + 36, level - 30, 10, true)}
+      <rect className="office-metal-dark" x={x + 4} y={level - 10} width="44" height="10" rx="2" />
+    </g>
+  );
+}
+
+// A press: a frame with a piston that goes down and up.
+function Press({ x, level }) {
+  return (
+    <g>
+      <rect className="office-metal-dark" x={x} y={level - 72} width="44" height="8" rx="1" />
+      <rect className="office-metal-dark" x={x} y={level - 64} width="6" height="64" />
+      <rect className="office-metal-dark" x={x + 38} y={level - 64} width="6" height="64" />
+      <rect className="office-metal-dark" x={x} y={level - 8} width="44" height="8" />
+      <g className="office-piston">
+        <rect className="office-metal" x={x + 19} y={level - 64} width="6" height="22" />
+        <rect className="office-machine-light-plate" x={x + 10} y={level - 44} width="24" height="7" rx="1" />
+      </g>
+      <rect className="office-crate" x={x + 15} y={level - 20} width="14" height="12" rx="1" />
+    </g>
+  );
+}
+
+// The Hands floor: stylized machines and servers. A narrow room gets the
+// machines that fit, from the left.
+const HANDS_MACHINES = [
+  { width: 60, draw: (x, level) => <RobotArm x={x} level={level} /> },
+  { width: 150, draw: (x, level) => <Conveyor x={x} level={level} width={150} /> },
+  { width: 50, draw: (x, level) => <Gears x={x} level={level} /> },
+  { width: 44, draw: (x, level) => <Press x={x} level={level} /> },
+  { width: 26, draw: (x, level) => <ServerRack x={x} level={level} /> },
+  { width: 26, draw: (x, level) => <ServerRack x={x} level={level} /> },
+];
+
+function HandsMachines({ room, level }) {
+  const limit = room.x + room.width - 24;
+  let x = room.x + 70;
+  const items = [];
+  for (const [index, machine] of HANDS_MACHINES.entries()) {
+    if (x + machine.width > limit) break;
+    items.push(<g key={index}>{machine.draw(x, level)}</g>);
+    x += machine.width + 22;
+  }
+  return <g aria-hidden="true">{items}</g>;
+}
+
 // The task board on the wall of the Task board room: one card for each open
 // task, three columns of three places. A leased task has a green card.
 function TaskBoard({ room, cards }) {
@@ -366,6 +560,8 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks
               <text className="office-room-label" x={room.x + 12} y={room.y + 20}>{room.name}</text>
               {room.id === REST_ROOM_ID ? <RestRoomFurniture room={room} level={floor.level} /> : null}
               {room.id === TASK_BOARD_ROOM_ID ? <TaskBoard room={room} cards={boardCards} /> : null}
+              {room.id === KNOWLEDGE_ROOM_ID ? <KnowledgeArchive room={room} level={floor.level} /> : null}
+              {room.kind === "plane" ? <HandsMachines room={room} level={floor.level} /> : null}
               {room.seats
                 .filter((seat) => seat.activity === "desk")
                 .map((seat) => (

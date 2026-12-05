@@ -3,6 +3,8 @@ import {
   buildOfficeLayout,
   describeEvent,
   eventsChangeState,
+  HANDS_ROOM_ID,
+  KNOWLEDGE_ROOM_ID,
   mergeLog,
   officeAlarms,
   officeApiPath,
@@ -31,12 +33,15 @@ const rooms = [
 ];
 
 describe("office view model", () => {
-  it("builds floors from the top with one shared Rest room and work offices at the bottom", () => {
+  it("builds the floors from the top: management, knowledge, work offices, Hands", () => {
     const layout = buildOfficeLayout(rooms, 6);
-    expect(layout.floors.map((floor) => floor.name)).toEqual(["Management", "Modules", "Plane rooms", "Work offices"]);
-    expect(layout.floors[0].rooms.map((room) => room.id)).toEqual([REST_ROOM_ID, "orchestrator", "task-board"]);
-    expect(layout.floors[0].rooms[0].width).toBeCloseTo(layout.floors[0].rooms[1].width * 2);
-    expect(layout.floors[3].rooms.map((room) => room.id)).toEqual(["work-1", "work-2", "work-3"]);
+    expect(layout.floors.map((floor) => floor.name)).toEqual(["Management", "Knowledge", "Work offices", "Hands"]);
+    expect(layout.floors[0].rooms.map((room) => room.id)).toEqual(["task-board", REST_ROOM_ID, "orchestrator"]);
+    expect(layout.floors[0].rooms[1].width).toBeCloseTo(layout.floors[0].rooms[0].width * 2);
+    expect(layout.floors[1].rooms.map((room) => room.id)).toEqual([KNOWLEDGE_ROOM_ID, "skills", "interaction"]);
+    expect(layout.floors[1].rooms[0].name).toBe("Knowledge Vault");
+    expect(layout.floors[2].rooms.map((room) => room.id)).toEqual(["work-1", "work-2", "work-3"]);
+    expect(layout.floors[3].rooms.map((room) => room.id)).toEqual(["room:Hands"]);
     expect(layout.desks).toHaveLength(6);
     expect(layout.roomsById.infer.name).toBe("Work offices");
     expect(layout.roomsById.orchestrator.seats).toHaveLength(1);
@@ -47,7 +52,16 @@ describe("office view model", () => {
       expect(room.x + room.width).toBeLessThanOrEqual(layout.width);
       expect(room.y + room.height).toBeLessThanOrEqual(layout.height);
     }
-    expect(buildOfficeLayout([]).floors.map((floor) => floor.rooms.map((room) => room.id))).toEqual([[REST_ROOM_ID]]);
+    // The building has the same floors without office rooms; other modules get their own floor.
+    expect(buildOfficeLayout([]).floors.map((floor) => floor.rooms.map((room) => room.id))).toEqual([
+      ["task-board", REST_ROOM_ID, "orchestrator"],
+      [KNOWLEDGE_ROOM_ID, "skills", "interaction"],
+      ["work-1"],
+      [HANDS_ROOM_ID],
+    ]);
+    const extra = buildOfficeLayout([...rooms, { id: "voice", name: "Voice", kind: "module" }, { id: "room:Lab", name: "Lab", kind: "plane" }]);
+    expect(extra.floors.map((floor) => floor.name)).toEqual(["Management", "Knowledge", "Modules", "Work offices", "Hands"]);
+    expect(extra.floors[4].rooms.map((room) => room.id)).toEqual(["room:Hands", "room:Lab"]);
     expect(stairFlights(layout)).toHaveLength(3);
   });
 
@@ -84,7 +98,7 @@ describe("office view model", () => {
     expect(positions.orchestrator).toMatchObject({ room: "orchestrator", pose: "sit", activity: "desk", seat: "orchestrator:0" });
     expect(positions["agent-1"]).toMatchObject({ room: "work-1", pose: "sit", activity: "desk", seat: "work-1:0" });
     expect(positions["agent-3"]).toMatchObject({ room: "work-2", seat: "work-2:0" });
-    expect(positions["agent-1"].y).toBe(layout.floors[3].level);
+    expect(positions["agent-1"].y).toBe(layout.floors[2].level);
     expect(positions["agent-2"]).toMatchObject({ room: REST_ROOM_ID, pose: "sit", activity: "sofa" });
     expect(positions["agent-4"]).toMatchObject({ room: REST_ROOM_ID, pose: "sit", activity: "sofa" });
     expect(positions["agent-4"].x).toBeGreaterThan(positions["agent-2"].x);
@@ -109,8 +123,8 @@ describe("office view model", () => {
     const target = placePeople(layout, [{ id: "agent-1", room: "infer" }], {})["agent-1"];
     const route = officeRoute(layout, start, target);
     expect(route[0]).toEqual([start.x, layout.floors[0].level]);
-    expect(route.at(-1)).toEqual([target.x, layout.floors[3].level]);
-    expect(route.filter(([x]) => x < SHAFT_RIGHT)).toHaveLength(4);
+    expect(route.at(-1)).toEqual([target.x, layout.floors[2].level]);
+    expect(route.filter(([x]) => x < SHAFT_RIGHT)).toHaveLength(3);
     const length = routeLength(route);
     expect(pointAlong(route, 0)).toMatchObject({ x: route[0][0], y: route[0][1], done: false });
     expect(pointAlong(route, length + 5)).toMatchObject({ x: target.x, done: true });
