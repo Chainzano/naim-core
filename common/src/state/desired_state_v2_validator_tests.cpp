@@ -191,6 +191,12 @@ int desired_state_v2_validator_tests() {
     auto short_list = gpus;
     short_list["worker"]["gpu_devices"] = json::array({"2"});
     ExpectInvalid(short_list, "worker-gpu-devices-count");
+    auto vllm_two_nodes = gpus;
+    vllm_two_nodes["placement"]["worker_nodes"] = json::array({"buildhost", "hpc2"});
+    ExpectInvalid(vllm_two_nodes, "vllm-workers-on-two-nodes");
+    auto vllm_one_node = gpus;
+    vllm_one_node["placement"]["worker_nodes"] = json::array({"buildhost", "buildhost"});
+    RenderValid(vllm_one_node, "vllm-workers-on-the-infer-node");
     auto empty_item = gpus;
     empty_item["worker"]["gpu_devices"] = json::array({"2", ""});
     ExpectInvalid(empty_item, "worker-gpu-devices-empty");

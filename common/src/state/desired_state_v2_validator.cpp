@@ -1426,6 +1426,23 @@ void DesiredStateV2Validator::ValidateWorkerNodes(const nlohmann::json& worker_n
           "desired-state v2 placement.worker_nodes items must be non-empty strings");
     }
   }
+  // vLLM runs one engine on the GPUs of the infer node, so a vLLM worker on
+  // another node would get no work. Several servers need llama.cpp replicas.
+  const auto& runtime = value_.at("runtime");
+  const auto& placement = value_.at("placement");
+  if (runtime.value("engine", std::string{}) == "vllm" && !worker_nodes.empty()) {
+    const auto infer_node = placement.contains("execution_node")
+                                ? placement.at("execution_node")
+                                : worker_nodes.front();
+    for (std::size_t index = 0; index < worker_nodes.size(); ++index) {
+      if (worker_nodes.at(index) != infer_node) {
+        throw std::runtime_error(
+            "desired-state v2 vLLM workers must be on the infer node: placement.worker_nodes[" +
+            std::to_string(index) + "] is " + worker_nodes.at(index).get<std::string>() +
+            "; use llama.cpp replicas for several servers");
+      }
+    }
+  }
 }
 
 // placement.services puts a plane service on its own node. The other

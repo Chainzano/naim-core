@@ -292,6 +292,8 @@ naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
   process.engine_pid = status.engine_pid;
   process.ready = status.ready || status.launch_ready || status.inference_ready;
   process.plane_name = status.plane_name;
+  process.status_reason = status.status_reason;
+  process.failure_detail = status.failure_detail;
   return process;
 }
 

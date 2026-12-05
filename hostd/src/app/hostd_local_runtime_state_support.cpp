@@ -1,6 +1,9 @@
 #include "app/hostd_local_runtime_state_support.h"
 
 #include <algorithm>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -101,6 +104,24 @@ std::size_t HostdLocalRuntimeStateSupport::ExpectedRuntimeStatusCountForNode(
   return count;
 }
 
+namespace {
+
+// The infer runtime writes this reason when the model does not fit in the GPUs.
+constexpr const char* kGpuMemoryInsufficient = "gpu-memory-insufficient";
+constexpr std::size_t kMaxFailureDetail = 2000;
+
+// The time format of the runtime status (started_at).
+std::string UtcNowIso() {
+  const std::time_t time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+  std::tm tm{};
+  gmtime_r(&time, &tm);
+  std::ostringstream out;
+  out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
+  return out.str();
+}
+
+}  // namespace
+
 void HostdLocalRuntimeStateSupport::WaitForLocalInstanceRuntimeStatuses(
     const std::string& state_root,
     const std::string& node_name,
@@ -111,6 +132,9 @@ void HostdLocalRuntimeStateSupport::WaitForLocalInstanceRuntimeStatuses(
     return;
   }
   const auto deadline = std::chrono::steady_clock::now() + timeout;
+  // Only a failure of a launch after this time stops the wait: an old status
+  // file can still hold the failure of an earlier launch.
+  const std::string wait_started_at = UtcNowIso();
   while (std::chrono::steady_clock::now() < deadline) {
     const auto statuses = runtime_telemetry_support_.LoadLocalInstanceRuntimeStatuses(
         state_root,
@@ -121,6 +145,12 @@ void HostdLocalRuntimeStateSupport::WaitForLocalInstanceRuntimeStatuses(
       if (status.ready &&
           (status.runtime_phase == "running" || status.runtime_phase == "ready")) {
         ++ready_count;
+      }
+      if (status.status_reason == kGpuMemoryInsufficient &&
+          status.started_at >= wait_started_at) {
+        throw std::runtime_error(
+            "instance '" + status.instance_name + "' cannot start: " +
+            status.failure_detail.substr(0, kMaxFailureDetail));
       }
     }
     if (ready_count >= expected_count) {

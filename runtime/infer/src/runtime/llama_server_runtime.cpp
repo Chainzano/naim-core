@@ -24,7 +24,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/infer_status_support.h"
 #include "naim/runtime/model_adapter.h"
+#include "runtime/gpu_memory_preflight.h"
 #include "runtime/infer_control_support.h"
 #include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/local_runtime.h"
@@ -232,6 +234,11 @@ int LlamaServerRuntime::Run() {
     }
     std::cerr << "[naim-inferctl] launching llama-server: "
               << command_line.str() << std::endl;
+  }
+  if (const auto shortage = GpuMemoryPreflight::CheckLlamaServer(config_, args)) {
+    status_support::SaveDoctorFailureStatus(
+        config_, "llama-server", GpuMemoryPreflight::kStatusReason, *shortage, started_at_);
+    throw std::runtime_error(*shortage);
   }
 
   int stderr_pipe[2] = {-1, -1};

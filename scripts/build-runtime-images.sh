@@ -212,7 +212,7 @@ if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
 fi
 if [[ "${inference_only}" == yes ]]; then
   "${cmake_exe}" --build "${build_dir}" --parallel "${NAIM_BUILD_JOBS:-4}" \
-    --target naim-controller naim-hostd naim-node naim-inferctl naim-workerd llama-server
+    --target naim-controller naim-hostd naim-node naim-inferctl naim-workerd llama-server llama-fit-params
 else
   "${cmake_exe}" --build "${build_dir}" --target all
 fi
@@ -266,6 +266,8 @@ if [[ "${inference_only}" != yes ]]; then
 fi
 bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/bin/llama-server" \
   "${image_context}/${artifact_root}/bin/llama-server"
+bash "${script_dir}/stage-runtime-artifact.sh" "${build_dir}/bin/llama-fit-params" \
+  "${image_context}/${artifact_root}/bin/llama-fit-params"
 copy_turboquant_binary() {
   local binary="$1"
   local source_path="${turboquant_build_dir}/bin/${binary}"
