@@ -352,6 +352,22 @@ void TestIndependentWorkerClientSessions() {
                         "session/heartbeat");
   (void)DecryptResponse(heartbeat(rotated, 1), "buildhost", rotated,
                         "session/heartbeat");
+  // The heartbeat gives the link address of the host for the plane links.
+  const auto link_heartbeat = [&](int sequence, const std::string &address) {
+    (void)DecryptResponse(
+        Send(service, db,
+             EncryptedHostRequest("/api/v1/hostd/session/heartbeat", "buildhost", rotated,
+                                  "session/heartbeat", sequence,
+                                  json{{"node_name", "buildhost"}, {"link_address", address}})),
+        "buildhost", rotated, "session/heartbeat");
+    return json::parse(store.LoadRegisteredHost("buildhost")->capabilities_json)
+        .value("link_address", std::string{});
+  };
+  Expect(link_heartbeat(2, "10.102.0.2") == "10.102.0.2",
+         "the heartbeat must store the link address");
+  Expect(link_heartbeat(3, "127.0.0.1") == "10.102.0.2" &&
+             link_heartbeat(4, "not an address") == "10.102.0.2",
+         "the heartbeat must ignore a loopback or wrong link address");
   const auto foreign = Send(
       service, db,
       EncryptedHostRequest("/api/v1/hostd/assignments/next", "buildhost", second,

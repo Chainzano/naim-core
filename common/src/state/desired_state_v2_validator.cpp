@@ -1452,13 +1452,19 @@ void DesiredStateV2Validator::ValidateServiceNodes(const nlohmann::json& placeme
   if (!services.is_object()) {
     throw std::runtime_error("desired-state v2 placement.services must be an object");
   }
-  static const std::set<std::string> kServices = {
-      "app", "skills", "webgateway", "interaction", "office"};
+  static const std::set<std::string> kServices = {"app", "skills", "office"};
   for (const auto& [service, node] : services.items()) {
+    if (service == "interaction" || service == "webgateway") {
+      // These services call the gateway infer and each other by their
+      // container names, which work only on one host.
+      throw std::runtime_error(
+          "desired-state v2 placement.services." + service +
+          " is not supported: this service runs on the infer node (placement.execution_node)");
+    }
     if (!kServices.contains(service)) {
       throw std::runtime_error(
           "desired-state v2 placement.services." + service +
-          " is not supported: use app, skills, webgateway, interaction or office");
+          " is not supported: use app, skills or office");
     }
     if (!node.is_string() || node.get_ref<const std::string&>().empty()) {
       throw std::runtime_error(
@@ -1468,6 +1474,20 @@ void DesiredStateV2Validator::ValidateServiceNodes(const nlohmann::json& placeme
   if (services.contains("app") && placement.contains("app_host")) {
     throw std::runtime_error(
         "desired-state v2 placement.services.app and placement.app_host cannot be used together");
+  }
+  // Maglev Service calls the model by the container name of the gateway infer.
+  // On another node, it needs features.maglev_service.model_base_url.
+  const auto& maglev = value_.contains("features") && value_.at("features").is_object() &&
+                               value_.at("features").contains("maglev_service") &&
+                               value_.at("features").at("maglev_service").is_object()
+                           ? value_.at("features").at("maglev_service")
+                           : nlohmann::json::object();
+  if (services.contains("app") && services.at("app") != placement.at("execution_node") &&
+      maglev.value("enabled", false) &&
+      maglev.value("model_base_url", std::string{}).empty()) {
+    throw std::runtime_error(
+        "desired-state v2 placement.services.app is not the infer node: Maglev Service then "
+        "needs features.maglev_service.model_base_url");
   }
 }
 

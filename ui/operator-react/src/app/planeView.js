@@ -136,6 +136,15 @@ export function interactionReasonMessage(status) {
   if (reason === "turboquant_unsupported") {
     return failureDetail || "TurboQuant is enabled but the configured llama.cpp runtime does not support the requested cache types.";
   }
+  if (reason === "gpu_memory_insufficient") {
+    return failureDetail || "The model does not fit in the free GPU memory or in the plane share of its GPUs.";
+  }
+  if (reason === "no_ready_replicas") {
+    return "No model replica is ready yet.";
+  }
+  if (reason === "replica_group_partial" || reason === "replica_group_missing" || reason === "worker_group_partial") {
+    return "Not all model replicas are ready yet.";
+  }
   if (reason === "runtime_status_missing") {
     return "Runtime status is not available yet.";
   }
@@ -152,6 +161,41 @@ export function interactionReasonMessage(status) {
     return "Controller could not resolve an interaction target.";
   }
   return "Interaction is available when the LLM plane is running and launch-ready.";
+}
+
+// The plane links of a llama.cpp plane: one for each replica that is not on the
+// node of the gateway infer (see PlaneLinkSpec in naim-node). The gateway calls
+// such a replica through link-out on its node and link-in on the replica node.
+export function planeLinksFromDesiredState(desiredState, hostdHosts = []) {
+  const instances = Array.isArray(desiredState?.instances) ? desiredState.instances : [];
+  const gateway = instances.find(
+    (instance) => instance?.role === "infer" && instance?.environment?.NAIM_REPLICA_UPSTREAMS,
+  );
+  if (!gateway) {
+    return [];
+  }
+  const linkAddresses = new Map(
+    (Array.isArray(hostdHosts) ? hostdHosts : []).map((host) => [host?.node_name, host?.link_address || ""]),
+  );
+  return String(gateway.environment.NAIM_REPLICA_UPSTREAMS)
+    .split(",")
+    .map((url) => url.trim().replace(/^[a-z]+:\/\//, ""))
+    .map((authority) => {
+      const colon = authority.lastIndexOf(":");
+      const name = colon > 0 ? authority.slice(0, colon) : authority;
+      const replica = instances.find((instance) => instance?.name === name);
+      if (!replica || !replica.node_name || replica.node_name === gateway.node_name) {
+        return null;
+      }
+      return {
+        name,
+        fromNode: gateway.node_name || "",
+        toNode: replica.node_name,
+        port: colon > 0 ? Number(authority.slice(colon + 1)) : null,
+        linkAddress: linkAddresses.get(replica.node_name) || "",
+      };
+    })
+    .filter(Boolean);
 }
 
 export function browsingIndicatorCompact(browsing) {

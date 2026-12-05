@@ -282,8 +282,13 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     if (service.inference_component != InferenceComponent::None &&
         service.inference_component != InferenceComponent::Model &&
         service.inference_component != InferenceComponent::Worker &&
-        service.inference_component != InferenceComponent::Interaction)
+        service.inference_component != InferenceComponent::Interaction &&
+        service.inference_component != InferenceComponent::Link)
       throw std::invalid_argument("invalid internal inference component");
+    if (service.inference_component == InferenceComponent::Link &&
+        (!service.volumes.empty() || service.gpu_device.has_value() ||
+         !service.gpu_devices.empty() || service.privileged))
+      throw std::invalid_argument("a plane link has no mounts, GPUs or privileges");
     const bool inference_model = service.inference_component == InferenceComponent::Model ||
                                  service.inference_component == InferenceComponent::Worker;
     if (voice_boundary && service.inference_component != InferenceComponent::None)

@@ -1,0 +1,159 @@
+#include "runtime/plane_link_relay.h"
+
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+
+using naim::infer::PlaneLinkRelay;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error("plane link relay: " + message);
+  }
+}
+
+int FreePort() {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t size = sizeof(address);
+  bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size);
+  close(fd);
+  return ntohs(address.sin_port);
+}
+
+// A server that sends back each received block once.
+int StartEchoServer() {
+  const int listener = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t size = sizeof(address);
+  bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  listen(listener, 8);
+  getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size);
+  std::thread([listener] {
+    while (true) {
+      const int client = accept(listener, nullptr, nullptr);
+      if (client < 0) return;
+      std::thread([client] {
+        char buffer[256];
+        ssize_t count = 0;
+        while ((count = recv(client, buffer, sizeof(buffer), 0)) > 0) {
+          send(client, buffer, static_cast<std::size_t>(count), MSG_NOSIGNAL);
+        }
+        close(client);
+      }).detach();
+    }
+  }).detach();
+  return ntohs(address.sin_port);
+}
+
+void StartRelay(PlaneLinkRelay::Options options) {
+  const std::string ready = options.ready_file;
+  std::filesystem::remove(ready);
+  std::thread([options = std::move(options)]() mutable {
+    PlaneLinkRelay(std::move(options)).Run();
+  }).detach();
+  for (int attempt = 0; attempt < 200 && !std::filesystem::exists(ready); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  Expect(std::filesystem::exists(ready), "the relay did not start");
+}
+
+// Sends the text through a new connection to the port and returns the answer.
+std::string Exchange(int port, const std::string& text) {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = htons(static_cast<std::uint16_t>(port));
+  timeval timeout{};
+  timeout.tv_sec = 5;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    close(fd);
+    return "<no connect>";
+  }
+  send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+  shutdown(fd, SHUT_WR);
+  std::string answer;
+  char buffer[256];
+  ssize_t count = 0;
+  while ((count = recv(fd, buffer, sizeof(buffer), 0)) > 0) {
+    answer.append(buffer, static_cast<std::size_t>(count));
+  }
+  close(fd);
+  return answer;
+}
+
+std::string TempPath(const std::string& name) {
+  const char* root = std::getenv("TMPDIR");
+  return (std::filesystem::path(root != nullptr ? root : "/tmp") / name).string();
+}
+
+}  // namespace
+
+int plane_link_relay_tests() {
+  const std::string proof = PlaneLinkRelay::Proof("key-a", "challenge");
+  Expect(proof.size() == 64, "proof is a SHA-256 hex value");
+  Expect(PlaneLinkRelay::ProofMatches("key-a", "challenge", proof), "proof matches");
+  Expect(!PlaneLinkRelay::ProofMatches("key-b", "challenge", proof), "other key");
+  Expect(!PlaneLinkRelay::ProofMatches("key-a", "other", proof), "other challenge");
+  Expect(!PlaneLinkRelay::ProofMatches("key-a", "challenge", proof.substr(1)), "short proof");
+  std::cout << "ok: plane link proof\n";
+
+  std::string host;
+  int port = 0;
+  PlaneLinkRelay::ParseTarget("10.102.0.2:28694", &host, &port);
+  Expect(host == "10.102.0.2" && port == 28694, "ipv4 target");
+  PlaneLinkRelay::ParseTarget("[fd00::2]:80", &host, &port);
+  Expect(host == "fd00::2" && port == 80, "ipv6 target");
+  for (const char* wrong : {"10.102.0.2", ":80", "host:", "host:0", "host:70000", "host:8x"}) {
+    bool thrown = false;
+    try {
+      PlaneLinkRelay::ParseTarget(wrong, &host, &port);
+    } catch (const std::exception&) {
+      thrown = true;
+    }
+    Expect(thrown, std::string("wrong target ") + wrong);
+  }
+  std::cout << "ok: plane link target\n";
+
+  const int echo = StartEchoServer();
+  const int in_port = FreePort();
+  StartRelay({PlaneLinkRelay::Mode::In, in_port, "127.0.0.1", echo, "plane-key", 4,
+              TempPath("naim-plane-link-in-ready")});
+  const int out_port = FreePort();
+  StartRelay({PlaneLinkRelay::Mode::Out, out_port, "127.0.0.1", in_port, "plane-key", 4,
+              TempPath("naim-plane-link-out-ready")});
+  Expect(Exchange(out_port, "GET /health") == "GET /health", "relay with the plane key");
+  const std::string large(300000, 'x');
+  Expect(Exchange(out_port, large) == large, "relay of a large stream");
+  std::cout << "ok: plane link relay\n";
+
+  const int wrong_port = FreePort();
+  StartRelay({PlaneLinkRelay::Mode::Out, wrong_port, "127.0.0.1", in_port, "other-key", 4,
+              TempPath("naim-plane-link-wrong-ready")});
+  Expect(Exchange(wrong_port, "GET /health").empty(), "link-in refuses a wrong key");
+  // A direct connection to link-in without the handshake gets only the challenge.
+  const std::string direct = Exchange(in_port, "GET /health\n");
+  Expect(direct.starts_with("NAIM-PLANE-LINK-1 ") && direct.find("GET") == std::string::npos,
+         "link-in refuses a connection without the handshake");
+  std::cout << "ok: plane link refuses wrong keys\n";
+  return 0;
+}

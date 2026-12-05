@@ -82,24 +82,27 @@ std::string NodeName() {
 
 // The GPUs of this infer container with their free memory and the plane share.
 std::optional<std::vector<GpuMemoryDevice>> LoadDevices(const RuntimeConfig& config) {
-  const std::string visible = EnvOrEmpty("NVIDIA_VISIBLE_DEVICES");
-  if (visible.empty() || visible == "none" || visible == "void") {
-    Note("skipped, the container has no NVIDIA GPU");
-    return std::nullopt;
-  }
+  // Docker can give the GPUs as device requests. Then NVIDIA_VISIBLE_DEVICES is
+  // "void", and only nvidia-smi shows the GPUs of the container.
   const auto smi = RunCommand(
       "nvidia-smi --query-gpu=memory.total,memory.free --format=csv,noheader,nounits 2>/dev/null");
   auto devices = GpuMemoryPreflight::ParseNvidiaSmi(smi.output);
   if (smi.exit_code != 0 || devices.empty()) {
-    Note("skipped, nvidia-smi gave no GPU memory");
+    Note("skipped, the container has no NVIDIA GPU");
     return std::nullopt;
   }
-  const auto host_ids = GpuMemoryPreflight::HostDeviceIds(visible);
   const std::string node_name = EnvOrEmpty("NAIM_NODE_NAME");
+  std::string worker_gpu_devices;
+  for (const auto& worker : config.serving_workers) {
+    if (node_name.empty() || worker.value("node_name", node_name) == node_name) {
+      worker_gpu_devices += worker.value("gpu_device", std::string{}) + ",";
+    }
+  }
+  const auto names = GpuMemoryPreflight::DeviceNames(
+      EnvOrEmpty("NVIDIA_VISIBLE_DEVICES"), worker_gpu_devices, devices.size());
   for (std::size_t index = 0; index < devices.size(); ++index) {
     auto& device = devices[index];
-    device.name = host_ids.size() == devices.size() ? host_ids[index]
-                                                    : "index " + std::to_string(index);
+    device.name = names[index];
     for (const auto& worker : config.serving_workers) {
       if (worker.value("gpu_device", std::string{}) != device.name ||
           (!node_name.empty() && worker.value("node_name", node_name) != node_name) ||
@@ -168,17 +171,37 @@ std::vector<std::string> GpuMemoryPreflight::HostDeviceIds(const std::string& vi
   std::string item;
   while (std::getline(items, item, ',')) {
     item = Trim(item);
+    if (item.empty()) {
+      continue;
+    }
     if (!IsNumber(item)) {
       return {};
     }
     ids.push_back(std::stoll(item));
   }
   // nvidia-smi in the container lists the GPUs in PCI order, which is also the
-  // order of the host ids.
+  // order of the host ids. Two workers can share one GPU.
   std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
   std::vector<std::string> result;
   for (const long long id : ids) {
     result.push_back(std::to_string(id));
+  }
+  return result;
+}
+
+std::vector<std::string> GpuMemoryPreflight::DeviceNames(const std::string& visible_devices,
+                                                         const std::string& worker_gpu_devices,
+                                                         std::size_t device_count) {
+  for (const auto& source : {visible_devices, worker_gpu_devices}) {
+    auto ids = HostDeviceIds(source);
+    if (ids.size() == device_count) {
+      return ids;
+    }
+  }
+  std::vector<std::string> result;
+  for (std::size_t index = 0; index < device_count; ++index) {
+    result.push_back("index " + std::to_string(index));
   }
   return result;
 }

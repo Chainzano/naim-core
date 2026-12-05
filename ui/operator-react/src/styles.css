@@ -1460,11 +1460,11 @@ a:any-link:focus-visible {
 }
 
 .field-hint.is-error {
-  color: rgba(179, 38, 30, 0.96);
+  color: var(--red);
 }
 
 .field-hint.is-warning {
-  color: rgba(255, 232, 163, 0.96);
+  color: var(--yellow);
 }
 
 .plane-form-textarea {

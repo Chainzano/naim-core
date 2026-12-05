@@ -1466,6 +1466,69 @@ int desired_state_v2_validator_tests() {
              "llama-backend: infer runtime config should not carry worker rpc ports");
       std::cout << "ok: llama-backend" << '\n';
 
+      // The gateway calls the replica on remote-hostd by its name through a
+      // plane link: link-out on local-hostd, link-in on remote-hostd.
+      Expect(FindInstance(state, "infer-llama-backend")
+                     .environment.at("NAIM_REPLICA_UPSTREAMS")
+                     .find("http://infer-llama-backend-b:") != std::string::npos,
+             "plane-link: the gateway calls the remote replica by its name");
+      auto gateway_slice = naim::SliceDesiredStateForNode(state, "local-hostd");
+      auto replica_slice = naim::SliceDesiredStateForNode(state, "remote-hostd");
+      Expect(gateway_slice.plane_links.size() == 1 && replica_slice.plane_links.size() == 1,
+             "plane-link: each node gets the link of the remote replica");
+      const auto& link = replica_slice.plane_links.front();
+      Expect(link.name == "infer-llama-backend-b" && link.from_node == "local-hostd" &&
+                 link.to_node == "remote-hostd" && link.port > 0 && !link.image.empty() &&
+                 link.key.empty() && link.to_address.empty(),
+             "plane-link: link fields");
+      // The controller sets the key and the link address in host assignments.
+      for (auto* slice : {&gateway_slice, &replica_slice}) {
+        slice->plane_links.front().key = "link-key";
+        slice->plane_links.front().to_address = "10.102.0.9";
+      }
+      const auto replica_assignment =
+          naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(replica_slice));
+      Expect(replica_assignment.plane_links.size() == 1 &&
+                 replica_assignment.plane_links.front().key == "link-key" &&
+                 naim::SliceDesiredStateForNode(replica_assignment, "remote-hostd")
+                         .plane_links.front()
+                         .to_address == "10.102.0.9",
+             "plane-link: a node slice keeps its link");
+      const auto port = std::to_string(link.port);
+      const auto in_plan = naim::FindNodeComposePlan(replica_assignment, "remote-hostd");
+      const auto in_service = std::find_if(
+          in_plan->services.begin(), in_plan->services.end(),
+          [](const auto& service) { return service.name == "link-infer-llama-backend-b"; });
+      Expect(in_service != in_plan->services.end() &&
+                 in_service->inference_component == naim::InferenceComponent::Link &&
+                 in_service->published_ports.size() == 1 &&
+                 in_service->published_ports.front().host_ip == "10.102.0.9" &&
+                 in_service->environment.at("NAIM_PLANE_LINK_KEY") == "link-key" &&
+                 in_service->command.find("plane-link in --listen-port " + port +
+                                          " --target infer-llama-backend-b:" + port) !=
+                     std::string::npos,
+             "plane-link: link-in service");
+      const auto in_yaml = naim::RenderComposeYaml(*in_plan);
+      Expect(in_yaml.find("\"10.102.0.9:" + port + ":" + port + "\"") != std::string::npos,
+             "plane-link: link-in publishes the replica port on the link address");
+      const auto out_plan = naim::FindNodeComposePlan(gateway_slice, "local-hostd");
+      const auto out_service = std::find_if(
+          out_plan->services.begin(), out_plan->services.end(),
+          [](const auto& service) { return service.name == "infer-llama-backend-b"; });
+      Expect(out_service != out_plan->services.end() &&
+                 out_service->inference_component == naim::InferenceComponent::Link &&
+                 out_service->published_ports.empty() && out_service->volumes.empty() &&
+                 out_service->command.find("plane-link out --listen-port " + port +
+                                           " --target 10.102.0.9:" + port) != std::string::npos,
+             "plane-link: link-out service has the name of the replica");
+      naim::RenderComposeYaml(*out_plan);
+      auto reported = replica_assignment;
+      naim::RemovePlaneRuntimeToken(&reported);
+      Expect(reported.plane_links.front().key.empty() &&
+                 naim::SerializeDesiredStateJson(reported).find("link-key") == std::string::npos,
+             "plane-link: a reported state has no link key");
+      std::cout << "ok: plane-link" << '\n';
+
       auto split_replica = llama_backend;
       split_replica["infer"]["replicas"] = 1;
       ExpectInvalid(split_replica, "llama-replica-workers-on-two-nodes");
@@ -2613,7 +2676,7 @@ int desired_state_v2_validator_tests() {
           {"plane_mode", "llm"},
           {"placement",
            {{"execution_node", "gpu-node"},
-            {"services", {{"app", "storage-node"}, {"interaction", "storage-node"}}}}},
+            {"services", {{"app", "storage-node"}}}}},
           {"model",
            {
                {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
@@ -2639,8 +2702,8 @@ int desired_state_v2_validator_tests() {
              "service-nodes: app must run on placement.services.app");
       Expect(node_of(naim::InstanceRole::Skills) == "storage-node",
              "service-nodes: skills must follow the app");
-      Expect(node_of(naim::InstanceRole::Interaction) == "storage-node",
-             "service-nodes: interaction must run on placement.services.interaction");
+      Expect(node_of(naim::InstanceRole::Interaction) == "gpu-node",
+             "service-nodes: interaction must run on the infer node");
       Expect(node_of(naim::InstanceRole::Infer) == "gpu-node",
              "service-nodes: infer must stay on the execution node");
       Expect(node_of(naim::InstanceRole::Worker) == "gpu-node",
@@ -2677,6 +2740,38 @@ int desired_state_v2_validator_tests() {
             {"runtime", {{"engine", "custom"}, {"workers", 1}}},
         },
         "service-nodes-app-with-app-host");
+
+    for (const char* service : {"interaction", "webgateway"}) {
+      ExpectInvalid(
+          json{
+              {"version", 2},
+              {"plane_name", "service-off-infer-node"},
+              {"plane_mode", "compute"},
+              {"placement",
+               {{"execution_node", "worker-a"}, {"services", {{service, "worker-b"}}}}},
+              {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+          },
+          std::string("service-nodes-") + service + "-on-infer-node");
+    }
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "maglev-off-infer-node"},
+            {"plane_mode", "llm"},
+            {"placement",
+             {{"execution_node", "gpu-node"}, {"services", {{"app", "storage-node"}}}}},
+            {"model",
+             {
+                 {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+                 {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                 {"served_model_name", "qwen-maglev"},
+             }},
+            {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
+            {"infer", {{"replicas", 1}}},
+            {"features", {{"maglev_service", {{"enabled", true}}}}},
+        },
+        "service-nodes-maglev-needs-model-url");
 
     ExpectInvalid(
         json{

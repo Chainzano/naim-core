@@ -1431,7 +1431,8 @@ void DesiredStateV2Renderer::RenderWebGatewayInstance() {
   browsing.name = BuildWebGatewayInstanceName();
   browsing.role = InstanceRole::Browsing;
   browsing.plane_name = state_.plane_name;
-  browsing.node_name = ResolveServiceNodeName("webgateway", ResolveAppNodeName());
+  // The interaction service calls the web gateway by its container name.
+  browsing.node_name = ResolveInferNodeName();
   browsing.image =
       browsing_json_.value("image", std::string("naim/webgateway-runtime:dev"));
   browsing.command =
@@ -1804,7 +1805,8 @@ void DesiredStateV2Renderer::RenderInteractionInstance() {
   interaction.name = BuildInteractionInstanceName();
   interaction.role = InstanceRole::Interaction;
   interaction.plane_name = state_.plane_name;
-  interaction.node_name = ResolveServiceNodeName("interaction", ResolveInferNodeName());
+  // The interaction service calls the gateway infer by its container name.
+  interaction.node_name = ResolveInferNodeName();
   interaction.image =
       state_.interaction.has_value() && state_.interaction->image.has_value()
           ? *state_.interaction->image
@@ -2168,7 +2170,8 @@ std::string DesiredStateV2Renderer::BuildReplicaUpstreams(
   if (infer_instances.size() <= 1) {
     return {};
   }
-  const std::string primary_node = infer_instances.front().node_name;
+  // A replica on another node has the same name: there, the link-out service
+  // of the plane link has it (see PlaneLinkSpec).
   std::vector<std::string> upstreams;
   upstreams.reserve(infer_instances.size() - 1);
   for (std::size_t index = 1; index < infer_instances.size(); ++index) {
@@ -2176,9 +2179,7 @@ std::string DesiredStateV2Renderer::BuildReplicaUpstreams(
     const auto port_it = infer.environment.find("NAIM_GATEWAY_PORT");
     const int port = port_it == infer.environment.end() ? state_.gateway.listen_port
                                                         : std::stoi(port_it->second);
-    const std::string host =
-        infer.node_name == primary_node ? infer.name : infer.node_name;
-    upstreams.push_back("http://" + host + ":" + std::to_string(port));
+    upstreams.push_back("http://" + infer.name + ":" + std::to_string(port));
   }
   std::string result;
   for (std::size_t index = 0; index < upstreams.size(); ++index) {

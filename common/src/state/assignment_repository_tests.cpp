@@ -678,6 +678,49 @@ void BusyPlaneClaimsOnlyOtherRuntimeRequests() {
   std::cout << "ok: busy-plane-request-claims\n";
 }
 
+// A host assignment with a plane link gets the link key and the link address
+// of the replica node; the stored state has neither.
+void PlaneLinkGetsKeyAndAddress() {
+  const auto db_path = TempDbPath("naim-plane-link-key-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "hpc2";
+  host.registration_state = "registered";
+  host.capabilities_json = R"({"link_address":"10.102.0.9","gpu_count":2})";
+  store.UpsertRegisteredHost(host);
+
+  naim::DesiredState state;
+  state.plane_name = "link-plane";
+  naim::NodeInventory node;
+  node.name = "hpc2";
+  state.nodes.push_back(node);
+  naim::InstanceSpec replica;
+  replica.name = "infer-link-plane-b";
+  replica.role = naim::InstanceRole::Infer;
+  replica.plane_name = state.plane_name;
+  replica.node_name = "hpc2";
+  state.instances.push_back(replica);
+  state.plane_links.push_back({"infer-link-plane-b", "buildhost", "hpc2", 28694, "infer:dev", "", ""});
+
+  auto assignment = MakeAssignment("hpc2", state.plane_name, "apply-node-state");
+  assignment.desired_state_json = naim::SerializeDesiredStateJson(state);
+  store.EnqueueHostAssignments({assignment}, "plane link test");
+  const auto assignments = store.LoadHostAssignments(
+      std::optional<std::string>("hpc2"), std::nullopt,
+      std::optional<std::string>(state.plane_name));
+  Expect(assignments.size() == 1, "expected the plane link assignment");
+  const auto assigned = naim::DeserializeDesiredStateJson(assignments.front().desired_state_json);
+  const auto token = store.LoadPlaneRuntimeToken(state.plane_name);
+  Expect(token.has_value() && assigned.plane_links.size() == 1 &&
+             assigned.plane_links.front().key == naim::PlaneLinkKey(*token) &&
+             assigned.plane_links.front().key != *token &&
+             assigned.plane_links.front().to_address == "10.102.0.9",
+         "a plane link must get the link key and the link address of its node");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: plane-link-key-and-address\n";
+}
+
 void InteractionProxySecretIsPrivateStableAndRotatable() {
   const auto db_path = TempDbPath("naim-interaction-proxy-secret-test");
   naim::ControllerStore store(db_path.string());
@@ -821,5 +864,6 @@ int assignment_repository_tests() {
   RunningDownloadClaimsOnlyOtherWork();
   BusyPlaneClaimsOnlyOtherRuntimeRequests();
   InteractionProxySecretIsPrivateStableAndRotatable();
+  PlaneLinkGetsKeyAndAddress();
   return 0;
 }

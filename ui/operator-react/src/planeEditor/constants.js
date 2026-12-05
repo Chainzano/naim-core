@@ -69,12 +69,12 @@ export function normalizeTurboQuantCacheType(value, fallback) {
 }
 
 // placement.services: the plane services that can run on their own node. Skills
-// and the web gateway follow the app; the others follow the execution node.
+// follow the app; the others follow the execution node. The interaction and
+// web gateway services always run on the execution node (they call the infer
+// service by its container name).
 export const SERVICE_NODE_FIELDS = [
   { service: "app", field: "appNode", label: "App node", follows: "execution node" },
   { service: "skills", field: "skillsNode", label: "Skills node", follows: "app node" },
-  { service: "webgateway", field: "webgatewayNode", label: "Web gateway node", follows: "app node" },
-  { service: "interaction", field: "interactionNode", label: "Interaction node", follows: "execution node" },
   { service: "office", field: "officeNode", label: "Office node", follows: "execution node" },
 ];
 

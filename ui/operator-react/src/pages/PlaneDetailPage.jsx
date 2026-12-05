@@ -42,6 +42,7 @@ export function PlaneDetailPage() {
     handleChatInputKeyDown,
     instanceRoleSummary,
     instances,
+    planeLinks,
     interactionPaneWidth,
     interactionReady,
     interactionSplitRef,
@@ -451,6 +452,38 @@ export function PlaneDetailPage() {
                   )}
                 </div>
               </section>
+
+              {planeLinks.length > 0 ? (
+                <section className="subpanel">
+                  <div className="subpanel-header">
+                    <h3>Plane links</h3>
+                    <span className="subpanel-meta">Replicas on other nodes</span>
+                  </div>
+                  <div className="instance-grid">
+                    {planeLinks.map((link) => (
+                      <article className="instance-card" key={link.name}>
+                        <div className="card-row">
+                          <strong>{link.name}</strong>
+                          <span className={`tag ${link.linkAddress ? "is-healthy" : "is-warning"}`}>
+                            {link.linkAddress ? "link" : "no address"}
+                          </span>
+                        </div>
+                        <div className="metric-grid">
+                          <div className="metric-row"><span>Gateway node</span><strong>{link.fromNode}</strong></div>
+                          <div className="metric-row"><span>Replica node</span><strong>{link.toNode}</strong></div>
+                          <div className="metric-row"><span>Port</span><strong>{link.port}</strong></div>
+                          <div className="metric-row"><span>Link address</span><strong>{link.linkAddress || "missing"}</strong></div>
+                        </div>
+                        {link.linkAddress ? null : (
+                          <p className="field-hint is-warning">
+                            Set NAIM_HOSTD_LINK_ADDRESS on {link.toNode}, or let its hostd send a heartbeat.
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
 
               <section className="subpanel">
                 <div className="subpanel-header">

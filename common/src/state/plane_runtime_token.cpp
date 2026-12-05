@@ -2,6 +2,8 @@
 
 #include <openssl/crypto.h>
 
+#include "naim/security/crypto_utils.h"
+
 namespace naim {
 
 namespace {
@@ -54,6 +56,13 @@ void RemovePlaneRuntimeToken(DesiredState* state) {
     instance.environment.erase(std::string(kPlaneRuntimeTokenEnvironment));
     instance.environment.erase(std::string(kSkillRunnerTokenEnvironment));
   }
+  for (auto& link : state->plane_links) {
+    link.key.clear();
+  }
+}
+
+std::string PlaneLinkKey(const std::string& plane_runtime_token) {
+  return ComputeHmacSha256Hex(plane_runtime_token, "naim-plane-link-v1");
 }
 
 bool PlaneRuntimeTokenMatches(std::string_view presented, std::string_view expected) {

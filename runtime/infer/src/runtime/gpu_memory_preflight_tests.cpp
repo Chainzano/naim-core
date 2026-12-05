@@ -44,6 +44,19 @@ int gpu_memory_preflight_tests() {
   Expect(GpuMemoryPreflight::HostDeviceIds("GPU-e12e3237").empty(), "uuid ids");
   std::cout << "ok: host GPU ids\n";
 
+  // Docker device requests: NVIDIA_VISIBLE_DEVICES is "void" in the process.
+  Expect(GpuMemoryPreflight::DeviceNames("void", "3,2,", 2) ==
+             std::vector<std::string>({"2", "3"}),
+         "names from the workers");
+  Expect(GpuMemoryPreflight::DeviceNames("void", "0,0,", 1) == std::vector<std::string>({"0"}),
+         "two workers on one GPU");
+  Expect(GpuMemoryPreflight::DeviceNames("1", "0,", 1) == std::vector<std::string>({"1"}),
+         "visible devices first");
+  Expect(GpuMemoryPreflight::DeviceNames("void", "", 2) ==
+             std::vector<std::string>({"index 0", "index 1"}),
+         "index names");
+  std::cout << "ok: GPU names with device requests\n";
+
   Expect(!GpuMemoryPreflight::FindShortage("buildhost", {Device("0", 74882, 44000)}, {22135})
               .has_value(),
          "the SampleApp model fits");

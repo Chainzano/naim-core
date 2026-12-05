@@ -31,9 +31,16 @@ class GpuMemoryPreflight final {
   static std::vector<long long> ParseFitPrint(const std::string& text);
   // "<total>, <free>" rows of nvidia-smi --format=csv,noheader,nounits.
   static std::vector<GpuMemoryDevice> ParseNvidiaSmi(const std::string& text);
-  // The host GPU ids of NVIDIA_VISIBLE_DEVICES in PCI order, or an empty list
-  // when the value is not a list of numbers.
+  // The host GPU ids of a comma list in PCI order without repeats, or an empty
+  // list when the value is not a list of numbers.
   static std::vector<std::string> HostDeviceIds(const std::string& visible_devices);
+  // The names of the GPUs that nvidia-smi shows, in its order. The ids come from
+  // NVIDIA_VISIBLE_DEVICES or, when Docker gives the GPUs as device requests
+  // (the variable is "void"), from the GPUs of the plane workers on this node.
+  // When no list has one id for each GPU, the names are "index <n>".
+  static std::vector<std::string> DeviceNames(const std::string& visible_devices,
+                                              const std::string& worker_gpu_devices,
+                                              std::size_t device_count);
   // The shortage text, or nothing when the model fits on all GPUs.
   static std::optional<std::string> FindShortage(
       const std::string& node_name,

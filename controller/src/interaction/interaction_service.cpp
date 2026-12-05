@@ -3406,6 +3406,9 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     reason = "runtime_status_missing";
   } else if (resolution.runtime_status->status_reason == "turboquant_unsupported") {
     reason = "turboquant_unsupported";
+  } else if (resolution.runtime_status->status_reason == "gpu-memory-insufficient") {
+    // The GPU memory check of the infer runtime stopped the start.
+    reason = "gpu_memory_insufficient";
   } else if (!resolution.runtime_status->active_model_ready) {
     reason = "active_model_missing";
   } else if (data_parallel && expected_replica_groups > 0 && ready_replica_groups == 0) {
@@ -3727,7 +3730,8 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       {"failure_detail",
        reason == "unsupported_local_runtime"
            ? nlohmann::json(*local_runtime_blocker)
-           : (reason == "turboquant_unsupported" && resolution.runtime_status.has_value() &&
+           : ((reason == "turboquant_unsupported" || reason == "gpu_memory_insufficient") &&
+                      resolution.runtime_status.has_value() &&
                       !resolution.runtime_status->failure_detail.empty()
                   ? nlohmann::json(resolution.runtime_status->failure_detail)
                   : (reason == "runtime_start_failed" && resolution.observation.has_value() &&

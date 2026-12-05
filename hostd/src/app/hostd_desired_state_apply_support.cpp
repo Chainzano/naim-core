@@ -1756,6 +1756,23 @@ naim::NodeComposePlan HostdDesiredStateApplySupport::RequireNodeComposePlan(
   if (!plan.has_value()) {
     throw std::runtime_error("node '" + node_name + "' not found in compose plan");
   }
+  // A plane link needs its key, and the link-in service needs the link address
+  // of this node (the controller gets it from the hostd heartbeat).
+  for (const auto& service : plan->services) {
+    if (service.inference_component != naim::InferenceComponent::Link) continue;
+    const auto key = service.environment.find("NAIM_PLANE_LINK_KEY");
+    if (key == service.environment.end() || key->second.empty()) {
+      throw std::runtime_error("plane link service '" + service.name +
+                               "' has no plane link key");
+    }
+    if (service.labels.contains("io.naim.plane-link") &&
+        service.labels.at("io.naim.plane-link") == "in" && service.published_ports.empty()) {
+      throw std::runtime_error(
+          "plane link service '" + service.name + "' needs the link address of node '" +
+          node_name + "'; set NAIM_HOSTD_LINK_ADDRESS for hostd or check that hostd "
+          "reaches the controller");
+    }
+  }
   return *plan;
 }
 

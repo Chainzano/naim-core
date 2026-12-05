@@ -138,6 +138,7 @@ int worker_group_topology_tests();
 int infer_readiness_policy_tests();
 int infer_prewarm_profile_tests();
 int gpu_memory_preflight_tests();
+int plane_link_relay_tests();
 int controller_language_support_tests();
 int knowledge_store_tests();
 int connector_store_tests();
@@ -229,6 +230,7 @@ int main(int argc, char** argv) {
          interaction_request_contract_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
         {"gpu_memory_preflight_tests", gpu_memory_preflight_tests},
+        {"plane_link_relay_tests", plane_link_relay_tests},
         {"controller_language_support_tests",
          controller_language_support_tests},
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
@@ -543,6 +545,7 @@ int main(int argc, char** argv) {
     infer_readiness_policy_tests();
     infer_prewarm_profile_tests();
     gpu_memory_preflight_tests();
+    plane_link_relay_tests();
     controller_language_support_tests();
 
   } catch (const std::exception& e) {
