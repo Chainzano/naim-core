@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <memory>
 #include <ctime>
 #include <iostream>
 #include <limits>
@@ -26,6 +27,10 @@
 #include "interaction/managed_operations_http_service.h"
 #include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
+#include "infra/controller_network_manager.h"
+#include "office/plane_office_stream.h"
+#include "office/plane_office_transport.h"
+#include "office/plane_office_turn.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "knowledge/knowledge_vault_service_repository.h"
 #include "naim/knowledge/client_sync_access_codec.h"
@@ -1222,14 +1227,53 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
+      // A managed call of a plane-scoped service takes a turn of its role in
+      // the office of the plane: the roles get the model in the order of
+      // their priority. A plane without an office has no turn.
+      std::unique_ptr<PlaneOfficeTransport> office_transport;
+      std::unique_ptr<PlaneOfficeTurn> office_turn;
+      if (const auto office_role = request.headers.find("x-naim-office-role");
+          office_role != request.headers.end()) {
+        const bool service =
+            request_context.owner_kind.starts_with("service_account:") ||
+            request_context.owner_kind.starts_with("external_subject:");
+        if (!request_context.managed_inference || !service ||
+            PlaneOfficeTurn::NormalizeRole(office_role->second).empty())
+          return build_plane_error(
+              400, "invalid_office_role",
+              "an office role needs a managed call of a plane-scoped service and a role name",
+              false);
+        const auto office_task = request.headers.find("x-naim-office-task");
+        office_transport = std::make_unique<PlaneOfficeTransport>(db_path_, plane_name);
+        try {
+          office_turn = std::make_unique<PlaneOfficeTurn>(
+              *office_transport,
+              OfficeTurnRequest{
+                  office_role->second,
+                  office_task != request.headers.end()
+                      ? PlaneOfficeTurn::CleanText(office_task->second, 200)
+                      : request_id,
+                  "managed"},
+              std::chrono::milliseconds(request_context.dispatch_timeout_ms));
+        } catch (const OfficeTurnError &error) {
+          return build_plane_error(error.status(), error.code(), error.what(),
+                                   error.retryable());
+        }
+      }
       try {
         naim::controller::InteractionSessionResult result;
         try {
           result =
               interaction_service_.ExecuteSession(resolution, request_context);
-        } catch (const InteractionUpstreamHttpError &) {
+          if (office_turn)
+            office_turn->Finish(true, "model call done");
+        } catch (const InteractionUpstreamHttpError &error) {
+          if (office_turn)
+            office_turn->Finish(false, error.code());
           throw;
         } catch (const std::exception &error) {
+          if (office_turn)
+            office_turn->Finish(false, "model call failed");
           throw std::runtime_error(std::string("execute_session: ") +
                                    error.what());
         }
@@ -1324,6 +1368,61 @@ ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const 
       401,
       json{{"status", "unauthorized"}, {"message", "authentication required"}},
       {{"Set-Cookie", auth_support_.ClearSessionCookieHeader(request)}});
+}
+
+bool ControllerHttpRouter::AuthenticateOfficeReader(
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::string &plane_name, const std::string &office_suffix) const {
+  if (request.method != "GET" ||
+      (office_suffix != "" && office_suffix != "/" &&
+       office_suffix != "/events" && office_suffix != "/stream")) {
+    return false;
+  }
+  return auth_support_
+      .AuthenticatePlaneServiceAccount(store, request, plane_name,
+                                       "agents:invoke")
+      .has_value();
+}
+
+void ControllerHttpRouter::StreamPlaneOffice(
+    const naim::platform::SocketHandle client_fd,
+    const HttpRequest &request) const {
+  const auto refuse = [&](int status, const std::string &code,
+                          const std::string &message) {
+    ControllerNetworkManager::SendHttpResponse(
+        client_fd,
+        deps_.build_json_response(
+            status,
+            json{{"status", "error"},
+                 {"error", {{"code", code}, {"message", message}}},
+                 {"message", message}},
+            {}));
+    ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+  };
+  const auto plane_name = PlaneOfficeStream::PlaneName(request);
+  const auto after = PlaneOfficeStream::StartAfter(request);
+  if (!plane_name.has_value()) {
+    refuse(404, "not_found", "unknown office stream");
+    return;
+  }
+  if (!after.has_value()) {
+    refuse(400, "invalid_request", "after must be a whole number");
+    return;
+  }
+  try {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    if (!auth_support_.AuthenticatePlaneRequest(store, request, *plane_name)
+             .has_value() &&
+        !AuthenticateOfficeReader(store, request, *plane_name, "/stream")) {
+      refuse(401, "unauthorized", kPlaneCredentialMessage);
+      return;
+    }
+  } catch (const std::exception &) {
+    refuse(500, "internal_error", "stream authentication failed");
+    return;
+  }
+  PlaneOfficeStream().Serve(client_fd, db_path_, *plane_name, *after);
 }
 
 HttpResponse
@@ -1707,10 +1806,20 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               IsTrustedPlaneRuntimeSkillsSyncRequest(
                   request, *plane_name, *desired_state,
                   store.LoadPlaneRuntimeToken(*plane_name));
+          const auto office_suffix = [&] {
+            const std::string prefix =
+                "/api/v1/planes/" + *plane_name + "/office";
+            return request.path.size() >= prefix.size()
+                       ? request.path.substr(prefix.size())
+                       : std::string();
+          };
           if (!trusted_runtime_sync &&
               !auth_support_.AuthenticatePlaneRequest(store, request,
                                                       *plane_name)
-                   .has_value()) {
+                   .has_value() &&
+              !(office_request &&
+                AuthenticateOfficeReader(store, request, *plane_name,
+                                         office_suffix()))) {
             return deps_.build_json_response(
                 401,
                 json{{"status", "unauthorized"},

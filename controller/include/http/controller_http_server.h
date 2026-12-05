@@ -45,6 +45,9 @@ class ControllerHttpServer {
     BuildEventPayloadItemFn build_event_payload_item;
     PullConnectorSocket pull_connector_socket;
     AuthorizeStreamFn authorize_stream;
+    // Serves an office event stream (GET /api/v1/planes/<plane>/office/stream)
+    // and closes the socket. Empty: the server has no office streams.
+    StreamInteractionSseFn stream_plane_office_sse{};
   };
 
   struct Config {

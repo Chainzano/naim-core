@@ -1,11 +1,17 @@
+#include <chrono>
+#include <deque>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "office/plane_office_service.h"
+#include "office/plane_office_stream.h"
+#include "office/plane_office_turn.h"
 
 namespace {
 
@@ -62,11 +68,234 @@ void ProxyErrors() {
   std::filesystem::remove(db_path);
 }
 
+// An office that answers from a script and records the requests.
+class ScriptedOffice final : public naim::controller::OfficeTransport {
+ public:
+  void Answer(int status, const nlohmann::json& body) {
+    HttpResponse response;
+    response.status_code = status;
+    response.body = body.dump();
+    answers_.push_back(response);
+  }
+  HttpResponse Send(const std::string& method,
+                    const std::string& suffix,
+                    const std::map<std::string, std::string>& query,
+                    const std::string& body) override {
+    calls.push_back(method + " " + suffix + (query.contains("wait_ms") ? "?wait" : "") +
+                    (body.empty() || body == "{}" ? "" : " " + body));
+    if (answers_.empty()) {
+      HttpResponse response;
+      response.status_code = 200;
+      response.body = R"({"state":"ready"})";
+      return response;
+    }
+    auto response = answers_.front();
+    answers_.pop_front();
+    return response;
+  }
+  std::vector<std::string> calls;
+
+ private:
+  std::deque<HttpResponse> answers_;
+};
+
+void OfficeTurns() {
+  using naim::controller::OfficeTurnError;
+  using naim::controller::OfficeTurnRequest;
+  using naim::controller::PlaneOfficeTurn;
+  const OfficeTurnRequest request{"analysis", "sampleapp.event", "managed"};
+  {
+    ScriptedOffice office;
+    office.Answer(404, {{"status", "error"}, {"error", {{"code", "office_disabled"}}}});
+    PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+    Expect(!turn.active() && office.calls.size() == 1,
+           "a plane without an office must give an inactive turn");
+    turn.Finish(true, "done");
+    Expect(office.calls.size() == 1, "an inactive turn must not call the office");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(400, {{"error", "invalid_request"}, {"message", "role"}});
+    bool refused = false;
+    try {
+      PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+    } catch (const OfficeTurnError& error) {
+      refused = error.status() == 409 && error.code() == "office_role_unknown" &&
+                !error.retryable();
+    }
+    Expect(refused, "an unknown role must be refused");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-7"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-7"}, {"state", "leased"}, {"lease_id", "lease-1"}});
+    {
+      PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+      Expect(turn.active() && turn.task_id() == "task-7", "the turn must keep its task");
+      turn.Finish(false, "model\ncall failed");
+    }
+    Expect(office.calls.size() == 3 &&
+               office.calls[0] ==
+                   R"(POST /tasks {"origin":"managed","role":"analysis","title":"sampleapp.event"})" &&
+               office.calls[1] == "GET /tasks/task-7?wait" &&
+               office.calls[2] ==
+                   R"(POST /tasks/task-7/finish {"lease_id":"lease-1","ok":false,"reason":"modelcall failed"})",
+           "the turn must create, wait for and finish its task");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-8"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-8"}, {"state", "leased"}, {"lease_id", "lease-2"}});
+    { PlaneOfficeTurn turn(office, request, std::chrono::seconds(5)); }
+    Expect(office.calls.size() == 3 && office.calls[2] == "POST /tasks/task-8/cancel",
+           "a turn that is not finished must be cancelled");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-9"}, {"state", "ready"}});
+    bool timed_out = false;
+    try {
+      PlaneOfficeTurn turn(office, request, std::chrono::milliseconds(50));
+    } catch (const OfficeTurnError& error) {
+      timed_out = error.code() == "office_turn_timeout" && error.retryable();
+    }
+    Expect(timed_out && office.calls.back() == "POST /tasks/task-9/cancel",
+           "a turn without an agent must end at the limit and be cancelled");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-10"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-10"}, {"state", "cancelled"}});
+    bool ended = false;
+    try {
+      PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+    } catch (const OfficeTurnError& error) {
+      ended = error.code() == "office_turn_ended";
+    }
+    Expect(ended, "a turn that the office ended must be reported");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(503, {{"status", "error"}, {"error", {{"code", "office_unavailable"}}}});
+    bool unavailable = false;
+    try {
+      PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+    } catch (const OfficeTurnError& error) {
+      unavailable = error.status() == 503 && error.code() == "office_unavailable";
+    }
+    Expect(unavailable, "an office that does not answer must give a retryable error");
+  }
+  Expect(PlaneOfficeTurn::NormalizeRole("analysis") == "analysis" &&
+             PlaneOfficeTurn::NormalizeRole("Bad Role").empty() &&
+             PlaneOfficeTurn::NormalizeRole("").empty(),
+         "office role names must be checked");
+}
+
+// A stream client that records the frames and leaves after `waits` waits.
+class RecordingSink final : public naim::controller::OfficeStreamSink {
+ public:
+  explicit RecordingSink(int waits) : waits_(waits) {}
+  bool Event(std::int64_t id, const std::string& name, const std::string& data) override {
+    frames.push_back(std::to_string(id) + " " + name + " " + data);
+    return true;
+  }
+  bool Comment(const std::string& text) override {
+    frames.push_back(":" + text);
+    return true;
+  }
+  bool Wait(std::chrono::milliseconds time) override {
+    pauses.push_back(time);
+    return --waits_ > 0;
+  }
+  std::vector<std::string> frames;
+  std::vector<std::chrono::milliseconds> pauses;
+
+ private:
+  int waits_;
+};
+
+void OfficeStreams() {
+  using naim::controller::PlaneOfficeStream;
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/planes/sampleapp-demo/office/stream";
+  Expect(PlaneOfficeStream::PlaneName(request) == std::optional<std::string>("sampleapp-demo"),
+         "the stream must find its plane");
+  for (const auto* path : {"/api/v1/planes//office/stream", "/api/v1/planes/a/b/office/stream",
+                           "/api/v1/planes/sampleapp-demo/office", "/api/v1/planes/office/stream"}) {
+    request.path = path;
+    Expect(!PlaneOfficeStream::PlaneName(request).has_value(),
+           std::string("an other path is not an office stream: ") + path);
+  }
+  request.path = "/api/v1/planes/sampleapp-demo/office/stream";
+  request.method = "POST";
+  Expect(!PlaneOfficeStream::PlaneName(request).has_value(), "the stream is only GET");
+
+  request.method = "GET";
+  Expect(PlaneOfficeStream::StartAfter(request) == std::optional<std::int64_t>(0),
+         "a new client starts at the first event");
+  request.headers["last-event-id"] = "41";
+  Expect(PlaneOfficeStream::StartAfter(request) == std::optional<std::int64_t>(41),
+         "a client continues after Last-Event-ID");
+  request.query_params["after"] = "7";
+  Expect(PlaneOfficeStream::StartAfter(request) == std::optional<std::int64_t>(7),
+         "the after parameter comes before Last-Event-ID");
+  request.query_params["after"] = "-1";
+  Expect(!PlaneOfficeStream::StartAfter(request).has_value(), "after must be a whole number");
+
+  {
+    ScriptedOffice office;
+    office.Answer(200, {{"agents", nlohmann::json::array()}});
+    office.Answer(200, {{"events",
+                         {{{"seq", 5}, {"kind", "task"}},
+                          {{"seq", 3}, {"kind", "old"}},
+                          {{"seq", 6}, {"kind", "bad\nkind"}}}},
+                        {"last_seq", 6}});
+    office.Answer(200, {{"agents", {"a"}}});
+    office.Answer(200, {{"events", nlohmann::json::array()}, {"last_seq", 6}});
+    RecordingSink sink(2);
+    PlaneOfficeStream().Run(office, sink, 4);
+    Expect(sink.frames.size() == 4 &&
+               sink.frames[0] == R"(4 office.state {"agents":[]})" &&
+               sink.frames[1] == R"(5 office.task {"kind":"task","seq":5})" &&
+               sink.frames[2] == "6 office.badkind {\"kind\":\"bad\\nkind\",\"seq\":6}" &&
+               sink.frames[3] == R"(6 office.state {"agents":["a"]})",
+           "the stream must send the state, the new events and the state again");
+    Expect(office.calls.size() == 4 && office.calls[0] == "GET " &&
+               office.calls[1] == "GET /events?wait" && office.calls[3] == "GET /events?wait",
+           "the stream must only read the office");
+    Expect(sink.pauses.size() == 2 && sink.pauses[0] == std::chrono::seconds(1),
+           "the stream must wait when the office answers at once");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(404, {{"status", "error"}, {"error", {{"code", "office_disabled"}}}});
+    RecordingSink sink(5);
+    PlaneOfficeStream().Run(office, sink, 0);
+    Expect(sink.frames.size() == 1 &&
+               sink.frames[0] == R"(0 office.error {"error":"office_disabled","status":404})",
+           "a plane without an office must end the stream with an error frame");
+  }
+  {
+    ScriptedOffice office;
+    office.Answer(200, nlohmann::json::object());
+    office.Answer(503, {{"error", "busy"}});
+    RecordingSink sink(5);
+    PlaneOfficeStream().Run(office, sink, 9);
+    Expect(sink.frames.size() == 2 &&
+               sink.frames[1] == R"(9 office.error {"error":"busy","status":503})",
+           "an office failure must end the stream with an error frame");
+  }
+}
+
 }  // namespace
 
 int plane_office_service_tests() {
   UpstreamPaths();
   ProxyErrors();
-  std::cout << "Plane office service: upstream paths and proxy errors passed\n";
+  OfficeTurns();
+  OfficeStreams();
+  std::cout << "Plane office service: upstream paths, proxy errors, office turns and streams "
+               "passed\n";
   return 0;
 }

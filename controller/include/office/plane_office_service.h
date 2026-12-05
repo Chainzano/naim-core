@@ -29,6 +29,10 @@ class PlaneOfficeService final {
       const std::string& path_suffix,
       const std::map<std::string, std::string>& query,
       bool allow_wait = true);
+
+  // The error code of a failed answer. The office answers
+  // {"error": "<code>"}; the proxy answers {"error": {"code": "<code>"}}.
+  static std::string ErrorCode(const HttpResponse& response);
 };
 
 }  // namespace naim::controller

@@ -182,6 +182,9 @@ int ServeControllerHttp(
       [&](const HttpRequest& request) {
         return router.AuthorizeOperatorStream(request);
       },
+      [&](SocketHandle client_fd, const std::string&, const HttpRequest& request) {
+        router.StreamPlaneOffice(client_fd, request);
+      },
   });
 
   ControllerKnowledgeMaintenanceService knowledge_maintenance(
