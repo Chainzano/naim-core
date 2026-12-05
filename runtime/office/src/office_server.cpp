@@ -383,6 +383,11 @@ json OfficeServer::State() {
   for (auto task : store_.AppTasks()) {
     tasks.push_back(std::move(task));
   }
+  // A lease id lets its holder renew and finish the task. Readers of the state,
+  // such as the plane role keys, must not get it.
+  for (auto& task : tasks) {
+    task.erase("lease_id");
+  }
   return {{"plane", config_.plane_name},
           {"instance", config_.instance_name},
           {"settings", config_.office.ToJson()},

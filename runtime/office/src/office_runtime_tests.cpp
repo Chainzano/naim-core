@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -491,8 +492,13 @@ void FullCycle() {
   Expect(leased.at("state") == "leased" && leased.at("lease_id").is_string(),
          "the scheduler did not lease the application task");
   const auto lease_id = leased.at("lease_id").get<std::string>();
-  Expect(Call(server, "GET", "/v1/office").at("active_workers") == 1,
-         "the application task does not take a worker place");
+  const auto busy = Call(server, "GET", "/v1/office");
+  Expect(busy.at("active_workers") == 1, "the application task does not take a worker place");
+  const auto shown = std::find_if(busy.at("tasks").begin(), busy.at("tasks").end(),
+                                  [&](const json& task) { return task.at("id") == app_task.at("id"); });
+  Expect(shown != busy.at("tasks").end() && shown->at("state") == "leased" &&
+             !shown->contains("lease_id"),
+         "the office state does not show the leased task without its lease id");
   Call(server, "POST", task_path + "/renew", {{"lease_id", "wrong"}}, 409);
   Call(server, "POST", task_path + "/renew", {{"lease_id", lease_id}});
   Call(server, "POST", task_path + "/finish", {{"lease_id", lease_id}}, 400);
