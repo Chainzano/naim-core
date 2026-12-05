@@ -140,12 +140,20 @@ void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
   const naim::DesiredStatePlacementResolver placement_resolver(desired_state);
   if (const auto execution_node_name = placement_resolver.ExecutionNodeName();
       execution_node_name.has_value()) {
-    // The execution node and each node of placement.worker_nodes must be a
-    // connected worker host.
+    // Each plane node must be a registered, connected host. A node with a GPU
+    // runtime (workers, a replica infer) must be a worker host; a node with only
+    // plane services may also be a storage host.
     for (const auto& node : desired_state.nodes) {
-      const std::string field = node.name == *execution_node_name
-                                    ? "placement.execution_node"
-                                    : "placement.worker_nodes";
+      const bool gpu_node = PlaneNodeUsesGpuRuntime(desired_state, node.name);
+      const bool worker_node = std::any_of(
+          desired_state.instances.begin(), desired_state.instances.end(),
+          [&](const naim::InstanceSpec& instance) {
+            return instance.node_name == node.name &&
+                   instance.role == naim::InstanceRole::Worker;
+          });
+      const std::string field = node.name == *execution_node_name ? "placement.execution_node"
+                                : worker_node                       ? "placement.worker_nodes"
+                                                                    : "placement.services";
       const auto host = store.LoadRegisteredHost(node.name);
       if (!host.has_value()) {
         throw std::invalid_argument(
@@ -159,9 +167,14 @@ void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
         throw std::invalid_argument(
             field + " '" + node.name + "' is not currently connected");
       }
-      if (host->derived_role != "worker") {
+      if (gpu_node && host->derived_role != "worker") {
         throw std::invalid_argument(
-            field + " '" + node.name + "' must have derived_role=worker");
+            field + " '" + node.name + "' runs GPU services and must have derived_role=worker");
+      }
+      if (!gpu_node && host->derived_role != "worker" && host->derived_role != "storage" &&
+          !host->storage_role_enabled) {
+        throw std::invalid_argument(
+            field + " '" + node.name + "' must have derived_role=worker or storage");
       }
     }
   }

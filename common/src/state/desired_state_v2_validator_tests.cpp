@@ -2600,6 +2600,78 @@ int desired_state_v2_validator_tests() {
       std::cout << "ok: placement-execution-node" << '\n';
     }
 
+    {
+      const json service_nodes{
+          {"version", 2},
+          {"plane_name", "service-nodes"},
+          {"plane_mode", "llm"},
+          {"placement",
+           {{"execution_node", "gpu-node"},
+            {"services", {{"app", "storage-node"}, {"interaction", "storage-node"}}}}},
+          {"model",
+           {
+               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+               {"served_model_name", "qwen-services"},
+           }},
+          {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
+          {"infer", {{"replicas", 1}}},
+          {"app", {{"enabled", true}, {"image", "example/app:dev"}}},
+          {"skills", {{"enabled", true}}},
+      };
+      const auto state = RenderValid(service_nodes, "service-nodes");
+      const auto node_of = [&](naim::InstanceRole role) {
+        for (const auto& instance : state.instances) {
+          if (instance.role == role) {
+            return instance.node_name;
+          }
+        }
+        throw std::runtime_error("service-nodes: missing role " + naim::ToString(role));
+      };
+      Expect(state.nodes.size() == 2, "service-nodes: expected gpu-node and storage-node");
+      Expect(node_of(naim::InstanceRole::App) == "storage-node",
+             "service-nodes: app must run on placement.services.app");
+      Expect(node_of(naim::InstanceRole::Skills) == "storage-node",
+             "service-nodes: skills must follow the app");
+      Expect(node_of(naim::InstanceRole::Interaction) == "storage-node",
+             "service-nodes: interaction must run on placement.services.interaction");
+      Expect(node_of(naim::InstanceRole::Infer) == "gpu-node",
+             "service-nodes: infer must stay on the execution node");
+      Expect(node_of(naim::InstanceRole::Worker) == "gpu-node",
+             "service-nodes: the worker must stay on the execution node");
+      const auto projected = naim::DesiredStateV2Projector::Project(state);
+      Expect(projected.at("placement") == service_nodes.at("placement"),
+             "service-nodes: projector must keep placement.services");
+      const auto rendered_again = RenderValid(projected, "service-nodes-projected");
+      Expect(rendered_again.nodes.size() == state.nodes.size(),
+             "service-nodes: projected state must render the same nodes");
+      std::cout << "ok: service-nodes" << '\n';
+    }
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "unknown-service-node"},
+            {"plane_mode", "compute"},
+            {"placement",
+             {{"execution_node", "worker-a"}, {"services", {{"infer", "worker-b"}}}}},
+            {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+        },
+        "service-nodes-unknown-service");
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "app-node-and-app-host"},
+            {"plane_mode", "compute"},
+            {"placement",
+             {{"execution_node", "worker-a"},
+              {"services", {{"app", "worker-b"}}},
+              {"app_host", {{"address", "10.0.0.5"}, {"ssh_key_path", "/keys/app"}}}}},
+            {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+        },
+        "service-nodes-app-with-app-host");
+
     ExpectInvalid(
         json{
             {"version", 2},

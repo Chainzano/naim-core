@@ -1372,8 +1372,8 @@ void DesiredStateV2Validator::ValidateRemovedPlacementFields() const {
   const auto reject = [](const std::string& field) {
     throw std::runtime_error(
         "desired-state v2 " + field +
-        " is removed: use placement.execution_node, placement.worker_nodes, "
-        "worker.gpu_devices and storage");
+        " is removed: use placement.execution_node, placement.services, "
+        "placement.worker_nodes, worker.gpu_devices and storage");
   };
   if (value_.contains("topology")) {
     reject("topology");
@@ -1428,6 +1428,32 @@ void DesiredStateV2Validator::ValidateWorkerNodes(const nlohmann::json& worker_n
   }
 }
 
+// placement.services puts a plane service on its own node. The other
+// services run on placement.execution_node.
+void DesiredStateV2Validator::ValidateServiceNodes(const nlohmann::json& placement) const {
+  const auto& services = placement.at("services");
+  if (!services.is_object()) {
+    throw std::runtime_error("desired-state v2 placement.services must be an object");
+  }
+  static const std::set<std::string> kServices = {
+      "app", "skills", "webgateway", "interaction", "office"};
+  for (const auto& [service, node] : services.items()) {
+    if (!kServices.contains(service)) {
+      throw std::runtime_error(
+          "desired-state v2 placement.services." + service +
+          " is not supported: use app, skills, webgateway, interaction or office");
+    }
+    if (!node.is_string() || node.get_ref<const std::string&>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 placement.services." + service + " must be a non-empty string");
+    }
+  }
+  if (services.contains("app") && placement.contains("app_host")) {
+    throw std::runtime_error(
+        "desired-state v2 placement.services.app and placement.app_host cannot be used together");
+  }
+}
+
 void DesiredStateV2Validator::ValidatePlacement() const {
   if (!value_.contains("placement")) {
     return;
@@ -1441,6 +1467,9 @@ void DesiredStateV2Validator::ValidatePlacement() const {
   }
   if (placement.contains("worker_nodes")) {
     ValidateWorkerNodes(placement.at("worker_nodes"));
+  }
+  if (placement.contains("services")) {
+    ValidateServiceNodes(placement);
   }
   if (!placement.contains("app_host")) {
     return;

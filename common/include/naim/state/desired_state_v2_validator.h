@@ -19,6 +19,7 @@ class DesiredStateV2Validator final {
   void ValidateRemovedPlacementFields() const;
   void ValidatePlacement() const;
   void ValidateWorkerNodes(const nlohmann::json& worker_nodes) const;
+  void ValidateServiceNodes(const nlohmann::json& placement) const;
   void ValidateInfer() const;
   void ValidateReplicaWorkerNodes(int workers_per_replica) const;
   void ValidateWorker() const;

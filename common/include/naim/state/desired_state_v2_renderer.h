@@ -47,6 +47,9 @@ class DesiredStateV2Renderer final {
   std::string ResolveInferNodeName() const;
   std::string ResolveInferNodeName(int infer_index) const;
   std::string ResolveAppNodeName() const;
+  std::string ResolveServiceNodeName(const std::string& service,
+                                     const std::string& default_node) const;
+  const nlohmann::json& ServiceNodesJson() const;
   std::string ResolveWorkerNodeName(int worker_index) const;
   const nlohmann::json& WorkerNodesJson() const;
   std::optional<std::string> ResolveWorkerGpuDevice(int worker_index) const;

@@ -832,8 +832,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
   NormalizeInferenceSettings();
 }
 
-// The plane services run on the execution node. placement.worker_nodes can put
-// workers on other nodes.
+// The plane services run on the execution node. placement.services can put a
+// service, and placement.worker_nodes a worker, on another node.
 void DesiredStateV2Renderer::RenderNodes() {
   std::vector<std::string> node_names;
   constexpr std::string_view kNodePrefix = "node:";
@@ -843,11 +843,17 @@ void DesiredStateV2Renderer::RenderNodes() {
   } else {
     node_names.push_back("local-hostd");
   }
-  for (const auto& node_name : WorkerNodesJson()) {
-    const std::string name = node_name.get<std::string>();
+  const auto add_node = [&](const std::string& name) {
     if (std::find(node_names.begin(), node_names.end(), name) == node_names.end()) {
       node_names.push_back(name);
     }
+  };
+  for (const auto& node_name : WorkerNodesJson()) {
+    add_node(node_name.get<std::string>());
+  }
+  for (const auto& [service, node_name] : ServiceNodesJson().items()) {
+    (void)service;
+    add_node(node_name.get<std::string>());
   }
   for (const auto& node_name : node_names) {
     NodeInventory node;
@@ -1308,7 +1314,7 @@ void DesiredStateV2Renderer::RenderSkillsInstance() {
   skills.name = BuildSkillsInstanceName();
   skills.role = InstanceRole::Skills;
   skills.plane_name = state_.plane_name;
-  skills.node_name = ResolveAppNodeName();
+  skills.node_name = ResolveServiceNodeName("skills", ResolveAppNodeName());
   skills.image = skills_json_.value("image", std::string("naim/skills-runtime:dev"));
   skills.command =
       BuildCommandFromStartSpec(skills_json_.value("start", nlohmann::json::object()),
@@ -1425,7 +1431,7 @@ void DesiredStateV2Renderer::RenderWebGatewayInstance() {
   browsing.name = BuildWebGatewayInstanceName();
   browsing.role = InstanceRole::Browsing;
   browsing.plane_name = state_.plane_name;
-  browsing.node_name = ResolveAppNodeName();
+  browsing.node_name = ResolveServiceNodeName("webgateway", ResolveAppNodeName());
   browsing.image =
       browsing_json_.value("image", std::string("naim/webgateway-runtime:dev"));
   browsing.command =
@@ -1798,7 +1804,7 @@ void DesiredStateV2Renderer::RenderInteractionInstance() {
   interaction.name = BuildInteractionInstanceName();
   interaction.role = InstanceRole::Interaction;
   interaction.plane_name = state_.plane_name;
-  interaction.node_name = ResolveInferNodeName();
+  interaction.node_name = ResolveServiceNodeName("interaction", ResolveInferNodeName());
   interaction.image =
       state_.interaction.has_value() && state_.interaction->image.has_value()
           ? *state_.interaction->image
@@ -1893,7 +1899,7 @@ void DesiredStateV2Renderer::RenderOfficeInstance() {
   office.name = BuildOfficeInstanceName();
   office.role = InstanceRole::Office;
   office.plane_name = state_.plane_name;
-  office.node_name = ResolveInferNodeName();
+  office.node_name = ResolveServiceNodeName("office", ResolveInferNodeName());
   office.image = office_json.value("image", std::string("naim/skills-runtime:dev"));
   office.command = "/runtime/bin/naim-officed";
   office.private_disk_name = office.name + "-private";
@@ -2036,7 +2042,27 @@ std::string DesiredStateV2Renderer::ResolveInferNodeName(int infer_index) const 
 }
 
 std::string DesiredStateV2Renderer::ResolveAppNodeName() const {
-  return ResolveInferNodeName();
+  return ResolveServiceNodeName("app", ResolveInferNodeName());
+}
+
+// The node of placement.services.<service>, or the default node.
+std::string DesiredStateV2Renderer::ResolveServiceNodeName(
+    const std::string& service,
+    const std::string& default_node) const {
+  const auto& services = ServiceNodesJson();
+  if (services.contains(service)) {
+    return services.at(service).get<std::string>();
+  }
+  return default_node;
+}
+
+const nlohmann::json& DesiredStateV2Renderer::ServiceNodesJson() const {
+  static const nlohmann::json kNoServiceNodes = nlohmann::json::object();
+  if (!value_.contains("placement") || !value_.at("placement").is_object() ||
+      !value_.at("placement").contains("services")) {
+    return kNoServiceNodes;
+  }
+  return value_.at("placement").at("services");
 }
 
 std::string DesiredStateV2Renderer::ResolveWorkerNodeName(int worker_index) const {
