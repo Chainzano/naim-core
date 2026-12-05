@@ -28,7 +28,12 @@ std::optional<std::string> FindPlaneRuntimeToken(const DesiredState& state);
 // has no such instance.
 bool SetPlaneRuntimeToken(DesiredState* state, const std::string& token);
 
+// Also removes the plane link keys.
 void RemovePlaneRuntimeToken(DesiredState* state);
+
+// The key of the plane links (PlaneLinkSpec::key): HMAC-SHA256 of a fixed
+// label with the plane runtime token. A link service never gets the token.
+std::string PlaneLinkKey(const std::string& plane_runtime_token);
 
 // Compares a presented token with the plane token in constant time.
 bool PlaneRuntimeTokenMatches(std::string_view presented, std::string_view expected);

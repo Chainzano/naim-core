@@ -1,0 +1,285 @@
+#include "runtime/plane_link_relay.h"
+
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+#include "naim/security/crypto_utils.h"
+
+namespace naim::infer {
+
+namespace {
+
+constexpr const char* kHello = "NAIM-PLANE-LINK-1 ";
+constexpr std::size_t kMaxLine = 256;
+constexpr int kHandshakeSeconds = 10;
+constexpr int kConnectSeconds = 5;
+
+std::atomic<std::size_t> active_connections{0};
+std::atomic<std::size_t> relayed_connections{0};
+std::atomic<std::size_t> refused_connections{0};
+
+void Log(const std::string& message) {
+  std::cerr << "[naim-plane-link] " << message << "\n" << std::flush;
+}
+
+void SetTimeout(int fd, int option, int seconds) {
+  timeval value{};
+  value.tv_sec = seconds;
+  setsockopt(fd, SOL_SOCKET, option, &value, sizeof(value));
+}
+
+bool SendAll(int fd, const std::string& data) {
+  std::size_t sent = 0;
+  while (sent < data.size()) {
+    const ssize_t count = send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return false;
+    sent += static_cast<std::size_t>(count);
+  }
+  return true;
+}
+
+// Reads one line without the end of line. The handshake lines are short, so
+// the relay reads one byte at a time and never reads into the stream.
+bool ReadLine(int fd, std::string* line) {
+  line->clear();
+  char value = 0;
+  while (line->size() < kMaxLine) {
+    const ssize_t count = recv(fd, &value, 1, 0);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return false;
+    if (value == '\n') return true;
+    line->push_back(value);
+  }
+  return false;
+}
+
+int Connect(const std::string& host, int port) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* result = nullptr;
+  if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &result) != 0) {
+    return -1;
+  }
+  int fd = -1;
+  for (addrinfo* item = result; item != nullptr; item = item->ai_next) {
+    fd = socket(item->ai_family, item->ai_socktype | SOCK_CLOEXEC, item->ai_protocol);
+    if (fd < 0) continue;
+    // On Linux, SO_SNDTIMEO also limits connect().
+    SetTimeout(fd, SO_SNDTIMEO, kConnectSeconds);
+    if (connect(fd, item->ai_addr, item->ai_addrlen) == 0) {
+      SetTimeout(fd, SO_SNDTIMEO, 0);
+      break;
+    }
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(result);
+  return fd;
+}
+
+class ConnectionSlot final {
+ public:
+  explicit ConnectionSlot(std::size_t limit)
+      : taken_(active_connections.fetch_add(1) < limit) {}
+  ~ConnectionSlot() { active_connections.fetch_sub(1); }
+  ConnectionSlot(const ConnectionSlot&) = delete;
+  ConnectionSlot& operator=(const ConnectionSlot&) = delete;
+  bool taken() const { return taken_; }
+
+ private:
+  bool taken_;
+};
+
+}  // namespace
+
+PlaneLinkRelay::PlaneLinkRelay(Options options) : options_(std::move(options)) {}
+
+std::string PlaneLinkRelay::Proof(const std::string& key, const std::string& challenge) {
+  return ComputeHmacSha256Hex(key, "naim-plane-link-v1|" + challenge);
+}
+
+bool PlaneLinkRelay::ProofMatches(const std::string& key, const std::string& challenge,
+                                  const std::string& proof) {
+  const std::string expected = Proof(key, challenge);
+  if (proof.size() != expected.size()) return false;
+  unsigned char difference = 0;
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    difference |= static_cast<unsigned char>(expected[index] ^ proof[index]);
+  }
+  return difference == 0;
+}
+
+void PlaneLinkRelay::ParseTarget(const std::string& value, std::string* host, int* port) {
+  const std::size_t colon = value.rfind(':');
+  if (colon == std::string::npos || colon == 0 || colon + 1 >= value.size()) {
+    throw std::invalid_argument("the plane link target must be <host>:<port>: " + value);
+  }
+  std::string name = value.substr(0, colon);
+  if (name.size() > 2 && name.front() == '[' && name.back() == ']') {
+    name = name.substr(1, name.size() - 2);
+  }
+  std::size_t used = 0;
+  const int number = std::stoi(value.substr(colon + 1), &used);
+  if (used != value.size() - colon - 1 || number <= 0 || number > 65535) {
+    throw std::invalid_argument("the plane link target has a wrong port: " + value);
+  }
+  *host = std::move(name);
+  *port = number;
+}
+
+void PlaneLinkRelay::Pipe(int first, int second) {
+  std::array<pollfd, 2> fds{{{first, POLLIN, 0}, {second, POLLIN, 0}}};
+  std::array<bool, 2> open{true, true};
+  std::array<char, 64 * 1024> buffer{};
+  while (open[0] || open[1]) {
+    for (std::size_t index = 0; index < fds.size(); ++index) {
+      fds[index].events = open[index] ? POLLIN : 0;
+      fds[index].revents = 0;
+    }
+    if (poll(fds.data(), fds.size(), -1) < 0) {
+      if (errno == EINTR) continue;
+      return;
+    }
+    for (std::size_t index = 0; index < fds.size(); ++index) {
+      if (!open[index] || (fds[index].revents & (POLLIN | POLLHUP | POLLERR)) == 0) continue;
+      const int from = fds[index].fd;
+      const int to = fds[1 - index].fd;
+      const ssize_t count = recv(from, buffer.data(), buffer.size(), 0);
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) {
+        open[index] = false;
+        shutdown(to, SHUT_WR);
+        if (count < 0) return;
+        continue;
+      }
+      if (!SendAll(to, std::string(buffer.data(), static_cast<std::size_t>(count)))) return;
+    }
+  }
+}
+
+bool PlaneLinkRelay::HandshakeIn(int client) const {
+  const std::string challenge = ComputeSha256Hex(RandomTokenBase64(32));
+  SetTimeout(client, SO_RCVTIMEO, kHandshakeSeconds);
+  std::string proof;
+  const bool ok = SendAll(client, std::string(kHello) + challenge + "\n") &&
+                  ReadLine(client, &proof) && ProofMatches(options_.key, challenge, proof);
+  SetTimeout(client, SO_RCVTIMEO, 0);
+  return ok;
+}
+
+bool PlaneLinkRelay::HandshakeOut(int upstream) const {
+  SetTimeout(upstream, SO_RCVTIMEO, kHandshakeSeconds);
+  std::string hello;
+  if (!ReadLine(upstream, &hello) || !hello.starts_with(kHello)) {
+    return false;
+  }
+  const std::string challenge = hello.substr(std::strlen(kHello));
+  SetTimeout(upstream, SO_RCVTIMEO, 0);
+  return !challenge.empty() && SendAll(upstream, Proof(options_.key, challenge) + "\n");
+}
+
+void PlaneLinkRelay::Serve(int client) const {
+  const ConnectionSlot slot(options_.max_connections);
+  if (!slot.taken()) {
+    refused_connections.fetch_add(1);
+    close(client);
+    return;
+  }
+  if (options_.mode == Mode::In && !HandshakeIn(client)) {
+    refused_connections.fetch_add(1);
+    Log("refused a connection: the plane link key does not match");
+    close(client);
+    return;
+  }
+  const int upstream = Connect(options_.target_host, options_.target_port);
+  if (upstream < 0) {
+    Log("cannot connect to " + options_.target_host + ":" +
+        std::to_string(options_.target_port));
+    close(client);
+    return;
+  }
+  if (options_.mode == Mode::Out && !HandshakeOut(upstream)) {
+    refused_connections.fetch_add(1);
+    Log("the link-in service of " + options_.target_host + " refused the handshake");
+    close(upstream);
+    close(client);
+    return;
+  }
+  relayed_connections.fetch_add(1);
+  Pipe(client, upstream);
+  close(upstream);
+  close(client);
+}
+
+int PlaneLinkRelay::Run() {
+  if (options_.key.empty()) {
+    Log("NAIM_PLANE_LINK_KEY is empty");
+    return 2;
+  }
+  signal(SIGPIPE, SIG_IGN);
+  const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  const int reuse = 1;
+  setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_ANY);
+  address.sin_port = htons(static_cast<std::uint16_t>(options_.listen_port));
+  if (listener < 0 ||
+      bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+      listen(listener, 128) != 0) {
+    Log("cannot listen on port " + std::to_string(options_.listen_port) + ": " +
+        std::strerror(errno));
+    return 1;
+  }
+  std::ofstream(options_.ready_file) << "ready\n";
+  Log(std::string(options_.mode == Mode::In ? "link-in" : "link-out") + " listens on port " +
+      std::to_string(options_.listen_port) + " for " + options_.target_host + ":" +
+      std::to_string(options_.target_port));
+  auto last_report = std::chrono::steady_clock::now();
+  std::size_t reported_relayed = 0;
+  std::size_t reported_refused = 0;
+  while (true) {
+    pollfd item{listener, POLLIN, 0};
+    const int ready = poll(&item, 1, 60000);
+    if (ready > 0) {
+      const int client = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+      if (client >= 0) {
+        std::thread([this, client] { Serve(client); }).detach();
+      }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_report >= std::chrono::seconds(60)) {
+      const std::size_t relayed = relayed_connections.load();
+      const std::size_t refused = refused_connections.load();
+      if (relayed != reported_relayed || refused != reported_refused) {
+        Log("connections relayed=" + std::to_string(relayed - reported_relayed) +
+            " refused=" + std::to_string(refused - reported_refused) +
+            " active=" + std::to_string(active_connections.load()) + " in the last minute");
+        reported_relayed = relayed;
+        reported_refused = refused;
+      }
+      last_report = now;
+    }
+  }
+}
+
+}  // namespace naim::infer

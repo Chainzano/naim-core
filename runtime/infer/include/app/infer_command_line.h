@@ -26,6 +26,10 @@ struct InferCommandLineOptions {
   double gpu_memory_utilization = 0.9;
   bool apply = false;
   std::string probe_url;
+  // plane-link <in|out> --listen-port <port> --target <host>:<port>
+  std::string plane_link_mode;
+  int listen_port = 0;
+  std::string target;
 };
 
 class InferCommandLine final {

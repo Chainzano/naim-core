@@ -513,6 +513,49 @@ void AppendVoiceMakerServices(
   plan.services.push_back(std::move(gateway));
 }
 
+// The services of the plane links of this node (see PlaneLinkSpec). On the
+// gateway node, the link-out service has the name of the replica, so the
+// gateway infer calls it as a local replica. On the replica node, the link-in
+// service publishes the replica port on the link address of the node.
+void AppendPlaneLinkServices(NodeComposePlan& plan, const DesiredState& state) {
+  for (const auto& link : state.plane_links) {
+    const bool out = link.from_node == plan.node_name;
+    if (!out && link.to_node != plan.node_name) continue;
+    if (link.port <= 0 || link.image.empty())
+      throw std::runtime_error("plane link '" + link.name + "' has no port or image");
+    const std::string port = std::to_string(link.port);
+    ComposeService service;
+    service.inference_component = InferenceComponent::Link;
+    service.image = link.image;
+    if (out) {
+      service.name = link.name;
+      service.command = "/runtime/bin/naim-inferctl plane-link out --listen-port " + port +
+                        " --target " +
+                        (link.to_address.empty() ? link.to_node : link.to_address) + ":" + port;
+    } else {
+      service.name = "link-" + link.name;
+      service.depends_on = {link.name};
+      service.command = "/runtime/bin/naim-inferctl plane-link in --listen-port " + port +
+                        " --target " + link.name + ":" + port;
+      // Without the link address, hostd stops the apply with an error (see
+      // HostdDesiredStateApplySupport::RequireNodeComposePlan).
+      if (!link.to_address.empty())
+        service.published_ports.push_back({link.to_address, link.port, link.port});
+    }
+    service.environment = {{"NAIM_PLANE_NAME", state.plane_name},
+                           {"NAIM_PLANE_LINK_KEY", link.key}};
+    service.labels = {{"io.naim.plane-link", out ? "out" : "in"},
+                      {"io.naim.plane-link-replica", link.name}};
+    service.user = "10005:10005";
+    service.read_only_root = true;
+    service.tmpfs = {"/tmp:rw,nosuid,nodev"};
+    service.cap_drop = {"ALL"};
+    service.security_opts = {"no-new-privileges:true", "apparmor=naim-container-runtime"};
+    service.healthcheck = "CMD-SHELL test -f /tmp/naim-ready";
+    plan.services.push_back(std::move(service));
+  }
+}
+
 }  // namespace
 
 std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
@@ -545,6 +588,7 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
         plan.services.push_back(std::move(service));
       }
     }
+    AppendPlaneLinkServices(plan, state);
 
     for (const auto& instance : node_instances) {
       if (instance.role != InstanceRole::Infer && instance.role != InstanceRole::Worker) continue;

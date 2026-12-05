@@ -1,7 +1,14 @@
 #include "backend/http_hostd_backend.h"
 #include "naim/security/host_session_protocol.h"
 
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <stdexcept>
@@ -21,6 +28,75 @@ std::string JsonNullableStringOrEmpty(const nlohmann::json &payload,
     return {};
   }
   return it->get<std::string>();
+}
+
+// The address of this host on the network of the hosts: the plane links of
+// the other hosts connect to it (see naim::PlaneLinkSpec). It is
+// NAIM_HOSTD_LINK_ADDRESS, or the local address of the route to the
+// controller. A loopback address is not a link address.
+std::string HostLinkAddress(const std::string &controller_url) {
+  if (const char *value = std::getenv("NAIM_HOSTD_LINK_ADDRESS");
+      value != nullptr && *value != '\0') {
+    return value;
+  }
+  const std::size_t scheme = controller_url.find("://");
+  std::string authority =
+      controller_url.substr(scheme == std::string::npos ? 0 : scheme + 3);
+  authority = authority.substr(0, authority.find('/'));
+  std::string host = authority;
+  std::string port = "80";
+  if (!authority.empty() && authority.front() == '[') {
+    const std::size_t end = authority.find(']');
+    if (end == std::string::npos) return {};
+    host = authority.substr(1, end - 1);
+    if (end + 1 < authority.size() && authority[end + 1] == ':')
+      port = authority.substr(end + 2);
+  } else if (const std::size_t colon = authority.rfind(':');
+             colon != std::string::npos) {
+    host = authority.substr(0, colon);
+    port = authority.substr(colon + 1);
+  }
+  addrinfo hints{};
+  hints.ai_socktype = SOCK_DGRAM;
+  addrinfo *result = nullptr;
+  if (host.empty() ||
+      getaddrinfo(host.c_str(), port.c_str(), &hints, &result) != 0) {
+    return {};
+  }
+  std::string address;
+  // A UDP connect only selects the route; it sends no packet.
+  const int fd = socket(result->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  sockaddr_storage local{};
+  socklen_t local_size = sizeof(local);
+  if (fd >= 0 && connect(fd, result->ai_addr, result->ai_addrlen) == 0 &&
+      getsockname(fd, reinterpret_cast<sockaddr *>(&local), &local_size) == 0) {
+    char text[INET6_ADDRSTRLEN] = {};
+    const void *raw =
+        local.ss_family == AF_INET
+            ? static_cast<const void *>(
+                  &reinterpret_cast<const sockaddr_in *>(&local)->sin_addr)
+            : static_cast<const void *>(
+                  &reinterpret_cast<const sockaddr_in6 *>(&local)->sin6_addr);
+    if (inet_ntop(local.ss_family, raw, text, sizeof(text)) != nullptr) {
+      address = text;
+    }
+  }
+  if (fd >= 0) close(fd);
+  freeaddrinfo(result);
+  if (address.starts_with("127.") || address == "::1") return {};
+  return address;
+}
+
+nlohmann::json HeartbeatPayload(const std::string &controller_url,
+                                const std::string &node_name,
+                                const std::string &status_message) {
+  nlohmann::json payload{{"node_name", node_name},
+                         {"session_state", "connected"},
+                         {"status_message", status_message}};
+  if (const auto address = HostLinkAddress(controller_url); !address.empty()) {
+    payload["link_address"] = address;
+  }
+  return payload;
 }
 
 } // namespace
@@ -559,9 +635,7 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
     try {
       SendEncryptedControllerJsonRequest(
           "/api/v1/hostd/session/heartbeat",
-          nlohmann::json{{"node_name", node_name},
-                         {"session_state", "connected"},
-                         {"status_message", status_message}},
+          HeartbeatPayload(controller_url_, node_name, status_message),
           "session/heartbeat");
       return;
     } catch (const std::exception &) {
@@ -625,9 +699,7 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
     try {
       SendEncryptedControllerJsonRequest(
           "/api/v1/hostd/session/heartbeat",
-          nlohmann::json{{"node_name", node_name},
-                         {"session_state", "connected"},
-                         {"status_message", status_message}},
+          HeartbeatPayload(controller_url_, node_name, status_message),
           "session/heartbeat");
       return;
     } catch (const std::exception &error) {

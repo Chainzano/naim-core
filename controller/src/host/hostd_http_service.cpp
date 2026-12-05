@@ -5,6 +5,9 @@
 
 #include "telemetry/telemetry_live_store.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -379,6 +382,18 @@ json ParseCapabilitiesJson(const std::string& capabilities_json) {
   }
   const json parsed = json::parse(capabilities_json, nullptr, false);
   return parsed.is_discarded() ? json::object() : parsed;
+}
+
+// The link address of a host (see naim::PlaneLinkSpec) must be one IP
+// address that is not a loopback or unspecified address.
+bool IsUsableLinkAddress(const std::string& value) {
+  in_addr ipv4{};
+  in6_addr ipv6{};
+  if (inet_pton(AF_INET, value.c_str(), &ipv4) == 1) {
+    return !value.starts_with("127.") && value != "0.0.0.0";
+  }
+  return inet_pton(AF_INET6, value.c_str(), &ipv6) == 1 && value != "::1" &&
+         value != "::";
 }
 
 bool IsUsableAbsoluteHostPath(const std::string& value) {
@@ -1716,6 +1731,18 @@ HttpResponse HostdHttpService::HandleSessionHeartbeat(
     current.status_message =
         decrypted.value("status_message", std::string("heartbeat"));
     context.UpdateHeartbeat(current);
+    if (decrypted.contains("link_address") &&
+        decrypted.at("link_address").is_string()) {
+      const std::string link_address =
+          decrypted.at("link_address").get<std::string>();
+      json capabilities = ParseCapabilitiesJson(current.capabilities_json);
+      if (IsUsableLinkAddress(link_address) &&
+          capabilities.value("link_address", json()) != json(link_address)) {
+        capabilities["link_address"] = link_address;
+        current.capabilities_json = capabilities.dump();
+        context.UpdateInventory(current);
+      }
+    }
     return context.EncryptedResponse(
         &current,
         "session/heartbeat",

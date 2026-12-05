@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -476,6 +477,20 @@ json DesiredStateToJson(const DesiredState& state) {
   for (const auto& instance : state.instances) {
     result["instances"].push_back(RuntimeCodecs::ToJson(instance));
   }
+  if (!state.plane_links.empty()) {
+    result["plane_links"] = json::array();
+    for (const auto& link : state.plane_links) {
+      result["plane_links"].push_back({{"name", link.name},
+                                       {"from_node", link.from_node},
+                                       {"to_node", link.to_node},
+                                       {"port", link.port},
+                                       {"image", link.image},
+                                       {"to_address", link.to_address}});
+      if (!link.key.empty()) {
+        result["plane_links"].back()["key"] = link.key;
+      }
+    }
+  }
 
   return result;
 }
@@ -880,6 +895,17 @@ DesiredState DesiredStateFromJson(const json& value) {
   for (const auto& instance : value.value("instances", json::array())) {
     state.instances.push_back(RuntimeCodecs::InstanceSpecFromJson(instance));
   }
+  for (const auto& item : value.value("plane_links", json::array())) {
+    PlaneLinkSpec link;
+    link.name = item.value("name", std::string{});
+    link.from_node = item.value("from_node", std::string{});
+    link.to_node = item.value("to_node", std::string{});
+    link.port = item.value("port", 0);
+    link.image = item.value("image", std::string{});
+    link.to_address = item.value("to_address", std::string{});
+    link.key = item.value("key", std::string{});
+    state.plane_links.push_back(std::move(link));
+  }
 
   if (state.worker_group.members.empty()) {
     if (!state.runtime_gpu_nodes.empty()) {
@@ -949,6 +975,48 @@ DesiredState DesiredStateFromJson(const json& value) {
   return state;
 }
 
+// The links of the replicas of the gateway infer on other nodes. Only a full
+// state has all replicas. A node slice keeps the links it got.
+std::vector<PlaneLinkSpec> PlaneLinksOf(const DesiredState& state) {
+  const auto gateway = std::find_if(
+      state.instances.begin(), state.instances.end(), [](const InstanceSpec& instance) {
+        return instance.role == InstanceRole::Infer &&
+               instance.environment.count("NAIM_REPLICA_UPSTREAMS") > 0;
+      });
+  if (gateway == state.instances.end()) {
+    return state.plane_links;
+  }
+  std::vector<PlaneLinkSpec> links;
+  std::istringstream upstreams(gateway->environment.at("NAIM_REPLICA_UPSTREAMS"));
+  for (std::string url; std::getline(upstreams, url, ',');) {
+    // "http://<replica>:<port>"
+    const std::size_t start = url.find("://");
+    const std::string authority = url.substr(start == std::string::npos ? 0 : start + 3);
+    const std::size_t colon = authority.rfind(':');
+    if (colon == std::string::npos) {
+      continue;
+    }
+    const std::string name = authority.substr(0, colon);
+    const auto replica = std::find_if(
+        state.instances.begin(), state.instances.end(),
+        [&](const InstanceSpec& instance) { return instance.name == name; });
+    if (replica == state.instances.end()) {
+      return state.plane_links;
+    }
+    if (replica->node_name == gateway->node_name) {
+      continue;
+    }
+    PlaneLinkSpec link;
+    link.name = name;
+    link.from_node = gateway->node_name;
+    link.to_node = replica->node_name;
+    link.port = std::stoi(authority.substr(colon + 1));
+    link.image = replica->image;
+    links.push_back(std::move(link));
+  }
+  return links;
+}
+
 }  // namespace
 
 DesiredState SliceDesiredStateForNode(
@@ -992,6 +1060,11 @@ DesiredState SliceDesiredStateForNode(
   for (const auto& instance : state.instances) {
     if (instance.node_name == node_name) {
       result.instances.push_back(instance);
+    }
+  }
+  for (const auto& link : PlaneLinksOf(state)) {
+    if (link.from_node == node_name || link.to_node == node_name) {
+      result.plane_links.push_back(link);
     }
   }
 

@@ -898,12 +898,29 @@ std::vector<HostAssignment> WithPlaneRuntimeTokens(
         [](const InstanceSpec &instance) {
           return UsesPlaneRuntimeToken(instance.role);
         });
-    if (!uses_token) {
+    if (!uses_token && state.plane_links.empty()) {
       continue;
     }
     const std::string token = store->LoadOrCreatePlaneRuntimeToken(
         state.plane_name.empty() ? assignment.plane_name : state.plane_name);
-    if (SetPlaneRuntimeToken(&state, token)) {
+    bool updated = SetPlaneRuntimeToken(&state, token);
+    // A plane link gets the key and the link address of the replica node. The
+    // hostd of the replica node reports this address (see `link_address` in
+    // the host capabilities).
+    for (auto &link : state.plane_links) {
+      link.key = PlaneLinkKey(token);
+      const auto host = store->LoadRegisteredHost(link.to_node);
+      if (host.has_value()) {
+        const auto capabilities =
+            nlohmann::json::parse(host->capabilities_json, nullptr, false);
+        if (capabilities.is_object() && capabilities.contains("link_address") &&
+            capabilities.at("link_address").is_string()) {
+          link.to_address = capabilities.at("link_address").get<std::string>();
+        }
+      }
+      updated = true;
+    }
+    if (updated) {
       assignment.desired_state_json = SerializeDesiredStateJson(state);
     }
   }

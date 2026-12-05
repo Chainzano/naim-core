@@ -78,6 +78,25 @@ struct PublishedPort {
   int container_port = 0;
 };
 
+// A TCP channel from the gateway infer to a llama.cpp replica on another node.
+// The model containers have no network outside their node. On the gateway
+// node, a link-out service has the name of the replica and sends the stream to
+// the link address of the replica node. There, a link-in service checks the
+// plane link key and sends the stream to the replica.
+struct PlaneLinkSpec {
+  std::string name;        // The replica infer instance.
+  std::string from_node;   // The node of the gateway infer.
+  std::string to_node;     // The node of the replica.
+  int port = 0;            // The gateway port of the replica.
+  std::string image;       // The infer image with naim-inferctl.
+  // The link address of to_node (its address on the private network of the
+  // hosts). The controller sets it only in host assignments.
+  std::string to_address;
+  // The plane link key (HMAC of the plane runtime token). The controller sets
+  // it only in host assignments; the stored and reported states never hold it.
+  std::string key;
+};
+
 enum class GpuShareMode {
   Exclusive,
   Shared,
@@ -529,6 +548,7 @@ struct DesiredState {
   std::vector<NodeInventory> nodes;
   std::vector<DiskSpec> disks;
   std::vector<InstanceSpec> instances;
+  std::vector<PlaneLinkSpec> plane_links;
 };
 
 struct ComposeVolume {
@@ -539,7 +559,7 @@ struct ComposeVolume {
 
 // Internal planner output, never read from instance labels or environment.
 enum class VoiceMakerComponent { None, Gateway, Model };
-enum class InferenceComponent { None, Model, Worker, Interaction };
+enum class InferenceComponent { None, Model, Worker, Interaction, Link };
 
 struct ComposeService {
   std::string name;

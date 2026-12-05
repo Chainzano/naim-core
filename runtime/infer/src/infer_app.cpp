@@ -16,6 +16,7 @@
 #include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/llama_server_runtime.h"
 #include "runtime/local_runtime.h"
+#include "runtime/plane_link_relay.h"
 #include "runtime/vllm_launch_argument_builder.h"
 #include "runtime/vllm_runtime.h"
 #include "naim/runtime/model_adapter.h"
@@ -48,6 +49,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -175,13 +177,58 @@ std::optional<std::string> ResolveRuntimeObservedUpstreamBaseUrl(const RuntimeCo
   return std::nullopt;
 }
 
+bool ProbeUrl(const std::string& url);
+
+// The gateway infer sends requests only to the replicas that answer /health.
+// One thread for each replica checks it every 2 seconds. When no replica
+// answers, the gateway uses all of them.
+class ReplicaHealth final {
+ public:
+  // The replicas of a gateway do not change while it runs.
+  static const ReplicaHealth& For(const std::vector<std::string>& upstreams) {
+    static const ReplicaHealth instance(upstreams);
+    return instance;
+  }
+
+  std::vector<std::string> Routable() const {
+    std::vector<std::string> result;
+    for (std::size_t index = 0; index < upstreams_.size(); ++index) {
+      if (healthy_[index].load(std::memory_order_relaxed)) {
+        result.push_back(upstreams_[index]);
+      }
+    }
+    return result.empty() ? upstreams_ : result;
+  }
+
+ private:
+  explicit ReplicaHealth(std::vector<std::string> upstreams)
+      : upstreams_(std::move(upstreams)),
+        healthy_(std::make_unique<std::atomic<bool>[]>(upstreams_.size())) {
+    for (std::size_t index = 0; index < upstreams_.size(); ++index) {
+      healthy_[index].store(true);
+      std::thread([this, index] {
+        while (true) {
+          const bool healthy = ProbeUrl(upstreams_[index] + "/health");
+          if (healthy_[index].exchange(healthy) != healthy) {
+            std::cerr << "[naim-infer] replica " << upstreams_[index] << " is "
+                      << (healthy ? "available" : "unavailable") << std::endl;
+          }
+          std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+      }).detach();
+    }
+  }
+
+  const std::vector<std::string> upstreams_;
+  const std::unique_ptr<std::atomic<bool>[]> healthy_;
+};
+
 std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& config) {
   if (!config.replica_upstreams.empty()) {
     static std::atomic<std::uint64_t> next_replica{0};
     const std::uint64_t slot = next_replica.fetch_add(1, std::memory_order_relaxed);
-    const std::string& base_url =
-        config.replica_upstreams[slot % config.replica_upstreams.size()];
-    return ParseHttpUrl(base_url);
+    const auto routable = ReplicaHealth::For(config.replica_upstreams).Routable();
+    return ParseHttpUrl(routable[slot % routable.size()]);
   }
   const auto observed_base_urls = prewarm_support::ObservedReadyReplicaLeaderBaseUrls(config);
   const auto routable_base_urls =
@@ -1941,6 +1988,16 @@ int InferApp::Run() {
     const InferCommandLineOptions args = InferCommandLine().Parse(argc_, argv_);
     if (args.command == "probe-url") {
       return ProbeUrl(args.probe_url) ? 0 : 1;
+    }
+    if (args.command == "plane-link") {
+      PlaneLinkRelay::Options link;
+      link.mode = args.plane_link_mode == "in" ? PlaneLinkRelay::Mode::In
+                                               : PlaneLinkRelay::Mode::Out;
+      link.listen_port = args.listen_port;
+      PlaneLinkRelay::ParseTarget(args.target, &link.target_host, &link.target_port);
+      const char* key = std::getenv("NAIM_PLANE_LINK_KEY");
+      link.key = key == nullptr ? "" : key;
+      return PlaneLinkRelay(std::move(link)).Run();
     }
 
     if (args.command == "list-profiles") {
