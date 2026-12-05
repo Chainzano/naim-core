@@ -2297,6 +2297,7 @@ export function useOperatorState() {
     Boolean(desiredState?.browsing?.enabled);
   const knowledgeEnabled =
     Boolean(desiredStateV2?.knowledge?.enabled) || Boolean(desiredState?.knowledge?.enabled);
+  const officeEnabled = llmPlane && Boolean(desiredStateV2?.office?.enabled);
   const selectedKnowledgeIds = selectedKnowledgeIdsFromDesiredState(desiredStateV2 || desiredState);
   const knowledgeContextPolicy = knowledgeContextPolicyFromDesiredState(desiredStateV2 || desiredState);
   const dashboardSkillsSummary = dashboard?.skills || {
@@ -3073,10 +3074,13 @@ export function useOperatorState() {
     });
   }, [activeModelCount]);
   useEffect(() => {
-    if (!llmPlane && (selectedTab === "interaction" || selectedTab === "knowledge")) {
+    if (
+      (!llmPlane && (selectedTab === "interaction" || selectedTab === "knowledge")) ||
+      (!officeEnabled && selectedTab === "office")
+    ) {
       setSelectedTab("status");
     }
-  }, [llmPlane, selectedTab]);
+  }, [llmPlane, officeEnabled, selectedTab]);
   useEffect(() => {
     if (selectedTab !== "interaction") {
       return;
@@ -3204,6 +3208,7 @@ export function useOperatorState() {
     isStorageRoleSelected,
     knowledgeContextPolicy,
     knowledgeEnabled,
+    officeEnabled,
     knowledgeGraphSummary,
     knowledgeVaultGraph,
     knowledgeVaultGraphBusy,
