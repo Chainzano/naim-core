@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -136,6 +138,86 @@ void LeasesAndRestart() {
     // The writer role differs: a free agent takes the new role.
     const auto writer = store.LeaseNextTask(1, 30);
     Expect(writer && writer->agent.at("role") == "writer", "the role of the agent did not change");
+  }
+  std::filesystem::remove(path);
+}
+
+// Application tasks: role priority, lease, finish, cancel, expiry and restart.
+void AppTasksAndPriority() {
+  const auto path = TempDb("app-tasks");
+  const auto config = OfficeConfig::FromJson(
+      json{{"limits", {{"max_agents", 4}, {"max_active_workers", 2}, {"lease_seconds", 30}}},
+           {"roles", json::array({{{"name", "planner"}, {"prompt", "You plan."},
+                                   {"priority", 5}},
+                                  {{"name", "classifier"}, {"prompt", "You classify."},
+                                   {"priority", 0}}})}},
+      {"infer", "skills"});
+  std::string kept;
+  {
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.RecoverAfterRestart();
+    Expect(store.Roles().at(0).at("name") == "classifier", "the roles are not in priority order");
+    bool refused = false;
+    try {
+      store.CreateAppTask("unknown", "x", "sampleapp");
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    Expect(refused, "an unknown role got an application task");
+
+    // The planner task is older, but the classifier role has priority 0.
+    const auto planner = store.CreateAppTask("planner", "Plan", "sampleapp").at("id").get<std::string>();
+    const auto classifier =
+        store.CreateAppTask("classifier", "Classify", "sampleapp").at("id").get<std::string>();
+    Expect(store.AppTasks().size() == 2, "the board does not show two application tasks");
+    std::optional<json> waited;
+    std::thread waiter([&] { waited = store.WaitAppTask(classifier, 10000); });
+    const auto first = store.LeaseNextTask(4, 30);
+    waiter.join();
+    Expect(first && first->task.at("id") == classifier, "the important role was not leased first");
+    Expect(first->agent.at("room") == "infer", "the agent of an application task is not in infer");
+    Expect(waited && waited->at("state") == "leased" &&
+               waited->at("lease_id") == first->lease_id,
+           "the waiting application did not get the lease");
+    const auto second = store.LeaseNextTask(4, 30);
+    Expect(second && second->task.at("id") == planner, "the planner task was not leased second");
+    Expect(store.LeasedAppTasks() == 2, "the leased application tasks are not counted");
+
+    Expect(!store.FinishAppTask(classifier, "wrong", true, ""), "a wrong lease finished a task");
+    Expect(store.FinishAppTask(classifier, first->lease_id, true, "classified"),
+           "the application could not finish its task");
+    Expect(TaskState(store, classifier) == "done", "the finished task is not done");
+    Expect(store.Agent(first->agent.at("id").get<std::string>())->at("state") == "idle",
+           "the agent of the finished task is not idle");
+    Expect(store.CancelAppTask(planner), "the leased task was not cancelled");
+    Expect(!store.CancelAppTask(planner), "an ended task was cancelled again");
+    Expect(TaskState(store, planner) == "cancelled", "the cancelled task has a wrong state");
+    Expect(store.Agent(second->agent.at("id").get<std::string>())->at("state") == "idle",
+           "the agent of the cancelled task is not idle");
+    Expect(store.AppTasks().empty() && store.LeasedAppTasks() == 0,
+           "ended application tasks stay on the board");
+
+    // An application that does not renew its lease fails the task.
+    const auto lost = store.CreateAppTask("planner", "Lost", "sampleapp").at("id").get<std::string>();
+    const auto lease = store.LeaseNextTask(4, 30);
+    Expect(lease && store.RenewLease(lost, lease->lease_id, -1), "the lease was not renewed");
+    Expect(store.ReapExpiredLeases() >= 1, "the expired application lease was not reaped");
+    Expect(TaskState(store, lost) == "failed", "the expired application task did not fail");
+    Expect(!store.FinishAppTask(lost, lease->lease_id, true, ""), "a lost lease finished a task");
+
+    kept = store.CreateAppTask("classifier", "Kept", "sampleapp").at("id").get<std::string>();
+    Expect(store.LeaseNextTask(4, 30).has_value(), "the kept task was not leased");
+  }
+  {
+    // The application runs its call outside the office: a restart keeps the lease.
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.RecoverAfterRestart();
+    Expect(TaskState(store, kept) == "leased", "the restart dropped the application lease");
+    const auto owner = store.Task(kept)->at("owner").get<std::string>();
+    Expect(store.Agent(owner)->at("state") == "working", "the restart stopped the agent");
+    Expect(!store.WaitAppTask("task-missing", 0).has_value(), "a missing task was found");
   }
   std::filesystem::remove(path);
 }
@@ -398,6 +480,37 @@ void FullCycle() {
     const auto office = Call(server, "GET", "/v1/office");
     return office.at("orchestrator").at("state") == "idle" && office.at("active_workers") == 0;
   }, "the office did not become idle");
+
+  // An application task through the API: the scheduler leases it, the
+  // application renews and finishes the lease.
+  Call(server, "POST", "/v1/office/tasks", {{"role", "nobody"}, {"title", "x"}}, 400);
+  Call(server, "POST", "/v1/office/tasks", {{"role", "writer"}}, 400);
+  const auto app_task = Call(server, "POST", "/v1/office/tasks",
+                             {{"role", "writer"}, {"title", "Write"}, {"origin", "sampleapp"}}, 201);
+  const auto task_path = "/v1/office/tasks/" + app_task.at("id").get<std::string>();
+  const auto leased = Call(server, "GET", task_path + "?wait_ms=10000");
+  Expect(leased.at("state") == "leased" && leased.at("lease_id").is_string(),
+         "the scheduler did not lease the application task");
+  const auto lease_id = leased.at("lease_id").get<std::string>();
+  const auto busy = Call(server, "GET", "/v1/office");
+  Expect(busy.at("active_workers") == 1, "the application task does not take a worker place");
+  const auto shown = std::find_if(busy.at("tasks").begin(), busy.at("tasks").end(),
+                                  [&](const json& task) { return task.at("id") == app_task.at("id"); });
+  Expect(shown != busy.at("tasks").end() && shown->at("state") == "leased" &&
+             !shown->contains("lease_id"),
+         "the office state does not show the leased task without its lease id");
+  Call(server, "POST", task_path + "/renew", {{"lease_id", "wrong"}}, 409);
+  Call(server, "POST", task_path + "/renew", {{"lease_id", lease_id}});
+  Call(server, "POST", task_path + "/finish", {{"lease_id", lease_id}}, 400);
+  const auto finished = Call(server, "POST", task_path + "/finish",
+                             {{"lease_id", lease_id}, {"ok", true}, {"reason", "written"}});
+  Expect(finished.at("state") == "done", "the finished application task is not done");
+  Call(server, "POST", task_path + "/cancel", json::object(), 409);
+  Call(server, "GET", "/v1/office/tasks/task-missing", nullptr, 404);
+  // A task of a goal is not an application task.
+  Call(server, "GET",
+       "/v1/office/tasks/" + done.at("tasks").at(0).at("id").get<std::string>(), nullptr, 404);
+
   const auto events = Call(server, "GET", "/v1/office/events?after=0&limit=1000");
   Expect(events.at("events").size() > 10 && events.at("last_seq").get<int>() > 10,
          "the event stream is empty");
@@ -415,10 +528,11 @@ void FullCycle() {
 
 int office_runtime_tests() {
   LeasesAndRestart();
+  AppTasksAndPriority();
   MessagesAndLoops();
   EffectRules();
   FullCycle();
-  std::cout << "Office runtime: leases, restart, mailboxes, loop detection, effect rules and "
-               "the orchestrator cycle passed\n";
+  std::cout << "Office runtime: leases, restart, application tasks, mailboxes, loop detection, "
+               "effect rules and the orchestrator cycle passed\n";
   return 0;
 }

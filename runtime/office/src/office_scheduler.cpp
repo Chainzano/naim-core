@@ -63,7 +63,9 @@ void OfficeScheduler::Wake() {
   wake_.notify_all();
 }
 
-int OfficeScheduler::ActiveWorkers() const { return active_workers_.load(); }
+int OfficeScheduler::ActiveWorkers() const {
+  return active_workers_.load() + store_.LeasedAppTasks();
+}
 
 bool OfficeScheduler::OrchestratorBusy() const { return orchestrator_busy_.load(); }
 
@@ -135,10 +137,15 @@ void OfficeScheduler::Tick() {
       });
     }
   }
-  while (active_workers_.load() < config_.limits.max_active_workers) {
+  // A leased application task takes a worker place too: its application runs
+  // the model call.
+  while (ActiveWorkers() < config_.limits.max_active_workers) {
     auto lease = store_.LeaseNextTask(config_.limits.max_agents, config_.limits.lease_seconds);
     if (!lease) {
       break;
+    }
+    if (lease->task.value("kind", std::string("goal")) == "app") {
+      continue;
     }
     ++active_workers_;
     Launch([this, lease = std::move(*lease)] {

@@ -17,6 +17,7 @@
 #include "interaction/interaction_dispatch_registry.h"
 #include "interaction/managed_operations_http_service.h"
 #include "infra/controller_network_manager.h"
+#include "office/plane_office_stream.h"
 #include "telemetry/telemetry_live_store.h"
 #include <naim/state/state_json_runtime_codecs.h>
 
@@ -763,6 +764,11 @@ int ControllerHttpServer::Serve(const Config& config) {
       if (request.method == "GET" && request.path == "/api/v1/live/stream") {
         StreamLiveSse(
             client_fd, db_path, request, deps.build_event_payload_item, state);
+        return;
+      }
+      if (deps.stream_plane_office_sse &&
+          PlaneOfficeStream::PlaneName(request).has_value()) {
+        deps.stream_plane_office_sse(client_fd, db_path, request);
         return;
       }
       if (deps.parse_interaction_stream_plane_name(request.method, request.path)

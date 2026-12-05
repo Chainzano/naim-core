@@ -202,7 +202,8 @@ int desired_state_v2_validator_tests() {
                                     {"arguments", {{"device", {"kitchen_light"}}}}}})}}}}},
         {"roles", json::array({{{"name", "operator"},
                                 {"prompt", "You run device actions."},
-                                {"tools", {"device_action"}}}})},
+                                {"tools", {"device_action"}},
+                                {"priority", 0}}})},
         {"rooms", json::array({{{"name", "Hands"}, {"tools", {"device_action"}}}})}};
     auto with_office = llama_state;
     with_office["office"] = office;
@@ -272,6 +273,12 @@ int desired_state_v2_validator_tests() {
     expect_invalid_office("office-role-unknown-tool",
                           [](json& o) { o["roles"][0]["tools"] = {"file_delete"}; });
     expect_invalid_office("office-role-name", [](json& o) { o["roles"][0]["name"] = "Bad Name"; });
+    expect_invalid_office("office-role-priority-range",
+                          [](json& o) { o["roles"][0]["priority"] = 101; });
+    expect_invalid_office("office-role-priority-negative",
+                          [](json& o) { o["roles"][0]["priority"] = -1; });
+    expect_invalid_office("office-role-priority-text",
+                          [](json& o) { o["roles"][0]["priority"] = "1"; });
     expect_invalid_office("office-room-unknown-tool",
                           [](json& o) { o["rooms"][0]["tools"] = {"nothing"}; });
     expect_invalid_office("office-policy-not-external", [](json& o) {
@@ -804,6 +811,23 @@ int desired_state_v2_validator_tests() {
       prefix_match["runtime"]["distributed_backend"] = "llama_rpc";
       ExpectInvalid(prefix_match, "vllm-prefix-match-other-engine");
       std::cout << "ok: vllm-prefix-match" << '\n';
+
+      // llama.cpp: a plane without the prompt cache (managed inference).
+      json llama_isolated = prefix_match;
+      llama_isolated["plane_name"] = "llama-prompt-cache-off";
+      llama_isolated["runtime"].erase("prefix_match_unit");
+      llama_isolated["runtime"].erase("distributed_backend");
+      llama_isolated["runtime"]["enable_prefix_caching"] = false;
+      llama_isolated["infer"] = {{"replicas", 1}};
+      const auto llama_state = RenderValid(llama_isolated, "llama-prompt-cache-off");
+      Expect(!llama_state.inference.enable_prefix_caching,
+             "llama-prompt-cache-off: renderer should keep the disabled cache");
+      const auto llama_runtime_config = json::parse(
+          naim::RenderInferRuntimeConfigJsonForInstance(
+              llama_state, "infer-llama-prompt-cache-off"));
+      Expect(!llama_runtime_config.at("inference").at("enable_prefix_caching").get<bool>(),
+             "llama-prompt-cache-off: runtime config should disable the cache");
+      std::cout << "ok: llama-prompt-cache-off" << '\n';
     }
 
     {

@@ -18,6 +18,9 @@
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_sse_frame_builder.h"
+#include "interaction/interaction_stream_http_error_response_builder.h"
+#include "office/plane_office_call_turn.h"
+#include "office/plane_office_transport.h"
 #include "knowledge/knowledge_owner_identity.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "skills/plane_skills_service.h"
@@ -515,8 +518,29 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }
+  // A plane-scoped service with an office role waits for the turn of the role
+  // before the stream starts, as in a call without a stream.
+  const auto& setup = *setup_result.setup;
+  std::unique_ptr<naim::controller::PlaneOfficeCallTurn> office_turn;
+  try {
+    office_turn = naim::controller::PlaneOfficeCallTurn::Take(
+        request.headers, setup.request_context.owner_kind, request_id, "interaction",
+        std::chrono::milliseconds(setup.request_context.dispatch_timeout_ms), [&] {
+          return std::make_unique<naim::controller::PlaneOfficeTransport>(db_path,
+                                                                         setup.plane_name);
+        });
+  } catch (const naim::controller::OfficeTurnError& error) {
+    support_.SendHttpResponse(
+        client_fd, naim::controller::InteractionStreamHttpErrorResponseBuilder{}.Build(
+                       error.status(), request_id, error.code(), error.what(),
+                       error.retryable(), setup.plane_name));
+    support_.ShutdownAndCloseSocket(client_fd);
+    return;
+  }
 
   StreamPreparedInteractionSse(client_fd, db_path, request_id, std::move(*setup_result.setup));
+  if (office_turn)
+    office_turn->Finish(true, "stream ended");
 }
 
 void InteractionHttpService::StreamPreparedInteractionSse(

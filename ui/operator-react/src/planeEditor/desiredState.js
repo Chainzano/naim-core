@@ -1,3 +1,4 @@
+import { buildOfficeDesiredState } from "./office.js";
 import { buildSkillProgramsState } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, DEFAULT_SUPPORTED_RESPONSE_LANGUAGES, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_ENGINE, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_LANGUAGES, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
 import { mtpControlsAvailable, reasoningControlsAvailable } from "./validation.js";
@@ -129,6 +130,9 @@ export function buildDesiredStateV2FromForm(form) {
   }
 
   if (form.planeMode === "llm") {
+    // Both engines: managed inference needs the cache off (no data of one
+    // request stays for the next).
+    desiredState.runtime.enable_prefix_caching = Boolean(form.prefixCachingEnabled);
     if (form.runtimeEngine === "vllm") {
       if (Number(form.maxNumBatchedTokens) > 0) {
         desiredState.runtime.max_num_batched_tokens = Math.trunc(
@@ -164,10 +168,7 @@ export function buildDesiredStateV2FromForm(form) {
       if (form.vllmLanguageModelOnly) {
         desiredState.runtime.language_model_only = true;
       }
-      desiredState.runtime.enable_prefix_caching = Boolean(
-        form.vllmPrefixCachingEnabled,
-      );
-      if (form.vllmPrefixCachingEnabled && Number(form.vllmPrefixMatchUnit) > 0) {
+      if (form.prefixCachingEnabled && Number(form.vllmPrefixMatchUnit) > 0) {
         desiredState.runtime.prefix_match_unit = Number(form.vllmPrefixMatchUnit);
       }
       if (
@@ -692,6 +693,10 @@ export function buildDesiredStateV2FromForm(form) {
     Object.keys(form.interactionProfiles).length > 0
   ) {
     desiredState.interaction.profiles = form.interactionProfiles;
+  }
+  const office = buildOfficeDesiredState(form);
+  if (office) {
+    desiredState.office = office;
   }
 
   return desiredState;

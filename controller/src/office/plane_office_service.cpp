@@ -118,4 +118,19 @@ HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
   }
 }
 
+std::string PlaneOfficeService::ErrorCode(const HttpResponse& response) {
+  const auto body = json::parse(response.body, nullptr, false);
+  if (!body.is_object() || !body.contains("error")) {
+    return "";
+  }
+  const auto& error = body.at("error");
+  if (error.is_string()) {
+    return error.get<std::string>();
+  }
+  if (error.is_object()) {
+    return error.value("code", std::string());
+  }
+  return "";
+}
+
 }  // namespace naim::controller

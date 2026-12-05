@@ -3084,6 +3084,8 @@ button:disabled { cursor:default; }
   background:transparent; box-shadow:none;
 }
 .plane-feature-toggle { background:var(--card-surface); box-shadow:none; }
+/* One role of the agent office: a framed card, like a plane model entry. */
+.plane-office-role { display:grid; gap:10px; padding:12px; border:1px solid var(--panel-border); border-radius:var(--radius-md); background:var(--card-surface); }
 .plane-feature-toggle:hover:not(:disabled) { background:var(--bg-2); box-shadow:none; transform:none; }
 @media (max-width:1200px) and (min-width:641px) {
   .main-grid:not(.is-navigation-collapsed) .side-menu-list { grid-template-columns:repeat(3,minmax(0,1fr)); }

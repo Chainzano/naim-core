@@ -16,6 +16,7 @@
 #include "http/controller_http_types.h"
 #include "interaction/interaction_http_service.h"
 #include "auth/auth_support_service.h"
+#include "naim/core/platform_compat.h"
 
 namespace naim::controller {
 
@@ -60,8 +61,21 @@ class ControllerHttpRouter {
   std::optional<HttpResponse> AuthorizeOperatorStream(
       const HttpRequest& request) const;
 
+  // Serves GET /api/v1/planes/<plane>/office/stream on the client socket and
+  // closes it. A plane credential or a managed role key of the plane may read
+  // the stream.
+  void StreamPlaneOffice(naim::platform::SocketHandle client_fd,
+                         const HttpRequest& request) const;
+
  private:
   static bool IsKnowledgeVaultRequest(const std::string& path);
+
+  // A managed role key (scope agents:invoke) of the plane may read the office
+  // state and events, but it cannot change the office.
+  bool AuthenticateOfficeReader(naim::ControllerStore& store,
+                                const HttpRequest& request,
+                                const std::string& plane_name,
+                                const std::string& office_suffix) const;
 
   HttpResponse HandlePlaneInteractionRequest(
       const HttpRequest& request) const;

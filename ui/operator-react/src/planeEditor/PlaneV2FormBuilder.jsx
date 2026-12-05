@@ -14,6 +14,7 @@ import { HooksSection } from "./sections/HooksSection.jsx";
 import { InteractionDefaultsSection } from "./sections/InteractionDefaultsSection.jsx";
 import { ModelEngineSection } from "./sections/ModelEngineSection.jsx";
 import { NetworkingSection } from "./sections/NetworkingSection.jsx";
+import { OfficeSection } from "./sections/OfficeSection.jsx";
 import { OverridesSection } from "./sections/OverridesSection.jsx";
 import { PlacementSection } from "./sections/PlacementSection.jsx";
 import { PlaneModelsSection } from "./sections/PlaneModelsSection.jsx";
@@ -568,6 +569,7 @@ export function PlaneV2FormBuilder({
             <SkillsSourcesSection />
             <InteractionDefaultsSection />
             <ReasoningSection />
+            <OfficeSection />
           </>
         ) : null}
         {showStep("advanced") ? (

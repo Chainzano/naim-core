@@ -13,6 +13,7 @@
 #include "runtime/infer_runtime_support.h"
 #include "runtime/infer_runtime_types.h"
 #include "runtime/llama_library_engine.h"
+#include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/llama_server_runtime.h"
 #include "runtime/local_runtime.h"
 #include "runtime/vllm_launch_argument_builder.h"
@@ -1153,6 +1154,7 @@ bool ProxyHttpRequest(
     keep_reasoning = payload.contains("__naim_include_reasoning") &&
                      payload.at("__naim_include_reasoning") == true;
     payload.erase("__naim_include_reasoning");
+    naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
     request.body = payload.dump();
     if (limit > 0) {
       auto token_request = request;

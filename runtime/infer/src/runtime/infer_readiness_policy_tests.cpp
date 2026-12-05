@@ -1,9 +1,12 @@
 #include "runtime/infer_readiness_policy.h"
+#include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/vllm_launch_argument_builder.h"
 
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -197,6 +200,32 @@ void VllmPrefixCachingCanBeDisabled() {
   std::cout << "ok: infer-vllm-prefix-caching-disabled\n";
 }
 
+void LlamaPromptCacheFollowsPrefixCaching() {
+  naim::infer::RuntimeConfig config;
+  config.runtime_engine = "llama.cpp";
+  nlohmann::json payload = {{"cache_prompt", true}};
+  Expect(naim::infer::LlamaPromptCachePolicy{}.LaunchArgs(config).empty(),
+         "llama.cpp keeps its prompt cache by default");
+  naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
+  Expect(payload.at("cache_prompt") == true,
+         "a plane with prefix caching keeps the cache choice of the request");
+
+  config.enable_prefix_caching = false;
+  const std::vector<std::string> expected = {"--no-cache-prompt", "--cache-ram", "0"};
+  Expect(naim::infer::LlamaPromptCachePolicy{}.LaunchArgs(config) == expected,
+         "llama-server must start without the prompt and host memory cache");
+  naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &payload);
+  Expect(payload.at("cache_prompt") == false,
+         "a request must not turn the prompt cache on again");
+
+  config.runtime_engine = "vllm";
+  nlohmann::json vllm_payload = nlohmann::json::object();
+  naim::infer::LlamaPromptCachePolicy{}.ApplyToRequest(config, &vllm_payload);
+  Expect(!vllm_payload.contains("cache_prompt"),
+         "vLLM requests get no llama.cpp field");
+  std::cout << "ok: infer-llama-prompt-cache-isolation\n";
+}
+
 void VllmTurboQuantModeFollowsKvCacheDtype() {
   Expect(naim::infer::IsVllmTurboQuantKvCacheDtype("turboquant_k8v4"),
          "vLLM TurboQuant K8V4 should enable the TurboQuant runtime path");
@@ -261,6 +290,7 @@ int infer_readiness_policy_tests() {
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
   VllmPrefixCachingCanBeDisabled();
+  LlamaPromptCacheFollowsPrefixCaching();
   VllmTurboQuantModeFollowsKvCacheDtype();
   VllmRuntimeHookPathIsAlwaysPrepended();
   VllmFlashInferWorkspaceUsesPersistentModelCache();

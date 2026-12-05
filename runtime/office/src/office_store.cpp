@@ -19,6 +19,7 @@ using nlohmann::json;
 using V = OfficeDatabase::Value;
 
 constexpr std::int64_t kEventsKept = 20000;
+constexpr std::int64_t kEndedAppTaskKeepMs = 24LL * 60 * 60 * 1000;
 const std::set<std::string> kTerminalTaskStates{"done", "failed", "blocked", "cancelled"};
 const std::set<std::string> kTerminalGoalStates{"done", "failed", "cancelled"};
 
@@ -95,6 +96,24 @@ CREATE TABLE IF NOT EXISTS events(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload_json TEXT NOT NULL,
   created_at INTEGER NOT NULL);
 )SQL");
+  // Columns that came after the first office release. A task of kind `app`
+  // belongs to an application, not to a goal.
+  AddColumnIfMissing("roles", "priority",
+                     "INTEGER NOT NULL DEFAULT " +
+                         std::to_string(OfficeConfig::kLowestRolePriority));
+  AddColumnIfMissing("tasks", "kind", "TEXT NOT NULL DEFAULT 'goal'");
+  AddColumnIfMissing("tasks", "origin", "TEXT NOT NULL DEFAULT ''");
+  AddColumnIfMissing("tasks", "seen_at", "INTEGER");
+}
+
+void OfficeStore::AddColumnIfMissing(const std::string& table, const std::string& column,
+                                     const std::string& definition) {
+  for (const auto& row : db_.Query("PRAGMA table_info(" + table + ")")) {
+    if (row.at("name") == column) {
+      return;
+    }
+  }
+  db_.ExecScript("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
 }
 
 template <typename Body>
@@ -158,21 +177,26 @@ void OfficeStore::SyncRoles(const std::vector<OfficeConfig::Role>& catalog) {
     // A configured role that the operator removed is not in the catalog.
     db_.Exec("DELETE FROM roles WHERE source = 'config'");
     for (const auto& role : catalog) {
-      db_.Exec("INSERT INTO roles(name, prompt, tools_json, source, approved, created_at) "
-               "VALUES(?, ?, ?, 'config', 1, ?) ON CONFLICT(name) DO UPDATE SET "
+      db_.Exec("INSERT INTO roles(name, prompt, tools_json, source, approved, priority, "
+               "created_at) VALUES(?, ?, ?, 'config', 1, ?, ?) ON CONFLICT(name) DO UPDATE SET "
                "prompt = excluded.prompt, tools_json = excluded.tools_json, "
-               "source = 'config', approved = 1",
-               {role.name, role.prompt, json(role.tools).dump(), I(NowMs())});
+               "source = 'config', approved = 1, priority = excluded.priority",
+               {role.name, role.prompt, json(role.tools).dump(), I(role.priority), I(NowMs())});
     }
   });
 }
 
 void OfficeStore::RecoverAfterRestart() {
   Transaction([&] {
-    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE state = 'leased'")) {
+    // The application of a leased application task runs its model call
+    // outside the office, so that lease and its agent stay.
+    for (const auto& task :
+         db_.Query("SELECT * FROM tasks WHERE state = 'leased' AND kind = 'goal'")) {
       SetTaskStateLocked(task, "ready");
     }
-    for (const auto& agent : db_.Query("SELECT * FROM agents WHERE state = 'working'")) {
+    for (const auto& agent : db_.Query(
+             "SELECT * FROM agents WHERE state = 'working' AND (task_id IS NULL OR task_id NOT IN "
+             "(SELECT id FROM tasks WHERE kind = 'app' AND state = 'leased'))")) {
       const auto id = agent.at("id").get<std::string>();
       SetAgentLocked(id, "idle", std::nullopt, "agent:" + id);
     }
@@ -188,7 +212,7 @@ void OfficeStore::RecoverAfterRestart() {
 json OfficeStore::Roles() {
   std::lock_guard lock(mutex_);
   json result = json::array();
-  for (auto& row : db_.Query("SELECT * FROM roles ORDER BY created_at, name")) {
+  for (auto& row : db_.Query("SELECT * FROM roles ORDER BY priority, created_at, name")) {
     result.push_back(Decode(std::move(row)));
   }
   return result;
@@ -573,8 +597,11 @@ void OfficeStore::RefreshTasks() {
 
 std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_seconds) {
   return Transaction([&]() -> std::optional<OfficeLease> {
-    const auto tasks =
-        db_.Query("SELECT * FROM tasks WHERE state = 'ready' ORDER BY created_at, id LIMIT 64");
+    // Role priority first (0 is the most important), then the oldest task.
+    const auto tasks = db_.Query(
+        "SELECT t.* FROM tasks t LEFT JOIN roles r ON r.name = t.role WHERE t.state = 'ready' "
+        "ORDER BY COALESCE(r.priority, ?), t.created_at, t.id LIMIT 64",
+        {I(OfficeConfig::kLowestRolePriority)});
     for (const auto& task : tasks) {
       const auto role = task.at("role").get<std::string>();
       const auto task_id = task.at("id").get<std::string>();
@@ -621,7 +648,9 @@ std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_
       db_.Exec("UPDATE tasks SET owner = ?, lease_id = ?, lease_until = ? WHERE id = ?",
                {agent_id, lease_id, I(NowMs() + lease_seconds * 1000LL), task_id});
       SetTaskStateLocked(*TaskLocked(task_id), "leased");
-      SetAgentLocked(agent_id, "working", task_id, "task-board");
+      // An application task is a model call of the application.
+      SetAgentLocked(agent_id, "working", task_id,
+                     task.at("kind") == "app" ? "infer" : "task-board");
       return OfficeLease{*TaskLocked(task_id), *AgentLocked(agent_id), lease_id};
     }
     return std::nullopt;
@@ -632,8 +661,9 @@ bool OfficeStore::RenewLease(const std::string& task_id, const std::string& leas
                              int lease_seconds) {
   std::lock_guard lock(mutex_);
   const auto changed = db_.Exec(
-      "UPDATE tasks SET lease_until = ? WHERE id = ? AND lease_id = ? AND state = 'leased'",
-      {I(NowMs() + lease_seconds * 1000LL), task_id, lease_id});
+      "UPDATE tasks SET lease_until = ?, seen_at = ? WHERE id = ? AND lease_id = ? AND "
+      "state = 'leased'",
+      {I(NowMs() + lease_seconds * 1000LL), I(NowMs()), task_id, lease_id});
   if (changed > 0) {
     db_.Exec("UPDATE agents SET heartbeat_at = ? WHERE task_id = ?", {I(NowMs()), task_id});
   }
@@ -696,8 +726,29 @@ bool OfficeStore::FinishLease(const std::string& task_id, const std::string& lea
 int OfficeStore::ReapExpiredLeases() {
   return Transaction([&] {
     int count = 0;
+    // The application of an expired lease stopped: nobody would take the turn.
     for (const auto& task :
-         db_.Query("SELECT * FROM tasks WHERE state = 'leased' AND lease_until < ?",
+         db_.Query("SELECT * FROM tasks WHERE kind = 'app' AND state = 'leased' AND "
+                   "lease_until < ?",
+                   {I(NowMs())})) {
+      SetTaskStateLocked(task, "failed", "The application did not renew the lease.");
+      const auto owner = task.at("owner").get<std::string>();
+      SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
+      ++count;
+    }
+    for (const auto& task :
+         db_.Query("SELECT * FROM tasks WHERE kind = 'app' AND state = 'ready' AND seen_at < ?",
+                   {I(NowMs() - kAppTaskWaitTimeoutMs)})) {
+      SetTaskStateLocked(task, "cancelled", "The application stopped waiting.");
+      ++count;
+    }
+    // An application makes many calls; an ended one stays for one day.
+    db_.Exec("DELETE FROM tasks WHERE kind = 'app' AND state IN ('done', 'failed', 'cancelled') "
+             "AND updated_at < ?",
+             {I(NowMs() - kEndedAppTaskKeepMs)});
+    for (const auto& task :
+         db_.Query("SELECT * FROM tasks WHERE kind = 'goal' AND state = 'leased' AND "
+                   "lease_until < ?",
                    {I(NowMs())})) {
       SetTaskStateLocked(task, "ready");
       if (task.at("owner").is_string()) {
@@ -724,6 +775,99 @@ std::optional<json> OfficeStore::TaskLocked(const std::string& id) {
 std::optional<json> OfficeStore::Task(const std::string& id) {
   std::lock_guard lock(mutex_);
   return TaskLocked(id);
+}
+
+json OfficeStore::CreateAppTask(const std::string& role, const std::string& title,
+                                const std::string& origin) {
+  return Transaction([&] {
+    const auto row = db_.QueryOne("SELECT approved FROM roles WHERE name = ?", {role});
+    if (!row || row->at("approved").get<int>() <= 0) {
+      throw std::invalid_argument("role '" + role + "' is not an approved role of the office");
+    }
+    const auto id = NextIdLocked("task");
+    const auto now = NowMs();
+    const auto clipped = Clip(title, 200);
+    const auto seq = AppendEventLocked("task", {{"id", id},
+                                                {"goal_id", ""},
+                                                {"state", "ready"},
+                                                {"title", clipped},
+                                                {"role", role},
+                                                {"kind", "app"},
+                                                {"origin", origin}});
+    db_.Exec("INSERT INTO tasks(id, goal_id, key, title, goal, acceptance, role, depends_on_json, "
+             "state, kind, origin, seen_at, changed_seq, created_at, updated_at) "
+             "VALUES(?, '', 'app', ?, '', '', ?, '[]', 'ready', 'app', ?, ?, ?, ?, ?)",
+             {id, clipped, role, origin, I(now), I(seq), I(now), I(now)});
+    return *TaskLocked(id);
+  });
+}
+
+std::optional<json> OfficeStore::WaitAppTask(const std::string& id, int wait_ms) {
+  std::unique_lock lock(mutex_);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+  for (;;) {
+    db_.Exec("UPDATE tasks SET seen_at = ? WHERE id = ? AND kind = 'app'", {I(NowMs()), id});
+    auto task = TaskLocked(id);
+    if (!task || task->at("kind") != "app") {
+      return std::nullopt;
+    }
+    if (task->at("state") != "ready" || std::chrono::steady_clock::now() >= deadline) {
+      task->erase("history");
+      return task;
+    }
+    events_changed_.wait_until(lock, deadline);
+  }
+}
+
+bool OfficeStore::FinishAppTask(const std::string& id, const std::string& lease_id, bool ok,
+                                const std::string& reason) {
+  {
+    std::lock_guard lock(mutex_);
+    const auto row = db_.QueryOne("SELECT kind FROM tasks WHERE id = ?", {id});
+    if (!row || row->at("kind") != "app") {
+      return false;
+    }
+  }
+  return FinishLease(id, lease_id, ok ? "done" : "failed", Clip(reason, 200));
+}
+
+bool OfficeStore::CancelAppTask(const std::string& id) {
+  return Transaction([&] {
+    const auto task = db_.QueryOne(
+        "SELECT * FROM tasks WHERE id = ? AND kind = 'app' AND state IN ('ready', 'leased')",
+        {id});
+    if (!task) {
+      return false;
+    }
+    SetTaskStateLocked(*task, "cancelled", "The application cancelled the task.");
+    if (task->at("owner").is_string()) {
+      const auto owner = task->at("owner").get<std::string>();
+      const auto agent = AgentLocked(owner);
+      if (agent && agent->at("task_id") == task->at("id")) {
+        SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
+      }
+    }
+    return true;
+  });
+}
+
+json OfficeStore::AppTasks() {
+  std::lock_guard lock(mutex_);
+  json result = json::array();
+  for (auto& row : db_.Query("SELECT * FROM tasks WHERE kind = 'app' AND "
+                             "state IN ('ready', 'leased') ORDER BY created_at, id")) {
+    auto task = Decode(std::move(row));
+    task.erase("history");
+    result.push_back(std::move(task));
+  }
+  return result;
+}
+
+int OfficeStore::LeasedAppTasks() {
+  std::lock_guard lock(mutex_);
+  const auto row =
+      db_.QueryOne("SELECT COUNT(*) AS n FROM tasks WHERE kind = 'app' AND state = 'leased'");
+  return row ? row->at("n").get<int>() : 0;
 }
 
 std::optional<json> OfficeStore::AgentLocked(const std::string& id) {

@@ -259,12 +259,47 @@ export function officeAlarms(state, log = []) {
 
 // The key board: a key on its hook means the agent is in the Rest room. A
 // key off the hook has a tag with the room where the agent is.
-export function officeKeys(layout, agents = [], positions = {}) {
+export const LOWEST_ROLE_PRIORITY = 100;
+
+// The priority of each role of the office. 0 is the most important role.
+export function rolePriorities(roles = []) {
+  return Object.fromEntries(roles.map((role) => [role.name, role.priority ?? LOWEST_ROLE_PRIORITY]));
+}
+
+export function officeKeys(layout, agents = [], positions = {}, priorities = {}) {
   return agents.map((agent) => {
     const roomId = positions[agent.id]?.room;
     const home = roomId === REST_ROOM_ID;
-    return { id: agent.id, role: agent.role, state: agent.state, home, where: layout.roomsById[roomId]?.name || "Rest room", tokens: agent.tokens ?? 0 };
+    return {
+      id: agent.id,
+      role: agent.role,
+      priority: priorities[agent.role] ?? LOWEST_ROLE_PRIORITY,
+      state: agent.state,
+      home,
+      where: layout.roomsById[roomId]?.name || "Rest room",
+      tokens: agent.tokens ?? 0,
+    };
   });
+}
+
+// The turns that applications (for example SampleApp) asked the office for. The
+// leased turns come first; the waiting turns follow in the order of the task
+// board: role priority, then age.
+export function applicationTurns(tasks = [], priorities = {}) {
+  const order = (turn) => (turn.state === "leased" ? 0 : 1);
+  return tasks
+    .filter((task) => task.kind === "app" && (task.state === "ready" || task.state === "leased"))
+    .map((task) => ({
+      id: task.id,
+      role: task.role,
+      title: task.title || "",
+      origin: task.origin || "app",
+      state: task.state,
+      owner: task.owner || "",
+      priority: priorities[task.role] ?? LOWEST_ROLE_PRIORITY,
+      created: task.created_at ?? 0,
+    }))
+    .sort((a, b) => order(a) - order(b) || a.priority - b.priority || a.created - b.created);
 }
 
 function clip(text, size = 160) {

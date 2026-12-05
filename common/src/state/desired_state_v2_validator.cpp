@@ -1103,9 +1103,9 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       throw std::runtime_error(
           "desired-state v2 runtime.enable_prefix_caching must be a boolean");
     }
-    if (engine != "vllm") {
+    if (engine != "vllm" && engine != "llama.cpp") {
       throw std::runtime_error(
-          "desired-state v2 runtime.enable_prefix_caching is currently supported only for vLLM");
+          "desired-state v2 runtime.enable_prefix_caching is supported only for vLLM and llama.cpp");
     }
   }
   if (runtime.contains("prefix_match_unit")) {
@@ -1887,10 +1887,15 @@ void DesiredStateV2Validator::ValidateOffice() const {
     if (!roles.is_array() || roles.size() > 16) fail("roles must be an array of at most 16 roles");
     std::set<std::string> names;
     for (const auto& role : roles) {
-      require_keys(role, {"name", "prompt", "tools"}, "roles entry");
+      require_keys(role, {"name", "prompt", "tools", "priority"}, "roles entry");
       const auto name = role.value("name", std::string());
       if (!std::regex_match(name, kName) || !names.insert(name).second)
         fail("roles entry needs a unique name that matches [a-z0-9][a-z0-9_-]{0,47}");
+      // 0 is the most important role; its ready tasks go first.
+      if (role.contains("priority") &&
+          (!role.at("priority").is_number_integer() || role.at("priority").get<int>() < 0 ||
+           role.at("priority").get<int>() > 100))
+        fail("roles." + name + ".priority must be an integer from 0 to 100");
       if (!role.contains("prompt") || !role.at("prompt").is_string() ||
           role.at("prompt").get<std::string>().empty())
         fail("roles." + name + ".prompt must be a non-empty string");

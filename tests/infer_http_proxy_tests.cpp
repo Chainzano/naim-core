@@ -113,12 +113,16 @@ std::string ReadResponse(int fd) {
   throw std::runtime_error("mock response exceeded size limit");
 }
 
+// With llama_isolated, the plane is llama.cpp without the prompt cache: the
+// proxy must replace a cache_prompt=true of the caller with false.
 void TestProxyPreservesThinking(const std::filesystem::path& root,
                                 bool thinking, bool stream,
-                                int token_count = 0) {
+                                int token_count = 0,
+                                bool llama_isolated = false) {
   naim::infer::RuntimeConfig config;
   config.control_root = root.string();
-  config.runtime_engine = "vllm";
+  config.runtime_engine = llama_isolated ? "llama.cpp" : "vllm";
+  config.enable_prefix_caching = !llama_isolated;
   config.reasoning_parser = "qwen3";
   const json active_model{{"model_id", "Qwen/test-model"},
                           {"llama_args", {"--reasoning", "off"}}};
@@ -159,6 +163,7 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
     payload["__naim_max_prompt_tokens"] = 8192;
     payload["max_tokens"] = 1024;
   }
+  if (llama_isolated) payload["cache_prompt"] = true;
   const auto body = payload.dump();
   const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: infer.test\r\n"
       "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
@@ -228,6 +233,7 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
     return;
   }
   payload.erase("__naim_max_prompt_tokens");
+  if (llama_isolated) payload["cache_prompt"] = false;
   const auto forwarded = naim::infer::runtime_support::ParseHttpRequest(captured);
   Check(forwarded.method == "POST" && forwarded.path == "/v1/chat/completions",
         "proxy changed the upstream request route");
@@ -533,6 +539,16 @@ int main() {
       std::cout << (closed ? "PASS" : "FAIL")
                 << " infer-proxy-early-end-closes-upstream-stream-" << stream << std::endl;
       passed = closed && passed;
+    }
+    for (const bool stream : {false, true}) {
+      const bool isolated = RunForkedCase(
+          stream ? "llama prompt cache off stream" : "llama prompt cache off",
+          [stream](const std::filesystem::path& root) {
+            TestProxyPreservesThinking(root, false, stream, 0, true);
+          });
+      std::cout << (isolated ? "PASS" : "FAIL")
+                << " infer-proxy-llama-prompt-cache-off-stream-" << stream << std::endl;
+      passed = isolated && passed;
     }
     return passed ? 0 : 1;
   } catch (const std::exception& error) {

@@ -26,10 +26,15 @@ class OfficeConfig final {
     int max_output_tokens = 4096;
     int max_message_chars = 4000;
   };
+  // 0 is the most important role. A role without a priority has the lowest.
+  static constexpr int kLowestRolePriority = 100;
   struct Role {
     std::string name;
     std::string prompt;
     std::vector<std::string> tools;
+    // The task board gives ready tasks first to the roles with the lower
+    // number, then in the order of their creation.
+    int priority = kLowestRolePriority;
   };
   struct Tool {
     std::string name;

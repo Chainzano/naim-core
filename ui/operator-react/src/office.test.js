@@ -6,8 +6,10 @@ import {
   mergeLog,
   officeAlarms,
   officeApiPath,
+  applicationTurns,
   officeKeys,
   officeRoute,
+  rolePriorities,
   officeSummary,
   placePeople,
   pointAlong,
@@ -112,6 +114,24 @@ describe("office view model", () => {
     ];
     const keys = officeKeys(layout, agents, placePeople(layout, agents, {}));
     expect(keys.map((key) => [key.id, key.home, key.where])).toEqual([["agent-1", true, "Rest room"], ["agent-2", false, "Hands"], ["agent-3", false, "Work office 1"]]);
+    const priorities = rolePriorities([{ name: "researcher", priority: 0 }, { name: "writer" }]);
+    expect(officeKeys(layout, agents, placePeople(layout, agents, {}), priorities).map((key) => key.priority)).toEqual([0, 100, 100]);
+  });
+
+  it("orders application turns like the task board", () => {
+    const priorities = rolePriorities([{ name: "classifier", priority: 0 }, { name: "planner", priority: 5 }]);
+    const turns = applicationTurns(
+      [
+        { id: "task-1", kind: "app", role: "planner", title: "Plan", state: "ready", created_at: 1 },
+        { id: "task-2", kind: "app", role: "classifier", title: "Classify", state: "ready", created_at: 2 },
+        { id: "task-3", kind: "app", role: "planner", title: "Run", state: "leased", owner: "agent-2", created_at: 3 },
+        { id: "task-4", kind: "app", role: "planner", title: "Old", state: "done", created_at: 0 },
+        { id: "task-5", kind: "goal", role: "planner", title: "Goal task", state: "ready", created_at: 0 },
+      ],
+      priorities,
+    );
+    expect(turns.map((turn) => [turn.id, turn.priority])).toEqual([["task-3", 5], ["task-2", 0], ["task-1", 5]]);
+    expect(turns[0].origin).toBe("app");
   });
 
   it("describes log events and keeps the newest entries", () => {

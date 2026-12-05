@@ -1,3 +1,4 @@
+import { officeFormFields } from "./office.js";
 import { DEFAULT_MODEL_AUTHORING_EFFECTS, normalizeModelAuthoringEffects } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VLLM_KV_CACHE_DTYPES, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
 import { appEntryFromDesiredState, chooseDefaultPlaneNode, deriveExecutionNodeFromDesiredStateV2, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, normalizeTopologyNodes, normalizeWorkerAssignments, renderEnvText, syncDerivedPlaneFields } from "./formHelpers.js";
@@ -113,7 +114,7 @@ export function buildNewPlaneFormState() {
     vllmToolCallParser: "",
     vllmEnableAutoToolChoice: false,
     vllmLanguageModelOnly: false,
-    vllmPrefixCachingEnabled: true,
+    prefixCachingEnabled: true,
     vllmPrefixMatchUnit: 0,
     vllmTunedConfigEnabled: false,
     vllmTunedConfigFolder: "",
@@ -188,6 +189,8 @@ export function buildNewPlaneFormState() {
     // profiles, kept as desired-state values.
     models: [],
     interactionProfiles: {},
+    // The agent office: see office.js.
+    ...officeFormFields(null),
   });
 }
 
@@ -263,6 +266,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       value?.interaction?.profiles && typeof value.interaction.profiles === "object"
         ? value.interaction.profiles
         : {},
+    ...officeFormFields(value),
     skillsEnabled: Boolean(value?.skills?.enabled),
     programsEnabled: Boolean(value?.skills?.programs?.enabled),
     modelAuthoringEnabled: value?.skills?.programs?.model_authoring?.enabled ?? true,
@@ -429,7 +433,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     vllmToolCallParser: runtime.tool_call_parser || defaults.vllmToolCallParser,
     vllmEnableAutoToolChoice: Boolean(runtime.enable_auto_tool_choice),
     vllmLanguageModelOnly: Boolean(runtime.language_model_only),
-    vllmPrefixCachingEnabled: runtime.enable_prefix_caching ?? true,
+    prefixCachingEnabled: runtime.enable_prefix_caching ?? true,
     vllmPrefixMatchUnit: Number(runtime.prefix_match_unit ?? defaults.vllmPrefixMatchUnit),
     vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
     vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",

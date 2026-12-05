@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <memory>
 #include <ctime>
 #include <iostream>
 #include <limits>
@@ -22,9 +23,14 @@
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_response_features.h"
 #include "interaction/interaction_service.h"
+#include "interaction/managed_inference_policy.h"
 #include "interaction/managed_operations_http_service.h"
 #include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
+#include "infra/controller_network_manager.h"
+#include "office/plane_office_call_turn.h"
+#include "office/plane_office_stream.h"
+#include "office/plane_office_transport.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "knowledge/knowledge_vault_service_repository.h"
 #include "naim/knowledge/client_sync_access_codec.h"
@@ -332,17 +338,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
-      const auto managed_inference_ready = [](const PlaneInteractionResolution &value) {
-        return value.status_payload.value("ready", false) &&
-               value.desired_state.protected_plane &&
-               value.desired_state.inference.runtime_engine == "vllm" &&
-               !value.desired_state.inference.enable_prefix_caching &&
-               value.desired_state.inference.max_num_seqs == 1 &&
-               value.status_payload.value("replica_groups_expected", 0) == 1 &&
-               value.target.has_value() && !value.target->route_via_hostd_proxy;
-      };
       json payload = resolution.status_payload;
-      bool all_managed_ready = managed_inference_ready(resolution);
+      bool all_managed_ready = ManagedInferencePolicy{}.IsRuntimeReady(resolution);
       if (!resolution.desired_state.model_members_json.empty()) {
         // A multi-model plane is ready when every model is ready.
         json models = json::array({json{
@@ -358,7 +355,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           try {
             const auto member_resolution =
                 interaction_service_.ResolvePlane(db_path_, member);
-            const bool member_ready = managed_inference_ready(member_resolution);
+            const bool member_ready = ManagedInferencePolicy{}.IsRuntimeReady(member_resolution);
             model["served_model_name"] =
                 member_resolution.status_payload.value("served_model_name", std::string{});
             model["ready"] = member_resolution.status_payload.value("ready", false);
@@ -1157,15 +1154,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       const auto managed_inference = request.headers.find("x-naim-managed-inference");
       if (managed_inference != request.headers.end()) {
         if (managed_inference->second != "required" ||
-            !resolution.desired_state.protected_plane ||
-            resolution.desired_state.inference.runtime_engine != "vllm" ||
-            resolution.desired_state.inference.enable_prefix_caching ||
-            resolution.desired_state.inference.max_num_seqs != 1 ||
-            resolution.status_payload.value("replica_groups_expected", 0) != 1 ||
-            !resolution.target.has_value() || resolution.target->route_via_hostd_proxy ||
+            !ManagedInferencePolicy{}.IsRuntimeReady(resolution) ||
             !ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload))
           return build_plane_error(409, "managed_inference_configuration_required",
-              "Managed inference requires a direct cancellable runtime, protected provided context, one vLLM replica and sequence, and explicitly disabled prefix caching", false);
+              "Managed inference requires a direct cancellable runtime, protected provided context, one vLLM or llama.cpp replica and sequence, and explicitly disabled prefix caching", false);
         request_context.managed_inference = true;
       }
       // Only managed operations allows the plane skills: it checked the
@@ -1235,14 +1227,34 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
+      // A call of a plane-scoped service, managed or not, takes a turn of its
+      // role in the office of the plane: the roles get the model in the order
+      // of their priority. A plane without an office has no turn.
+      std::unique_ptr<PlaneOfficeCallTurn> office_turn;
+      try {
+        office_turn = PlaneOfficeCallTurn::Take(
+            request.headers, request_context.owner_kind, request_id,
+            request_context.managed_inference ? "managed" : "interaction",
+            std::chrono::milliseconds(request_context.dispatch_timeout_ms),
+            [&] { return std::make_unique<PlaneOfficeTransport>(db_path_, plane_name); });
+      } catch (const OfficeTurnError &error) {
+        return build_plane_error(error.status(), error.code(), error.what(),
+                                 error.retryable());
+      }
       try {
         naim::controller::InteractionSessionResult result;
         try {
           result =
               interaction_service_.ExecuteSession(resolution, request_context);
-        } catch (const InteractionUpstreamHttpError &) {
+          if (office_turn)
+            office_turn->Finish(true, "model call done");
+        } catch (const InteractionUpstreamHttpError &error) {
+          if (office_turn)
+            office_turn->Finish(false, error.code());
           throw;
         } catch (const std::exception &error) {
+          if (office_turn)
+            office_turn->Finish(false, "model call failed");
           throw std::runtime_error(std::string("execute_session: ") +
                                    error.what());
         }
@@ -1337,6 +1349,61 @@ ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const 
       401,
       json{{"status", "unauthorized"}, {"message", "authentication required"}},
       {{"Set-Cookie", auth_support_.ClearSessionCookieHeader(request)}});
+}
+
+bool ControllerHttpRouter::AuthenticateOfficeReader(
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::string &plane_name, const std::string &office_suffix) const {
+  if (request.method != "GET" ||
+      (office_suffix != "" && office_suffix != "/" &&
+       office_suffix != "/events" && office_suffix != "/stream")) {
+    return false;
+  }
+  return auth_support_
+      .AuthenticatePlaneServiceAccount(store, request, plane_name,
+                                       "agents:invoke")
+      .has_value();
+}
+
+void ControllerHttpRouter::StreamPlaneOffice(
+    const naim::platform::SocketHandle client_fd,
+    const HttpRequest &request) const {
+  const auto refuse = [&](int status, const std::string &code,
+                          const std::string &message) {
+    ControllerNetworkManager::SendHttpResponse(
+        client_fd,
+        deps_.build_json_response(
+            status,
+            json{{"status", "error"},
+                 {"error", {{"code", code}, {"message", message}}},
+                 {"message", message}},
+            {}));
+    ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+  };
+  const auto plane_name = PlaneOfficeStream::PlaneName(request);
+  const auto after = PlaneOfficeStream::StartAfter(request);
+  if (!plane_name.has_value()) {
+    refuse(404, "not_found", "unknown office stream");
+    return;
+  }
+  if (!after.has_value()) {
+    refuse(400, "invalid_request", "after must be a whole number");
+    return;
+  }
+  try {
+    naim::ControllerStore store(db_path_);
+    store.Initialize();
+    if (!auth_support_.AuthenticatePlaneRequest(store, request, *plane_name)
+             .has_value() &&
+        !AuthenticateOfficeReader(store, request, *plane_name, "/stream")) {
+      refuse(401, "unauthorized", kPlaneCredentialMessage);
+      return;
+    }
+  } catch (const std::exception &) {
+    refuse(500, "internal_error", "stream authentication failed");
+    return;
+  }
+  PlaneOfficeStream().Serve(client_fd, db_path_, *plane_name, *after);
 }
 
 HttpResponse
@@ -1720,10 +1787,20 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               IsTrustedPlaneRuntimeSkillsSyncRequest(
                   request, *plane_name, *desired_state,
                   store.LoadPlaneRuntimeToken(*plane_name));
+          const auto office_suffix = [&] {
+            const std::string prefix =
+                "/api/v1/planes/" + *plane_name + "/office";
+            return request.path.size() >= prefix.size()
+                       ? request.path.substr(prefix.size())
+                       : std::string();
+          };
           if (!trusted_runtime_sync &&
               !auth_support_.AuthenticatePlaneRequest(store, request,
                                                       *plane_name)
-                   .has_value()) {
+                   .has_value() &&
+              !(office_request &&
+                AuthenticateOfficeReader(store, request, *plane_name,
+                                         office_suffix()))) {
             return deps_.build_json_response(
                 401,
                 json{{"status", "unauthorized"},

@@ -376,6 +376,24 @@ void TestPlaneApiAlwaysNeedsCredential() {
     Expect(fixture.router.HandleRequest(legacy_request).status_code != 401,
            method + " " + path + " must accept a plane-bound service session");
   }
+  // A managed role key of the plane can only read the office.
+  AddKey(store, "naim_key_role", R"(["agents:invoke","policies:read"])", plane);
+  AddKey(store, "naim_key_role_other", R"(["agents:invoke"])", "other-plane");
+  for (const auto *path : {"/office", "/office/events"}) {
+    Expect(fixture.Status("GET", base + path, "naim_key_role") != 401,
+           std::string("a role key must read ") + path);
+    Expect(fixture.Status("GET", base + path, "naim_key_role_other") == 401,
+           std::string("a role key of an other plane must not read ") + path);
+  }
+  for (const auto &[method, path] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"POST", base + "/office/goals"},
+           {"GET", base + "/office/goals"},
+           {"POST", base + "/office/tasks"},
+           {"GET", base + "/skills"}}) {
+    Expect(fixture.Status(method, path, "naim_key_role") == 401,
+           method + " " + path + " must refuse a role key");
+  }
   auto runtime_sync = Request("GET", base + "/skills", "");
   runtime_sync.headers["x-naim-plane-runtime-role"] = "skills";
   runtime_sync.headers["x-naim-plane-runtime-plane"] = plane;
