@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 
+#include "interaction/provided_context_policy.h"
 #include "office/office_config.h"
 #include "office/office_controller_model.h"
 #include "office/office_policy.h"
@@ -217,6 +218,11 @@ void EffectRules() {
          "a fenced JSON answer was not read");
   Expect(naim::office::OfficeControllerModel::ExtractObject("no json").is_null(),
          "text without JSON gave an object");
+  // The controller refuses a provided-only request that does not turn off
+  // the stored conversation and the web lookup.
+  naim::controller::ProvidedContextPolicy().Validate(
+      naim::office::OfficeControllerModel::BuildPayload(
+          json::array({{{"role", "user"}, {"content", "x"}}}), 64));
 }
 
 // A scripted plane model for the full office cycle.
