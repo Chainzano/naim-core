@@ -53,17 +53,9 @@ naim::DesiredState BuildRenderedState(int max_num_seqs, bool enable_knowledge_sk
                           {"max_num_seqs", max_num_seqs},
                           {"gpu_memory_utilization", 0.9},
                           }},
-                        {"topology",
-                         {{"nodes",
-                           json::array(
-                             {{{"name", "gpu-hostd"},
-                               {"execution_mode", "mixed"},
-                               {"gpu_memory_mb", {{"0", 24576}}}}})}}},
-                        {"infer", {{"node", "gpu-hostd"}, {"replicas", 1}}},
-                        {"worker",
-                         {{"assignments",
-                           json::array(
-                             {{{"node", "gpu-hostd"}, {"gpu_device", "0"}}})}}},
+                        {"placement", {{"execution_node", "gpu-hostd"}}},
+                        {"infer", {{"replicas", 1}}},
+                        {"worker", {{"gpu_device", "0"}}},
                         {"app", {{"enabled", false}}},
                         };
   if (enable_knowledge_skills) {
@@ -76,7 +68,33 @@ naim::DesiredState BuildRenderedState(int max_num_seqs, bool enable_knowledge_sk
                                      };
   }
   naim::DesiredStateV2Validator::ValidateOrThrow(desired_state_v2);
-  return naim::DesiredStateV2Renderer::Render(desired_state_v2);
+  auto state = naim::DesiredStateV2Renderer::Render(desired_state_v2);
+  // The controller adds the observed GPU inventory of the host before it
+  // schedules; this test has no host observation.
+  state.nodes.front().gpu_memory_mb["0"] = 24576;
+  return state;
+}
+
+// The plane runs on placement.execution_node gpu-hostd, so the host must be a
+// connected worker. It also keeps model storage.
+void RegisterGpuHost(const std::string& db_path, const fs::path& storage_root) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "gpu-hostd";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "connected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.derived_role = "worker";
+  host.storage_role_enabled = true;
+  host.session_expires_at =
+      naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  host.last_heartbeat_at =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  host.capabilities_json = json{{"storage_root", storage_root.string()}}.dump();
+  store.UpsertRegisteredHost(host);
 }
 
 }  // namespace
@@ -105,6 +123,7 @@ int bundle_cli_service_tests() {
     artifacts_root.string(),
     300);
 
+  RegisterGpuHost(db_path.string(), temp_root);
   Expect(
     bundle_cli_service.ApplyDesiredState(
       db_path.string(),
@@ -169,23 +188,9 @@ int bundle_cli_service_tests() {
   {
     const auto managed_db = (temp_root / "managed.sqlite").string();
     const auto managed_artifacts = (temp_root / "managed-artifacts").string();
+    RegisterGpuHost(managed_db, temp_root);
     naim::ControllerStore managed_store(managed_db);
     managed_store.Initialize();
-    naim::RegisteredHostRecord host;
-    host.node_name = "gpu-hostd";
-    host.registration_state = "registered";
-    host.onboarding_state = "completed";
-    host.session_state = "connected";
-    host.transport_mode = "out";
-    host.execution_mode = "mixed";
-    host.derived_role = "storage";
-    host.storage_role_enabled = true;
-    host.session_expires_at =
-        naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
-    host.last_heartbeat_at =
-        naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
-    host.capabilities_json = json{{"storage_root", temp_root.string()}}.dump();
-    managed_store.UpsertRegisteredHost(host);
 
     Expect(bundle_cli_service.ApplyDesiredState(
                managed_db, BuildRenderedState(16, true), managed_artifacts,

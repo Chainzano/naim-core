@@ -129,27 +129,14 @@ cat >"${desired_state_path}" <<EOF
     "engine": "llama.cpp",
     "workers": 1
   },
-  "topology": {
-    "nodes": [
-      {
-        "name": "local-hostd",
-        "execution_mode": "mixed",
-        "gpu_memory_mb": {
-          "0": 24576
-        }
-      }
-    ]
+  "placement": {
+    "execution_node": "local-hostd"
   },
   "infer": {
     "replicas": 1
   },
   "worker": {
-    "assignments": [
-      {
-        "node": "local-hostd",
-        "gpu_device": "0"
-      }
-    ]
+    "gpu_device": "0"
   },
   "network": {
     "gateway_port": ${gateway_port},

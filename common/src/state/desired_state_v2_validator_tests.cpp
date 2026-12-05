@@ -410,15 +410,8 @@ int desired_state_v2_validator_tests() {
             {"distributed_backend", "mp"},
             {"workers", 2},
             {"tensor_parallel_size", 2}}},
-          {"topology",
-           {{"nodes",
-             json::array({{{"name", "buildhost"},
-                           {"execution_mode", "mixed"},
-                           {"platform", "linux"}}})}}},
-          {"worker",
-           {{"assignments",
-             json::array({{{"node", "buildhost"}, {"gpu_device", "2"}},
-                          {{"node", "buildhost"}, {"gpu_device", "3"}}})}}},
+          {"placement", {{"execution_node", "buildhost"}}},
+          {"worker", {{"gpu_devices", json::array({"2", "3"})}}},
           {"app", {{"enabled", true}, {"image", "example/app:dev"},
                    {"memory_limit_mb", 65536}, {"memory_swap_limit_mb", 69632}}},
       };
@@ -436,8 +429,9 @@ int desired_state_v2_validator_tests() {
         Expect(loaded.has_value(), "v2 repository round-trip: state should load");
         const auto projected = json::parse(naim::SerializeDesiredStateV2Json(*loaded));
         naim::DesiredStateV2Validator::ValidateOrThrow(projected);
-        Expect(projected.at("topology").at("nodes").size() == 1,
-               "v2 repository round-trip: topology nodes should survive");
+        Expect(projected.at("placement").at("execution_node") == "buildhost" &&
+                   !projected.at("placement").contains("worker_nodes"),
+               "v2 repository round-trip: the execution node should survive");
         Expect(projected.at("worker").at("gpu_devices") == json::array({"2", "3"}),
                "v2 repository round-trip: workers on one node should keep their GPUs");
         Expect(projected.at("app").at("memory_limit_mb") == 65536 &&
@@ -1356,22 +1350,11 @@ int desired_state_v2_validator_tests() {
            }},
           {"runtime",
            {{"engine", "llama.cpp"}, {"workers", 2}}},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "infer-hostd"}, {"execution_mode", "infer-only"}},
-                  {{"name", "worker-hostd-a"},
-                   {"execution_mode", "worker-only"},
-                   {"gpu_memory_mb", {{"0", 24576}}}},
-                  {{"name", "worker-hostd-b"},
-                   {"execution_mode", "worker-only"},
-                   {"gpu_memory_mb", {{"0", 24576}}}}})}}},
-          {"infer", {{"node", "infer-hostd"}, {"replicas", 2}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "worker-hostd-a"}, {"gpu_device", "0"}},
-                  {{"node", "worker-hostd-b"}, {"gpu_device", "0"}}})}}},
+          {"placement",
+           {{"execution_node", "infer-hostd"},
+            {"worker_nodes", json::array({"worker-hostd-a", "worker-hostd-b"})}}},
+          {"infer", {{"replicas", 2}}},
+          {"worker", {{"gpu_device", "0"}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(split_topology, "split-topology-with-url-parts");
@@ -1409,9 +1392,11 @@ int desired_state_v2_validator_tests() {
       Expect(persisted_v2.plane_name == state.plane_name,
              "split-topology: v2 persistence should preserve plane_name");
       Expect(persisted_v2.nodes.size() == state.nodes.size(),
-             "split-topology: v2 persistence should preserve nodes after placement fallback");
+             "split-topology: v2 persistence should preserve the worker nodes");
       Expect(persisted_v2.instances.size() == state.instances.size(),
-             "split-topology: v2 persistence should preserve instances after placement fallback");
+             "split-topology: v2 persistence should preserve instances");
+      Expect(persisted_v2.placement_target == std::optional<std::string>("node:infer-hostd"),
+             "split-topology: v2 persistence should keep the execution node");
       std::cout << "ok: split-topology-with-url-parts" << '\n';
     }
 
@@ -1432,20 +1417,10 @@ int desired_state_v2_validator_tests() {
                {"workers", 2},
            }},
           {"infer", {{"replicas", 2}}},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "local-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}}}},
-                  {{"name", "remote-hostd"},
-                   {"execution_mode", "worker-only"},
-                   {"gpu_memory_mb", {{"0", 24576}}}}})}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "local-hostd"}, {"gpu_device", "0"}},
-                  {{"node", "remote-hostd"}, {"gpu_device", "0"}}})}}},
+          {"placement",
+           {{"execution_node", "local-hostd"},
+            {"worker_nodes", json::array({"local-hostd", "remote-hostd"})}}},
+          {"worker", {{"gpu_device", "0"}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(llama_backend, "llama-backend");
@@ -1506,27 +1481,18 @@ int desired_state_v2_validator_tests() {
                {"engine", "llama.cpp"},
                {"workers", 1},
            }},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "remote-worker-a"},
-                   {"execution_mode", "worker-only"},
-                   {"gpu_memory_mb", {{"0", 24576}}}},
-                  {{"name", "local-head"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}}}}})}}},
+          {"placement",
+           {{"execution_node", "local-head"},
+            {"worker_nodes", json::array({"remote-worker-a"})}}},
           {"infer", {{"replicas", 1}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "remote-worker-a"}, {"gpu_device", "0"}}})}}},
+          {"worker", {{"gpu_device", "0"}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(inferred_head_placement, "llama-replica-default-head");
       Expect(state.inference.primary_infer_node == "local-head",
-             "llama-replica-default-head: primary infer node should skip worker-only nodes");
+             "llama-replica-default-head: primary infer node should be the execution node");
       Expect(FindInstance(state, "infer-llama-replica-default-head").node_name == "local-head",
-             "llama-replica-default-head: infer instance should land on non-worker node");
+             "llama-replica-default-head: infer instance should land on the execution node");
       std::cout << "ok: llama-replica-default-head" << '\n';
     }
 
@@ -1624,19 +1590,9 @@ int desired_state_v2_validator_tests() {
                {"engine", "llama.cpp"},
                {"workers", 3},
            }},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "local-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}, {"1", 24576}, {"2", 24576}}}}})}}},
+          {"placement", {{"execution_node", "local-hostd"}}},
           {"infer", {{"replicas", 3}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "local-hostd"}, {"gpu_device", "0"}},
-                  {{"node", "local-hostd"}, {"gpu_device", "1"}},
-                  {{"node", "local-hostd"}, {"gpu_device", "2"}}})}}},
+          {"worker", {{"gpu_devices", json::array({"0", "1", "2"})}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(llama_rpc_replicas, "llama-three-replicas");
@@ -2264,7 +2220,6 @@ int desired_state_v2_validator_tests() {
           {"browsing",
            {
                {"enabled", true},
-               {"node", "browse-hostd"},
                {"image", "example/webgateway:dev"},
                {"env", {{"NAIM_WEBGATEWAY_DEBUG", "1"}}},
                {"policy",
@@ -2283,13 +2238,7 @@ int desired_state_v2_validator_tests() {
                                          {"container_port", 18130}}})},
                {"storage", {{"size_gb", 7}, {"mount_path", "/srv/browsing"}}},
            }},
-          {"topology",
-           {{"nodes", json::array({{{"name", "infer-hostd"},
-                                    {"execution_mode", "mixed"},
-                                    {"gpu_memory_mb", {{"0", 24576}}}},
-                                   {{"name", "browse-hostd"},
-                                    {"execution_mode", "mixed"},
-                                    {"gpu_memory_mb", {{"1", 24576}}}}})}}},
+          {"placement", {{"execution_node", "infer-hostd"}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(llm_with_browsing, "llm-with-browsing");
@@ -2327,12 +2276,12 @@ int desired_state_v2_validator_tests() {
              "llm-with-browsing: browsing disk size mismatch");
 
       const auto compose_plans = naim::BuildNodeComposePlans(state);
-      Expect(compose_plans.size() == 2,
-             "llm-with-browsing: expected separate compose plans for infer and browsing nodes");
+      Expect(compose_plans.size() == 1,
+             "llm-with-browsing: infer and browsing should share the execution node plan");
       const auto browse_plan_it = std::find_if(
           compose_plans.begin(),
           compose_plans.end(),
-          [](const naim::NodeComposePlan& plan) { return plan.node_name == "browse-hostd"; });
+          [](const naim::NodeComposePlan& plan) { return plan.node_name == "infer-hostd"; });
       Expect(browse_plan_it != compose_plans.end(),
              "llm-with-browsing: browsing node compose plan missing");
       const auto service_it = std::find_if(
@@ -2396,12 +2345,7 @@ int desired_state_v2_validator_tests() {
                 json::array(
                     {{{"host_ip", "0.0.0.0"}, {"host_port", 19130}, {"container_port", 18130}}})},
            }},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "infer-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}}}}})}}},
+          {"placement", {{"execution_node", "infer-hostd"}}},
           {"app", {{"enabled", false}}},
       };
       ExpectInvalid(
@@ -2439,14 +2383,14 @@ int desired_state_v2_validator_tests() {
     ExpectInvalid(
         json{
             {"version", 2},
-            {"plane_name", "bad-assignments"},
+            {"plane_name", "bad-worker-nodes"},
             {"plane_mode", "compute"},
+            {"placement",
+             {{"execution_node", "worker-hostd-a"},
+              {"worker_nodes", json::array({"worker-hostd-a"})}}},
             {"runtime", {{"engine", "custom"}, {"workers", 2}}},
-            {"worker",
-             {{"assignments",
-               json::array({{{"node", "worker-hostd-a"}, {"gpu_device", "0"}}})}}},
         },
-        "worker-assignments-size-mismatch");
+        "worker-nodes-size-mismatch");
 
     ExpectInvalid(
         json{
@@ -2534,16 +2478,11 @@ int desired_state_v2_validator_tests() {
             {"runtime",
              {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
-            {"topology",
-             {{"nodes",
-               json::array(
-                   {{{"name", "worker-hostd"},
-                     {"execution_mode", "worker-only"},
-                     {"gpu_memory_mb", {{"0", 24576}}}}})}}},
+            {"placement", {{"execution_node", "worker-hostd"}}},
             {"browsing", {{"enabled", true}, {"node", "worker-hostd"}}},
             {"app", {{"enabled", false}}},
         },
-        "browsing-rejects-worker-only-node");
+        "browsing-node-is-removed");
 
     ExpectInvalid(
         json{
@@ -2645,8 +2584,8 @@ int desired_state_v2_validator_tests() {
              "placement-execution-node: projector should emit placement block");
       Expect(projected.at("placement").at("execution_node").get<std::string>() == "remote-worker-a",
              "placement-execution-node: projector execution_node mismatch");
-      Expect(!projected.contains("topology"),
-             "placement-execution-node: projector should suppress topology when placement_target is set");
+      Expect(!projected.at("placement").contains("worker_nodes"),
+             "placement-execution-node: workers on the execution node need no worker_nodes");
       const auto persisted = naim::DeserializeDesiredStateJson(
           naim::SerializeDesiredStateJson(state));
       Expect(
@@ -2661,79 +2600,54 @@ int desired_state_v2_validator_tests() {
       std::cout << "ok: placement-execution-node" << '\n';
     }
 
-    {
-      const json legacy_placement_primary_node_alias{
-          {"version", 2},
-          {"plane_name", "legacy-placement-primary-node-alias"},
-          {"plane_mode", "compute"},
-          {"placement", {{"primary_node", "remote-worker-a"}}},
-          {"runtime", {{"engine", "custom"}, {"workers", 1}}},
-      };
-      const auto state = RenderValid(
-          legacy_placement_primary_node_alias,
-          "legacy-placement-primary-node-alias");
-      Expect(state.placement_target == std::optional<std::string>("node:remote-worker-a"),
-             "legacy placement.primary_node alias should still render");
-      const auto projected = naim::DesiredStateV2Projector::Project(state);
-      Expect(projected.at("placement").at("execution_node").get<std::string>() == "remote-worker-a",
-             "legacy placement.primary_node alias should project as execution_node");
-      std::cout << "ok: legacy-placement-primary-node-alias" << '\n';
-    }
-
-    {
-      const json legacy_topology_compatibility{
-          {"version", 2},
-          {"plane_name", "legacy-topology-compatibility"},
-          {"plane_mode", "llm"},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "controller-node"}, {"execution_mode", "mixed"}},
-                  {{"name", "worker-node-a"}, {"execution_mode", "worker-only"}}})}}},
-          {"model",
-           {
-               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-               {"served_model_name", "qwen-legacy-topology"},
-           }},
-          {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
-          {"infer", {{"replicas", 1}}},
-          {"app", {{"enabled", true}, {"image", "example/app:dev"}, {"node", "controller-node"}}},
-          {"skills", {{"enabled", true}, {"image", "example/skills:dev"}, {"node", "controller-node"}}},
-          {"worker", {{"assignments", json::array({{{"node", "worker-node-a"}, {"gpu_device", "0"}}})}}},
-      };
-      const auto state = RenderValid(
-          legacy_topology_compatibility,
-          "legacy-topology-compatibility");
-      const auto worker_it = std::find_if(
-          state.instances.begin(),
-          state.instances.end(),
-          [](const naim::InstanceSpec& instance) {
-            return instance.role == naim::InstanceRole::Worker;
-          });
-      Expect(worker_it != state.instances.end(),
-             "legacy-topology-compatibility: worker instance should render");
-      Expect(worker_it->node_name == "worker-node-a",
-             "legacy-topology-compatibility: worker assignment node mismatch");
-      Expect(worker_it->gpu_device == std::optional<std::string>("0"),
-             "legacy-topology-compatibility: worker assignment gpu_device mismatch");
-      const auto skills_it = std::find_if(
-          state.instances.begin(),
-          state.instances.end(),
-          [](const naim::InstanceSpec& instance) {
-            return instance.role == naim::InstanceRole::Skills;
-          });
-      Expect(skills_it != state.instances.end(),
-             "legacy-topology-compatibility: skills instance should render");
-      Expect(skills_it->node_name == "controller-node",
-             "legacy-topology-compatibility: skills node mismatch");
-      std::cout << "ok: legacy-topology-compatibility" << '\n';
-    }
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "removed-primary-node"},
+            {"plane_mode", "compute"},
+            {"placement", {{"primary_node", "remote-worker-a"}}},
+            {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+        },
+        "placement-primary-node-is-removed");
 
     ExpectInvalid(
         json{
             {"version", 2},
-            {"plane_name", "bad-legacy-infer-node-without-topology"},
+            {"plane_name", "removed-topology"},
+            {"plane_mode", "compute"},
+            {"topology", {{"nodes", json::array({{{"name", "worker-node-a"}}})}}},
+            {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+        },
+        "topology-is-removed");
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "removed-app-volumes"},
+            {"plane_mode", "compute"},
+            {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+            {"app",
+             {{"enabled", true},
+              {"image", "example/app:dev"},
+              {"volumes", json::array({{{"size_gb", 1}, {"mount_path", "/naim/private"}}})}}},
+        },
+        "app-volumes-are-removed");
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "bad-worker-node-name"},
+            {"plane_mode", "compute"},
+            {"placement",
+             {{"execution_node", "worker-a"}, {"worker_nodes", json::array({""})}}},
+            {"runtime", {{"engine", "custom"}, {"workers", 1}}},
+        },
+        "worker-nodes-empty-name");
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "removed-infer-node"},
             {"plane_mode", "llm"},
             {"placement", {{"execution_node", "worker-a"}}},
             {"model",
@@ -2745,18 +2659,18 @@ int desired_state_v2_validator_tests() {
             {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}, {"node", "other-node"}}},
         },
-        "legacy-infer-node-requires-topology");
+        "infer-node-is-removed");
 
     ExpectInvalid(
         json{
             {"version", 2},
-            {"plane_name", "bad-legacy-worker-assignments-without-topology"},
+            {"plane_name", "removed-worker-assignments"},
             {"plane_mode", "compute"},
             {"placement", {{"execution_node", "worker-a"}}},
             {"runtime", {{"engine", "custom"}, {"workers", 1}}},
             {"worker", {{"assignments", json::array({{{"node", "worker-a"}, {"gpu_device", "0"}}})}}},
         },
-        "legacy-worker-assignments-require-topology");
+        "worker-assignments-are-removed");
 
     {
       const json placement_app_host{
@@ -3055,18 +2969,9 @@ int desired_state_v2_validator_tests() {
            }},
           {"runtime",
            {{"engine", "llama.cpp"}, {"workers", 2}}},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "local-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}, {"1", 24576}}}}})}}},
+          {"placement", {{"execution_node", "local-hostd"}}},
           {"infer", {{"replicas", 1}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "local-hostd"}, {"gpu_device", "0"}},
-                  {{"node", "local-hostd"}, {"gpu_device", "1"}}})}}},
+          {"worker", {{"gpu_devices", json::array({"0", "1"})}}},
           {"app", {{"enabled", true}, {"image", "example/app:dev"}}},
           {"features",
            {{"voice_listener",
@@ -3139,15 +3044,8 @@ int desired_state_v2_validator_tests() {
            }},
           {"runtime",
            {{"engine", "llama.cpp"}, {"workers", 1}}},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "local-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}}}}})}}},
-          {"worker",
-           {{"assignments",
-             json::array({{{"node", "local-hostd"}, {"gpu_device", "0"}}})}}},
+          {"placement", {{"execution_node", "local-hostd"}}},
+          {"worker", {{"gpu_device", "0"}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", true}, {"image", "example/app:dev"}}},
           {"features",
@@ -3281,17 +3179,8 @@ int desired_state_v2_validator_tests() {
             {"workers", 2},
             {"tensor_parallel_size", 2},
             {"gpu_memory_utilization", 0.88}}},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "gpu01-bcc9"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 124546}}}}})}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "gpu01-bcc9"}, {"gpu_device", "0"}},
-                  {{"node", "gpu01-bcc9"}, {"gpu_device", "0"}}})}}},
+          {"placement", {{"execution_node", "gpu01-bcc9"}}},
+          {"worker", {{"gpu_device", "0"}}},
           {"features",
            {{"voice_listener",
              {{"enabled", true},
@@ -3338,7 +3227,10 @@ int desired_state_v2_validator_tests() {
              "vllm-voice-single-gpu: worker fractions should fit after voice reservations");
       Expect(first_worker.labels.at("naim.resource.role") == "gpu-slot",
              "vllm-voice-single-gpu: vLLM worker should be marked as a GPU slot");
-      const auto scheduling_report = naim::EvaluateSchedulingPolicy(state);
+      // The controller adds the observed GPU inventory of the execution node.
+      auto scheduled_state = state;
+      scheduled_state.nodes.front().gpu_memory_mb = {{"0", 124546}};
+      const auto scheduling_report = naim::EvaluateSchedulingPolicy(scheduled_state);
       Expect(scheduling_report.errors.empty(),
              "vllm-voice-single-gpu: normalized GPU sharing should satisfy scheduling policy");
       std::cout << "ok: vllm-voice-single-gpu" << '\n';
@@ -3358,17 +3250,8 @@ int desired_state_v2_validator_tests() {
           {"runtime",
            {{"engine", "llama.cpp"}, {"workers", 2}}},
           {"infer", {{"replicas", 1}}},
-          {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "buildhost"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}, {"1", 24576}}}}})}}},
-          {"worker",
-           {{"assignments",
-             json::array(
-                 {{{"node", "buildhost"}, {"gpu_device", "0"}},
-                  {{"node", "buildhost"}, {"gpu_device", "1"}}})}}},
+          {"placement", {{"execution_node", "buildhost"}}},
+          {"worker", {{"gpu_devices", json::array({"0", "1"})}}},
           {"features",
            {{"voice_listener",
              {{"enabled", true},
@@ -3408,7 +3291,9 @@ int desired_state_v2_validator_tests() {
              "multi-gpu-voice-spread: voice workloads should have GPU devices");
       Expect(*voice_listener.gpu_device != *voice_maker.gpu_device,
              "multi-gpu-voice-spread: voice workloads should spread to the least-loaded GPU");
-      const auto scheduling_report = naim::EvaluateSchedulingPolicy(state);
+      auto scheduled_state = state;
+      scheduled_state.nodes.front().gpu_memory_mb = {{"0", 24576}, {"1", 24576}};
+      const auto scheduling_report = naim::EvaluateSchedulingPolicy(scheduled_state);
       Expect(scheduling_report.errors.empty(),
              "multi-gpu-voice-spread: distributed voice sharing should satisfy scheduling policy");
       std::cout << "ok: multi-gpu-voice-spread" << '\n';

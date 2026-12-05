@@ -122,19 +122,12 @@ export function OverridesSection() {
                 </label>
               </div>
               <div className="plane-form-grid">
-                {form.topologyEnabled ? (
-                  <label className="field-label">
-                    <InfoLabel info={FIELD_INFO.inferNode}>Infer node</InfoLabel>
-                    <input className="text-input" value={form.inferNode} onChange={bindText("inferNode")} />
-                  </label>
-                ) : (
-                  <div className="field-label">
-                    <InfoLabel info={FIELD_INFO.executionNode}>Infer node</InfoLabel>
-                    <div className="plane-form-section-copy">
-                      Infer colocates with the selected execution node unless legacy topology is enabled.
-                    </div>
+                <div className="field-label">
+                  <InfoLabel info={FIELD_INFO.executionNode}>Infer node</InfoLabel>
+                  <div className="plane-form-section-copy">
+                    Infer runs on the execution node. A replica of a worker on a worker node runs on that node.
                   </div>
-                )}
+                </div>
                 <label className="field-label plane-checkbox">
                   <input
                     type="checkbox"

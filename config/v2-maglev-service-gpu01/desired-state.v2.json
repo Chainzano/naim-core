@@ -30,15 +30,10 @@
       "command": "python3 /runtime/maglev-service/server.py",
       "type": "command"
     },
-    "volumes": [
-      {
-        "access": "rw",
-        "mount_path": "/naim/private",
-        "name": "private-data",
-        "size_gb": 1,
-        "type": "persistent"
-      }
-    ]
+    "storage": {
+      "size_gb": 1,
+      "mount_path": "/naim/private"
+    }
   },
   "features": {
     "voice_listener": {
@@ -208,6 +203,9 @@
   },
   "plane_mode": "llm",
   "plane_name": "maglev-service",
+  "placement": {
+    "execution_node": "gpu01-bcc9"
+  },
   "protected": true,
   "resources": {
     "shared_disk_gb": 160,
@@ -274,18 +272,6 @@
         "container_port": 18120,
         "host_ip": "127.0.0.1",
         "host_port": 30594
-      }
-    ]
-  },
-  "topology": {
-    "nodes": [
-      {
-        "execution_mode": "mixed",
-        "gpu_memory_mb": {
-          "0": 124546
-        },
-        "name": "gpu01-bcc9",
-        "platform": "linux"
       }
     ]
   },

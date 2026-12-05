@@ -1211,14 +1211,15 @@ const multiModelDetail = {
     protected: true,
     model: inklingModel("sampleapp-classifier"),
     runtime: { engine: "vllm", distributed_backend: "mp", workers: 1, max_num_seqs: 1, gpu_memory_utilization: 0.42 },
-    worker: { assignments: [{ node: "buildhost", gpu_device: "0" }] },
+    placement: { execution_node: "buildhost" },
+    worker: { gpu_device: "0" },
     resources: { worker: { share_mode: "shared", gpu_fraction: 0.45, memory_cap_mb: 44000 } },
     models: [
       {
         name: "planner",
         model: inklingModel("sampleapp-planner"),
         runtime: { gpu_memory_utilization: 0.42 },
-        worker: { assignments: [{ node: "buildhost", gpu_device: "0" }] },
+        worker: { gpu_device: "0" },
         resources: { worker: { share_mode: "shared", gpu_fraction: 0.45, memory_cap_mb: 44000 } },
       },
     ],
@@ -1320,6 +1321,44 @@ for (const viewport of viewports) {
     await expect(generated).toContainText('"name": "model-1"');
     await expect(generated).toContainText('"served_model_name": "sampleapp-reviewer"');
     await expect(generated).toContainText('"model": "model-1"');
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`placement puts workers on worker nodes at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneEditor(page, viewport);
+    await openEditorStep(page, "Features");
+    await page.getByRole("button", { name: /^App Enable an application/ }).click();
+    await openEditorStep(page, "Advanced");
+    const placement = page
+      .locator("details.plane-advanced-section")
+      .filter({ has: page.locator("summary", { hasText: /^Placement$/ }) });
+    await placement.locator("summary").click();
+    await expect(placement.getByText(/Custom topology|split-host|Per-worker assignments/)).toHaveCount(0);
+    await expect(placement.getByText(/^All services and workers on /)).toBeVisible();
+    await placement.getByRole("textbox", { name: /^Worker nodes/ }).fill("gpu-a");
+    await expect(placement.getByText(/workers on gpu-a\.$/)).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await placement.scrollIntoViewIfNeeded();
+    await capturePrism(page, "placement-worker-nodes");
+
+    const app = page
+      .locator("details.plane-advanced-section")
+      .filter({ has: page.locator("summary", { hasText: /^App advanced$/ }) });
+    await app.locator("summary").click();
+    await expect(app.getByText(/App volume/)).toHaveCount(0);
+    await app.getByRole("checkbox", { name: /^App storage/ }).check();
+    await expect(app.getByRole("spinbutton", { name: /^App storage size GB/ })).toHaveValue("8");
+    await expectNoHorizontalOverflow(page);
+    await app.scrollIntoViewIfNeeded();
+    await capturePrism(page, "app-storage");
+
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const generated = page.locator("#plane-editor-json");
+    await expect(generated).toContainText('"worker_nodes": [');
+    await expect(generated).not.toContainText('"topology"');
+    await expect(generated).toContainText('"mount_path": "/naim/private"');
+    await expect(generated).not.toContainText('"volumes"');
   });
 }
 

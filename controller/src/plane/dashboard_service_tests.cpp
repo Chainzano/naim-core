@@ -1051,7 +1051,7 @@ void TestPlanePayloadExposesExecutionNodeTargets() {
   std::cout << "ok: plane-payload-exposes-execution-node-targets" << '\n';
 }
 
-void TestPlanePayloadExposesLegacyCompatibilityMode() {
+void TestPlanePayloadWithoutExecutionNode() {
   naim::DesiredState desired_state;
   desired_state.plane_name = "legacy-plane";
   desired_state.plane_mode = naim::PlaneMode::Llm;
@@ -1082,20 +1082,20 @@ void TestPlanePayloadExposesLegacyCompatibilityMode() {
     0);
   const auto& placement = payload.at("placement");
   Expect(
-    placement.at("mode").get<std::string>() == "legacy-topology-compatibility",
-    "plane payload should expose legacy compatibility mode when placement_target is absent");
+    placement.at("mode").get<std::string>() == "local-hostd",
+    "plane payload should expose local-hostd mode when placement_target is absent");
   Expect(
     placement.at("execution_node").is_null(),
-    "legacy compatibility payload should not invent an execution node");
+    "local-hostd payload should not invent an execution node");
   Expect(
     FindPlaneServiceTarget(placement, "infer").at("target").get<std::string>() ==
       "controller-node",
-    "infer target should reflect legacy node placement");
+    "infer target should reflect the infer node");
   Expect(
     FindPlaneServiceTarget(placement, "worker").at("target_type").get<std::string>() ==
       "node-group",
     "worker target should expose grouped node placement");
-  std::cout << "ok: plane-payload-exposes-legacy-compatibility-mode" << '\n';
+  std::cout << "ok: plane-payload-without-execution-node" << '\n';
 }
 
 void TestDashboardDoesNotApplyGenerationFromForeignObservation() {
@@ -1345,7 +1345,7 @@ int dashboard_service_tests() {
   TestPlaneScopedNodesIgnoreForeignRuntimeStatus();
   TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses();
   TestPlanePayloadExposesExecutionNodeTargets();
-  TestPlanePayloadExposesLegacyCompatibilityMode();
+  TestPlanePayloadWithoutExecutionNode();
   TestDashboardDoesNotApplyGenerationFromForeignObservation();
   TestRuntimeRequestsDoNotReplaceDeploymentStatus();
   TestReadModelSchedulingUsesObservedGpuInventory();

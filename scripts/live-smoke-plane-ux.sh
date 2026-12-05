@@ -183,9 +183,6 @@ write_payloads() {
     "plane_mode": "llm",
     "protected": false,
     "placement": {"execution_node": "buildhost"},
-    "topology": {
-      "nodes": [{"name": "buildhost", "execution_mode": "mixed", "gpu_memory_mb": {"1": 24576}}]
-    },
     "runtime": {
       "engine": "llama.cpp",
       "workers": 1,
@@ -237,8 +234,7 @@ write_payloads() {
     },
     "worker": {
       "image": "registry.example.org/naim/worker-runtime:5ac368d",
-      "gpu_device": "1",
-      "assignments": [{"node": "buildhost", "gpu_device": "1"}]
+      "gpu_device": "1"
     },
     "skills": {"enabled": false, "image": "registry.example.org/naim/skills-runtime:5ac368d"},
     "app": {"enabled": false}

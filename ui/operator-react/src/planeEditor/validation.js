@@ -1,4 +1,4 @@
-import { parseNumber, splitWorkerGpuDevices } from "./formHelpers.js";
+import { parseNumber, splitCommaList } from "./formHelpers.js";
 import { validateOfficeForm } from "./office.js";
 import { validatePlaneModels } from "./planeModels.js";
 
@@ -62,28 +62,6 @@ export function validatePlaneV2Form(form) {
   const errors = [];
   const warnings = [];
   const planeName = String(form?.planeName || "").trim();
-  const topologyNodes = Array.isArray(form?.topologyNodes) ? form.topologyNodes : [];
-  const enabledTopologyNodes = form?.topologyEnabled
-    ? topologyNodes.filter(
-        (node) =>
-          String(node?.name || "").trim() ||
-          String(node?.gpuMemoryText || "").trim() ||
-          String(node?.executionMode || "").trim(),
-      )
-    : [];
-  const topologyNodeNames = enabledTopologyNodes
-    .map((node) => String(node.name || "").trim())
-    .filter(Boolean);
-  const duplicateTopologyNodeNames = topologyNodeNames.filter(
-    (name, index) => topologyNodeNames.indexOf(name) !== index,
-  );
-  const workerAssignments = Array.isArray(form?.workerAssignments) ? form.workerAssignments : [];
-  const enabledAssignments = form?.workerAssignmentsEnabled
-    ? workerAssignments.filter(
-        (assignment) =>
-          String(assignment?.node || "").trim() || String(assignment?.gpuDevice || "").trim(),
-      )
-    : [];
 
   if (!planeName) {
     errors.push("Plane name is required.");
@@ -248,47 +226,17 @@ export function validatePlaneV2Form(form) {
       errors.push("Worker start is required for compute planes.");
     }
   }
-  if (form?.topologyEnabled) {
-    if (enabledTopologyNodes.length === 0) {
-      errors.push("At least one topology node is required when custom topology is enabled.");
-    }
-    if (enabledTopologyNodes.some((node) => !String(node?.name || "").trim())) {
-      errors.push("Each topology node row must have a node name.");
-    }
-    if (duplicateTopologyNodeNames.length > 0) {
-      errors.push("Topology node names must be unique.");
-    }
-  }
-  if (form?.workerAssignmentsEnabled) {
-    if (enabledAssignments.length !== Number(form?.workers || 0)) {
-      errors.push("Worker assignments count must match the number of workers.");
-    }
-    if (enabledAssignments.some((assignment) => !String(assignment?.node || "").trim())) {
-      errors.push("Each worker assignment must include a node name.");
-    }
-  }
-  const workerGpuDevices = splitWorkerGpuDevices(form?.workerGpuDevice);
+  const workerGpuDevices = splitCommaList(form?.workerGpuDevice);
   if (workerGpuDevices.length > 1 && workerGpuDevices.length !== Number(form?.workers || 0)) {
     errors.push("Give one worker GPU device for all workers, or one for each worker.");
   }
-  if (
-    form?.placementMode === "manual" &&
-    workerGpuDevices.length === 0 &&
-    enabledAssignments.length === 0
-  ) {
-    errors.push(
-      "Manual placement requires either a default worker GPU device or per-worker assignments.",
-    );
+  if (form?.placementMode === "manual" && workerGpuDevices.length === 0) {
+    errors.push("Manual placement requires a worker GPU device.");
   }
-
-  const referencedNodes = [
-    String(form?.executionNode || "").trim(),
-    String(form?.inferNode || "").trim(),
-    String(form?.workerNode || "").trim(),
-    String(form?.appNode || "").trim(),
-    ...extraApps.map((entry) => String(entry?.node || "").trim()),
-    ...enabledAssignments.map((assignment) => String(assignment.node || "").trim()),
-  ].filter(Boolean);
+  const workerNodes = splitCommaList(form?.workerNodes);
+  if (workerNodes.length > 0 && workerNodes.length !== Number(form?.workers || 0)) {
+    errors.push("Give one worker node for each worker, or no worker nodes.");
+  }
 
   if (!String(form?.executionNode || "").trim()) {
     errors.push("Execution node is required.");
@@ -307,16 +255,6 @@ export function validatePlaneV2Form(form) {
     if (!String(form?.appHostUsername || "").trim() || !String(form?.appHostPassword || "").trim()) {
       errors.push("External app host username and password are required together.");
     }
-  }
-  if (form?.topologyEnabled && topologyNodeNames.length > 0) {
-    const unknownNodes = referencedNodes.filter((name) => !topologyNodeNames.includes(name));
-    if (unknownNodes.length > 0) {
-      errors.push(`Referenced nodes are missing from topology: ${[...new Set(unknownNodes)].join(", ")}`);
-    }
-  }
-
-  if (form?.workerAssignmentsEnabled && !form?.topologyEnabled) {
-    warnings.push("Per-worker assignments are easier to reason about when custom topology is enabled.");
   }
   if (form?.planeMode === "llm") {
     const requirements = responseFeatureRequirements(form);

@@ -25,20 +25,6 @@ std::string DesiredStatePlacementResolver::DefaultNodeName() const {
   return "local-hostd";
 }
 
-bool DesiredStatePlacementResolver::ShouldEmitTopology() const {
-  return !HasExecutionNode() && !IsDefaultSingleNodeTopology();
-}
-
-bool DesiredStatePlacementResolver::IsDefaultSingleNodeTopology() const {
-  if (state_.nodes.size() != 1) {
-    return false;
-  }
-  const auto& node = state_.nodes.front();
-  return node.name == "local-hostd" && node.platform == "linux" &&
-         node.execution_mode == HostExecutionMode::Mixed &&
-         node.gpu_memory_mb.empty();
-}
-
 std::optional<std::string> DesiredStatePlacementResolver::ResolvePlacementTargetAlias() const {
   if (!state_.placement_target.has_value() || state_.placement_target->empty()) {
     return std::nullopt;

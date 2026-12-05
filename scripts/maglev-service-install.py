@@ -590,7 +590,7 @@ def install(args: argparse.Namespace) -> None:
                     "distribution": args.distribution,
                     "controller": args.controller_url,
                     "runtime": state["runtime"],
-                    "topology": state["topology"],
+                    "placement": state["placement"],
                     "worker": state["worker"],
                     "voice_enabled": not args.without_voice,
                 },

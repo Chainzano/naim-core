@@ -47,7 +47,6 @@ class DesiredStateV2ProjectorSupport {
       const std::string& default_command);
   static nlohmann::json ProjectPublishedPorts(const InstanceSpec& instance);
   static nlohmann::json ProjectServiceStorage(const DiskSpec* disk);
-  static nlohmann::json ProjectAppVolumes(const DiskSpec* disk);
   static std::map<std::string, std::string> ProjectCustomEnv(
       const InstanceSpec& instance,
       bool strip_naim_env);

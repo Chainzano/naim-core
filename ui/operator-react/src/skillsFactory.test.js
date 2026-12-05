@@ -813,12 +813,10 @@ describe("planeV2Form SkillsFactory mapping", () => {
         startValue: "node market-collector.js",
         hostPort: "",
         containerPort: "",
-        node: "buildhost",
         envText: "CYPHER_MARKET_COLLECTOR_ENABLED=true",
-        volumeEnabled: true,
-        volumeName: "market-ingest-data",
-        volumeSizeGb: "5",
-        volumeMountPath: "/naim/private",
+        storageEnabled: true,
+        storageSizeGb: "5",
+        storageMountPath: "/naim/private",
       },
     ];
 
@@ -835,15 +833,18 @@ describe("planeV2Form SkillsFactory mapping", () => {
       primary: false,
       enabled: true,
       image: "example/app:dev",
-      node: "buildhost",
+      storage: { size_gb: 5, mount_path: "/naim/private" },
     });
+    expect(desiredState.apps[1].node).toBeUndefined();
+    expect(desiredState.apps[1].volumes).toBeUndefined();
 
     const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
     expect(reparsed.appEnabled).toBe(true);
     expect(reparsed.extraApps).toHaveLength(1);
     expect(reparsed.extraApps[0].name).toBe("market-ingest");
     expect(reparsed.extraApps[0].startValue).toBe("node market-collector.js");
-    expect(reparsed.extraApps[0].node).toBe("buildhost");
+    expect(reparsed.extraApps[0].storageEnabled).toBe(true);
+    expect(reparsed.extraApps[0].storageSizeGb).toBe(5);
   });
 
   it("does not serialize turboquant for compute planes", () => {
@@ -891,23 +892,6 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(reparsed.appHostAddress).toBe("10.0.0.15");
     expect(reparsed.appHostAuthMode).toBe("ssh-key");
     expect(reparsed.appHostSshKeyPath).toBe("/home/test/.ssh/id_ed25519");
-  });
-
-  it("loads legacy placement primary_node as execution node", () => {
-    const form = buildPlaneFormStateFromDesiredStateV2({
-      version: 2,
-      plane_name: "legacy-placement-plane",
-      plane_mode: "compute",
-      placement: {
-        primary_node: "worker-node-a",
-      },
-      runtime: {
-        engine: "custom",
-        workers: 1,
-      },
-    });
-
-    expect(form.executionNode).toBe("worker-node-a");
   });
 
   it("prefers the connected local node for single-machine plane defaults", () => {
@@ -982,29 +966,41 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(form.materializationSourceNodeName).toBe("store01");
   });
 
-  it("does not emit legacy node-placement fields when topology is disabled", () => {
+  it("places services on the execution node and workers on worker nodes", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "placement-clean-plane";
     form.modelPath = "/models/qwen";
-    form.executionNode = "worker-node-a";
-    form.inferOverridesEnabled = true;
-    form.inferNode = "legacy-infer-node";
-    form.workerNode = "legacy-worker-node";
-    form.workerAssignmentsEnabled = true;
-    form.workerAssignments = [{ node: "legacy-worker-node", gpuDevice: "0" }];
+    form.executionNode = "infer-node";
+    form.workers = 2;
+    form.workerNodes = "gpu-a, gpu-b";
+    form.workerGpuDevice = "0";
     form.appEnabled = true;
     form.appImage = "example/app:dev";
-    form.appNode = "legacy-app-node";
-    form.topologyEnabled = false;
+    form.appStorageEnabled = true;
+    form.appStorageSizeGb = 4;
 
     const desiredState = buildDesiredStateV2FromForm(form);
     expect(desiredState.placement).toEqual({
-      execution_node: "worker-node-a",
+      execution_node: "infer-node",
+      worker_nodes: ["gpu-a", "gpu-b"],
     });
-    expect(desiredState.infer.node).toBeUndefined();
-    expect(desiredState.worker.node).toBeUndefined();
-    expect(desiredState.worker.assignments).toBeUndefined();
-    expect(desiredState.app.node).toBeUndefined();
+    expect(desiredState.topology).toBeUndefined();
+    expect(desiredState.worker).toEqual({ gpu_device: "0" });
+    expect(desiredState.app.storage).toEqual({ size_gb: 4, mount_path: "/naim/private" });
+    expect(desiredState.app.volumes).toBeUndefined();
+    expect(validatePlaneV2Form(form).errors.filter((error) => error.includes("worker node"))).toEqual(
+      [],
+    );
+
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.executionNode).toBe("infer-node");
+    expect(reparsed.workerNodes).toBe("gpu-a, gpu-b");
+    expect(reparsed.appStorageEnabled).toBe(true);
+
+    form.workerNodes = "gpu-a";
+    expect(validatePlaneV2Form(form).errors).toContain(
+      "Give one worker node for each worker, or no worker nodes.",
+    );
   });
 
   it("serializes and reparses worker-prepared library model selection", () => {

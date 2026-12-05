@@ -245,10 +245,6 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
     Expect(projected.at("skills").value("enabled", false) ==
                source.at("skills").value("enabled", false),
            name + ": skills.enabled projection mismatch");
-    if (source.at("skills").contains("node")) {
-      Expect(projected.at("skills").at("node") == source.at("skills").at("node"),
-             name + ": skills.node mismatch");
-    }
     if (source.at("skills").contains("image")) {
       Expect(projected.at("skills").at("image") == source.at("skills").at("image"),
              name + ": skills.image mismatch");
@@ -293,10 +289,6 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
     Expect(projected.at("webgateway").value("enabled", false) ==
                webgateway_source->value("enabled", false),
            name + ": webgateway.enabled projection mismatch");
-    if (webgateway_source->contains("node")) {
-      Expect(projected.at("webgateway").at("node") == webgateway_source->at("node"),
-             name + ": webgateway.node mismatch");
-    }
     if (webgateway_source->contains("image")) {
       Expect(projected.at("webgateway").at("image") == webgateway_source->at("image"),
              name + ": webgateway.image mismatch");
@@ -327,26 +319,11 @@ void ExpectExecutionNodeProjection(const json& source, const std::string& name) 
   naim::DesiredStateV2Validator::ValidateOrThrow(projected);
 
   Expect(projected.contains("placement"), name + ": placement block missing");
-  Expect(!projected.contains("topology"), name + ": topology must be suppressed");
-  if (projected.contains("infer")) {
-    Expect(!projected.at("infer").contains("node"), name + ": infer.node must be suppressed");
-  }
-  if (projected.contains("worker")) {
-    Expect(!projected.at("worker").contains("node"), name + ": worker.node must be suppressed");
-    Expect(
-        !projected.at("worker").contains("assignments"),
-        name + ": worker.assignments must be suppressed");
-  }
-  if (projected.contains("app")) {
-    Expect(!projected.at("app").contains("node"), name + ": app.node must be suppressed");
-  }
-  if (projected.contains("skills")) {
-    Expect(!projected.at("skills").contains("node"), name + ": skills.node must be suppressed");
-  }
-  if (projected.contains("webgateway")) {
-    Expect(
-        !projected.at("webgateway").contains("node"),
-        name + ": webgateway.node must be suppressed");
+  for (const char* service : {"infer", "worker", "app", "skills", "webgateway"}) {
+    if (projected.contains(service)) {
+      Expect(!projected.at(service).contains("node"),
+             name + ": " + service + ".node must not be projected");
+    }
   }
   std::cout << "ok-execution-node: " << name << '\n';
 }
@@ -666,22 +643,11 @@ int desired_state_v2_projector_tests() {
              }},
             {"runtime",
              {{"engine", "llama.cpp"}, {"workers", 2}}},
-            {"topology",
-             {{"nodes",
-               json::array(
-                   {{{"name", "infer-hostd"}, {"execution_mode", "infer-only"}},
-                    {{"name", "worker-hostd-a"},
-                     {"execution_mode", "worker-only"},
-                     {"gpu_memory_mb", {{"0", 24576}}}},
-                    {{"name", "worker-hostd-b"},
-                     {"execution_mode", "worker-only"},
-                     {"gpu_memory_mb", {{"0", 24576}}}}})}}},
-            {"infer", {{"node", "infer-hostd"}, {"replicas", 2}}},
-            {"worker",
-             {{"assignments",
-               json::array(
-                   {{{"node", "worker-hostd-a"}, {"gpu_device", "0"}},
-                    {{"node", "worker-hostd-b"}, {"gpu_device", "0"}}})}}},
+            {"placement",
+             {{"execution_node", "infer-hostd"},
+              {"worker_nodes", json::array({"worker-hostd-a", "worker-hostd-b"})}}},
+            {"infer", {{"replicas", 2}}},
+            {"worker", {{"gpu_device", "0"}}},
             {"app", {{"enabled", false}}},
         },
         "split-topology-with-url-parts");
@@ -715,12 +681,7 @@ int desired_state_v2_projector_tests() {
                  {"env", {{"HOST", "0.0.0.0"}, {"PORT", "8080"}}},
                  {"publish",
                   json::array({{{"host_ip", "127.0.0.1"}, {"host_port", 18010}, {"container_port", 8080}}})},
-                 {"volumes",
-                  json::array({{{"name", "private-data"},
-                                 {"type", "persistent"},
-                                 {"size_gb", 8},
-                                 {"mount_path", "/naim/private"},
-                                 {"access", "rw"}}})},
+                 {"storage", {{"size_gb", 8}, {"mount_path", "/naim/private"}}},
              }},
         },
         "llm-with-app");
@@ -750,19 +711,9 @@ int desired_state_v2_projector_tests() {
                  {"max_num_seqs", 16},
                  {"gpu_memory_utilization", 0.85},
              }},
-            {"topology",
-             {{"nodes",
-               json::array(
-                   {{{"name", "local-hostd"},
-                     {"execution_mode", "mixed"},
-                     {"gpu_memory_mb", {{"0", 24576}, {"2", 24576}, {"3", 24576}}}}})}}},
+            {"placement", {{"execution_node", "local-hostd"}}},
             {"infer", {{"replicas", 3}}},
-            {"worker",
-             {{"assignments",
-               json::array(
-                   {{{"node", "local-hostd"}, {"gpu_device", "0"}},
-                    {{"node", "local-hostd"}, {"gpu_device", "2"}},
-                    {{"node", "local-hostd"}, {"gpu_device", "3"}}})}}},
+            {"worker", {{"gpu_devices", json::array({"0", "2", "3"})}}},
             {"network",
              {{"gateway_port", 18984},
               {"inference_port", 18994},
@@ -793,26 +744,17 @@ int desired_state_v2_projector_tests() {
              }},
             {"runtime",
              {{"engine", "llama.cpp"}, {"workers", 1}}},
-            {"infer", {{"node", "infer-hostd"}, {"replicas", 1}}},
+            {"placement", {{"execution_node", "infer-hostd"}}},
+            {"infer", {{"replicas", 1}}},
             {"skills",
              {
                  {"enabled", true},
                  {"factory_skill_ids", json::array({"skill-alpha", "skill-beta"})},
-                 {"node", "skills-hostd"},
                  {"image", "example/skills:dev"},
                  {"env", {{"SKILLS_CUSTOM_FLAG", "enabled"},
                           {"NAIM_CONTROLLER_URL", "http://controller.example.test:19080"}}},
                  {"storage", {{"size_gb", 9}, {"mount_path", "/srv/skills"}}},
              }},
-            {"topology",
-             {{"nodes",
-               json::array(
-                   {{{"name", "infer-hostd"},
-                     {"execution_mode", "mixed"},
-                     {"gpu_memory_mb", {{"0", 24576}}}},
-                    {{"name", "skills-hostd"},
-                     {"execution_mode", "mixed"},
-                     {"gpu_memory_mb", {{"1", 24576}}}}})}}},
             {"app", {{"enabled", false}}},
         },
         "llm-with-skills");
@@ -866,7 +808,6 @@ int desired_state_v2_projector_tests() {
             {"browsing",
              {
                  {"enabled", true},
-                 {"node", "browse-hostd"},
                  {"image", "example/webgateway:dev"},
                  {"env", {{"NAIM_WEBGATEWAY_DEBUG", "1"}}},
                  {"policy",
@@ -885,13 +826,7 @@ int desired_state_v2_projector_tests() {
                                            {"container_port", 18130}}})},
                  {"storage", {{"size_gb", 7}, {"mount_path", "/srv/browsing"}}},
              }},
-            {"topology",
-             {{"nodes", json::array({{{"name", "infer-hostd"},
-                                      {"execution_mode", "mixed"},
-                                      {"gpu_memory_mb", {{"0", 24576}}}},
-                                     {{"name", "browse-hostd"},
-                                      {"execution_mode", "mixed"},
-                                      {"gpu_memory_mb", {{"1", 24576}}}}})}}},
+            {"placement", {{"execution_node", "infer-hostd"}}},
             {"app", {{"enabled", false}}},
         },
         "llm-with-browsing");

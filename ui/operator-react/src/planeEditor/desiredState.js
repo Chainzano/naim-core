@@ -2,7 +2,7 @@ import { buildOfficeDesiredState } from "./office.js";
 import { buildSkillProgramsState } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, DEFAULT_SUPPORTED_RESPONSE_LANGUAGES, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_ENGINE, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_LANGUAGES, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
 import { mtpControlsAvailable, reasoningControlsAvailable } from "./validation.js";
-import { buildDesiredStateAppFromEntry, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, parseEnvText, parseGpuMemoryText, parseNumber, splitWorkerGpuDevices } from "./formHelpers.js";
+import { buildDesiredStateAppFromEntry, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, parseEnvText, parseNumber, splitCommaList } from "./formHelpers.js";
 
 export function buildDesiredStateV2FromForm(form) {
   const planeName = String(form.planeName || "").trim();
@@ -78,6 +78,9 @@ export function buildDesiredStateV2FromForm(form) {
     },
     placement: {
       execution_node: String(form.executionNode || "").trim() || "local-hostd",
+      ...(splitCommaList(form.workerNodes).length > 0
+        ? { worker_nodes: splitCommaList(form.workerNodes) }
+        : {}),
     },
     resources: {
       worker: {
@@ -89,29 +92,6 @@ export function buildDesiredStateV2FromForm(form) {
       shared_disk_gb: parseNumber(form.sharedDiskGb, 40),
     },
   };
-
-  if (form.topologyEnabled) {
-    const nodes = (Array.isArray(form.topologyNodes) ? form.topologyNodes : [])
-      .map((node) => {
-        const gpuMemoryMb = parseGpuMemoryText(node.gpuMemoryText || "");
-        const rendered = {
-          name: String(node.name || "").trim(),
-        };
-        if (node.executionMode) {
-          rendered.execution_mode = node.executionMode;
-        }
-        if (Object.keys(gpuMemoryMb).length > 0) {
-          rendered.gpu_memory_mb = gpuMemoryMb;
-        }
-        return rendered;
-      })
-      .filter((node) => node.name);
-    if (nodes.length > 0) {
-      desiredState.topology = {
-        nodes,
-      };
-    }
-  }
 
   if (form.appHostEnabled && String(form.appHostAddress || "").trim()) {
     desiredState.placement.app_host = {
@@ -546,7 +526,6 @@ export function buildDesiredStateV2FromForm(form) {
     (form.inferImage.trim() ||
       form.inferStartValue.trim() ||
       form.inferEnvText.trim() ||
-      form.inferNode.trim() ||
       form.inferStorageEnabled)
   ) {
     desiredState.infer = desiredState.infer || {};
@@ -563,9 +542,6 @@ export function buildDesiredStateV2FromForm(form) {
     if (Object.keys(inferEnv).length > 0) {
       desiredState.infer.env = inferEnv;
     }
-    if (form.topologyEnabled && form.inferNode.trim()) {
-      desiredState.infer.node = form.inferNode.trim();
-    }
     if (form.inferStorageEnabled) {
       desiredState.infer.storage = {
         size_gb: parseNumber(form.inferStorageSizeGb, 8),
@@ -578,10 +554,8 @@ export function buildDesiredStateV2FromForm(form) {
     form.workerImage.trim() ||
     form.workerStartValue.trim() ||
     form.workerEnvText.trim() ||
-    form.workerNode.trim() ||
     form.workerGpuDevice.trim() ||
-    form.workerStorageEnabled ||
-    form.workerAssignmentsEnabled
+    form.workerStorageEnabled
   ) {
     desiredState.worker = {};
     if (form.workerImage.trim()) {
@@ -597,30 +571,11 @@ export function buildDesiredStateV2FromForm(form) {
     if (Object.keys(workerEnv).length > 0) {
       desiredState.worker.env = workerEnv;
     }
-    if (form.topologyEnabled && form.workerNode.trim()) {
-      desiredState.worker.node = form.workerNode.trim();
-    }
-    const workerGpuDevices = splitWorkerGpuDevices(form.workerGpuDevice);
+    const workerGpuDevices = splitCommaList(form.workerGpuDevice);
     if (workerGpuDevices.length === 1) {
       desiredState.worker.gpu_device = workerGpuDevices[0];
     } else if (workerGpuDevices.length > 1) {
       desiredState.worker.gpu_devices = workerGpuDevices;
-    }
-    if (form.topologyEnabled && form.workerAssignmentsEnabled) {
-      const assignments = (Array.isArray(form.workerAssignments) ? form.workerAssignments : [])
-        .map((assignment) => {
-          const rendered = {
-            node: String(assignment.node || "").trim(),
-          };
-          if (String(assignment.gpuDevice || "").trim()) {
-            rendered.gpu_device = String(assignment.gpuDevice || "").trim();
-          }
-          return rendered;
-        })
-        .filter((assignment) => assignment.node);
-      if (assignments.length > 0) {
-        desiredState.worker.assignments = assignments;
-      }
     }
     if (form.workerStorageEnabled) {
       desiredState.worker.storage = {
@@ -635,9 +590,8 @@ export function buildDesiredStateV2FromForm(form) {
       ...entry,
       name: String(entry?.name || "").trim(),
       image: String(entry?.image || "").trim(),
-      node: String(entry?.node || "").trim(),
     }))
-    .filter((entry) => entry.name || entry.image || entry.startValue || entry.envText || entry.node);
+    .filter((entry) => entry.name || entry.image || entry.startValue || entry.envText);
 
   const primaryApp = buildDesiredStateAppFromEntry(
     {
@@ -646,15 +600,11 @@ export function buildDesiredStateV2FromForm(form) {
       startType: form.appStartType,
       startValue: form.appStartValue,
       envText: form.appEnvText,
-      node: form.topologyEnabled ? form.appNode : "",
       hostPort: form.appHostPort,
       containerPort: form.appContainerPort,
-      volumeEnabled: form.appVolumeEnabled,
-      volumeName: form.appVolumeName,
-      volumeType: form.appVolumeType,
-      volumeSizeGb: form.appVolumeSizeGb,
-      volumeMountPath: form.appVolumeMountPath,
-      volumeAccess: form.appVolumeAccess,
+      storageEnabled: form.appStorageEnabled,
+      storageSizeGb: form.appStorageSizeGb,
+      storageMountPath: form.appStorageMountPath,
     },
     false,
   );

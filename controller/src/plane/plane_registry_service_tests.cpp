@@ -233,8 +233,10 @@ void TestExecutionNodeRegistryPayload() {
   std::cout << "ok: execution-node-registry-payload" << '\n';
 }
 
-void TestLegacyCompatibilityRegistryPayload() {
-  const auto db_path = MakeTempDbPath("legacy-compatibility");
+// A stored state with infer and workers on different nodes keeps the infer
+// node as the execution node and the worker nodes as placement.worker_nodes.
+void TestWorkerNodesRegistryPayload() {
+  const auto db_path = MakeTempDbPath("worker-nodes");
   naim::ControllerStore store(db_path);
   store.Initialize();
 
@@ -278,19 +280,27 @@ void TestLegacyCompatibilityRegistryPayload() {
   const auto item = FindPlaneItem(payload, "legacy-plane");
   const auto& placement = item.at("placement");
   Expect(
-    placement.at("mode").get<std::string>() == "legacy-topology-compatibility",
-    "registry payload should expose legacy compatibility mode");
+    placement.at("mode").get<std::string>() == "execution-node",
+    "registry payload should expose execution-node mode for worker nodes");
   Expect(
-    placement.at("execution_node").is_null(),
-    "registry payload should not invent an execution node for legacy state");
-  std::cout << "ok: legacy-compatibility-registry-payload" << '\n';
+    placement.at("execution_node").get<std::string>() == "controller-node",
+    "registry payload should keep the infer node as the execution node");
+  bool worker_target_found = false;
+  for (const auto& target : placement.at("service_targets")) {
+    if (target.at("service") == "worker") {
+      worker_target_found =
+        target.at("targets") == nlohmann::json::array({"worker-node-a"});
+    }
+  }
+  Expect(worker_target_found, "registry payload should keep the worker node");
+  std::cout << "ok: worker-nodes-registry-payload" << '\n';
 }
 
 }  // namespace
 
 int plane_registry_service_tests() {
   TestExecutionNodeRegistryPayload();
-  TestLegacyCompatibilityRegistryPayload();
+  TestWorkerNodesRegistryPayload();
   return 0;
 
 }

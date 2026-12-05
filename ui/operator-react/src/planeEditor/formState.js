@@ -1,7 +1,7 @@
 import { officeFormFields } from "./office.js";
 import { DEFAULT_MODEL_AUTHORING_EFFECTS, normalizeModelAuthoringEffects } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VLLM_KV_CACHE_DTYPES, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
-import { appEntryFromDesiredState, chooseDefaultPlaneNode, deriveExecutionNodeFromDesiredStateV2, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, normalizeTopologyNodes, normalizeWorkerAssignments, renderEnvText, syncDerivedPlaneFields } from "./formHelpers.js";
+import { appEntryFromDesiredState, chooseDefaultPlaneNode, deriveExecutionNodeFromDesiredStateV2, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, renderEnvText, syncDerivedPlaneFields } from "./formHelpers.js";
 
 export function isDesiredStateV2(value) {
   return Boolean(value && typeof value === "object" && value.version === 2);
@@ -142,14 +142,12 @@ export function buildNewPlaneFormState() {
     appHostSshKeyPath: "",
     appHostUsername: "",
     appHostPassword: "",
-    topologyEnabled: false,
-    topologyNodes: [],
+    workerNodes: "",
     inferImage: "",
     inferOverridesEnabled: false,
     inferStartType: "command",
     inferStartValue: "",
     inferEnvText: "",
-    inferNode: "",
     inferStorageEnabled: false,
     inferStorageSizeGb: 12,
     inferStorageMountPath: "/naim/private",
@@ -157,10 +155,7 @@ export function buildNewPlaneFormState() {
     workerStartType: "command",
     workerStartValue: "",
     workerEnvText: "",
-    workerNode: "",
     workerGpuDevice: "",
-    workerAssignmentsEnabled: false,
-    workerAssignments: [],
     workerStorageEnabled: false,
     workerStorageSizeGb: 2,
     workerStorageMountPath: "/naim/private",
@@ -171,13 +166,9 @@ export function buildNewPlaneFormState() {
     appEnvText: "",
     appHostPort: 18010,
     appContainerPort: 8080,
-    appNode: "",
-    appVolumeEnabled: false,
-    appVolumeName: "private-data",
-    appVolumeType: "persistent",
-    appVolumeSizeGb: 8,
-    appVolumeMountPath: "/naim/private",
-    appVolumeAccess: "rw",
+    appStorageEnabled: false,
+    appStorageSizeGb: 8,
+    appStorageMountPath: "/naim/private",
     extraApps: [],
     placementMode: "auto",
     shareMode: "exclusive",
@@ -230,8 +221,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
   const inferStart = infer?.start || {};
   const workerStart = worker?.start || {};
   const appPublish = Array.isArray(app?.publish) && app.publish.length > 0 ? app.publish[0] : {};
-  const appVolume =
-    Array.isArray(app?.volumes) && app.volumes.length > 0 ? app.volumes[0] : {};
+  const appStorage = app?.storage || {};
   const inferStorage = infer?.storage || {};
   const workerStorage = worker?.storage || {};
   const appHost = value?.placement?.app_host || {};
@@ -471,20 +461,19 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     appHostSshKeyPath: appHost?.ssh_key_path || "",
     appHostUsername: appHost?.username || "",
     appHostPassword: appHost?.password || "",
-    topologyEnabled: Boolean(value?.topology?.nodes?.length),
-    topologyNodes: normalizeTopologyNodes(value?.topology?.nodes),
+    workerNodes: Array.isArray(value?.placement?.worker_nodes)
+      ? value.placement.worker_nodes.join(", ")
+      : "",
     inferImage: infer.image || "",
     inferOverridesEnabled: Boolean(
       infer.image ||
       infer.start ||
       infer.env ||
-      infer.node ||
       infer.storage
     ),
     inferStartType: inferStart.type || defaults.inferStartType,
     inferStartValue: inferStart.script_ref || inferStart.command || "",
     inferEnvText: renderEnvText(infer.env),
-    inferNode: infer.node || "",
     inferStorageEnabled: Boolean(infer.storage),
     inferStorageSizeGb: Number(inferStorage.size_gb ?? defaults.inferStorageSizeGb),
     inferStorageMountPath: inferStorage.mount_path || defaults.inferStorageMountPath,
@@ -492,12 +481,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     workerStartType: workerStart.type || defaults.workerStartType,
     workerStartValue: workerStart.script_ref || workerStart.command || "",
     workerEnvText: renderEnvText(worker.env),
-    workerNode: worker.node || "",
     workerGpuDevice: Array.isArray(worker.gpu_devices)
       ? worker.gpu_devices.join(", ")
       : worker.gpu_device || "",
-    workerAssignmentsEnabled: Array.isArray(worker.assignments) && worker.assignments.length > 0,
-    workerAssignments: normalizeWorkerAssignments(worker.assignments),
     workerStorageEnabled: Boolean(worker.storage),
     workerStorageSizeGb: Number(workerStorage.size_gb ?? defaults.workerStorageSizeGb),
     workerStorageMountPath: workerStorage.mount_path || defaults.workerStorageMountPath,
@@ -508,13 +494,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     appEnvText: renderEnvText(app.env),
     appHostPort: Number(appPublish.host_port ?? defaults.appHostPort),
     appContainerPort: Number(appPublish.container_port ?? defaults.appContainerPort),
-    appNode: app.node || "",
-    appVolumeEnabled: Boolean(appVolume?.name),
-    appVolumeName: appVolume.name || defaults.appVolumeName,
-    appVolumeType: appVolume.type || defaults.appVolumeType,
-    appVolumeSizeGb: Number(appVolume.size_gb ?? defaults.appVolumeSizeGb),
-    appVolumeMountPath: appVolume.mount_path || defaults.appVolumeMountPath,
-    appVolumeAccess: appVolume.access || defaults.appVolumeAccess,
+    appStorageEnabled: Boolean(app?.storage),
+    appStorageSizeGb: Number(appStorage.size_gb ?? defaults.appStorageSizeGb),
+    appStorageMountPath: appStorage.mount_path || defaults.appStorageMountPath,
     extraApps,
     placementMode: workerResources.placement_mode || defaults.placementMode,
     shareMode: workerResources.share_mode || defaults.shareMode,

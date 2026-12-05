@@ -267,8 +267,7 @@ def render_profile(
 
     if template.get("runtime", {}).get("engine") == "llama.cpp":
         state = json.loads(json.dumps(template))
-        configured_nodes = state.get("topology", {}).get("nodes", [])
-        if len(configured_nodes) != 1 or configured_nodes[0].get("name") != node_name:
+        if state.get("placement", {}).get("execution_node") != node_name:
             raise ProfileError("the Flash Next profile requires its configured GPU01 node")
         if state["model"]["source"].get("type") != "local" or \
                 state["model"].get("served_model_name") != MODEL_REPO:
@@ -342,19 +341,14 @@ def render_profile(
     state["features"]["voice_maker"]["model"]["source"]["paths"] = [str(voice_maker_path)]
     state["features"]["voice_maker"]["model"]["source"]["node"] = source_node
 
-    inference_assignments = [
-        {"node": node_name, "gpu_device": gpu.index}
-        for gpu in placement.inference
-    ]
-    state["worker"]["assignments"] = inference_assignments
-    state["topology"]["nodes"] = [
-        {
-            "name": node_name,
-            "execution_mode": "mixed",
-            "platform": "linux",
-            "gpu_memory_mb": {gpu.index: gpu.total_mib for gpu in gpus},
-        }
-    ]
+    inference_gpus = [gpu.index for gpu in placement.inference]
+    state["worker"].pop("gpu_device", None)
+    state["worker"].pop("gpu_devices", None)
+    if len(set(inference_gpus)) == 1:
+        state["worker"]["gpu_device"] = inference_gpus[0]
+    else:
+        state["worker"]["gpu_devices"] = inference_gpus
+    state["placement"] = {"execution_node": node_name}
     state["resources"]["shared_disk_gb"] = MIN_DISK_GIB
     state["resources"]["worker"]["placement_mode"] = "manual"
     smallest_total = min(gpu.total_mib for gpu in placement.inference)
@@ -372,7 +366,7 @@ def render_profile(
     state["resources"]["worker"]["memory_cap_mb"] = worker_budget_mib
     state["resources"]["worker"]["gpu_fraction"] = worker_fraction
 
-    state["runtime"]["workers"] = len(inference_assignments)
+    state["runtime"]["workers"] = len(inference_gpus)
     state["runtime"]["tensor_parallel_size"] = placement.tensor_parallel_size
     state["runtime"]["pipeline_parallel_size"] = 1
     state["runtime"]["gpu_memory_utilization"] = max(0.35, worker_fraction)

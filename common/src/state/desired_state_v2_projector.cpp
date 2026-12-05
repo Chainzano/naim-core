@@ -50,7 +50,6 @@ nlohmann::json DesiredStateV2Projector::ProjectJson() {
   ProjectFeatures();
   ProjectHooks();
   ProjectModel();
-  ProjectTopology();
   ProjectInteraction();
   ProjectRuntime();
   ProjectNetwork();
@@ -100,6 +99,24 @@ void DesiredStateV2Projector::ProjectPlacement() {
     if (state_.placement_target->rfind(kNodePrefix, 0) == 0) {
       placement["execution_node"] = state_.placement_target->substr(kNodePrefix.size());
     }
+  }
+  const std::string execution_node = DefaultNodeName();
+  const bool workers_on_other_nodes = std::any_of(
+      worker_instances_.begin(), worker_instances_.end(), [&](const auto* worker_instance) {
+        return worker_instance->node_name != execution_node;
+      });
+  // A state without a placement target still has its nodes. Keep a node that
+  // is not the local default, so that the rendered state uses the same node.
+  if (!placement.contains("execution_node") &&
+      (workers_on_other_nodes || execution_node != "local-hostd")) {
+    placement["execution_node"] = execution_node;
+  }
+  if (workers_on_other_nodes) {
+    nlohmann::json worker_nodes = nlohmann::json::array();
+    for (const auto* worker_instance : worker_instances_) {
+      worker_nodes.push_back(worker_instance->node_name);
+    }
+    placement["worker_nodes"] = std::move(worker_nodes);
   }
   if (state_.app_host.has_value()) {
     nlohmann::json app_host = {
@@ -337,28 +354,6 @@ void DesiredStateV2Projector::ProjectModel() {
   value_["model"] = std::move(model_json);
 }
 
-void DesiredStateV2Projector::ProjectTopology() {
-  if (!ShouldEmitTopology()) {
-    return;
-  }
-
-  nlohmann::json nodes = nlohmann::json::array();
-  for (const auto& node : state_.nodes) {
-    nlohmann::json node_json = {
-        {"name", node.name},
-    };
-    if (!node.platform.empty()) {
-      node_json["platform"] = node.platform;
-    }
-    node_json["execution_mode"] = ToString(node.execution_mode);
-    if (!node.gpu_memory_mb.empty()) {
-      node_json["gpu_memory_mb"] = node.gpu_memory_mb;
-    }
-    nodes.push_back(std::move(node_json));
-  }
-  value_["topology"] = {{"nodes", std::move(nodes)}};
-}
-
 void DesiredStateV2Projector::ProjectInteraction() {
   if (!state_.interaction.has_value()) {
     return;
@@ -547,9 +542,6 @@ void DesiredStateV2Projector::ProjectInfer() {
   if (!publish.empty()) {
     infer["publish"] = publish;
   }
-  if (infer_instance_->node_name != DefaultNodeName()) {
-    infer["node"] = infer_instance_->node_name;
-  }
   const int replicas = InferReplicaCount();
   if (state_.plane_mode == PlaneMode::Llm && state_.inference.runtime_engine == "llama.cpp") {
     infer["replicas"] = std::max(1, replicas);
@@ -589,12 +581,9 @@ void DesiredStateV2Projector::ProjectWorker() {
     worker["publish"] = publish;
   }
 
-  bool same_node = true;
   bool same_gpu = true;
-  const std::string first_node = worker_instances_.front()->node_name;
   const std::optional<std::string> first_gpu = worker_instances_.front()->gpu_device;
   for (const auto* worker_instance : worker_instances_) {
-    same_node = same_node && worker_instance->node_name == first_node;
     same_gpu = same_gpu && worker_instance->gpu_device == first_gpu;
   }
 
@@ -602,31 +591,16 @@ void DesiredStateV2Projector::ProjectWorker() {
       worker_instances_.begin(), worker_instances_.end(), [](const auto* worker_instance) {
         return worker_instance->gpu_device.has_value() && !worker_instance->gpu_device->empty();
       });
-  if (worker_instances_.size() == 1 || (same_node && same_gpu)) {
-    if (first_node != DefaultNodeName()) {
-      worker["node"] = first_node;
-    }
+  if (same_gpu) {
     if (first_gpu.has_value() && !first_gpu->empty()) {
       worker["gpu_device"] = *first_gpu;
     }
-  } else if (same_node && first_node == DefaultNodeName() && each_has_gpu) {
+  } else if (each_has_gpu) {
     nlohmann::json gpu_devices = nlohmann::json::array();
     for (const auto* worker_instance : worker_instances_) {
       gpu_devices.push_back(*worker_instance->gpu_device);
     }
     worker["gpu_devices"] = std::move(gpu_devices);
-  } else {
-    nlohmann::json assignments = nlohmann::json::array();
-    for (const auto* worker_instance : worker_instances_) {
-      nlohmann::json assignment = {
-          {"node", worker_instance->node_name},
-      };
-      if (worker_instance->gpu_device.has_value() && !worker_instance->gpu_device->empty()) {
-        assignment["gpu_device"] = *worker_instance->gpu_device;
-      }
-      assignments.push_back(std::move(assignment));
-    }
-    worker["assignments"] = std::move(assignments);
   }
 
   const auto storage =
@@ -711,13 +685,10 @@ void DesiredStateV2Projector::ProjectApp() {
     if (!publish.empty()) {
       app["publish"] = publish;
     }
-    if (instance.node_name != DefaultNodeName()) {
-      app["node"] = instance.node_name;
-    }
-    const auto app_disk = FindDiskByName(instance.private_disk_name);
-    const auto volumes = ProjectorSupport::ProjectAppVolumes(app_disk);
-    if (!volumes.empty()) {
-      app["volumes"] = std::move(volumes);
+    const auto storage =
+        ProjectorSupport::ProjectServiceStorage(FindDiskByName(instance.private_disk_name));
+    if (!storage.is_null()) {
+      app["storage"] = storage;
     }
     return app;
   };
@@ -789,9 +760,6 @@ void DesiredStateV2Projector::ProjectSkills() {
   const auto publish = ProjectorSupport::ProjectPublishedPorts(*skills_instance_);
   if (!publish.empty()) {
     skills["publish"] = publish;
-  }
-  if (skills_instance_->node_name != DefaultNodeName()) {
-    skills["node"] = skills_instance_->node_name;
   }
   const auto storage =
       ProjectorSupport::ProjectServiceStorage(
@@ -865,9 +833,6 @@ void DesiredStateV2Projector::ProjectBrowsing() {
   if (!publish.empty()) {
     browsing["publish"] = publish;
   }
-  if (browsing_instance_->node_name != DefaultNodeName()) {
-    browsing["node"] = browsing_instance_->node_name;
-  }
   const auto storage =
       ProjectorSupport::ProjectServiceStorage(
           FindDiskByName(browsing_instance_->private_disk_name));
@@ -899,9 +864,6 @@ void DesiredStateV2Projector::ProjectVoiceListener() {
   const auto publish = ProjectorSupport::ProjectPublishedPorts(*voice_module_instance_);
   if (!publish.empty()) {
     voice_json["publish"] = publish;
-  }
-  if (voice_module_instance_->node_name != DefaultNodeName()) {
-    voice_json["node"] = voice_module_instance_->node_name;
   }
   const auto storage = ProjectorSupport::ProjectServiceStorage(
       FindDiskByName(voice_module_instance_->private_disk_name));
@@ -950,9 +912,6 @@ void DesiredStateV2Projector::ProjectVoiceMaker() {
   const auto publish = ProjectorSupport::ProjectPublishedPorts(*voice_maker_instance_);
   if (!publish.empty()) {
     voice_json["publish"] = publish;
-  }
-  if (voice_maker_instance_->node_name != DefaultNodeName()) {
-    voice_json["node"] = voice_maker_instance_->node_name;
   }
   const auto storage = ProjectorSupport::ProjectServiceStorage(
       FindDiskByName(voice_maker_instance_->private_disk_name));
@@ -1028,20 +987,6 @@ void DesiredStateV2Projector::ProjectResources() {
   if (!resources.empty()) {
     value_["resources"] = std::move(resources);
   }
-}
-
-bool DesiredStateV2Projector::ShouldEmitTopology() const {
-  return DesiredStatePlacementResolver(state_).ShouldEmitTopology();
-}
-
-bool DesiredStateV2Projector::IsDefaultSingleNodeTopology() const {
-  if (state_.nodes.size() != 1) {
-    return false;
-  }
-  const auto& node = state_.nodes.front();
-  return node.name == "local-hostd" && node.platform == "linux" &&
-      node.execution_mode == HostExecutionMode::Mixed &&
-      node.gpu_memory_mb.empty();
 }
 
 std::string DesiredStateV2Projector::DefaultNodeName() const {

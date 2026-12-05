@@ -124,6 +124,7 @@ int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
 int plane_model_members_tests();
 int event_repository_tests();
+int stored_placement_upgrade_tests();
 int hostd_repo_root_support_tests();
 int knowledge_contract_tests();
 int model_adapter_tests();
@@ -305,6 +306,7 @@ int main(int argc, char** argv) {
          controller_knowledge_maintenance_service_tests},
         {"dashboard_service_tests", dashboard_service_tests},
         {"event_repository_tests", event_repository_tests},
+        {"stored_placement_upgrade_tests", stored_placement_upgrade_tests},
         {"generated_config_loader_tests", generated_config_loader_tests},
         {"hostd_assignment_lock_tests", hostd_assignment_lock_tests},
         {"hostd_bootstrap_active_model_support_tests",
@@ -411,6 +413,7 @@ int main(int argc, char** argv) {
     plane_model_members_tests();
     assignment_repository_tests();
     event_repository_tests();
+    stored_placement_upgrade_tests();
 
     interaction_completion_policy_support_tests();
     controller_http_server_support_tests();
