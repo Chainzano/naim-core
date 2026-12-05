@@ -865,23 +865,6 @@ std::string PlaneRuntimeTokenSettingKey(const std::string &plane_name) {
   return "plane_runtime_token:" + plane_name;
 }
 
-// The plane runtime token replaced the interaction direct proxy token. Its old
-// setting moves to the new key when the new key is empty, so running planes
-// keep their token.
-void MigrateLegacyPlaneRuntimeTokens(sqlite3 *db) {
-  Exec(db, R"SQL(
-INSERT INTO controller_settings(setting_key, setting_value, updated_at)
-SELECT 'plane_runtime_token:' || substr(setting_key, 32), setting_value, updated_at
-FROM controller_settings
-WHERE substr(setting_key, 1, 31) = 'interaction_direct_proxy_token:' AND setting_value <> ''
-ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value,
-                                       updated_at = excluded.updated_at
-WHERE controller_settings.setting_value = '';
-DELETE FROM controller_settings
-WHERE substr(setting_key, 1, 31) = 'interaction_direct_proxy_token:';
-)SQL");
-}
-
 std::string NewPlaneRuntimeToken() {
   return ComputeSha256Hex(RandomTokenBase64(48));
 }
@@ -979,11 +962,7 @@ ControllerStore::~ControllerStore() {
 
 void ControllerStore::Initialize() {
   skills_factory_repository_->Initialize([&] {
-    sqlite_store_schema::InitializeSchema(
-        AsSqlite(db_), kBootstrapSql, [&](const std::string &plane_name) {
-          return LoadDesiredState(plane_name);
-        });
-    MigrateLegacyPlaneRuntimeTokens(AsSqlite(db_));
+    sqlite_store_schema::InitializeSchema(AsSqlite(db_), kBootstrapSql);
   });
 }
 

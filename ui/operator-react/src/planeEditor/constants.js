@@ -179,7 +179,8 @@ export const FIELD_INFO = {
   workerStartType: "How the worker process is started inside the container.",
   workerStartValue: "Script reference or command executed when the worker container starts.",
   workerNode: "Default node for worker placement when per-worker assignments are not used.",
-  workerGpuDevice: "Default GPU device hint for workers when manual placement is needed.",
+  workerGpuDevice:
+    "GPU of the execution node for the workers: one device for all workers (1), or one device for each worker (2, 3).",
   workerAssignmentsEnabled: "Enable explicit worker-to-node and worker-to-GPU assignments.",
   workerAssignments: "Per-worker placement table used for split-host and manual GPU layouts.",
   workerEnv: "Extra environment variables injected into worker containers.",

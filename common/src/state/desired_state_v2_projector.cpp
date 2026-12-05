@@ -598,6 +598,10 @@ void DesiredStateV2Projector::ProjectWorker() {
     same_gpu = same_gpu && worker_instance->gpu_device == first_gpu;
   }
 
+  const bool each_has_gpu = std::all_of(
+      worker_instances_.begin(), worker_instances_.end(), [](const auto* worker_instance) {
+        return worker_instance->gpu_device.has_value() && !worker_instance->gpu_device->empty();
+      });
   if (worker_instances_.size() == 1 || (same_node && same_gpu)) {
     if (first_node != DefaultNodeName()) {
       worker["node"] = first_node;
@@ -605,6 +609,12 @@ void DesiredStateV2Projector::ProjectWorker() {
     if (first_gpu.has_value() && !first_gpu->empty()) {
       worker["gpu_device"] = *first_gpu;
     }
+  } else if (same_node && first_node == DefaultNodeName() && each_has_gpu) {
+    nlohmann::json gpu_devices = nlohmann::json::array();
+    for (const auto* worker_instance : worker_instances_) {
+      gpu_devices.push_back(*worker_instance->gpu_device);
+    }
+    worker["gpu_devices"] = std::move(gpu_devices);
   } else {
     nlohmann::json assignments = nlohmann::json::array();
     for (const auto* worker_instance : worker_instances_) {

@@ -445,3 +445,11 @@ export function deriveExecutionNodeFromDesiredStateV2(value) {
   }
   return "local-hostd";
 }
+
+// One GPU for all workers ("1"), or one GPU for each worker ("2, 3").
+export function splitWorkerGpuDevices(value) {
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}

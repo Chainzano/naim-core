@@ -493,7 +493,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     workerStartValue: workerStart.script_ref || workerStart.command || "",
     workerEnvText: renderEnvText(worker.env),
     workerNode: worker.node || "",
-    workerGpuDevice: worker.gpu_device || "",
+    workerGpuDevice: Array.isArray(worker.gpu_devices)
+      ? worker.gpu_devices.join(", ")
+      : worker.gpu_device || "",
     workerAssignmentsEnabled: Array.isArray(worker.assignments) && worker.assignments.length > 0,
     workerAssignments: normalizeWorkerAssignments(worker.assignments),
     workerStorageEnabled: Boolean(worker.storage),

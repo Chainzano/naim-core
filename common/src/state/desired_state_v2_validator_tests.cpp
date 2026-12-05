@@ -161,6 +161,44 @@ int desired_state_v2_validator_tests() {
     ExpectInvalid(llama_mtp, "llama-non-mtp-speculative");
   }
   {
+    // Two tensor-parallel workers on two GPUs of the execution node.
+    json gpus{{"version", 2},
+              {"plane_name", "gpu-devices"},
+              {"plane_mode", "llm"},
+              {"placement", {{"execution_node", "buildhost"}}},
+              {"model",
+               {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+                {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                {"served_model_name", "qwen"}}},
+              {"runtime",
+               {{"engine", "vllm"}, {"workers", 2}, {"tensor_parallel_size", 2},
+                {"distributed_backend", "mp"}}},
+              {"worker", {{"gpu_devices", {"2", "3"}}}},
+              {"app", {{"enabled", false}}}};
+    const auto state = RenderValid(gpus, "worker-gpu-devices");
+    std::vector<std::string> devices;
+    for (const auto& instance : state.instances) {
+      if (instance.role == naim::InstanceRole::Worker) {
+        Expect(instance.node_name == "buildhost", "a worker left the execution node");
+        devices.push_back(instance.gpu_device.value_or(""));
+      }
+    }
+    Expect(devices == std::vector<std::string>{"2", "3"},
+           "workers did not get their GPUs from worker.gpu_devices");
+    Expect(naim::DesiredStateV2Projector::Project(state)["worker"]["gpu_devices"] ==
+               json::array({"2", "3"}),
+           "worker.gpu_devices was not projected");
+    auto short_list = gpus;
+    short_list["worker"]["gpu_devices"] = json::array({"2"});
+    ExpectInvalid(short_list, "worker-gpu-devices-count");
+    auto empty_item = gpus;
+    empty_item["worker"]["gpu_devices"] = json::array({"2", ""});
+    ExpectInvalid(empty_item, "worker-gpu-devices-empty");
+    auto with_single = gpus;
+    with_single["worker"]["gpu_device"] = "2";
+    ExpectInvalid(with_single, "worker-gpu-devices-with-gpu-device");
+  }
+  {
     const json dispatch{{"mode", "interactive_priority"}, {"active_generations", 4}};
     auto dispatched = llama_state;
     dispatched["runtime"]["max_num_seqs"] = 4;
@@ -400,8 +438,8 @@ int desired_state_v2_validator_tests() {
         naim::DesiredStateV2Validator::ValidateOrThrow(projected);
         Expect(projected.at("topology").at("nodes").size() == 1,
                "v2 repository round-trip: topology nodes should survive");
-        Expect(projected.at("worker").at("assignments").size() == 2,
-               "v2 repository round-trip: worker assignments should survive");
+        Expect(projected.at("worker").at("gpu_devices") == json::array({"2", "3"}),
+               "v2 repository round-trip: workers on one node should keep their GPUs");
         Expect(projected.at("app").at("memory_limit_mb") == 65536 &&
                    projected.at("app").at("memory_swap_limit_mb") == 69632,
                "v2 repository round-trip: app memory limits should survive SQLite storage");

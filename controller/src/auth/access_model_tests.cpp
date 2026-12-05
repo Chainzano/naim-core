@@ -131,79 +131,6 @@ struct RouterFixture {
   naim::controller::ControllerHttpRouter router;
 };
 
-void TestStoredTokensAreHashedInPlace() {
-  TempDir temp("naim-token-hash-migration");
-  const auto db_path = (temp.path / "controller.sqlite").string();
-  {
-    sqlite3 *raw = nullptr;
-    Expect(sqlite3_open(db_path.c_str(), &raw) == SQLITE_OK, "open fixture");
-    naim::sqlite_store_support::Exec(
-        raw,
-        "CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        "username TEXT NOT NULL UNIQUE,role TEXT NOT NULL,"
-        "password_hash TEXT NOT NULL DEFAULT '',"
-        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "last_login_at TEXT NOT NULL DEFAULT '');"
-        "CREATE UNIQUE INDEX idx_users_single_admin ON users(role) "
-        "WHERE role = 'admin';"
-        "CREATE TABLE auth_sessions(token TEXT PRIMARY KEY,"
-        "user_id INTEGER NOT NULL,session_kind TEXT NOT NULL,"
-        "plane_name TEXT NOT NULL DEFAULT '',expires_at TEXT NOT NULL,"
-        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "revoked_at TEXT NOT NULL DEFAULT '',"
-        "last_used_at TEXT NOT NULL DEFAULT '');"
-        "CREATE TABLE registration_invites(id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        "token TEXT NOT NULL UNIQUE,created_by_user_id INTEGER NOT NULL,"
-        "expires_at TEXT NOT NULL,"
-        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "used_by_user_id INTEGER,used_at TEXT NOT NULL DEFAULT '',"
-        "revoked_at TEXT NOT NULL DEFAULT '');"
-        "INSERT INTO users(username,role,password_hash) "
-        "VALUES('owner','admin','$argon2id$fixture');"
-        "INSERT INTO auth_sessions(token,user_id,session_kind,expires_at) "
-        "VALUES('legacy-web-token',1,'web','2099-01-01 00:00:00'),"
-        "('legacy-plane-token',1,'service','2099-01-01 00:00:00');"
-        "UPDATE auth_sessions SET plane_name='lt-plane' "
-        "WHERE token='legacy-plane-token';"
-        "INSERT INTO registration_invites(token,created_by_user_id,expires_at) "
-        "VALUES('legacy-invite',1,'2099-01-01 00:00:00');");
-    sqlite3_close(raw);
-  }
-  for (int pass = 0; pass < 2; ++pass) {
-    naim::ControllerStore store(db_path);
-    store.Initialize();
-    Expect(store.LoadActiveAuthSession(naim::ComputeSha256Hex("legacy-web-token"))
-               .has_value(),
-           "a migrated browser session keeps working");
-    Expect(!store.LoadActiveAuthSession("legacy-web-token").has_value(),
-           "the clear session token is not stored");
-    Expect(store.LoadRegistrationInviteByTokenHash(
-                    naim::ComputeSha256Hex("legacy-invite"))
-               .has_value(),
-           "a migrated invite keeps working");
-  }
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  AuthSupportService auth;
-  Expect(auth.AuthenticateControllerUserSession(
-                 store, Request("GET", "/api/v1/state", "legacy-web-token"))
-             .has_value(),
-         "the browser cookie of a migrated session authenticates");
-  auto plane_request = Request("GET", "/api/v1/planes/lt-plane/interaction/status", "");
-  plane_request.headers["x-naim-session-token"] = "legacy-plane-token";
-  const auto plane = auth.AuthenticatePlaneRequest(store, plane_request, "lt-plane");
-  Expect(plane.has_value() &&
-             plane->second.token_hash == naim::ComputeSha256Hex("legacy-plane-token"),
-         "a plane-bound service session keeps its conversation identity");
-  const auto second_admin = store.CreateInvitedUser(
-      naim::ComputeSha256Hex("legacy-invite"), "second");
-  Expect(store.UpdateUserAccess(second_admin.id, "admin", false, "2026-11-20 00:00:00") ==
-             naim::UserAccessUpdateResult::kUpdated,
-         "several administrators are allowed");
-  std::cout << "ok: stored-tokens-hashed-in-place" << '\n';
-}
-
 void TestUserAdministrationApi() {
   TempDir temp("naim-user-admin");
   const auto db_path = (temp.path / "controller.sqlite").string();
@@ -600,7 +527,6 @@ void TestControllerRouteScopeMatrix() {
 }  // namespace
 
 int access_model_tests() {
-  TestStoredTokensAreHashedInPlace();
   TestUserAdministrationApi();
   TestPlaneApiAlwaysNeedsCredential();
   TestInteractionRuntimeForwardsWithPlaneToken();

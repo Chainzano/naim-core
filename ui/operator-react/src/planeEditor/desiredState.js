@@ -2,7 +2,7 @@ import { buildOfficeDesiredState } from "./office.js";
 import { buildSkillProgramsState } from "./skillPrograms.js";
 import { CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY, CONTEXT_COMPRESSION_DEFAULT_MODE, CONTEXT_COMPRESSION_DEFAULT_TARGET, DEFAULT_SUPPORTED_RESPONSE_LANGUAGES, TURBOQUANT_DEFAULT_CACHE_TYPE_K, TURBOQUANT_DEFAULT_CACHE_TYPE_V, VOICE_LISTENER_DEFAULT_LANGUAGE, VOICE_LISTENER_DEFAULT_MOUNT_PATH, VOICE_LISTENER_DEFAULT_WAKE_PHRASE, VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW, VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES, VOICE_MAKER_DEFAULT_ENGINE, VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES, VOICE_MAKER_DEFAULT_LANGUAGE, VOICE_MAKER_DEFAULT_LANGUAGES, VOICE_MAKER_DEFAULT_MAX_NUM_SEQS, VOICE_MAKER_DEFAULT_MOUNT_PATH, VOICE_MAKER_DEFAULT_PREWARM_PROFILE, VOICE_MAKER_DEFAULT_PROFILE, WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS, WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES, WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS, WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, normalizeTurboQuantCacheType } from "./constants.js";
 import { mtpControlsAvailable, reasoningControlsAvailable } from "./validation.js";
-import { buildDesiredStateAppFromEntry, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, parseEnvText, parseGpuMemoryText, parseNumber } from "./formHelpers.js";
+import { buildDesiredStateAppFromEntry, deriveServedModelName, deriveServerName, normalizeShareModeGpuFraction, parseEnvText, parseGpuMemoryText, parseNumber, splitWorkerGpuDevices } from "./formHelpers.js";
 
 export function buildDesiredStateV2FromForm(form) {
   const planeName = String(form.planeName || "").trim();
@@ -600,8 +600,11 @@ export function buildDesiredStateV2FromForm(form) {
     if (form.topologyEnabled && form.workerNode.trim()) {
       desiredState.worker.node = form.workerNode.trim();
     }
-    if (form.workerGpuDevice.trim()) {
-      desiredState.worker.gpu_device = form.workerGpuDevice.trim();
+    const workerGpuDevices = splitWorkerGpuDevices(form.workerGpuDevice);
+    if (workerGpuDevices.length === 1) {
+      desiredState.worker.gpu_device = workerGpuDevices[0];
+    } else if (workerGpuDevices.length > 1) {
+      desiredState.worker.gpu_devices = workerGpuDevices;
     }
     if (form.topologyEnabled && form.workerAssignmentsEnabled) {
       const assignments = (Array.isArray(form.workerAssignments) ? form.workerAssignments : [])
