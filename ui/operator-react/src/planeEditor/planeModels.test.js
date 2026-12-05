@@ -84,3 +84,34 @@ describe("plane models", () => {
     expect(rebuilt.interaction.profiles).toEqual(desired.interaction.profiles);
   });
 });
+
+describe("worker GPU devices", () => {
+  const base = {
+    version: 2,
+    plane_name: "gpu-list",
+    plane_mode: "llm",
+    placement: { execution_node: "buildhost" },
+    model: {
+      source: { type: "local", path: "/models/qwen" },
+      materialization: { mode: "reference", local_path: "/models/qwen" },
+      served_model_name: "qwen",
+    },
+    runtime: { engine: "vllm", workers: 2, tensor_parallel_size: 2, distributed_backend: "mp" },
+    app: { enabled: false },
+  };
+
+  it("keeps one GPU for each worker", () => {
+    const form = buildPlaneFormStateFromDesiredStateV2({ ...base, worker: { gpu_devices: ["2", "3"] } });
+    expect(form.workerGpuDevice).toBe("2, 3");
+    const worker = buildDesiredStateV2FromForm(form).worker;
+    expect(worker.gpu_devices).toEqual(["2", "3"]);
+    expect(worker.gpu_device).toBeUndefined();
+  });
+
+  it("keeps one GPU for all workers", () => {
+    const form = buildPlaneFormStateFromDesiredStateV2({ ...base, worker: { gpu_device: "1" } });
+    const worker = buildDesiredStateV2FromForm(form).worker;
+    expect(worker.gpu_device).toBe("1");
+    expect(worker.gpu_devices).toBeUndefined();
+  });
+});

@@ -2127,6 +2127,10 @@ std::optional<std::string> DesiredStateV2Renderer::ResolveWorkerGpuDevice(int wo
       return assignment.at("gpu_device").get<std::string>();
     }
   }
+  if (worker_json_.contains("gpu_devices") && worker_json_.at("gpu_devices").is_array() &&
+      worker_index < static_cast<int>(worker_json_.at("gpu_devices").size())) {
+    return worker_json_.at("gpu_devices").at(worker_index).get<std::string>();
+  }
   if (worker_json_.contains("gpu_device") && worker_json_.at("gpu_device").is_string()) {
     return worker_json_.at("gpu_device").get<std::string>();
   }

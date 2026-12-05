@@ -1576,6 +1576,9 @@ void DesiredStateV2Validator::ValidateWorker() const {
   if (worker.contains("gpu_device") && !worker.at("gpu_device").is_string()) {
     throw std::runtime_error("desired-state v2 worker.gpu_device must be a string");
   }
+  if (worker.contains("gpu_devices")) {
+    ValidateWorkerGpuDevices(worker);
+  }
   if (worker.contains("assignments")) {
     if (!worker.at("assignments").is_array()) {
       throw std::runtime_error("desired-state v2 worker.assignments must be an array");
@@ -1609,6 +1612,30 @@ void DesiredStateV2Validator::ValidateWorker() const {
   }
   ValidateStartBlock(value_.at("worker"), "worker");
   ValidateWorkerResources();
+}
+
+// One GPU of the execution node for each worker, in the order of the workers.
+void DesiredStateV2Validator::ValidateWorkerGpuDevices(const nlohmann::json& worker) const {
+  if (worker.contains("gpu_device") || worker.contains("assignments")) {
+    throw std::runtime_error(
+        "desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device or "
+        "worker.assignments");
+  }
+  const auto& devices = worker.at("gpu_devices");
+  if (!devices.is_array()) {
+    throw std::runtime_error("desired-state v2 worker.gpu_devices must be an array");
+  }
+  const int expected_workers = value_.at("runtime").at("workers").get<int>();
+  if (static_cast<int>(devices.size()) != expected_workers) {
+    throw std::runtime_error(
+        "desired-state v2 worker.gpu_devices size must match runtime.workers");
+  }
+  for (const auto& device : devices) {
+    if (!device.is_string() || device.get_ref<const std::string&>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 worker.gpu_devices items must be non-empty strings");
+    }
+  }
 }
 
 void DesiredStateV2Validator::ValidateWorkerResources() const {

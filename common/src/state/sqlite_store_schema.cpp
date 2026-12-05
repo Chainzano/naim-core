@@ -1,235 +1,18 @@
 #include "naim/state/sqlite_store_schema.h"
 
 #include <string>
-#include <vector>
 
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "naim/state/state_json.h"
 
 namespace naim::sqlite_store_schema {
 
 namespace {
 
-using Statement = SqliteStatement;
 using sqlite_store_support::EnsureColumn;
 using sqlite_store_support::Exec;
-using sqlite_store_support::ToColumnText;
-
-void BackfillDesiredStateJson(sqlite3* db, const LoadDesiredStateFn& load_desired_state) {
-  Statement plane_statement(
-      db,
-      "SELECT name FROM planes WHERE desired_state_json = '' ORDER BY name ASC;");
-  std::vector<std::string> plane_names;
-  while (plane_statement.StepRow()) {
-    plane_names.push_back(ToColumnText(plane_statement.raw(), 0));
-  }
-  for (const auto& plane_name : plane_names) {
-    const auto desired_state = load_desired_state(plane_name);
-    if (!desired_state.has_value()) {
-      continue;
-    }
-    Statement update_statement(
-        db,
-        "UPDATE planes SET desired_state_json = ?2 WHERE name = ?1;");
-    update_statement.BindText(1, plane_name);
-    update_statement.BindText(2, SerializeDesiredStateV2Json(*desired_state));
-    update_statement.StepDone();
-  }
-  Statement clear_legacy_statement(
-      db,
-      "UPDATE planes SET interaction_settings_json = '' WHERE interaction_settings_json != '';");
-  clear_legacy_statement.StepDone();
-}
-
-void BackfillRolloutActionPlaneName(sqlite3* db) {
-  Statement blank_rollout_statement(
-      db,
-      "SELECT 1 FROM rollout_actions WHERE plane_name = '' LIMIT 1;");
-  if (!blank_rollout_statement.StepRow()) {
-    return;
-  }
-  Statement plane_statement(
-      db,
-      "SELECT name FROM planes ORDER BY generation DESC, created_at DESC LIMIT 1;");
-  if (!plane_statement.StepRow()) {
-    return;
-  }
-  const std::string plane_name = ToColumnText(plane_statement.raw(), 0);
-  if (plane_name.empty()) {
-    return;
-  }
-  Statement backfill_statement(
-      db,
-      "UPDATE rollout_actions SET plane_name = ?1 WHERE plane_name = '';");
-  backfill_statement.BindText(1, plane_name);
-  backfill_statement.StepDone();
-}
-
-bool TableHasColumn(sqlite3* db, const std::string& table, const std::string& column) {
-  Statement statement(db, "PRAGMA table_info(" + table + ");");
-  while (statement.StepRow()) {
-    const auto* value = sqlite3_column_text(statement.raw(), 1);
-    const std::string name =
-        value == nullptr ? std::string{} : reinterpret_cast<const char*>(value);
-    if (name == column) {
-      return true;
-    }
-  }
-  return false;
-}
-
-void EnsureMaglevMeshPrincipalSchema(sqlite3* db) {
-  if (TableHasColumn(db, "maglev_devices", "principal_key") &&
-      TableHasColumn(db, "maglev_active_surfaces", "principal_key") &&
-      TableHasColumn(db, "maglev_relay_messages", "principal_key")) {
-    if (!TableHasColumn(db, "maglev_devices", "signature_algorithm")) {
-      Exec(db, "ALTER TABLE maglev_devices ADD COLUMN signature_algorithm TEXT NOT NULL DEFAULT '';");
-    }
-    if (!TableHasColumn(db, "maglev_devices", "device_address")) {
-      Exec(db, "ALTER TABLE maglev_devices ADD COLUMN device_address TEXT NOT NULL DEFAULT '';");
-    }
-    return;
-  }
-
-  Exec(db, "PRAGMA foreign_keys=OFF;");
-  Exec(db, "BEGIN IMMEDIATE;");
-  try {
-    Exec(db, "ALTER TABLE maglev_devices RENAME TO maglev_devices_old;");
-    Exec(db, "ALTER TABLE maglev_active_surfaces RENAME TO maglev_active_surfaces_old;");
-    Exec(db, "ALTER TABLE maglev_relay_messages RENAME TO maglev_relay_messages_old;");
-    Exec(
-        db,
-        "CREATE TABLE maglev_devices("
-        "device_id TEXT PRIMARY KEY,"
-        "user_id INTEGER NOT NULL DEFAULT 0,"
-        "principal_key TEXT NOT NULL DEFAULT '',"
-        "device_name TEXT NOT NULL,"
-        "device_role TEXT NOT NULL DEFAULT 'owner',"
-        "public_key TEXT NOT NULL DEFAULT '',"
-        "signature_algorithm TEXT NOT NULL DEFAULT '',"
-        "device_address TEXT NOT NULL DEFAULT '',"
-        "scopes_json TEXT NOT NULL DEFAULT '[]',"
-        "relay_url TEXT NOT NULL DEFAULT '',"
-        "lan_endpoint TEXT NOT NULL DEFAULT '',"
-        "transport_mode TEXT NOT NULL DEFAULT 'unknown',"
-        "last_seen_at TEXT NOT NULL DEFAULT '',"
-        "active INTEGER NOT NULL DEFAULT 0,"
-        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "revoked_at TEXT NOT NULL DEFAULT ''"
-        ");");
-    Exec(
-        db,
-        "INSERT INTO maglev_devices("
-        "device_id,user_id,principal_key,device_name,device_role,public_key,signature_algorithm,device_address,scopes_json,"
-        "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at"
-        ") SELECT device_id,user_id,'user:' || user_id,device_name,device_role,public_key,'','',scopes_json,"
-        "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at "
-        "FROM maglev_devices_old;");
-    Exec(
-        db,
-        "CREATE TABLE maglev_active_surfaces("
-        "principal_key TEXT PRIMARY KEY,"
-        "user_id INTEGER NOT NULL DEFAULT 0,"
-        "device_id TEXT NOT NULL,"
-        "lease_expires_at TEXT NOT NULL DEFAULT '',"
-        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "FOREIGN KEY (device_id) REFERENCES maglev_devices(device_id) ON DELETE CASCADE"
-        ");");
-    Exec(
-        db,
-        "INSERT INTO maglev_active_surfaces(principal_key,user_id,device_id,lease_expires_at,updated_at) "
-        "SELECT 'user:' || user_id,user_id,device_id,lease_expires_at,updated_at "
-        "FROM maglev_active_surfaces_old;");
-    Exec(
-        db,
-        "CREATE TABLE maglev_relay_messages("
-        "message_id TEXT PRIMARY KEY,"
-        "user_id INTEGER NOT NULL DEFAULT 0,"
-        "principal_key TEXT NOT NULL DEFAULT '',"
-        "source_device_id TEXT NOT NULL,"
-        "target_device_id TEXT NOT NULL,"
-        "payload_ciphertext TEXT NOT NULL,"
-        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-        "expires_at TEXT NOT NULL DEFAULT '',"
-        "delivered_at TEXT NOT NULL DEFAULT ''"
-        ");");
-    Exec(
-        db,
-        "INSERT INTO maglev_relay_messages("
-        "message_id,user_id,principal_key,source_device_id,target_device_id,payload_ciphertext,"
-        "created_at,expires_at,delivered_at"
-        ") SELECT message_id,user_id,'user:' || user_id,source_device_id,target_device_id,payload_ciphertext,"
-        "created_at,expires_at,delivered_at FROM maglev_relay_messages_old;");
-    Exec(db, "DROP TABLE maglev_relay_messages_old;");
-    Exec(db, "DROP TABLE maglev_active_surfaces_old;");
-    Exec(db, "DROP TABLE maglev_devices_old;");
-    Exec(db, "COMMIT;");
-  } catch (...) {
-    Exec(db, "ROLLBACK;");
-    Exec(db, "PRAGMA foreign_keys=ON;");
-    throw;
-  }
-  Exec(db, "PRAGMA foreign_keys=ON;");
-}
-
-// Earlier releases kept bearer tokens in clear text. This replaces each token
-// with its SHA-256 hash and renames the column, so the migration runs once and
-// the current sessions and invites stay valid.
-// Runs a one-time change in an immediate transaction. The condition is read
-// again inside the transaction, so a second controller process that opens
-// the database at the same time does not repeat the change.
-template <typename Needed, typename Change>
-void RunOnceInTransaction(sqlite3* db, const Needed& needed, const Change& change) {
-  if (!needed()) {
-    return;
-  }
-  Exec(db, "BEGIN IMMEDIATE;");
-  try {
-    if (needed()) {
-      change();
-    }
-    Exec(db, "COMMIT;");
-  } catch (...) {
-    Exec(db, "ROLLBACK;");
-    throw;
-  }
-}
-
-bool IndexExists(sqlite3* db, const std::string& name) {
-  Statement statement(
-      db, "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1;");
-  statement.BindText(1, name);
-  return statement.StepRow();
-}
-
-void HashStoredTokens(sqlite3* db, const std::string& table) {
-  RunOnceInTransaction(db, [&] { return TableHasColumn(db, table, "token"); }, [&] {
-    std::vector<std::string> tokens;
-    {
-      Statement select(db, "SELECT token FROM " + table + ";");
-      while (select.StepRow()) {
-        tokens.push_back(ToColumnText(select.raw(), 0));
-      }
-    }
-    for (const auto& token : tokens) {
-      Statement update(db, "UPDATE " + table + " SET token = ?2 WHERE token = ?1;");
-      update.BindText(1, token);
-      update.BindText(2, ComputeSha256Hex(token));
-      update.StepDone();
-    }
-    Exec(db, "ALTER TABLE " + table + " RENAME COLUMN token TO token_hash;");
-  });
-}
 
 // Browser sign-in uses passkeys only, and several administrators are allowed.
 void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
-  RunOnceInTransaction(db, [&] { return IndexExists(db, "idx_users_single_admin"); },
-                       [&] { Exec(db, "DROP INDEX idx_users_single_admin;"); });
-  RunOnceInTransaction(db, [&] { return TableHasColumn(db, "users", "password_hash"); },
-                       [&] { Exec(db, "ALTER TABLE users DROP COLUMN password_hash;"); });
   EnsureColumn(db, "users", "disabled", "disabled INTEGER NOT NULL DEFAULT 0");
   EnsureColumn(db, "registration_invites", "target_user_id",
                "target_user_id INTEGER NOT NULL DEFAULT 0");
@@ -237,10 +20,7 @@ void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
 
 }  // namespace
 
-void InitializeSchema(
-    sqlite3* db,
-    std::string_view bootstrap_sql,
-    const LoadDesiredStateFn& load_desired_state) {
+void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
   Exec(db, std::string(bootstrap_sql));
   sqlite_store_support::EnsureAccessKeySchema(db);
   EnsureColumn(db, "plane_skill_bindings", "allowed_effects_json",
@@ -445,7 +225,6 @@ void InitializeSchema(
       "expires_at TEXT NOT NULL DEFAULT '',"
       "delivered_at TEXT NOT NULL DEFAULT ''"
       ");");
-  EnsureMaglevMeshPrincipalSchema(db);
   Exec(
       db,
       "CREATE INDEX IF NOT EXISTS idx_maglev_devices_user_active "
@@ -530,13 +309,11 @@ void InitializeSchema(
       "host_observations",
       "cpu_telemetry_json",
       "cpu_telemetry_json TEXT NOT NULL DEFAULT ''");
-  BackfillDesiredStateJson(db, load_desired_state);
   EnsureColumn(
       db,
       "rollout_actions",
       "plane_name",
       "plane_name TEXT NOT NULL DEFAULT ''");
-  BackfillRolloutActionPlaneName(db);
   EnsureColumn(
       db,
       "nodes",
@@ -897,9 +674,6 @@ void InitializeSchema(
       "placement_generation",
       "placement_generation INTEGER NOT NULL DEFAULT 0");
   EnsurePasskeyOnlyUserSchema(db);
-  HashStoredTokens(db, "auth_sessions");
-  HashStoredTokens(db, "registration_invites");
-  HashStoredTokens(db, "secured_connection_sessions");
 }
 
 }  // namespace naim::sqlite_store_schema

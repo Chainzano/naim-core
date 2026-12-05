@@ -1,4 +1,4 @@
-import { parseNumber } from "./formHelpers.js";
+import { parseNumber, splitWorkerGpuDevices } from "./formHelpers.js";
 import { validateOfficeForm } from "./office.js";
 import { validatePlaneModels } from "./planeModels.js";
 
@@ -267,9 +267,13 @@ export function validatePlaneV2Form(form) {
       errors.push("Each worker assignment must include a node name.");
     }
   }
+  const workerGpuDevices = splitWorkerGpuDevices(form?.workerGpuDevice);
+  if (workerGpuDevices.length > 1 && workerGpuDevices.length !== Number(form?.workers || 0)) {
+    errors.push("Give one worker GPU device for all workers, or one for each worker.");
+  }
   if (
     form?.placementMode === "manual" &&
-    !String(form?.workerGpuDevice || "").trim() &&
+    workerGpuDevices.length === 0 &&
     enabledAssignments.length === 0
   ) {
     errors.push(

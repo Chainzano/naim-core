@@ -240,9 +240,7 @@ plane credential only when the token matches (constant-time compare) and the hea
 ### Plane runtime token
 
 One secret per plane: the controller setting `plane_runtime_token:<plane>` (created on first use,
-rotated by `RotatePlaneRuntimeToken`, deleted with the plane). When the store opens, an old
-`interaction_direct_proxy_token:<plane>` value moves to an empty `plane_runtime_token:<plane>` key
-and the old key is deleted. The controller puts it only into
+rotated by `RotatePlaneRuntimeToken`, deleted with the plane). The controller puts it only into
 the host assignments: `NAIM_PLANE_RUNTIME_TOKEN` of the `skills` and `interaction` instances and
 `NAIM_SKILL_RUNNER_TOKEN` of the `skill-runner` instance. The stored desired state and the hostd
 observations never hold it, and model containers lose it (`RemoveServingAuthority`). The

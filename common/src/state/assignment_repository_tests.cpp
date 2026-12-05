@@ -795,22 +795,6 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
           rotated_token,
       "plane deletion must revoke the stored proxy secret");
 
-  store.UpsertControllerSetting("interaction_direct_proxy_token:old-plane", "legacy-token");
-  store.UpsertControllerSetting("interaction_direct_proxy_token:both-plane", "legacy-other");
-  store.UpsertControllerSetting("plane_runtime_token:both-plane", "current-token");
-  {
-    naim::ControllerStore reopened(db_path);
-    reopened.Initialize();
-    Expect(reopened.LoadPlaneRuntimeToken("old-plane") ==
-                   std::optional<std::string>("legacy-token") &&
-               reopened.LoadPlaneRuntimeToken("both-plane") ==
-                   std::optional<std::string>("current-token"),
-           "the old interaction token must move to an empty plane runtime token key");
-    Expect(!reopened.LoadControllerSetting("interaction_direct_proxy_token:old-plane") &&
-               !reopened.LoadControllerSetting("interaction_direct_proxy_token:both-plane"),
-           "the old interaction token keys must be deleted");
-  }
-
   std::filesystem::remove(db_path);
   std::cout << "ok: interaction-proxy-secret-lifecycle\n";
 }

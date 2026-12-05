@@ -119,7 +119,7 @@ export function PlacementSection() {
             </label>
           ) : null}
           <label className="field-label">
-            <InfoLabel info={FIELD_INFO.workerGpuDevice}>Worker GPU device</InfoLabel>
+            <InfoLabel info={FIELD_INFO.workerGpuDevice}>Worker GPU devices</InfoLabel>
             <input
               className="text-input"
               value={form.workerGpuDevice}

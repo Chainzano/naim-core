@@ -260,66 +260,6 @@ int mcp_keys_tests() {
     naim::sqlite_store_support::Exec(raw, "DELETE FROM service_accounts");
     Check(!keys.CanTrainRun("run-one"),
           "missing key kept its training permission");
-    {
-      // Keys from the former MCP key table keep their secret and rights.
-      const auto legacy_path = (directory / "legacy.sqlite").string();
-      sqlite3 *legacy_raw = nullptr;
-      Check(sqlite3_open(legacy_path.c_str(), &legacy_raw) == SQLITE_OK,
-            "open legacy fixture");
-      std::unique_ptr<sqlite3, decltype(&sqlite3_close)> legacy_db(
-          legacy_raw, sqlite3_close);
-      const std::string legacy_secret = "naim_mcp_legacy-secret";
-      const Json legacy_policy{
-          {"name", "Legacy key"},
-          {"model", "Model B"},
-          {"enabled", true},
-          {"revoked", false},
-          {"expires_at_unix", 0},
-          {"gpu_limit_hours", 2.5},
-          {"model_delete", "none"},
-          {"permissions",
-           {{"planes", {{"read", true}, {"manage", true}}},
-            {"knowledge", {{"read", true}, {"manage", false}}}}}};
-      naim::sqlite_store_support::Exec(
-          legacy_raw,
-          "CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT NOT NULL,"
-          "disabled INTEGER NOT NULL DEFAULT 0);"
-          "INSERT INTO users(id,role) VALUES(1,'admin');"
-          "CREATE TABLE mcp_api_keys(id TEXT PRIMARY KEY,owner_user_id INTEGER "
-          "NOT NULL,secret_hash TEXT NOT NULL UNIQUE,prefix TEXT NOT NULL,"
-          "policy_json TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,"
-          "created_at_unix INTEGER NOT NULL,last_used_at_unix INTEGER NOT NULL "
-          "DEFAULT 0);");
-      {
-        naim::SqliteStatement insert(
-            legacy_raw, "INSERT INTO mcp_api_keys VALUES('legacy',1,?1,"
-                        "'naim_mcp_lega',?2,3,1700000000,0)");
-        insert.BindText(1, naim::ComputeSha256Hex(legacy_secret));
-        insert.BindText(2, legacy_policy.dump());
-        insert.StepDone();
-      }
-      McpKeys legacy_keys(legacy_path);
-      const auto migrated = legacy_keys.Authenticate(legacy_secret);
-      Check(migrated.at("id") == "legacy" && migrated.at("revision") == 3 &&
-                migrated.at("name") == "Legacy key" &&
-                migrated.at("gpu_limit_hours") == 2.5 &&
-                migrated.at("expires_at_unix") == 0,
-            "legacy key fields changed in migration");
-      Check(McpKeys::Allows(migrated, "planes", true) &&
-                McpKeys::Allows(migrated, "knowledge", false) &&
-                !McpKeys::Allows(migrated, "knowledge", true) &&
-                !McpKeys::Allows(migrated, "models", true),
-            "legacy key rights changed in migration");
-      naim::SqliteStatement table(
-          legacy_raw,
-          "SELECT 1 FROM sqlite_master WHERE name='mcp_api_keys'");
-      Check(!table.StepRow(), "legacy MCP key table was not removed");
-      const auto disabled = legacy_keys.Update(
-          "legacy", {{"revision", 3}, {"enabled", false}});
-      Check(!disabled.at("enabled").get<bool>(), "key was not disabled");
-      Reject([&] { legacy_keys.Authenticate(legacy_secret); },
-             "disabled key authenticated");
-    }
     std::cout << "MCP key, role, rotation, idempotency, quota and model "
                  "metadata checks passed\n";
     return 0;

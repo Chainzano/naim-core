@@ -24,6 +24,7 @@ class DesiredStateV2Validator final {
   void ValidateInfer() const;
   void ValidateReplicaWorkerNodes(int workers_per_replica) const;
   void ValidateWorker() const;
+  void ValidateWorkerGpuDevices(const nlohmann::json& worker) const;
   void ValidateWorkerResources() const;
   void ValidateVoiceModuleResources() const;
   void ValidateApp() const;

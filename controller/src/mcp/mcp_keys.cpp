@@ -181,67 +181,6 @@ std::string ExpiresAt(int parameter) {
   return "CASE WHEN " + value + "=0 THEN '9999-12-31 23:59:59' ELSE datetime(" +
          value + ",'unixepoch') END";
 }
-// Moves keys from the former MCP key table into the access key table. The
-// secret hashes stay the same, so the existing secrets keep working.
-void MigrateMcpKeyTable(sqlite3 *db) {
-  if (!naim::sqlite_store_support::TableHasColumn(db, "mcp_api_keys", "id"))
-    return;
-  struct LegacyKey {
-    std::string id, secret_hash, prefix, policy_json;
-    int owner = 0, revision = 1;
-    std::int64_t created = 0, last_used = 0;
-  };
-  std::vector<LegacyKey> keys;
-  {
-    Statement rows(db, "SELECT id,owner_user_id,secret_hash,prefix,"
-                       "policy_json,revision,created_at_unix,"
-                       "last_used_at_unix FROM mcp_api_keys");
-    while (rows.StepRow())
-      keys.push_back({ToColumnText(rows.raw(), 0), ToColumnText(rows.raw(), 2),
-                      ToColumnText(rows.raw(), 3), ToColumnText(rows.raw(), 4),
-                      sqlite3_column_int(rows.raw(), 1),
-                      sqlite3_column_int(rows.raw(), 5),
-                      sqlite3_column_int64(rows.raw(), 6),
-                      sqlite3_column_int64(rows.raw(), 7)});
-  }
-  for (const auto &legacy : keys) {
-    const auto policy = Json::parse(legacy.policy_json, nullptr, false);
-    if (!policy.is_object())
-      throw std::runtime_error("An MCP key has an unreadable policy.");
-    const Json value{
-        {"name", policy.value("name", std::string("MCP key"))},
-        {"model", policy.value("model", std::string{})},
-        {"gpu_limit_hours", policy.value("gpu_limit_hours", 0.0)},
-        {"model_delete", policy.value("model_delete", std::string("none"))}};
-    Statement insert(
-        db, "INSERT INTO service_accounts(id,name,token_hash,owner_user_id,"
-            "plane_name,scopes_json,expires_at,created_at,revoked_at,"
-            "last_used_at,policy_json,revision,disabled,prefix) "
-            "VALUES(?1,'key-'||?1,?2,?3,'',?4," +
-                ExpiresAt(5) +
-                ",datetime(?6,'unixepoch'),"
-                "CASE WHEN ?7 THEN CURRENT_TIMESTAMP ELSE '' END,"
-                "CASE WHEN ?8=0 THEN '' ELSE datetime(?8,'unixepoch') END,"
-                "?9,?10,?11,?12)");
-    insert.BindText(1, legacy.id);
-    insert.BindText(2, legacy.secret_hash);
-    insert.BindInt(3, legacy.owner);
-    insert.BindText(
-        4, ScopesWithPermissions(Json::array(),
-                                 policy.value("permissions", Json::object()))
-               .dump());
-    insert.BindInt64(5, policy.value("expires_at_unix", std::int64_t{}));
-    insert.BindInt64(6, legacy.created);
-    insert.BindInt(7, policy.value("revoked", false) ? 1 : 0);
-    insert.BindInt64(8, legacy.last_used);
-    insert.BindText(9, value.dump());
-    insert.BindInt(10, legacy.revision);
-    insert.BindInt(11, policy.value("enabled", true) ? 0 : 1);
-    insert.BindText(12, legacy.prefix);
-    insert.StepDone();
-  }
-  Exec(db, "DROP TABLE mcp_api_keys");
-}
 } // namespace
 
 void EnsureMcpSchema(sqlite3 *db) {
@@ -270,7 +209,6 @@ void EnsureMcpSchema(sqlite3 *db) {
         "CREATE TABLE IF NOT EXISTS model_library_metadata("
         "model_id TEXT PRIMARY KEY,metadata_json TEXT NOT NULL,revision "
         "INTEGER NOT NULL DEFAULT 1);");
-    MigrateMcpKeyTable(db);
     Exec(db, "RELEASE mcp_schema");
   } catch (...) {
     sqlite3_exec(db, "ROLLBACK TO mcp_schema; RELEASE mcp_schema", nullptr,
