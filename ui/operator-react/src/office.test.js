@@ -17,6 +17,8 @@ import {
   routeLength,
   SHAFT_RIGHT,
   stairFlights,
+  TASK_BOARD_CARDS,
+  taskBoardCards,
 } from "./office.js";
 
 const rooms = [
@@ -47,6 +49,24 @@ describe("office view model", () => {
     }
     expect(buildOfficeLayout([]).floors.map((floor) => floor.rooms.map((room) => room.id))).toEqual([[REST_ROOM_ID]]);
     expect(stairFlights(layout)).toHaveLength(3);
+  });
+
+  it("puts one card on the task board for each task, at most nine, oldest first", () => {
+    expect(taskBoardCards()).toEqual([]);
+    expect(taskBoardCards([{ id: "t1", state: "leased" }, { id: "t2" }])).toEqual([
+      { id: "t1", state: "leased" },
+      { id: "t2", state: "ready" },
+    ]);
+    // A closed task of a running goal gets no card.
+    expect(taskBoardCards([{ id: "t1", state: "done" }, { id: "t2", state: "cancelled" }, { id: "t3", state: "ready" }])).toEqual([
+      { id: "t3", state: "ready" },
+    ]);
+    const tasks = Array.from({ length: 12 }, (_, index) => ({ id: `t${12 - index}`, state: "ready", created_at: 12 - index }));
+    const cards = taskBoardCards(tasks);
+    expect(TASK_BOARD_CARDS).toBe(9);
+    expect(cards).toHaveLength(9);
+    // A newer task gets no card when the board is full.
+    expect(cards.map((card) => card.id)).toEqual(["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"]);
   });
 
   it("seats model calls at desks and free agents in the Rest room", () => {

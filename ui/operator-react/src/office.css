@@ -157,6 +157,24 @@
   fill: #1c1f1c;
 }
 
+/* The task board: a white board with one card for each open task. */
+.office-board-frame {
+  fill: #f7f5ee;
+  stroke: #5b4630;
+  stroke-width: 2;
+}
+
+.office-board-card {
+  fill: #f2d16b;
+  stroke: #a98a2c;
+  stroke-width: 0.75;
+}
+
+.office-board-card.is-leased {
+  fill: #9fd39f;
+  stroke: #2f7d4f;
+}
+
 /* Rest room furniture. */
 .office-counter-top {
   fill: #6e4a2c;
