@@ -58,19 +58,6 @@ nlohmann::json DesiredStateV2ProjectorSupport::ProjectServiceStorage(
   };
 }
 
-nlohmann::json DesiredStateV2ProjectorSupport::ProjectAppVolumes(
-    const DiskSpec* disk) {
-  if (disk == nullptr) {
-    return nlohmann::json::array();
-  }
-  return nlohmann::json::array(
-      {{{"name", "private-data"},
-        {"type", "persistent"},
-        {"size_gb", disk->size_gb},
-        {"mount_path", disk->container_path},
-        {"access", "rw"}}});
-}
-
 std::map<std::string, std::string> DesiredStateV2ProjectorSupport::ProjectCustomEnv(
     const InstanceSpec& instance,
     bool strip_naim_env) {

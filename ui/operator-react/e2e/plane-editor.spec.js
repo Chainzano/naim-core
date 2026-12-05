@@ -1211,14 +1211,15 @@ const multiModelDetail = {
     protected: true,
     model: inklingModel("sampleapp-classifier"),
     runtime: { engine: "vllm", distributed_backend: "mp", workers: 1, max_num_seqs: 1, gpu_memory_utilization: 0.42 },
-    worker: { assignments: [{ node: "buildhost", gpu_device: "0" }] },
+    placement: { execution_node: "buildhost" },
+    worker: { gpu_device: "0" },
     resources: { worker: { share_mode: "shared", gpu_fraction: 0.45, memory_cap_mb: 44000 } },
     models: [
       {
         name: "planner",
         model: inklingModel("sampleapp-planner"),
         runtime: { gpu_memory_utilization: 0.42 },
-        worker: { assignments: [{ node: "buildhost", gpu_device: "0" }] },
+        worker: { gpu_device: "0" },
         resources: { worker: { share_mode: "shared", gpu_fraction: 0.45, memory_cap_mb: 44000 } },
       },
     ],

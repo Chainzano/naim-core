@@ -88,6 +88,10 @@ Current plane deployment contract:
 - execution-node selection is not exclusive; multiple planes may run on the same connected node
 - any connected node that passes role, capacity, and policy checks may accept a plane
 - by default all plane containers run on that selected execution node
+- `placement.worker_nodes` (optional, one node for each worker) puts workers on other nodes; a
+  replica infer runs on the node of its workers. Each named node must be a connected worker.
+- the removed fields `topology`, `placement.primary_node`, `<service>.node`, `worker.assignments`
+  and `<app>.volumes` are rejected; the controller changes stored records once at start
 - `app` containers are the exception and may be deployed to an external host over SSH
 - when a plane runs replicated `skills-<plane>` containers, they must live on the same machine as
   the plane's `app` container, or on the selected execution node when there is no external app host

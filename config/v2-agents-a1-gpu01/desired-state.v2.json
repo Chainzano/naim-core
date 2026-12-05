@@ -1,6 +1,9 @@
 {
   "version": 2,
   "plane_name": "maglev-service-agents-a1",
+  "placement": {
+    "execution_node": "gpu01-bcc9"
+  },
   "plane_mode": "llm",
   "protected": true,
   "model": {
@@ -47,29 +50,8 @@
     "trust_remote_code": true,
     "language_model_only": true
   },
-  "topology": {
-    "nodes": [
-      {
-        "name": "gpu01-bcc9",
-        "execution_mode": "mixed",
-        "platform": "linux",
-        "gpu_memory_mb": {
-          "0": 124546
-        }
-      }
-    ]
-  },
   "worker": {
-    "assignments": [
-      {
-        "node": "gpu01-bcc9",
-        "gpu_device": "0"
-      },
-      {
-        "node": "gpu01-bcc9",
-        "gpu_device": "0"
-      }
-    ]
+    "gpu_device": "0"
   },
   "network": {
     "gateway_port": 18384,

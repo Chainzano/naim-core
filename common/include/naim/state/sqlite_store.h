@@ -1064,6 +1064,9 @@ public:
   std::unique_ptr<InteractionOwnerRemoval> BeginInteractionOwnerRemoval(
       const std::string &plane_name, const std::string &owner_kind,
       const std::optional<int> &owner_user_id, int expected_sessions);
+  // Changes stored plane records with removed placement fields to the current
+  // format (see stored_placement_upgrade.h). Returns the changed count.
+  int UpgradeStoredPlacement();
   std::optional<std::string>
   LoadControllerSetting(const std::string &setting_key) const;
   void UpsertControllerSetting(const std::string &setting_key,

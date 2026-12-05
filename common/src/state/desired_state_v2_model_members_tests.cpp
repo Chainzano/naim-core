@@ -58,7 +58,7 @@ json Profile(const std::string& model, bool thinking) {
 json MultiModelPlane() {
   const json worker_resources{
       {"share_mode", "shared"}, {"gpu_fraction", 0.45}, {"memory_cap_mb", 44000}};
-  const json assignments{{"assignments", json::array({{{"node", "buildhost"}, {"gpu_device", "0"}}})}};
+  const json worker_gpu{{"gpu_device", "0"}};
   return json{
       {"version", 2},
       {"plane_name", "sampleapp-demo-shared"},
@@ -80,19 +80,14 @@ json MultiModelPlane() {
         {"tool_call_parser", "inkling"},
         {"enable_auto_tool_choice", true},
         {"language_model_only", true}}},
-      {"topology",
-       {{"nodes",
-         json::array({{{"name", "buildhost"},
-                       {"execution_mode", "mixed"},
-                       {"platform", "linux"},
-                       {"gpu_memory_mb", {{"0", 97887}}}}})}}},
-      {"worker", assignments},
+      {"placement", {{"execution_node", "buildhost"}}},
+      {"worker", worker_gpu},
       {"resources", {{"worker", worker_resources}}},
       {"models",
        json::array({{{"name", "planner"},
                      {"model", ModelBlock("sampleapp-planner")},
                      {"runtime", {{"max_model_len", 16384}}},
-                     {"worker", assignments},
+                     {"worker", worker_gpu},
                      {"resources", {{"worker", worker_resources}}}}})},
       {"interaction",
        {{"default_response_language", "en"},

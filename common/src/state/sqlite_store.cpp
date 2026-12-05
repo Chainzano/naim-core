@@ -22,6 +22,7 @@
 #include "naim/state/sqlite_store_schema.h"
 #include "naim/state/sqlite_store_support.h"
 #include "naim/state/state_json.h"
+#include "naim/state/stored_placement_upgrade.h"
 
 #include <algorithm>
 #include <array>
@@ -1921,6 +1922,10 @@ ControllerStore::BeginInteractionOwnerRemoval(
     const std::optional<int> &owner_user_id, int expected_sessions) {
   return std::make_unique<InteractionOwnerRemoval>(
       AsSqlite(db_), plane_name, owner_kind, owner_user_id, expected_sessions);
+}
+
+int ControllerStore::UpgradeStoredPlacement() {
+  return StoredPlacementUpgrade(AsSqlite(db_)).Run();
 }
 
 std::optional<std::string>

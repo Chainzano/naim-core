@@ -22,7 +22,7 @@ class DesiredStateV2Renderer final {
   void RenderModel();
   void RenderInteraction();
   void RenderRuntime();
-  void RenderNodeTopology();
+  void RenderNodes();
   void RenderWorkerGroup();
   void RenderSharedDisk();
   void RenderInferInstance();
@@ -44,23 +44,17 @@ class DesiredStateV2Renderer final {
   int ExpectedWorkers() const;
   bool HasExternalAppHost() const;
   std::string ExternalAppHostAuthMode() const;
-  bool LegacyTopologyPlacementEnabled() const;
   std::string ResolveInferNodeName() const;
   std::string ResolveInferNodeName(int infer_index) const;
   std::string ResolveAppNodeName() const;
-  std::string ResolveAppNodeName(const nlohmann::json& app_json) const;
   std::string ResolveWorkerNodeName(int worker_index) const;
+  const nlohmann::json& WorkerNodesJson() const;
   std::optional<std::string> ResolveWorkerGpuDevice(int worker_index) const;
   const nlohmann::json& VoiceModuleResources() const;
   bool VoiceModuleGpuEnabled() const;
   const nlohmann::json& VoiceMakerResources() const;
   bool VoiceMakerGpuEnabled() const;
-  std::optional<std::string> ResolveLegacyServiceNodeName(
-      const nlohmann::json& service_json,
-      const char* service_name) const;
-  std::optional<std::string> ResolveLegacyWorkerAssignmentNodeName(int worker_index) const;
   std::string DefaultNodeName() const;
-  const NodeInventory& RequireNode(const std::string& node_name, const char* context) const;
   std::string SharedDiskNodeName() const;
 
   std::string StripBundleRefPrefix(const std::string& value) const;
@@ -108,14 +102,10 @@ class DesiredStateV2Renderer final {
   static std::string NormalizeAppNameToken(const std::string& value);
   void NormalizeInferenceSettings();
 
-  int ExtractPrivateDiskSizeGb(
-      const nlohmann::json& service_json,
-      int default_size_gb,
-      const std::string& legacy_volume_key = "volumes") const;
+  int ExtractPrivateDiskSizeGb(const nlohmann::json& service_json, int default_size_gb) const;
   std::string ExtractPrivateMountPath(
       const nlohmann::json& service_json,
-      const std::string& default_mount_path,
-      const std::string& legacy_volume_key = "volumes") const;
+      const std::string& default_mount_path) const;
 
   InteractionSettings::CompletionPolicy DefaultCompletionPolicy() const;
   InteractionSettings::CompletionPolicy DefaultLongCompletionPolicy() const;

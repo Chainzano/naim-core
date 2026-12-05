@@ -91,27 +91,20 @@ export function AppAdvancedSection() {
                 External app host
               </InfoLabel>
             </label>
-            {form.topologyEnabled ? (
-              <label className="field-label">
-                <InfoLabel info={FIELD_INFO.appNode}>App node</InfoLabel>
-                <input className="text-input" value={form.appNode} onChange={bindText("appNode")} />
-              </label>
-            ) : (
-              <div className="field-label">
-                <InfoLabel info={FIELD_INFO.executionNode}>App placement</InfoLabel>
-                <div className="plane-form-section-copy">
-                  App runs on the selected execution node by default and moves only when External app host is enabled.
-                </div>
+            <div className="field-label">
+              <InfoLabel info={FIELD_INFO.executionNode}>App placement</InfoLabel>
+              <div className="plane-form-section-copy">
+                App runs on the execution node and moves only when External app host is enabled.
               </div>
-            )}
+            </div>
             <label className="field-label plane-checkbox">
               <input
                 type="checkbox"
-                checked={form.appVolumeEnabled}
-                onChange={bindCheck("appVolumeEnabled")}
+                checked={form.appStorageEnabled}
+                onChange={bindCheck("appStorageEnabled")}
               />
-              <InfoLabel info={FIELD_INFO.appVolumeEnabled} className="field-label-inline">
-                App volume
+              <InfoLabel info={FIELD_INFO.appStorageEnabled} className="field-label-inline">
+                App storage
               </InfoLabel>
             </label>
           </div>
@@ -184,61 +177,27 @@ export function AppAdvancedSection() {
               onChange={bindText("appEnvText")}
             />
           </label>
-          {form.appVolumeEnabled ? (
-            <>
-              <div className="plane-form-grid">
-                <label className="field-label">
-                  <InfoLabel info={FIELD_INFO.appVolumeName}>App volume name</InfoLabel>
-                  <input
-                    className="text-input"
-                    value={form.appVolumeName}
-                    onChange={bindText("appVolumeName")}
-                  />
-                </label>
-                <label className="field-label">
-                  <InfoLabel info={FIELD_INFO.appVolumeType}>App volume type</InfoLabel>
-                  <select
-                    className="text-input"
-                    value={form.appVolumeType}
-                    onChange={bindText("appVolumeType")}
-                  >
-                    <option value="persistent">persistent</option>
-                    <option value="ephemeral">ephemeral</option>
-                  </select>
-                </label>
-                <label className="field-label">
-                  <InfoLabel info={FIELD_INFO.appVolumeSizeGb}>App volume size GB</InfoLabel>
-                  <input
-                    className="text-input"
-                    type="number"
-                    min="1"
-                    value={form.appVolumeSizeGb}
-                    onChange={bindNumber("appVolumeSizeGb")}
-                  />
-                </label>
-              </div>
-              <div className="plane-form-grid">
-                <label className="field-label">
-                  <InfoLabel info={FIELD_INFO.appVolumeMountPath}>App volume mount path</InfoLabel>
-                  <input
-                    className="text-input"
-                    value={form.appVolumeMountPath}
-                    onChange={bindText("appVolumeMountPath")}
-                  />
-                </label>
-                <label className="field-label">
-                  <InfoLabel info={FIELD_INFO.appVolumeAccess}>App volume access</InfoLabel>
-                  <select
-                    className="text-input"
-                    value={form.appVolumeAccess}
-                    onChange={bindText("appVolumeAccess")}
-                  >
-                    <option value="rw">rw</option>
-                    <option value="ro">ro</option>
-                  </select>
-                </label>
-              </div>
-            </>
+          {form.appStorageEnabled ? (
+            <div className="plane-form-grid">
+              <label className="field-label">
+                <InfoLabel info={FIELD_INFO.appStorageSizeGb}>App storage size GB</InfoLabel>
+                <input
+                  className="text-input"
+                  type="number"
+                  min="1"
+                  value={form.appStorageSizeGb}
+                  onChange={bindNumber("appStorageSizeGb")}
+                />
+              </label>
+              <label className="field-label">
+                <InfoLabel info={FIELD_INFO.appStorageMountPath}>App storage mount path</InfoLabel>
+                <input
+                  className="text-input"
+                  value={form.appStorageMountPath}
+                  onChange={bindText("appStorageMountPath")}
+                />
+              </label>
+            </div>
           ) : null}
 
           <div className="plane-form-section-header" style={{ marginTop: 20 }}>
@@ -333,18 +292,6 @@ export function AppAdvancedSection() {
                     }
                   />
                 </label>
-                {form.topologyEnabled ? (
-                  <label className="field-label">
-                    <InfoLabel info={FIELD_INFO.appNode}>App node</InfoLabel>
-                    <input
-                      className="text-input"
-                      value={entry.node}
-                      onChange={(event) =>
-                        updateExtraApp(index, { node: event.target.value })
-                      }
-                    />
-                  </label>
-                ) : null}
               </div>
               <label className="field-label">
                 <InfoLabel info={FIELD_INFO.appEnv}>App env</InfoLabel>
@@ -360,47 +307,37 @@ export function AppAdvancedSection() {
                 <label className="field-label plane-checkbox">
                   <input
                     type="checkbox"
-                    checked={Boolean(entry.volumeEnabled)}
+                    checked={Boolean(entry.storageEnabled)}
                     onChange={(event) =>
-                      updateExtraApp(index, { volumeEnabled: event.target.checked })
+                      updateExtraApp(index, { storageEnabled: event.target.checked })
                     }
                   />
-                  <InfoLabel info={FIELD_INFO.appVolumeEnabled} className="field-label-inline">
-                    App volume
+                  <InfoLabel info={FIELD_INFO.appStorageEnabled} className="field-label-inline">
+                    App storage
                   </InfoLabel>
                 </label>
               </div>
-              {entry.volumeEnabled ? (
+              {entry.storageEnabled ? (
                 <div className="plane-form-grid">
                   <label className="field-label">
-                    <InfoLabel info={FIELD_INFO.appVolumeName}>App volume name</InfoLabel>
-                    <input
-                      className="text-input"
-                      value={entry.volumeName}
-                      onChange={(event) =>
-                        updateExtraApp(index, { volumeName: event.target.value })
-                      }
-                    />
-                  </label>
-                  <label className="field-label">
-                    <InfoLabel info={FIELD_INFO.appVolumeSizeGb}>App volume size GB</InfoLabel>
+                    <InfoLabel info={FIELD_INFO.appStorageSizeGb}>App storage size GB</InfoLabel>
                     <input
                       className="text-input"
                       type="number"
                       min="1"
-                      value={entry.volumeSizeGb}
+                      value={entry.storageSizeGb}
                       onChange={(event) =>
-                        updateExtraApp(index, { volumeSizeGb: event.target.value })
+                        updateExtraApp(index, { storageSizeGb: event.target.value })
                       }
                     />
                   </label>
                   <label className="field-label">
-                    <InfoLabel info={FIELD_INFO.appVolumeMountPath}>App volume mount path</InfoLabel>
+                    <InfoLabel info={FIELD_INFO.appStorageMountPath}>App storage mount path</InfoLabel>
                     <input
                       className="text-input"
-                      value={entry.volumeMountPath}
+                      value={entry.storageMountPath}
                       onChange={(event) =>
-                        updateExtraApp(index, { volumeMountPath: event.target.value })
+                        updateExtraApp(index, { storageMountPath: event.target.value })
                       }
                     />
                   </label>

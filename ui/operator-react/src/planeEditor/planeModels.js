@@ -1,19 +1,20 @@
 // Additional plane models (desired-state v2 `models`). The top-level model is
 // the primary model; each entry becomes a member plane `<plane>--<name>`.
 
+import { splitCommaList } from "./formHelpers.js";
+
 export const PRIMARY_MODEL_NAME = "primary";
 const MODEL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,23}$/;
 
 // The entry fields the operator edits in the form.
 export function planeModelFields(entry) {
-  const assignment = entry?.worker?.assignments?.[0] || {};
   const workerResources = entry?.resources?.worker || {};
   return {
     name: entry?.name || "",
     servedModelName: entry?.model?.served_model_name || "",
     modelPath: entry?.model?.source?.path || "",
-    node: assignment.node || "",
-    gpuDevice: assignment.gpu_device || "",
+    node: entry?.placement?.execution_node || "",
+    gpuDevice: entry?.worker?.gpu_device || "",
     gpuFraction: workerResources.gpu_fraction ?? "",
     memoryCapMb: workerResources.memory_cap_mb ?? "",
     gpuMemoryUtilization: entry?.runtime?.gpu_memory_utilization ?? "",
@@ -35,7 +36,6 @@ function withoutUndefined(value) {
 // stay as they are.
 export function updatePlaneModelEntry(entry, field, value) {
   const next = structuredClone(entry || {});
-  const assignment = next.worker?.assignments?.[0] || {};
   switch (field) {
     case "name":
       next.name = String(value).trim();
@@ -43,17 +43,16 @@ export function updatePlaneModelEntry(entry, field, value) {
     case "servedModelName":
       next.model = { ...(next.model || {}), served_model_name: String(value).trim() };
       break;
-    case "node":
+    case "node": {
+      // An empty node keeps the execution node of the plane.
+      const placement = { ...(next.placement || {}), execution_node: String(value).trim() };
+      if (!placement.execution_node) delete placement.execution_node;
+      next.placement = placement;
+      if (Object.keys(next.placement).length === 0) delete next.placement;
+      break;
+    }
     case "gpuDevice":
-      next.worker = {
-        ...(next.worker || {}),
-        assignments: [
-          {
-            ...assignment,
-            [field === "node" ? "node" : "gpu_device"]: String(value).trim(),
-          },
-        ],
-      };
+      next.worker = { ...(next.worker || {}), gpu_device: String(value).trim() };
       break;
     case "gpuFraction":
     case "memoryCapMb": {
@@ -101,18 +100,10 @@ export function newPlaneModelEntry(form) {
   const names = new Set((form.models || []).map((item) => item?.name));
   let index = 1;
   while (names.has(`model-${index}`)) index += 1;
-  const primaryAssignment = (form.workerAssignments || [])[0] || {};
   return {
     name: `model-${index}`,
     model: { served_model_name: "" },
-    worker: {
-      assignments: [
-        {
-          node: primaryAssignment.node || form.executionNode || "",
-          gpu_device: primaryAssignment.gpuDevice || "0",
-        },
-      ],
-    },
+    worker: { gpu_device: splitCommaList(form.workerGpuDevice)[0] || "0" },
     resources: { worker: { share_mode: "shared", gpu_fraction: 0.45 } },
   };
 }

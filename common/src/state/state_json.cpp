@@ -7,7 +7,6 @@
 #include <fstream>
 #include <set>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -1009,10 +1008,10 @@ DesiredState ResolvePlacementTargetAliases(DesiredState state) {
     return state;
   }
 
-  const auto referenced_nodes = CollectPlacementReferencedNodes(state);
-  if (referenced_nodes.size() > 1) {
-    throw std::runtime_error(
-        "plane-level placement_target supports only single-node desired states");
+  // With placement.worker_nodes the target names the execution node and the
+  // other nodes are real node names: nothing to rename.
+  if (CollectPlacementReferencedNodes(state).size() > 1) {
+    return state;
   }
 
   if (!state.inference.primary_infer_node.empty()) {
@@ -1045,20 +1044,7 @@ std::string SerializeDesiredStateV2Json(const DesiredState& state) {
 }
 
 DesiredState DeserializeDesiredStateJson(const std::string& json_text) {
-  DesiredState state = DesiredStateFromJson(json::parse(json_text));
-  try {
-    DesiredState resolved_state = state;
-    state = ResolvePlacementTargetAliases(std::move(resolved_state));
-  } catch (const std::runtime_error& error) {
-    if (state.placement_target.has_value() &&
-        std::string_view(error.what()) ==
-            "plane-level placement_target supports only single-node desired states") {
-      state.placement_target.reset();
-    } else {
-      throw;
-    }
-  }
-  return state;
+  return ResolvePlacementTargetAliases(DesiredStateFromJson(json::parse(json_text)));
 }
 
 std::optional<DesiredState> LoadDesiredStateJson(const std::string& path) {
@@ -1078,20 +1064,7 @@ std::optional<DesiredState> LoadDesiredStateJson(const std::string& path) {
         "desired state file must use version=2 and desired-state.v2.json");
   }
 
-  DesiredState state = DesiredStateV2Renderer::Render(value);
-  try {
-    DesiredState resolved_state = state;
-    state = ResolvePlacementTargetAliases(std::move(resolved_state));
-  } catch (const std::runtime_error& error) {
-    if (state.placement_target.has_value() &&
-        std::string_view(error.what()) ==
-            "plane-level placement_target supports only single-node desired states") {
-      state.placement_target.reset();
-    } else {
-      throw;
-    }
-  }
-  return state;
+  return ResolvePlacementTargetAliases(DesiredStateV2Renderer::Render(value));
 }
 
 void SaveDesiredStateJson(const DesiredState& state, const std::string& path) {

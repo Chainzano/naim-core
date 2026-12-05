@@ -18,7 +18,7 @@ const libraryItem = {
 };
 
 function plannerEntry() {
-  let entry = newPlaneModelEntry({ workerAssignments: [{ node: "buildhost", gpuDevice: "0" }] });
+  let entry = newPlaneModelEntry({ executionNode: "buildhost", workerGpuDevice: "0" });
   entry = applyLibraryModelToPlaneModel(entry, libraryItem);
   entry = updatePlaneModelEntry(entry, "name", "planner");
   entry = updatePlaneModelEntry(entry, "servedModelName", "sampleapp-planner");
@@ -29,7 +29,8 @@ function plannerEntry() {
 describe("plane models", () => {
   it("builds an entry that shares the GPU of the primary model", () => {
     const entry = plannerEntry();
-    expect(entry.worker.assignments).toEqual([{ node: "buildhost", gpu_device: "0" }]);
+    expect(entry.worker).toEqual({ gpu_device: "0" });
+    expect(entry.placement).toBeUndefined();
     expect(entry.resources.worker).toEqual({ share_mode: "shared", gpu_fraction: 0.45 });
     expect(entry.runtime).toEqual({ gpu_memory_utilization: 0.42 });
     expect(entry.model.source.path).toBe(libraryItem.path);

@@ -41,13 +41,9 @@ export function buildExtraAppState(overrides = {}) {
     envText: "",
     hostPort: "",
     containerPort: 8080,
-    node: "",
-    volumeEnabled: false,
-    volumeName: "private-data",
-    volumeType: "persistent",
-    volumeSizeGb: 8,
-    volumeMountPath: "/naim/private",
-    volumeAccess: "rw",
+    storageEnabled: false,
+    storageSizeGb: 8,
+    storageMountPath: "/naim/private",
     ...overrides,
   };
 }
@@ -56,8 +52,7 @@ export function appEntryFromDesiredState(app) {
   const start = app?.start || {};
   const publish =
     Array.isArray(app?.publish) && app.publish.length > 0 ? app.publish[0] : {};
-  const volume =
-    Array.isArray(app?.volumes) && app.volumes.length > 0 ? app.volumes[0] : {};
+  const storage = app?.storage || {};
   return buildExtraAppState({
     name: app?.name || "",
     enabled: app?.enabled ?? true,
@@ -67,13 +62,9 @@ export function appEntryFromDesiredState(app) {
     envText: renderEnvText(app?.env),
     hostPort: publish.host_port ?? "",
     containerPort: Number(publish.container_port ?? 8080),
-    node: app?.node || "",
-    volumeEnabled: Boolean(volume?.name),
-    volumeName: volume?.name || "private-data",
-    volumeType: volume?.type || "persistent",
-    volumeSizeGb: Number(volume?.size_gb ?? 8),
-    volumeMountPath: volume?.mount_path || "/naim/private",
-    volumeAccess: volume?.access || "rw",
+    storageEnabled: Boolean(app?.storage),
+    storageSizeGb: Number(storage.size_gb ?? 8),
+    storageMountPath: storage.mount_path || "/naim/private",
   });
 }
 
@@ -96,9 +87,6 @@ export function buildDesiredStateAppFromEntry(entry, includeName = false) {
   if (Object.keys(env).length > 0) {
     rendered.env = env;
   }
-  if (String(entry?.node || "").trim()) {
-    rendered.node = String(entry.node).trim();
-  }
   const hostPort = Number(entry?.hostPort);
   const containerPort = Number(entry?.containerPort);
   if (Number.isFinite(hostPort) && hostPort > 0 && Number.isFinite(containerPort) && containerPort > 0) {
@@ -110,16 +98,11 @@ export function buildDesiredStateAppFromEntry(entry, includeName = false) {
       },
     ];
   }
-  if (entry?.volumeEnabled) {
-    rendered.volumes = [
-      {
-        name: String(entry?.volumeName || "").trim() || "private-data",
-        type: entry?.volumeType || "persistent",
-        size_gb: parseNumber(entry?.volumeSizeGb, 8),
-        mount_path: String(entry?.volumeMountPath || "").trim() || "/naim/private",
-        access: entry?.volumeAccess || "rw",
-      },
-    ];
+  if (entry?.storageEnabled) {
+    rendered.storage = {
+      size_gb: parseNumber(entry?.storageSizeGb, 8),
+      mount_path: String(entry?.storageMountPath || "").trim() || "/naim/private",
+    };
   }
   return rendered;
 }
@@ -363,91 +346,17 @@ export function normalizeShareModeGpuFraction(shareMode, gpuFraction) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
-export function parseGpuMemoryText(value) {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .reduce((acc, item) => {
-      const delimiter = item.indexOf("=");
-      if (delimiter === -1) {
-        return acc;
-      }
-      const gpu = item.slice(0, delimiter).trim();
-      const memory = Number(item.slice(delimiter + 1).trim());
-      if (!gpu || !Number.isFinite(memory) || memory <= 0) {
-        return acc;
-      }
-      acc[gpu] = memory;
-      return acc;
-    }, {});
-}
-
-export function renderGpuMemoryText(gpuMemoryMb) {
-  if (!gpuMemoryMb || typeof gpuMemoryMb !== "object") {
-    return "";
-  }
-  return Object.entries(gpuMemoryMb)
-    .map(([gpu, memory]) => `${gpu}=${memory}`)
-    .join(",");
-}
-
-export function normalizeTopologyNodes(nodes) {
-  if (!Array.isArray(nodes)) {
-    return [];
-  }
-  return nodes.map((node) => ({
-    name: node?.name || "",
-    executionMode: node?.executionMode || node?.execution_mode || "mixed",
-    gpuMemoryText: node?.gpuMemoryText || renderGpuMemoryText(node?.gpu_memory_mb),
-  }));
-}
-
-export function normalizeWorkerAssignments(assignments) {
-  if (!Array.isArray(assignments)) {
-    return [];
-  }
-  return assignments.map((assignment) => ({
-    node: assignment?.node || "",
-    gpuDevice: assignment?.gpuDevice || assignment?.gpu_device || "",
-  }));
-}
-
 export function deriveExecutionNodeFromDesiredStateV2(value) {
-  const placementNode = String(
-    value?.placement?.execution_node || value?.placement?.primary_node || "",
-  ).trim();
+  const placementNode = String(value?.placement?.execution_node || "").trim();
   if (placementNode) {
     return placementNode;
-  }
-  const inferNode = String(value?.infer?.node || "").trim();
-  if (inferNode) {
-    return inferNode;
-  }
-  const workerNode = String(value?.worker?.node || "").trim();
-  if (workerNode) {
-    return workerNode;
-  }
-  const primaryAppNode = String(
-    (Array.isArray(value?.apps)
-      ? (value.apps.find((item) => item?.primary) || value.apps[0])?.node
-      : value?.app?.node) || "",
-  ).trim();
-  const appNode = primaryAppNode;
-  if (appNode) {
-    return appNode;
-  }
-  const topologyNode = Array.isArray(value?.topology?.nodes)
-    ? value.topology.nodes.find((item) => String(item?.name || "").trim())
-    : null;
-  if (topologyNode?.name) {
-    return String(topologyNode.name).trim();
   }
   return "local-hostd";
 }
 
-// One GPU for all workers ("1"), or one GPU for each worker ("2, 3").
-export function splitWorkerGpuDevices(value) {
+// A comma list of the form: worker GPU devices ("1" for all workers, or
+// "2, 3" for each worker) and worker nodes ("gpu-a, gpu-b").
+export function splitCommaList(value) {
   return String(value || "")
     .split(",")
     .map((item) => item.trim())

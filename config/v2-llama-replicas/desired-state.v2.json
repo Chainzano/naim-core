@@ -1,6 +1,9 @@
 {
   "version": 2,
   "plane_name": "llama-replicas",
+  "placement": {
+    "execution_node": "local-hostd"
+  },
   "plane_mode": "llm",
   "protected": false,
   "model": {
@@ -22,36 +25,14 @@
     "max_num_seqs": 16,
     "gpu_memory_utilization": 0.85
   },
-  "topology": {
-    "nodes": [
-      {
-        "name": "local-hostd",
-        "execution_mode": "mixed",
-        "gpu_memory_mb": {
-          "0": 24576,
-          "1": 24576,
-          "2": 24576
-        }
-      }
-    ]
-  },
   "infer": {
     "replicas": 3
   },
   "worker": {
-    "assignments": [
-      {
-        "node": "local-hostd",
-        "gpu_device": "0"
-      },
-      {
-        "node": "local-hostd",
-        "gpu_device": "1"
-      },
-      {
-        "node": "local-hostd",
-        "gpu_device": "2"
-      }
+    "gpu_devices": [
+      "0",
+      "1",
+      "2"
     ]
   },
   "network": {

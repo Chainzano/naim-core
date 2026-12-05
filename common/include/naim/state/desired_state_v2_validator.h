@@ -1,7 +1,5 @@
 #pragma once
 
-#include <optional>
-
 #include <nlohmann/json.hpp>
 
 namespace naim {
@@ -18,9 +16,9 @@ class DesiredStateV2Validator final {
   void ValidateModel() const;
   void ValidateFeatures() const;
   void ValidateRuntime() const;
+  void ValidateRemovedPlacementFields() const;
   void ValidatePlacement() const;
-  void ValidateTopology() const;
-  void ValidateLegacyPlacementCompatibility() const;
+  void ValidateWorkerNodes(const nlohmann::json& worker_nodes) const;
   void ValidateInfer() const;
   void ValidateReplicaWorkerNodes(int workers_per_replica) const;
   void ValidateWorker() const;
@@ -41,12 +39,6 @@ class DesiredStateV2Validator final {
 
   void RequireObject(const char* field_name) const;
   void ValidateStartBlock(const nlohmann::json& service_json, const char* service_name) const;
-  bool LegacyTopologyPlacementEnabled() const;
-  std::optional<std::string> KnownNodeExecutionMode(const std::string& node_name) const;
-  void ValidateNodeRoleCompatibility(
-      const std::string& node_name,
-      const char* service_name,
-      const char* required_role) const;
 
   const nlohmann::json& value_;
 };

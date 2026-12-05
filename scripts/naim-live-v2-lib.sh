@@ -92,22 +92,16 @@ import json
 import sys
 
 output_path, plane_name, worker_count = sys.argv[1], sys.argv[2], int(sys.argv[3])
-nodes = []
-assignments = []
-for index in range(worker_count):
-    node = "node-a" if index == 0 else "node-b"
-    if node not in [item["name"] for item in nodes]:
-        nodes.append({"name": node, "execution_mode": "mixed", "gpu_memory_mb": {"0": 24576, "1": 24576}})
-    assignments.append({"node": node, "gpu_device": "0"})
+worker_nodes = ["node-a" if index == 0 else "node-b" for index in range(worker_count)]
 state = {
     "version": 2,
     "plane_name": plane_name,
     "plane_mode": "compute",
+    "placement": {"execution_node": "node-a", "worker_nodes": worker_nodes},
     "runtime": {"engine": "custom", "workers": worker_count},
-    "topology": {"nodes": nodes},
     "worker": {
         "image": "nvidia/cuda:12.9.1-runtime-ubuntu24.04",
-        "assignments": assignments,
+        "gpu_device": "0",
         "start": {"type": "command", "command": "sleep infinity"},
         "storage": {"size_gb": 1, "mount_path": "/naim/private"},
     },
@@ -155,11 +149,9 @@ state = {
         "max_num_seqs": 1,
         "gpu_memory_utilization": 0.5,
     },
-    "topology": {
-        "nodes": [{"name": "local-hostd", "execution_mode": "mixed", "gpu_memory_mb": {"0": 24576}}]
-    },
+    "placement": {"execution_node": "local-hostd"},
     "infer": {"replicas": 1},
-    "worker": {"assignments": [{"node": "local-hostd", "gpu_device": "0"}]},
+    "worker": {"gpu_device": "0"},
     "network": {
         "gateway_port": int(gateway_port),
         "inference_port": int(inference_port),

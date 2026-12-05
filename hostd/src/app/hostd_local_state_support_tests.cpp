@@ -42,15 +42,10 @@ naim::DesiredState BuildState(
                                                      }},
                                                    {"runtime",
                                                     {{"engine", "llama.cpp"}, {"workers", 1}}},
-                                                   {"topology",
-                                                    {{"nodes",
-                                                      json::array(
-                                                        {{{"name", node_name},
-                                                          {"execution_mode", "mixed"},
-                                                          {"gpu_memory_mb", {{"0", 24576}}}}})}}},
-                                                   {"infer", {{"node", node_name}, {"replicas", 1}}},
-                                                   {"worker", {{"node", node_name}, {"gpu_device", "0"}}},
-                                                   {"skills", {{"enabled", true}, {"node", node_name}}},
+                                                   {"placement", {{"execution_node", node_name}}},
+                                                   {"infer", {{"replicas", 1}}},
+                                                   {"worker", {{"gpu_device", "0"}}},
+                                                   {"skills", {{"enabled", true}}},
                                                    {"app", {{"enabled", false}}},
                                                    });
 }

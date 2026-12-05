@@ -14,10 +14,8 @@ class DesiredStatePlacementResolver final {
   bool HasExecutionNode() const;
   std::optional<std::string> ExecutionNodeName() const;
   std::string DefaultNodeName() const;
-  bool ShouldEmitTopology() const;
 
  private:
-  bool IsDefaultSingleNodeTopology() const;
   std::optional<std::string> ResolvePlacementTargetAlias() const;
 
   const DesiredState& state_;

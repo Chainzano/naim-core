@@ -3,7 +3,7 @@ import { buildSkillsFactoryGroupTree, collectGroupSkillIds, collectSkillsFactory
 import { VOICE_MAKER_DEFAULT_MOUNT_PATH } from "./constants.js";
 import { NodeNameDatalist, buildNodeInputListId, updatePlaneDialogForm } from "./controls.jsx";
 import { applyLibraryModelToForm } from "./modelSelection.js";
-import { buildExtraAppState, chooseDefaultPlaneNode, deriveVllmTunedConfigFolder, filterUserStorageItems, isTtsModelLibraryItem, isWhisperModelLibraryItem, normalizeShareModeGpuFraction, syncDerivedPlaneFields, whisperModelMountPath } from "./formHelpers.js";
+import { buildExtraAppState, chooseDefaultPlaneNode, deriveVllmTunedConfigFolder, filterUserStorageItems, isTtsModelLibraryItem, isWhisperModelLibraryItem, normalizeShareModeGpuFraction, splitCommaList, syncDerivedPlaneFields, whisperModelMountPath } from "./formHelpers.js";
 import { buildNewPlaneFormState } from "./formState.js";
 import { PlaneFormContext } from "./PlaneFormContext.jsx";
 import { AppAdvancedSection } from "./sections/AppAdvancedSection.jsx";
@@ -48,18 +48,12 @@ export function PlaneV2FormBuilder({
   const [knowledgeSelectorOpen, setKnowledgeSelectorOpen] = useState(false);
   const [selectedFactoryGroupPath, setSelectedFactoryGroupPath] = useState("");
   const [expandedFactoryGroupPaths, setExpandedFactoryGroupPaths] = useState([""]);
-  const topologyNodes = Array.isArray(form.topologyNodes) ? form.topologyNodes : [];
-  const activeTopologyNodes = topologyNodes.filter((node) => String(node?.name || "").trim());
-  const workerAssignments = Array.isArray(form.workerAssignments) ? form.workerAssignments : [];
-  const activeAssignments = workerAssignments.filter(
-    (assignment) => String(assignment?.node || "").trim() || String(assignment?.gpuDevice || "").trim(),
-  );
   const nodeOptionsListId = buildNodeInputListId("hostd");
-  const topologySummary =
-    activeTopologyNodes.length > 0
-      ? `${activeTopologyNodes.length} node(s), ${activeTopologyNodes.filter((node) => node.executionMode === "worker-only").length} worker-only, ${activeTopologyNodes.filter((node) => node.executionMode === "infer-only").length} infer-only`
-      : "No topology nodes configured.";
-  const assignmentSummary = `${activeAssignments.length} assignment row(s) for ${Number(form.workers || 0)} worker(s).`;
+  const workerNodeNames = splitCommaList(form.workerNodes);
+  const placementSummary =
+    workerNodeNames.length > 0
+      ? `Services on ${form.executionNode || "local-hostd"}; workers on ${workerNodeNames.join(", ")}.`
+      : `All services and workers on ${form.executionNode || "local-hostd"}.`;
   function firstMatching(items, fragments) {
     return items.find((item) => fragments.some((fragment) => item.includes(fragment))) || "";
   }
@@ -119,9 +113,6 @@ export function PlaneV2FormBuilder({
           ...current,
           [key]: event.target.checked,
         };
-        if (key === "appEnabled" && event.target.checked && !next.appNode && next.topologyEnabled) {
-          next.appNode = next.inferNode || next.workerNode || "";
-        }
         if (key === "appHostEnabled" && !event.target.checked) {
           next.appHostAddress = "";
           next.appHostSshKeyPath = "";
@@ -155,8 +146,6 @@ export function PlaneV2FormBuilder({
         ...(Array.isArray(current.extraApps) ? current.extraApps : []),
         buildExtraAppState({
           name: `app-${(Array.isArray(current.extraApps) ? current.extraApps.length : 0) + 1}`,
-          node:
-            current.topologyEnabled ? current.appNode || current.inferNode || current.workerNode || "" : "",
         }),
       ],
     }));
@@ -291,81 +280,12 @@ export function PlaneV2FormBuilder({
       voiceMakerModelMountPath: VOICE_MAKER_DEFAULT_MOUNT_PATH,
     });
   }
-  function updateTopologyNodes(update) {
-    updatePlaneDialogForm(setDialog, (current) => ({
-      ...current,
-      topologyNodes:
-        typeof update === "function" ? update(current.topologyNodes || []) : update,
-    }));
-  }
-  function updateWorkerAssignments(update) {
-    updatePlaneDialogForm(setDialog, (current) => ({
-      ...current,
-      workerAssignments:
-        typeof update === "function" ? update(current.workerAssignments || []) : update,
-    }));
-  }
   function enableSingleHostLayout() {
     updatePlaneDialogForm(setDialog, (current) => ({
       ...current,
       executionNode: chooseDefaultPlaneNode(hostdHosts, "execution"),
-      topologyEnabled: false,
-      topologyNodes: [],
-      inferNode: "",
-      workerNode: "",
-      appNode: "",
-      workerAssignmentsEnabled: false,
-      workerAssignments: [],
+      workerNodes: "",
     }));
-  }
-  function generateSplitHostLayout() {
-    updatePlaneDialogForm(setDialog, (current) => {
-      const workerCount = Math.max(1, Number(current.workers || 1));
-      const topologyNodesValue = [
-        { name: "infer-hostd", executionMode: "infer-only", gpuMemoryText: "" },
-        ...Array.from({ length: workerCount }, (_, index) => ({
-          name: `worker-hostd-${String.fromCharCode(97 + index)}`,
-          executionMode: "worker-only",
-          gpuMemoryText: "0=24576",
-        })),
-      ];
-      const assignmentsValue = Array.from({ length: workerCount }, (_, index) => ({
-        node: `worker-hostd-${String.fromCharCode(97 + index)}`,
-        gpuDevice: "0",
-      }));
-      return {
-        ...current,
-        runtimeEngine: "llama.cpp",
-        inferReplicas: workerCount,
-        executionNode: "infer-hostd",
-        topologyEnabled: true,
-        topologyNodes: topologyNodesValue,
-        inferNode: "infer-hostd",
-        workerNode: "",
-        appNode: current.appEnabled ? "infer-hostd" : current.appNode,
-        workerAssignmentsEnabled: true,
-        workerAssignments: assignmentsValue,
-      };
-    });
-  }
-  function matchAssignmentsToWorkers() {
-    updateWorkerAssignments((currentAssignments) => {
-      const workerCount = Math.max(1, Number(form.workers || 1));
-      const items = Array.isArray(currentAssignments) ? currentAssignments : [];
-      if (items.length === workerCount) {
-        return items;
-      }
-      if (items.length > workerCount) {
-        return items.slice(0, workerCount);
-      }
-      return [
-        ...items,
-        ...Array.from({ length: workerCount - items.length }, () => ({
-          node: form.workerNode || "",
-          gpuDevice: form.workerGpuDevice || "",
-        })),
-      ];
-    });
   }
   function toggleFactorySkill(skillId) {
     updatePlaneDialogForm(setDialog, (current) => {
@@ -490,7 +410,6 @@ export function PlaneV2FormBuilder({
   const updateForm = (update) => updatePlaneDialogForm(setDialog, update);
   const context = {
     addExtraApp,
-    assignmentSummary,
     bindCheck,
     bindNumber,
     bindPlaneMode,
@@ -506,11 +425,9 @@ export function PlaneV2FormBuilder({
     filteredSecuredUsers,
     firstMatching,
     form,
-    generateSplitHostLayout,
     inputClassName,
     knowledgeSelectorOpen,
     languageOptions,
-    matchAssignmentsToWorkers,
     modelLibraryItems,
     nodeOptionsListId,
     prefixMatchUnitError,
@@ -537,11 +454,9 @@ export function PlaneV2FormBuilder({
     toggleFeature,
     toggleKnowledgeSelection,
     toggleSecuredConnectionUser,
-    topologySummary,
+    placementSummary,
     unselectKnowledgeIds,
     updateExtraApp,
-    updateTopologyNodes,
-    updateWorkerAssignments,
     validation,
     whisperModelLibraryItems,
   };

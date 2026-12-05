@@ -1,6 +1,9 @@
 {
   "version": 2,
   "plane_name": "maglev",
+  "placement": {
+    "execution_node": "local-hostd"
+  },
   "plane_mode": "llm",
   "protected": true,
   "model": {
@@ -23,34 +26,13 @@
     "max_num_seqs": 24,
     "gpu_memory_utilization": 0.9
   },
-  "topology": {
-    "nodes": [
-      {
-        "name": "local-hostd",
-        "execution_mode": "mixed",
-        "platform": "linux",
-        "gpu_memory_mb": {
-          "0": 97887,
-          "1": 97887,
-          "2": 97887,
-          "3": 97887
-        }
-      }
-    ]
-  },
   "infer": {
     "replicas": 2
   },
   "worker": {
-    "assignments": [
-      {
-        "node": "local-hostd",
-        "gpu_device": "1"
-      },
-      {
-        "node": "local-hostd",
-        "gpu_device": "2"
-      }
+    "gpu_devices": [
+      "1",
+      "2"
     ]
   },
   "network": {

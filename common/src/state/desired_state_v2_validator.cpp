@@ -6,7 +6,6 @@
 #include <cctype>
 #include <cmath>
 #include <map>
-#include <optional>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -131,23 +130,6 @@ bool IsSupportedVllmFlashinferSampler(const std::string& value) {
       "disabled",
   };
   return kSupportedTypes.find(value) != kSupportedTypes.end();
-}
-
-std::optional<std::string> PlacementExecutionNodeName(const nlohmann::json& placement) {
-  const std::string execution_node = placement.value("execution_node", std::string{});
-  const std::string legacy_primary_node = placement.value("primary_node", std::string{});
-  if (!execution_node.empty() && !legacy_primary_node.empty() &&
-      execution_node != legacy_primary_node) {
-    throw std::runtime_error(
-        "desired-state v2 placement.execution_node conflicts with legacy placement.primary_node");
-  }
-  if (!execution_node.empty()) {
-    return execution_node;
-  }
-  if (!legacy_primary_node.empty()) {
-    return legacy_primary_node;
-  }
-  return std::nullopt;
 }
 
 bool IsAbsolutePath(const std::string& value) {
@@ -334,9 +316,8 @@ void DesiredStateV2Validator::Validate() {
   ValidateModel();
   ValidateFeatures();
   ValidateRuntime();
+  ValidateRemovedPlacementFields();
   ValidatePlacement();
-  ValidateTopology();
-  ValidateLegacyPlacementCompatibility();
   ValidateInfer();
   ValidateWorker();
   ValidateVoiceModuleResources();
@@ -1385,23 +1366,81 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   }
 }
 
+// The fields of the removed topology placement. A plane that still has one of
+// them gets a clear error instead of a silent move to the execution node.
+void DesiredStateV2Validator::ValidateRemovedPlacementFields() const {
+  const auto reject = [](const std::string& field) {
+    throw std::runtime_error(
+        "desired-state v2 " + field +
+        " is removed: use placement.execution_node, placement.worker_nodes, "
+        "worker.gpu_devices and storage");
+  };
+  if (value_.contains("topology")) {
+    reject("topology");
+  }
+  if (value_.contains("placement") && value_.at("placement").is_object() &&
+      value_.at("placement").contains("primary_node")) {
+    reject("placement.primary_node");
+  }
+  const auto check_service = [&](const std::string& name, const nlohmann::json& service) {
+    if (!service.is_object()) {
+      return;
+    }
+    if (service.contains("node")) {
+      reject(name + ".node");
+    }
+    if (service.contains("volumes")) {
+      reject(name + ".volumes");
+    }
+  };
+  for (const char* name : {"infer", "worker", "app", "skills", "webgateway", "browsing"}) {
+    if (value_.contains(name)) {
+      check_service(name, value_.at(name));
+    }
+  }
+  if (value_.contains("apps") && value_.at("apps").is_array()) {
+    for (const auto& app : value_.at("apps")) {
+      check_service("apps[]", app);
+    }
+  }
+  if (value_.contains("worker") && value_.at("worker").is_object() &&
+      value_.at("worker").contains("assignments")) {
+    reject("worker.assignments");
+  }
+}
+
+// One node for each worker, in the order of the workers. The other services
+// run on placement.execution_node.
+void DesiredStateV2Validator::ValidateWorkerNodes(const nlohmann::json& worker_nodes) const {
+  if (!worker_nodes.is_array()) {
+    throw std::runtime_error("desired-state v2 placement.worker_nodes must be an array");
+  }
+  const int expected_workers = value_.at("runtime").at("workers").get<int>();
+  if (static_cast<int>(worker_nodes.size()) != expected_workers) {
+    throw std::runtime_error(
+        "desired-state v2 placement.worker_nodes size must match runtime.workers");
+  }
+  for (const auto& node : worker_nodes) {
+    if (!node.is_string() || node.get_ref<const std::string&>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 placement.worker_nodes items must be non-empty strings");
+    }
+  }
+}
+
 void DesiredStateV2Validator::ValidatePlacement() const {
   if (!value_.contains("placement")) {
     return;
   }
   RequireObject("placement");
   const auto& placement = value_.at("placement");
-  if (placement.contains("execution_node") && !placement.at("execution_node").is_string()) {
-    throw std::runtime_error(
-        "desired-state v2 placement.execution_node must be a string");
-  }
-  if (placement.contains("primary_node") && !placement.at("primary_node").is_string()) {
-    throw std::runtime_error(
-        "desired-state v2 placement.primary_node legacy alias must be a string");
-  }
-  if (!PlacementExecutionNodeName(placement).has_value()) {
+  if (!placement.contains("execution_node") || !placement.at("execution_node").is_string() ||
+      placement.at("execution_node").get_ref<const std::string&>().empty()) {
     throw std::runtime_error(
         "desired-state v2 placement.execution_node must be a non-empty string");
+  }
+  if (placement.contains("worker_nodes")) {
+    ValidateWorkerNodes(placement.at("worker_nodes"));
   }
   if (!placement.contains("app_host")) {
     return;
@@ -1441,65 +1480,6 @@ void DesiredStateV2Validator::ValidatePlacement() const {
   }
 }
 
-void DesiredStateV2Validator::ValidateTopology() const {
-  if (!value_.contains("topology")) {
-    return;
-  }
-  RequireObject("topology");
-  const auto& topology = value_.at("topology");
-  if (!topology.contains("nodes")) {
-    throw std::runtime_error("desired-state v2 topology requires nodes array");
-  }
-  if (!topology.at("nodes").is_array() || topology.at("nodes").empty()) {
-    throw std::runtime_error("desired-state v2 topology.nodes must be a non-empty array");
-  }
-  std::set<std::string> node_names;
-  for (const auto& node : topology.at("nodes")) {
-    if (!node.is_object()) {
-      throw std::runtime_error("desired-state v2 topology.nodes items must be objects");
-    }
-    const std::string node_name = node.value("name", std::string{});
-    if (node_name.empty()) {
-      throw std::runtime_error("desired-state v2 topology node requires name");
-    }
-    if (!node_names.insert(node_name).second) {
-      throw std::runtime_error("desired-state v2 topology node names must be unique");
-    }
-  }
-}
-
-void DesiredStateV2Validator::ValidateLegacyPlacementCompatibility() const {
-  if (LegacyTopologyPlacementEnabled()) {
-    return;
-  }
-
-  const auto reject_legacy_service_node = [&](const char* service_name, const nlohmann::json* service_json) {
-    if (service_json == nullptr || !service_json->is_object() ||
-        !service_json->contains("node")) {
-      return;
-    }
-    throw std::runtime_error(
-        std::string("desired-state v2 ") + service_name +
-        ".node requires topology.nodes compatibility mode");
-  };
-
-  reject_legacy_service_node("infer", value_.contains("infer") ? &value_.at("infer") : nullptr);
-  reject_legacy_service_node("worker", value_.contains("worker") ? &value_.at("worker") : nullptr);
-  reject_legacy_service_node("app", value_.contains("app") ? &value_.at("app") : nullptr);
-  reject_legacy_service_node("skills", value_.contains("skills") ? &value_.at("skills") : nullptr);
-  reject_legacy_service_node(
-      "webgateway",
-      value_.contains("webgateway")
-          ? &value_.at("webgateway")
-          : (value_.contains("browsing") ? &value_.at("browsing") : nullptr));
-
-  if (value_.contains("worker") && value_.at("worker").is_object() &&
-      value_.at("worker").contains("assignments")) {
-    throw std::runtime_error(
-        "desired-state v2 worker.assignments requires topology.nodes compatibility mode");
-  }
-}
-
 void DesiredStateV2Validator::ValidateInfer() const {
   const std::string plane_mode = value_.value("plane_mode", std::string("llm"));
   const auto& runtime = value_.at("runtime");
@@ -1519,12 +1499,6 @@ void DesiredStateV2Validator::ValidateInfer() const {
   }
   RequireObject("infer");
   const auto& infer = value_.at("infer");
-  if (infer.contains("node") && !infer.at("node").is_string()) {
-    throw std::runtime_error("desired-state v2 infer.node must be a string");
-  }
-  if (infer.contains("node") && infer.at("node").is_string()) {
-    ValidateNodeRoleCompatibility(infer.at("node").get<std::string>(), "infer", "infer");
-  }
   if (infer.contains("replicas")) {
     if (!infer.at("replicas").is_number_integer() || infer.at("replicas").get<int>() <= 0) {
       throw std::runtime_error("desired-state v2 infer.replicas must be a positive integer");
@@ -1546,19 +1520,18 @@ void DesiredStateV2Validator::ValidateInfer() const {
 // A llama.cpp replica runs one llama-server on the GPUs of its workers, so all
 // workers of one replica must be on one node.
 void DesiredStateV2Validator::ValidateReplicaWorkerNodes(int workers_per_replica) const {
-  if (workers_per_replica <= 1 || !value_.contains("worker") ||
-      !value_.at("worker").is_object() || !value_.at("worker").contains("assignments") ||
-      !value_.at("worker").at("assignments").is_array()) {
+  if (workers_per_replica <= 1 || !value_.contains("placement") ||
+      !value_.at("placement").is_object() ||
+      !value_.at("placement").contains("worker_nodes")) {
     return;
   }
-  const auto& assignments = value_.at("worker").at("assignments");
-  for (std::size_t index = 0; index < assignments.size(); ++index) {
+  const auto& worker_nodes = value_.at("placement").at("worker_nodes");
+  for (std::size_t index = 0; index < worker_nodes.size(); ++index) {
     const std::size_t leader = index - index % static_cast<std::size_t>(workers_per_replica);
-    const auto node = assignments.at(index).value("node", std::string{});
-    if (node != assignments.at(leader).value("node", std::string{})) {
+    if (worker_nodes.at(index) != worker_nodes.at(leader)) {
       throw std::runtime_error(
-          "desired-state v2 llama.cpp replica workers must be on one node: worker.assignments[" +
-          std::to_string(index) + "].node differs from its replica");
+          "desired-state v2 llama.cpp replica workers must be on one node: "
+          "placement.worker_nodes[" + std::to_string(index) + "] differs from its replica");
     }
   }
 }
@@ -1570,56 +1543,22 @@ void DesiredStateV2Validator::ValidateWorker() const {
   }
   RequireObject("worker");
   const auto& worker = value_.at("worker");
-  if (worker.contains("node") && !worker.at("node").is_string()) {
-    throw std::runtime_error("desired-state v2 worker.node must be a string");
-  }
   if (worker.contains("gpu_device") && !worker.at("gpu_device").is_string()) {
     throw std::runtime_error("desired-state v2 worker.gpu_device must be a string");
   }
   if (worker.contains("gpu_devices")) {
     ValidateWorkerGpuDevices(worker);
   }
-  if (worker.contains("assignments")) {
-    if (!worker.at("assignments").is_array()) {
-      throw std::runtime_error("desired-state v2 worker.assignments must be an array");
-    }
-    const int expected_workers = value_.at("runtime").at("workers").get<int>();
-    if (static_cast<int>(worker.at("assignments").size()) != expected_workers) {
-      throw std::runtime_error(
-          "desired-state v2 worker.assignments size must match runtime.workers");
-    }
-    for (const auto& assignment : worker.at("assignments")) {
-      if (!assignment.is_object()) {
-        throw std::runtime_error(
-            "desired-state v2 worker.assignments items must be objects");
-      }
-      if (!assignment.contains("node") || !assignment.at("node").is_string()) {
-        throw std::runtime_error(
-            "desired-state v2 worker.assignments items require string node");
-      }
-      ValidateNodeRoleCompatibility(
-          assignment.at("node").get<std::string>(),
-          "worker assignment",
-          "worker");
-      if (assignment.contains("gpu_device") && !assignment.at("gpu_device").is_string()) {
-        throw std::runtime_error(
-            "desired-state v2 worker.assignments gpu_device must be a string");
-      }
-    }
-  }
-  if (worker.contains("node") && worker.at("node").is_string()) {
-    ValidateNodeRoleCompatibility(worker.at("node").get<std::string>(), "worker", "worker");
-  }
   ValidateStartBlock(value_.at("worker"), "worker");
   ValidateWorkerResources();
 }
 
-// One GPU of the execution node for each worker, in the order of the workers.
+// One GPU for each worker, in the order of the workers, on the node of that
+// worker.
 void DesiredStateV2Validator::ValidateWorkerGpuDevices(const nlohmann::json& worker) const {
-  if (worker.contains("gpu_device") || worker.contains("assignments")) {
+  if (worker.contains("gpu_device")) {
     throw std::runtime_error(
-        "desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device or "
-        "worker.assignments");
+        "desired-state v2 worker.gpu_devices cannot be used with worker.gpu_device");
   }
   const auto& devices = worker.at("gpu_devices");
   if (!devices.is_array()) {
@@ -1723,12 +1662,6 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
       throw std::runtime_error(std::string("desired-state v2 ") + field_name + " requires name");
     }
   }
-  if (app.contains("node") && !app.at("node").is_string()) {
-    throw std::runtime_error(std::string("desired-state v2 ") + field_name + ".node must be a string");
-  }
-  if (app.contains("node") && app.at("node").is_string()) {
-    ValidateNodeRoleCompatibility(app.at("node").get<std::string>(), "app", "app");
-  }
   if (app.value("image", std::string{}).empty()) {
     throw std::runtime_error(std::string("desired-state v2 enabled ") + field_name + " requires image");
   }
@@ -1748,14 +1681,6 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
                                                    app.at("memory_limit_mb").get<int>()) {
     throw std::runtime_error(std::string("desired-state v2 ") + field_name +
                              ".memory_swap_limit_mb must be at least memory_limit_mb");
-  }
-  if (app.contains("volumes")) {
-    if (!app.at("volumes").is_array()) {
-      throw std::runtime_error(std::string("desired-state v2 ") + field_name + ".volumes must be an array");
-    }
-    if (app.at("volumes").size() > 1) {
-      throw std::runtime_error("desired-state v2 currently supports at most one app volume");
-    }
   }
   if (app.contains("models")) {
     if (!app.at("models").is_array()) {
@@ -2199,12 +2124,6 @@ void DesiredStateV2Validator::ValidateSkills() const {
       }
     }
   }
-  if (skills.contains("node") && !skills.at("node").is_string()) {
-    throw std::runtime_error("desired-state v2 skills.node must be a string");
-  }
-  if (skills.contains("node") && skills.at("node").is_string()) {
-    ValidateNodeRoleCompatibility(skills.at("node").get<std::string>(), "skills", "skills");
-  }
   ValidateStartBlock(skills, "skills");
 }
 
@@ -2225,15 +2144,6 @@ void DesiredStateV2Validator::ValidateBrowsing() const {
   const bool browsing_enabled = FieldEnabledByDefault(*browsing, false);
   if (!browsing_enabled) {
     return;
-  }
-  if (browsing->contains("node") && !browsing->at("node").is_string()) {
-    throw std::runtime_error("desired-state v2 webgateway.node must be a string");
-  }
-  if (browsing->contains("node") && browsing->at("node").is_string()) {
-    ValidateNodeRoleCompatibility(
-        browsing->at("node").get<std::string>(),
-        "webgateway",
-        "webgateway");
   }
   if (browsing->contains("publish")) {
     if (!browsing->at("publish").is_array()) {
@@ -2363,10 +2273,6 @@ void DesiredStateV2Validator::RequireObject(const char* field_name) const {
   }
 }
 
-bool DesiredStateV2Validator::LegacyTopologyPlacementEnabled() const {
-  return value_.contains("topology") && value_.at("topology").is_object();
-}
-
 void DesiredStateV2Validator::ValidateStartBlock(
     const nlohmann::json& service_json,
     const char* service_name) const {
@@ -2386,77 +2292,6 @@ void DesiredStateV2Validator::ValidateStartBlock(
   if (start_type == "command" && start.value("command", std::string{}).empty()) {
     throw std::runtime_error(
         std::string("desired-state v2 ") + service_name + ".start.command is required");
-  }
-}
-
-std::optional<std::string> DesiredStateV2Validator::KnownNodeExecutionMode(
-    const std::string& node_name) const {
-  if (!LegacyTopologyPlacementEnabled()) {
-    if (value_.contains("placement") && value_.at("placement").is_object() &&
-        PlacementExecutionNodeName(value_.at("placement")).value_or(std::string{}) == node_name) {
-      return std::string("mixed");
-    }
-    return std::nullopt;
-  }
-  const auto& topology = value_.at("topology");
-  if (!topology.contains("nodes") || !topology.at("nodes").is_array()) {
-    if (value_.contains("placement") && value_.at("placement").is_object() &&
-        PlacementExecutionNodeName(value_.at("placement")).value_or(std::string{}) == node_name) {
-      return std::string("mixed");
-    }
-    return std::nullopt;
-  }
-  for (const auto& node : topology.at("nodes")) {
-    if (node.value("name", std::string{}) == node_name) {
-      return node.value("execution_mode", std::string("mixed"));
-    }
-  }
-  if (value_.contains("placement") && value_.at("placement").is_object() &&
-      PlacementExecutionNodeName(value_.at("placement")).value_or(std::string{}) == node_name) {
-    return std::string("mixed");
-  }
-  return std::nullopt;
-}
-
-void DesiredStateV2Validator::ValidateNodeRoleCompatibility(
-  const std::string& node_name,
-  const char* service_name,
-  const char* required_role) const {
-  const std::string required(required_role);
-  const auto mode = KnownNodeExecutionMode(node_name);
-  if (!mode.has_value()) {
-    throw std::runtime_error(
-        std::string("desired-state v2 ") + service_name + " references unknown node '" +
-        node_name + "'");
-  }
-  if (required == "infer" || required == "app") {
-    if (*mode == "worker-only") {
-      throw std::runtime_error(
-          std::string("desired-state v2 ") + service_name +
-          " cannot target worker-only node '" + node_name + "'");
-    }
-    return;
-  }
-  if (required == "skills") {
-    if (*mode == "worker-only") {
-      throw std::runtime_error(
-          std::string("desired-state v2 ") + service_name +
-          " cannot target worker-only node '" + node_name + "'");
-    }
-    return;
-  }
-  if (required == "browsing" || required == "webgateway") {
-    if (*mode == "worker-only") {
-      throw std::runtime_error(
-          std::string("desired-state v2 ") + service_name +
-          " cannot target worker-only node '" + node_name + "'");
-    }
-    return;
-  }
-  if (required == "worker" && *mode == "infer-only") {
-    throw std::runtime_error(
-        std::string("desired-state v2 ") + service_name +
-        " cannot target infer-only node '" + node_name + "'");
   }
 }
 

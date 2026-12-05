@@ -21,7 +21,6 @@ class DesiredStateV2Projector final {
   void ProjectFeatures();
   void ProjectHooks();
   void ProjectModel();
-  void ProjectTopology();
   void ProjectInteraction();
   void ProjectRuntime();
   void ProjectNetwork();
@@ -35,8 +34,6 @@ class DesiredStateV2Projector final {
   void ProjectVoiceMaker();
   void ProjectResources();
 
-  bool ShouldEmitTopology() const;
-  bool IsDefaultSingleNodeTopology() const;
   std::string DefaultNodeName() const;
   int InferReplicaCount() const;
 

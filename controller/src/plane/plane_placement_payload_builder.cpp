@@ -19,7 +19,7 @@ nlohmann::json PlanePlacementPayloadBuilder::Build() const {
   nlohmann::json payload{
       {"mode",
        execution_node_name.has_value() ? nlohmann::json("execution-node")
-                                     : nlohmann::json("legacy-topology-compatibility")},
+                                     : nlohmann::json("local-hostd")},
       {"execution_node",
        execution_node_name.has_value() ? nlohmann::json(*execution_node_name)
                                      : nlohmann::json(nullptr)},

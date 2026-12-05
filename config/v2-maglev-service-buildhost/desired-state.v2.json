@@ -1,6 +1,9 @@
 {
   "version": 2,
   "plane_name": "maglev-service",
+  "placement": {
+    "execution_node": "buildhost"
+  },
   "plane_mode": "llm",
   "protected": true,
   "model": {
@@ -50,25 +53,8 @@
     "tool_call_parser": "qwen3_xml",
     "enable_auto_tool_choice": true
   },
-  "topology": {
-    "nodes": [
-      {
-        "name": "buildhost",
-        "execution_mode": "mixed",
-        "platform": "linux",
-        "gpu_memory_mb": {
-          "1": 97887
-        }
-      }
-    ]
-  },
   "worker": {
-    "assignments": [
-      {
-        "node": "buildhost",
-        "gpu_device": "1"
-      }
-    ]
+    "gpu_device": "1"
   },
   "network": {
     "gateway_port": 18284,
@@ -181,14 +167,25 @@
       "engine": "qwen3-tts-vllm-omni",
       "language": "ru",
       "voice_profile": "female-bright-v2",
-      "supported_languages": ["ru", "en", "de"],
+      "supported_languages": [
+        "ru",
+        "en",
+        "de"
+      ],
       "codec_chunk_frames": 8,
       "initial_codec_chunk_frames": 1,
-      "codec_chunk_ramp": [1, 2, 4, 8],
+      "codec_chunk_ramp": [
+        1,
+        2,
+        4,
+        8
+      ],
       "codec_left_context_frames": 72,
       "active_stream_window": 2,
       "max_num_seqs": 4,
-      "stage_kv_cache_memory_mb": {"0": 1280},
+      "stage_kv_cache_memory_mb": {
+        "0": 1280
+      },
       "voice_mode": "design",
       "instruct": "young adult female, bright, clear, warm, slightly higher pitch, natural pace, stable speaker identity",
       "format": "pcm_s16le",

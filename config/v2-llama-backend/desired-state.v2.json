@@ -1,6 +1,13 @@
 {
   "version": 2,
   "plane_name": "llama-backend",
+  "placement": {
+    "execution_node": "local-hostd",
+    "worker_nodes": [
+      "local-hostd",
+      "remote-worker-a"
+    ]
+  },
   "plane_mode": "llm",
   "protected": false,
   "model": {
@@ -23,35 +30,8 @@
   "infer": {
     "replicas": 2
   },
-  "topology": {
-    "nodes": [
-      {
-        "name": "local-hostd",
-        "execution_mode": "mixed",
-        "gpu_memory_mb": {
-          "0": 24576
-        }
-      },
-      {
-        "name": "remote-worker-a",
-        "execution_mode": "worker-only",
-        "gpu_memory_mb": {
-          "0": 24576
-        }
-      }
-    ]
-  },
   "worker": {
-    "assignments": [
-      {
-        "node": "local-hostd",
-        "gpu_device": "0"
-      },
-      {
-        "node": "remote-worker-a",
-        "gpu_device": "0"
-      }
-    ]
+    "gpu_device": "0"
   },
   "network": {
     "gateway_port": 18184,

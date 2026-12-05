@@ -69,12 +69,8 @@ constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
 constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
 constexpr std::string_view kVllmTurboQuantDefaultKvCacheDtype = "turboquant_k8v4";
 
-bool HasExplicitPrivateStorage(
-    const nlohmann::json& service_json,
-    const std::string& legacy_volume_key) {
-  return (service_json.contains("storage") && service_json.at("storage").is_object()) ||
-         (service_json.contains(legacy_volume_key) && service_json.at(legacy_volume_key).is_array() &&
-          !service_json.at(legacy_volume_key).empty());
+bool HasExplicitPrivateStorage(const nlohmann::json& service_json) {
+  return service_json.contains("storage") && service_json.at("storage").is_object();
 }
 
 std::string LlamaRuntimeFlavor(const DesiredState& state) {
@@ -87,14 +83,6 @@ std::string LlamaRuntimeFlavor(const DesiredState& state) {
 bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
   return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
          value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
-}
-
-std::string PlacementExecutionNodeName(const nlohmann::json& placement) {
-  const std::string execution_node = placement.value("execution_node", std::string{});
-  if (!execution_node.empty()) {
-    return execution_node;
-  }
-  return placement.value("primary_node", std::string{});
 }
 
 struct VoiceGpuHost {
@@ -291,7 +279,7 @@ DesiredState DesiredStateV2Renderer::RenderState() {
   RenderModel();
   RenderInteraction();
   RenderRuntime();
-  RenderNodeTopology();
+  RenderNodes();
   NormalizeVllmParallelismWithTopology();
   RenderWorkerGroup();
   RenderSharedDisk();
@@ -414,7 +402,7 @@ void DesiredStateV2Renderer::RenderPlacement() {
     return;
   }
   const auto& placement = value_.at("placement");
-  const std::string execution_node = PlacementExecutionNodeName(placement);
+  const std::string execution_node = placement.value("execution_node", std::string{});
   if (!execution_node.empty()) {
     state_.placement_target = "node:" + execution_node;
   }
@@ -844,42 +832,30 @@ void DesiredStateV2Renderer::RenderRuntime() {
   NormalizeInferenceSettings();
 }
 
-void DesiredStateV2Renderer::RenderNodeTopology() {
-  if (value_.contains("topology") && value_.at("topology").is_object()) {
-    const auto& topology = value_.at("topology");
-    if (topology.contains("nodes") && topology.at("nodes").is_array()) {
-      for (const auto& node_json : topology.at("nodes")) {
-        NodeInventory node;
-        node.name = node_json.at("name").get<std::string>();
-        node.platform = node_json.value("platform", std::string("linux"));
-        node.execution_mode =
-            ParseHostExecutionMode(node_json.value("execution_mode", std::string("mixed")));
-        if (node_json.contains("gpu_memory_mb") && node_json.at("gpu_memory_mb").is_object()) {
-          node.gpu_memory_mb =
-              node_json.at("gpu_memory_mb").get<std::map<std::string, int>>();
-        }
-        state_.nodes.push_back(std::move(node));
-      }
+// The plane services run on the execution node. placement.worker_nodes can put
+// workers on other nodes.
+void DesiredStateV2Renderer::RenderNodes() {
+  std::vector<std::string> node_names;
+  constexpr std::string_view kNodePrefix = "node:";
+  if (state_.placement_target.has_value() &&
+      state_.placement_target->rfind(kNodePrefix, 0) == 0) {
+    node_names.push_back(state_.placement_target->substr(kNodePrefix.size()));
+  } else {
+    node_names.push_back("local-hostd");
+  }
+  for (const auto& node_name : WorkerNodesJson()) {
+    const std::string name = node_name.get<std::string>();
+    if (std::find(node_names.begin(), node_names.end(), name) == node_names.end()) {
+      node_names.push_back(name);
     }
   }
-  if (state_.nodes.empty() && state_.placement_target.has_value()) {
-    constexpr std::string_view kNodePrefix = "node:";
-    if (state_.placement_target->rfind(kNodePrefix, 0) == 0) {
-      NodeInventory node;
-      node.name = state_.placement_target->substr(kNodePrefix.size());
-      node.platform = "linux";
-      node.execution_mode = HostExecutionMode::Mixed;
-      state_.nodes.push_back(std::move(node));
-    }
+  for (const auto& node_name : node_names) {
+    NodeInventory node;
+    node.name = node_name;
+    node.platform = "linux";
+    node.execution_mode = HostExecutionMode::Mixed;
+    state_.nodes.push_back(std::move(node));
   }
-  if (!state_.nodes.empty()) {
-    return;
-  }
-  NodeInventory node;
-  node.name = "local-hostd";
-  node.platform = "linux";
-  node.execution_mode = HostExecutionMode::Mixed;
-  state_.nodes.push_back(std::move(node));
 }
 
 void DesiredStateV2Renderer::RenderWorkerGroup() {
@@ -928,7 +904,7 @@ void DesiredStateV2Renderer::RenderInferInstance() {
 
   for (int infer_index = 0; infer_index < infer_count; ++infer_index) {
     InstanceSpec infer;
-    const bool has_private_storage = HasExplicitPrivateStorage(infer_json_, "volumes");
+    const bool has_private_storage = HasExplicitPrivateStorage(infer_json_);
     infer.name = BuildInferInstanceName(infer_index);
     infer.role = InstanceRole::Infer;
     infer.plane_name = state_.plane_name;
@@ -946,9 +922,7 @@ void DesiredStateV2Renderer::RenderInferInstance() {
         InstanceNeedsSharedDiskMount(infer.role) ? state_.plane_shared_disk_name : "";
     infer.private_disk_size_gb = has_private_storage
                                      ? ExtractPrivateDiskSizeGb(
-                                           infer_json_,
-                                           kDefaultInferPrivateDiskSizeGb,
-                                           "volumes")
+                                           infer_json_, kDefaultInferPrivateDiskSizeGb)
                                      : 0;
     infer.environment = {
         {"NAIM_PLANE_NAME", state_.plane_name},
@@ -1014,7 +988,7 @@ void DesiredStateV2Renderer::RenderInferInstance() {
       infer_private_disk.node_name = infer.node_name;
       infer_private_disk.host_path = BuildInstancePrivateHostPath(infer.name);
       infer_private_disk.container_path =
-          ExtractPrivateMountPath(infer_json_, "/naim/private", "volumes");
+          ExtractPrivateMountPath(infer_json_, "/naim/private");
       infer_private_disk.size_gb = infer.private_disk_size_gb;
       state_.disks.push_back(std::move(infer_private_disk));
     }
@@ -1053,7 +1027,7 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
                                ? std::optional<int>(worker_resources_json_.at("memory_cap_mb").get<int>())
                                : std::nullopt;
     worker.private_disk_size_gb =
-        ExtractPrivateDiskSizeGb(worker_json_, kDefaultWorkerPrivateDiskSizeGb, "volumes");
+        ExtractPrivateDiskSizeGb(worker_json_, kDefaultWorkerPrivateDiskSizeGb);
     worker.environment = {
         {"NAIM_PLANE_NAME", state_.plane_name},
         {"NAIM_INSTANCE_NAME", worker.name},
@@ -1136,7 +1110,7 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
     worker_private_disk.node_name = worker.node_name;
     worker_private_disk.host_path = BuildInstancePrivateHostPath(worker.name);
     worker_private_disk.container_path =
-        ExtractPrivateMountPath(worker_json_, "/naim/private", "volumes");
+        ExtractPrivateMountPath(worker_json_, "/naim/private");
     worker_private_disk.size_gb = worker.private_disk_size_gb;
     state_.disks.push_back(std::move(worker_private_disk));
   }
@@ -1168,7 +1142,7 @@ void DesiredStateV2Renderer::RenderAppInstance() {
     app.name = BuildAppInstanceName(app_name, primary);
     app.role = InstanceRole::App;
     app.plane_name = state_.plane_name;
-    app.node_name = ResolveAppNodeName(app_entry);
+    app.node_name = ResolveAppNodeName();
     app.image = app_entry.value("image", std::string{});
     if (app_entry.contains("memory_limit_mb")) {
       app.memory_limit_mb = app_entry.at("memory_limit_mb").get<int>();
@@ -1306,13 +1280,9 @@ void DesiredStateV2Renderer::RenderAppInstance() {
     }
 
     const int app_private_disk_size_gb =
-        ExtractPrivateDiskSizeGb(app_entry, kDefaultAppPrivateDiskSizeGb, "volumes");
+        ExtractPrivateDiskSizeGb(app_entry, kDefaultAppPrivateDiskSizeGb);
     const std::string app_private_mount_path =
-        ExtractPrivateMountPath(app_entry, "/naim/private", "volumes");
-    if (app_entry.contains("volumes") && app_entry.at("volumes").is_array() &&
-        app_entry.at("volumes").size() > 1) {
-      throw std::runtime_error("desired-state v2 currently supports at most one app volume");
-    }
+        ExtractPrivateMountPath(app_entry, "/naim/private");
     app.private_disk_size_gb = app_private_disk_size_gb;
     state_.instances.push_back(app);
 
@@ -1338,12 +1308,7 @@ void DesiredStateV2Renderer::RenderSkillsInstance() {
   skills.name = BuildSkillsInstanceName();
   skills.role = InstanceRole::Skills;
   skills.plane_name = state_.plane_name;
-  if (const auto legacy_node_name = ResolveLegacyServiceNodeName(skills_json_, "skills");
-      legacy_node_name.has_value()) {
-    skills.node_name = *legacy_node_name;
-  } else {
-    skills.node_name = ResolveAppNodeName();
-  }
+  skills.node_name = ResolveAppNodeName();
   skills.image = skills_json_.value("image", std::string("naim/skills-runtime:dev"));
   skills.command =
       BuildCommandFromStartSpec(skills_json_.value("start", nlohmann::json::object()),
@@ -1352,7 +1317,7 @@ void DesiredStateV2Renderer::RenderSkillsInstance() {
   skills.shared_disk_name =
       InstanceNeedsSharedDiskMount(skills.role) ? state_.plane_shared_disk_name : "";
   skills.private_disk_size_gb =
-      ExtractPrivateDiskSizeGb(skills_json_, kDefaultSkillsPrivateDiskSizeGb, "volumes");
+      ExtractPrivateDiskSizeGb(skills_json_, kDefaultSkillsPrivateDiskSizeGb);
   skills.environment = {
       {"NAIM_PLANE_NAME", state_.plane_name},
       {"NAIM_INSTANCE_NAME", skills.name},
@@ -1403,7 +1368,7 @@ void DesiredStateV2Renderer::RenderSkillsInstance() {
   skills_private_disk.node_name = skills.node_name;
   skills_private_disk.host_path = BuildInstancePrivateHostPath(skills.name);
   skills_private_disk.container_path =
-      ExtractPrivateMountPath(skills_json_, "/naim/private", "volumes");
+      ExtractPrivateMountPath(skills_json_, "/naim/private");
   skills_private_disk.size_gb = skills.private_disk_size_gb;
   state_.disks.push_back(std::move(skills_private_disk));
 }
@@ -1460,12 +1425,7 @@ void DesiredStateV2Renderer::RenderWebGatewayInstance() {
   browsing.name = BuildWebGatewayInstanceName();
   browsing.role = InstanceRole::Browsing;
   browsing.plane_name = state_.plane_name;
-  if (const auto legacy_node_name = ResolveLegacyServiceNodeName(browsing_json_, "webgateway");
-      legacy_node_name.has_value()) {
-    browsing.node_name = *legacy_node_name;
-  } else {
-    browsing.node_name = ResolveAppNodeName();
-  }
+  browsing.node_name = ResolveAppNodeName();
   browsing.image =
       browsing_json_.value("image", std::string("naim/webgateway-runtime:dev"));
   browsing.command =
@@ -1475,7 +1435,7 @@ void DesiredStateV2Renderer::RenderWebGatewayInstance() {
   browsing.shared_disk_name =
       InstanceNeedsSharedDiskMount(browsing.role) ? state_.plane_shared_disk_name : "";
   browsing.private_disk_size_gb =
-      ExtractPrivateDiskSizeGb(browsing_json_, kDefaultWebGatewayPrivateDiskSizeGb, "storage");
+      ExtractPrivateDiskSizeGb(browsing_json_, kDefaultWebGatewayPrivateDiskSizeGb);
   browsing.environment = {
       {"NAIM_PLANE_NAME", state_.plane_name},
       {"NAIM_INSTANCE_NAME", browsing.name},
@@ -1529,7 +1489,7 @@ void DesiredStateV2Renderer::RenderWebGatewayInstance() {
   browsing_private_disk.node_name = browsing.node_name;
   browsing_private_disk.host_path = BuildInstancePrivateHostPath(browsing.name);
   browsing_private_disk.container_path =
-      ExtractPrivateMountPath(browsing_json_, "/naim/private", "storage");
+      ExtractPrivateMountPath(browsing_json_, "/naim/private");
   browsing_private_disk.size_gb = browsing.private_disk_size_gb;
   state_.disks.push_back(std::move(browsing_private_disk));
 }
@@ -1566,7 +1526,7 @@ void DesiredStateV2Renderer::RenderVoiceModuleInstance() {
   voice.shared_disk_name =
       InstanceNeedsSharedDiskMount(voice.role) ? state_.plane_shared_disk_name : "";
   voice.private_disk_size_gb =
-      ExtractPrivateDiskSizeGb(voice_json, kDefaultVoiceModulePrivateDiskSizeGb, "storage");
+      ExtractPrivateDiskSizeGb(voice_json, kDefaultVoiceModulePrivateDiskSizeGb);
   if (voice_gpu_host.has_value()) {
     const auto& resources = VoiceModuleResources();
     voice.gpu_device = voice_gpu_host->gpu_device;
@@ -1655,7 +1615,7 @@ void DesiredStateV2Renderer::RenderVoiceModuleInstance() {
   voice_private_disk.node_name = voice.node_name;
   voice_private_disk.host_path = BuildInstancePrivateHostPath(voice.name);
   voice_private_disk.container_path =
-      ExtractPrivateMountPath(voice_json, "/naim/private", "storage");
+      ExtractPrivateMountPath(voice_json, "/naim/private");
   voice_private_disk.size_gb = voice.private_disk_size_gb;
   state_.disks.push_back(std::move(voice_private_disk));
 }
@@ -1686,7 +1646,7 @@ void DesiredStateV2Renderer::RenderVoiceMakerInstance() {
           ? features_json_.at("voice_maker")
           : nlohmann::json::object();
   const auto private_mount_path =
-      ExtractPrivateMountPath(voice_json, "/naim/private", "storage");
+      ExtractPrivateMountPath(voice_json, "/naim/private");
   voice.command = BuildCommandFromStartSpec(
       voice_json.value("start", nlohmann::json::object()),
       "python3 /runtime/voice-maker/entrypoint.py");
@@ -1694,7 +1654,7 @@ void DesiredStateV2Renderer::RenderVoiceMakerInstance() {
   voice.shared_disk_name =
       InstanceNeedsSharedDiskMount(voice.role) ? state_.plane_shared_disk_name : "";
   voice.private_disk_size_gb =
-      ExtractPrivateDiskSizeGb(voice_json, kDefaultVoiceMakerPrivateDiskSizeGb, "storage");
+      ExtractPrivateDiskSizeGb(voice_json, kDefaultVoiceMakerPrivateDiskSizeGb);
   if (voice_gpu_host.has_value()) {
     const auto& resources = VoiceMakerResources();
     voice.gpu_device = voice_gpu_host->gpu_device;
@@ -2059,21 +2019,11 @@ std::string DesiredStateV2Renderer::ExternalAppHostAuthMode() const {
   return "unknown";
 }
 
-bool DesiredStateV2Renderer::LegacyTopologyPlacementEnabled() const {
-  return value_.contains("topology") && value_.at("topology").is_object();
-}
-
 std::string DesiredStateV2Renderer::ResolveInferNodeName() const {
   return ResolveInferNodeName(0);
 }
 
 std::string DesiredStateV2Renderer::ResolveInferNodeName(int infer_index) const {
-  if (infer_index == 0) {
-    if (const auto legacy_node_name = ResolveLegacyServiceNodeName(infer_json_, "infer");
-        legacy_node_name.has_value()) {
-      return *legacy_node_name;
-    }
-  }
   // A llama.cpp replica infer runs on the node of its workers, because it uses
   // their GPUs directly.
   if (infer_index > 0) {
@@ -2082,51 +2032,31 @@ std::string DesiredStateV2Renderer::ResolveInferNodeName(int infer_index) const 
     const int worker_index = std::min(WorkerCount() - 1, replica_index * workers_per_replica);
     return ResolveWorkerNodeName(worker_index);
   }
-  for (const auto& node : state_.nodes) {
-    if (node.execution_mode != HostExecutionMode::WorkerOnly) {
-      return node.name;
-    }
-  }
   return DefaultNodeName();
 }
 
 std::string DesiredStateV2Renderer::ResolveAppNodeName() const {
-  if (const auto legacy_node_name = ResolveLegacyServiceNodeName(app_json_, "app");
-      legacy_node_name.has_value()) {
-    return *legacy_node_name;
-  }
   return ResolveInferNodeName();
 }
 
-std::string DesiredStateV2Renderer::ResolveAppNodeName(const nlohmann::json& app_json) const {
-  if (const auto legacy_node_name = ResolveLegacyServiceNodeName(app_json, "app");
-      legacy_node_name.has_value()) {
-    return *legacy_node_name;
-  }
-  return ResolveAppNodeName();
-}
-
 std::string DesiredStateV2Renderer::ResolveWorkerNodeName(int worker_index) const {
-  if (const auto assignment_node_name = ResolveLegacyWorkerAssignmentNodeName(worker_index);
-      assignment_node_name.has_value()) {
-    return *assignment_node_name;
-  }
-  if (const auto legacy_node_name = ResolveLegacyServiceNodeName(worker_json_, "worker");
-      legacy_node_name.has_value()) {
-    return *legacy_node_name;
+  const auto& worker_nodes = WorkerNodesJson();
+  if (worker_index < static_cast<int>(worker_nodes.size())) {
+    return worker_nodes.at(worker_index).get<std::string>();
   }
   return DefaultNodeName();
 }
 
-std::optional<std::string> DesiredStateV2Renderer::ResolveWorkerGpuDevice(int worker_index) const {
-  if (LegacyTopologyPlacementEnabled() && worker_json_.contains("assignments") &&
-      worker_json_.at("assignments").is_array() &&
-      worker_index < static_cast<int>(worker_json_.at("assignments").size())) {
-    const auto& assignment = worker_json_.at("assignments").at(worker_index);
-    if (assignment.contains("gpu_device") && assignment.at("gpu_device").is_string()) {
-      return assignment.at("gpu_device").get<std::string>();
-    }
+const nlohmann::json& DesiredStateV2Renderer::WorkerNodesJson() const {
+  static const nlohmann::json kNoWorkerNodes = nlohmann::json::array();
+  if (!value_.contains("placement") || !value_.at("placement").is_object() ||
+      !value_.at("placement").contains("worker_nodes")) {
+    return kNoWorkerNodes;
   }
+  return value_.at("placement").at("worker_nodes");
+}
+
+std::optional<std::string> DesiredStateV2Renderer::ResolveWorkerGpuDevice(int worker_index) const {
   if (worker_json_.contains("gpu_devices") && worker_json_.at("gpu_devices").is_array() &&
       worker_index < static_cast<int>(worker_json_.at("gpu_devices").size())) {
     return worker_json_.at("gpu_devices").at(worker_index).get<std::string>();
@@ -2156,48 +2086,11 @@ std::vector<std::pair<std::string, std::string>> DesiredStateV2Renderer::Resolve
   return slots;
 }
 
-std::optional<std::string> DesiredStateV2Renderer::ResolveLegacyServiceNodeName(
-    const nlohmann::json& service_json,
-    const char* service_name) const {
-  if (!LegacyTopologyPlacementEnabled() || !service_json.contains("node") ||
-      !service_json.at("node").is_string()) {
-    return std::nullopt;
-  }
-  return RequireNode(service_json.at("node").get<std::string>(), service_name).name;
-}
-
-std::optional<std::string> DesiredStateV2Renderer::ResolveLegacyWorkerAssignmentNodeName(
-    int worker_index) const {
-  if (!LegacyTopologyPlacementEnabled() || !worker_json_.contains("assignments") ||
-      !worker_json_.at("assignments").is_array() ||
-      worker_index >= static_cast<int>(worker_json_.at("assignments").size())) {
-    return std::nullopt;
-  }
-  const auto& assignment = worker_json_.at("assignments").at(worker_index);
-  if (!assignment.contains("node") || !assignment.at("node").is_string()) {
-    return std::nullopt;
-  }
-  return RequireNode(assignment.at("node").get<std::string>(), "worker assignment").name;
-}
-
 std::string DesiredStateV2Renderer::DefaultNodeName() const {
   if (state_.nodes.empty()) {
     throw std::runtime_error("desired-state v2 renderer requires at least one node");
   }
   return state_.nodes.front().name;
-}
-
-const NodeInventory& DesiredStateV2Renderer::RequireNode(
-    const std::string& node_name,
-    const char* context) const {
-  for (const auto& node : state_.nodes) {
-    if (node.name == node_name) {
-      return node;
-    }
-  }
-  throw std::runtime_error(
-      std::string("desired-state v2 ") + context + " references unknown node '" + node_name +
-      "'");
 }
 
 std::string DesiredStateV2Renderer::SharedDiskNodeName() const {
@@ -2696,28 +2589,18 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
 
 int DesiredStateV2Renderer::ExtractPrivateDiskSizeGb(
     const nlohmann::json& service_json,
-    int default_size_gb,
-    const std::string& legacy_volume_key) const {
-  if (service_json.contains("storage") && service_json.at("storage").is_object()) {
+    int default_size_gb) const {
+  if (HasExplicitPrivateStorage(service_json)) {
     return service_json.at("storage").value("size_gb", default_size_gb);
-  }
-  if (service_json.contains(legacy_volume_key) && service_json.at(legacy_volume_key).is_array() &&
-      !service_json.at(legacy_volume_key).empty()) {
-    return service_json.at(legacy_volume_key).at(0).value("size_gb", default_size_gb);
   }
   return default_size_gb;
 }
 
 std::string DesiredStateV2Renderer::ExtractPrivateMountPath(
     const nlohmann::json& service_json,
-    const std::string& default_mount_path,
-    const std::string& legacy_volume_key) const {
-  if (service_json.contains("storage") && service_json.at("storage").is_object()) {
+    const std::string& default_mount_path) const {
+  if (HasExplicitPrivateStorage(service_json)) {
     return service_json.at("storage").value("mount_path", default_mount_path);
-  }
-  if (service_json.contains(legacy_volume_key) && service_json.at(legacy_volume_key).is_array() &&
-      !service_json.at(legacy_volume_key).empty()) {
-    return service_json.at(legacy_volume_key).at(0).value("mount_path", default_mount_path);
   }
   return default_mount_path;
 }

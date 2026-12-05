@@ -49,6 +49,15 @@ int ServeControllerHttp(
   // Move MCP keys into the access key table before the first request, so
   // the REST API accepts them too.
   { McpKeys access_keys(db_path); }
+  // Change stored plane records with removed placement fields before the
+  // first request loads them.
+  {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const int upgraded = store.UpgradeStoredPlacement();
+    if (upgraded > 0)
+      std::cout << "Stored placement upgrade: " << upgraded << " plane records\n";
+  }
   std::jthread training_worker;
   const auto start_training_worker = [&] {
     training_worker = std::jthread(
