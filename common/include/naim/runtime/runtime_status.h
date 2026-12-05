@@ -20,6 +20,8 @@ struct RuntimeProcessStatus {
   int engine_pid = 0;
   bool ready = false;
   std::string plane_name;
+  std::string status_reason;
+  std::string failure_detail;
 };
 
 struct GpuProcessTelemetry {

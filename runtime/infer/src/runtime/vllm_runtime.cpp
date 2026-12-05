@@ -22,6 +22,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/infer_status_support.h"
+#include "runtime/gpu_memory_preflight.h"
 #include "runtime/infer_control_support.h"
 #include "runtime/infer_prewarm_support.h"
 #include "runtime/local_runtime.h"
@@ -131,6 +133,11 @@ int VllmRuntime::Run() {
       config_, model_ref, OptionalString(active_model, "served_model_name"),
       use_fp8_scale_artifact, use_turboquant_kv_cache);
 
+  if (const auto shortage = GpuMemoryPreflight::CheckVllm(config_)) {
+    status_support::SaveDoctorFailureStatus(
+        config_, "vllm", GpuMemoryPreflight::kStatusReason, *shortage, started_at_);
+    throw std::runtime_error(*shortage);
+  }
   const pid_t child = fork();
   if (child < 0) {
     throw std::runtime_error("failed to fork vLLM process");

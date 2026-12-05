@@ -111,6 +111,30 @@ void DesiredStateV2Projector::ProjectPlacement() {
       (workers_on_other_nodes || execution_node != "local-hostd")) {
     placement["execution_node"] = execution_node;
   }
+  // A service on another node than its default node goes to placement.services.
+  // Skills and webgateway follow the app; interaction and office follow infer.
+  nlohmann::json services = nlohmann::json::object();
+  const std::string app_node =
+      app_instance_ != nullptr ? app_instance_->node_name : execution_node;
+  if (app_node != execution_node && !state_.app_host.has_value()) {
+    services["app"] = app_node;
+  }
+  const auto add_service = [&](const char* service, const InstanceSpec* instance,
+                               const std::string& default_node) {
+    if (instance != nullptr && instance->node_name != default_node) {
+      services[service] = instance->node_name;
+    }
+  };
+  add_service("skills", skills_instance_, app_node);
+  add_service("webgateway", browsing_instance_, app_node);
+  add_service("interaction", FindInstance(InstanceRole::Interaction), execution_node);
+  add_service("office", FindInstance(InstanceRole::Office), execution_node);
+  if (!services.empty()) {
+    if (!placement.contains("execution_node")) {
+      placement["execution_node"] = execution_node;
+    }
+    placement["services"] = std::move(services);
+  }
   if (workers_on_other_nodes) {
     nlohmann::json worker_nodes = nlohmann::json::array();
     for (const auto* worker_instance : worker_instances_) {

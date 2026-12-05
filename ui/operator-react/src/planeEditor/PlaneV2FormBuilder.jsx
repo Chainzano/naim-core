@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { buildSkillsFactoryGroupTree, collectGroupSkillIds, collectSkillsFactoryTreePaths, filterPlaneSelectableSkills } from "../skillsFactory.js";
-import { VOICE_MAKER_DEFAULT_MOUNT_PATH } from "./constants.js";
+import { SERVICE_NODE_FIELDS, VOICE_MAKER_DEFAULT_MOUNT_PATH } from "./constants.js";
 import { NodeNameDatalist, buildNodeInputListId, updatePlaneDialogForm } from "./controls.jsx";
 import { applyLibraryModelToForm } from "./modelSelection.js";
 import { buildExtraAppState, chooseDefaultPlaneNode, deriveVllmTunedConfigFolder, filterUserStorageItems, isTtsModelLibraryItem, isWhisperModelLibraryItem, normalizeShareModeGpuFraction, splitCommaList, syncDerivedPlaneFields, whisperModelMountPath } from "./formHelpers.js";
@@ -50,9 +50,15 @@ export function PlaneV2FormBuilder({
   const [expandedFactoryGroupPaths, setExpandedFactoryGroupPaths] = useState([""]);
   const nodeOptionsListId = buildNodeInputListId("hostd");
   const workerNodeNames = splitCommaList(form.workerNodes);
+  const movedServices = SERVICE_NODE_FIELDS.filter(({ field }) => String(form[field] || "").trim())
+    .map(({ service, field }) => `${service} on ${String(form[field]).trim()}`);
   const placementSummary =
-    workerNodeNames.length > 0
-      ? `Services on ${form.executionNode || "local-hostd"}; workers on ${workerNodeNames.join(", ")}.`
+    workerNodeNames.length > 0 || movedServices.length > 0
+      ? [
+          `Services on ${form.executionNode || "local-hostd"}`,
+          ...movedServices,
+          ...(workerNodeNames.length > 0 ? [`workers on ${workerNodeNames.join(", ")}`] : []),
+        ].join("; ") + "."
       : `All services and workers on ${form.executionNode || "local-hostd"}.`;
   function firstMatching(items, fragments) {
     return items.find((item) => fragments.some((fragment) => item.includes(fragment))) || "";

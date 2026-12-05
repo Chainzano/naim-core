@@ -65,6 +65,7 @@ if(NAIM_ENABLE_TESTS)
     target_sources(
       naim-tests
       PRIVATE
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/gpu_memory_preflight.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_prewarm_profile.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"

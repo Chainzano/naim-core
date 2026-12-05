@@ -1338,6 +1338,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await expect(placement.getByText(/^All services and workers on /)).toBeVisible();
     await placement.getByRole("textbox", { name: /^Worker nodes/ }).fill("gpu-a");
     await expect(placement.getByText(/workers on gpu-a\.$/)).toBeVisible();
+    await placement.getByRole("combobox", { name: /^App node/ }).fill("store01");
+    await expect(placement.getByText(/app on store01; workers on gpu-a\.$/)).toBeVisible();
     await expectNoHorizontalOverflow(page);
     await placement.scrollIntoViewIfNeeded();
     await capturePrism(page, "placement-worker-nodes");
@@ -1356,6 +1358,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await page.getByText("Generated JSON", { exact: true }).click();
     const generated = page.locator("#plane-editor-json");
     await expect(generated).toContainText('"worker_nodes": [');
+    await expect(generated).toContainText('"services": {');
+    await expect(generated).toContainText('"app": "store01"');
     await expect(generated).not.toContainText('"topology"');
     await expect(generated).toContainText('"mount_path": "/naim/private"');
     await expect(generated).not.toContainText('"volumes"');

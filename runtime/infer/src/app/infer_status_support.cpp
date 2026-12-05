@@ -178,22 +178,6 @@ std::optional<std::string> ValidateTurboQuantSupport(const RuntimeConfig& config
   return std::nullopt;
 }
 
-void SaveDoctorFailureStatus(
-    const RuntimeConfig& config,
-    const std::string& backend,
-    const std::string& reason,
-    const std::string& detail) {
-  naim::RuntimeStatus status =
-      BuildRuntimeStatus(config, backend, "planned", false, false, 0, "");
-  status.status_reason = reason;
-  status.failure_detail = detail;
-  status.inference_ready = false;
-  status.gateway_ready = false;
-  status.launch_ready = false;
-  status.ready = false;
-  naim::SaveRuntimeStatusJson(status, BuildControlPaths(config).runtime_status_path.string());
-}
-
 json BuildGatewayPayload(const RuntimeConfig& config) {
   const json active_model = LoadActiveModel(config);
   const std::string upstream_health_url = RuntimeUpstreamHealthUrl(config);
@@ -699,6 +683,23 @@ int RunDoctor(const RuntimeConfig& config, const std::string& checks) {
     }
   }
   return rc;
+}
+
+void SaveDoctorFailureStatus(
+    const RuntimeConfig& config,
+    const std::string& backend,
+    const std::string& reason,
+    const std::string& detail,
+    const std::string& started_at) {
+  naim::RuntimeStatus status =
+      BuildRuntimeStatus(config, backend, "planned", false, false, 0, started_at);
+  status.status_reason = reason;
+  status.failure_detail = detail;
+  status.inference_ready = false;
+  status.gateway_ready = false;
+  status.launch_ready = false;
+  status.ready = false;
+  naim::SaveRuntimeStatusJson(status, BuildControlPaths(config).runtime_status_path.string());
 }
 
 }  // namespace naim::infer::status_support

@@ -1,4 +1,4 @@
-import { FIELD_INFO } from "../constants.js";
+import { FIELD_INFO, SERVICE_NODE_FIELDS } from "../constants.js";
 import { AdvancedSection, FieldHint, InfoLabel, SectionActions, SectionMeta } from "../controls.jsx";
 import { usePlaneForm } from "../PlaneFormContext.jsx";
 
@@ -15,11 +15,12 @@ export function PlacementSection() {
     placementSummary,
   } = usePlaneForm();
   const workerNodesError = fieldError("Give one worker node for each worker");
+  const appNodeError = fieldError("Use the app node or the external app host");
   return (
     <>
       <AdvancedSection
         title="Placement"
-        description="The execution node runs infer, app and plane services. Worker nodes put each worker on its own node for a plane on several nodes."
+        description="The execution node runs infer, app and plane services. Service nodes put a service on another node, for example the services that keep data on the storage node. Worker nodes put each worker on its own node for a plane on several nodes."
       >
         <SectionMeta>{placementSummary}</SectionMeta>
         <SectionActions>
@@ -48,6 +49,21 @@ export function PlacementSection() {
             />
             <FieldHint message={workerNodesError} />
           </label>
+        </div>
+        <div className="plane-form-grid">
+          {SERVICE_NODE_FIELDS.map(({ field, label, follows }) => (
+            <label className="field-label" key={field}>
+              <InfoLabel info={FIELD_INFO.serviceNodes}>{label}</InfoLabel>
+              <input
+                className={inputClassName(field === "appNode" && Boolean(appNodeError))}
+                list={nodeOptionsListId}
+                placeholder={`Empty: ${follows}`}
+                value={form[field]}
+                onChange={bindText(field)}
+              />
+              {field === "appNode" ? <FieldHint message={appNodeError} /> : null}
+            </label>
+          ))}
         </div>
         <div className="plane-form-grid">
           <label className="field-label">

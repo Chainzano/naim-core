@@ -43,6 +43,11 @@ class HostdLocalRuntimeStateSupport final {
 
  private:
   static bool InstanceProducesRuntimeStatus(const naim::InstanceSpec& instance);
+  // Throws the failure text when an instance launch after wait_started_at
+  // found that the model does not fit in its GPUs.
+  void ThrowOnGpuMemoryFailure(
+      const std::vector<naim::RuntimeProcessStatus>& statuses,
+      const std::string& wait_started_at) const;
 
   const HostdDesiredStatePathSupport& desired_state_path_support_;
   const HostdLocalStateRepository& local_state_repository_;

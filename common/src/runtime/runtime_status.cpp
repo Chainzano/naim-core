@@ -27,6 +27,8 @@ json ToJson(const RuntimeProcessStatus& status) {
       {"engine_pid", status.engine_pid},
       {"ready", status.ready},
       {"plane_name", status.plane_name},
+      {"status_reason", status.status_reason},
+      {"failure_detail", status.failure_detail},
   };
 }
 
@@ -44,6 +46,8 @@ RuntimeProcessStatus RuntimeProcessStatusFromJson(const json& value) {
   status.engine_pid = value.value("engine_pid", 0);
   status.ready = value.value("ready", false);
   status.plane_name = value.value("plane_name", std::string{});
+  status.status_reason = value.value("status_reason", std::string{});
+  status.failure_detail = value.value("failure_detail", std::string{});
   return status;
 }
 
