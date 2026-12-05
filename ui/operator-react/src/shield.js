@@ -110,12 +110,14 @@ export function needleAngle(level) {
   return -GAUGE_SWEEP / 2 + GAUGE_SWEEP * value;
 }
 
-// The points of one recorder pen. Each pen has its own scale from 0 to its
-// largest value, so pens of different units fit the same paper.
-export function recorderPoints(history = []) {
+// The points of one recorder pen. Each pen has its own scale from 0 to
+// `scaleMax` (for example the total memory), so pens of different units fit
+// the same paper. A value above `scaleMax` extends the scale, so the pen
+// stays on the paper. Without `scaleMax` the scale goes to the largest value.
+export function recorderPoints(history = [], scaleMax = 0) {
   const values = history.map((item) => Number(item?.value)).filter(Number.isFinite);
   if (values.length < 2) return "";
-  const max = Math.max(...values) || 1;
+  const max = Math.max(Number(scaleMax) || 0, ...values) || 1;
   const step = (RECORDER_WIDTH - RECORDER_PAD * 2) / (values.length - 1);
   const span = RECORDER_HEIGHT - RECORDER_PAD * 2;
   return values

@@ -139,5 +139,5 @@ export function formatTemperature(value) {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return "n/a";
   }
-  return `${Math.round(Number(value))} C`;
+  return `${Math.round(Number(value))} °C`;
 }

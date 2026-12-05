@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../app/api.js";
 import { EmptyState } from "../../components/common.jsx";
 import {
@@ -24,6 +24,9 @@ import {
   stairFlights,
 } from "../../office.js";
 import "../../office.css";
+
+// The Markdown renderer loads only when a goal has an answer.
+const GoalResult = lazy(() => import("./GoalResult.jsx"));
 
 const EVENT_WAIT_MS = 20000;
 const RETRY_MS = 5000;
@@ -132,8 +135,9 @@ function walkDistance(walk, now) {
   return ((now - walk.start) / 1000) * WALK_SPEED;
 }
 
-// A standing person. The feet are at (0, 0). A person with a cup drinks
-// coffee from time to time.
+// A standing person. The feet are at (0, 0). A person with a cup holds it at
+// the chest; from time to time the forearm turns at the elbow (11.5, -21)
+// and lifts the cup to the mouth. The cup turns back, so it stays upright.
 function StandingBody({ color, swing, cup }) {
   return (
     <>
@@ -141,9 +145,12 @@ function StandingBody({ color, swing, cup }) {
       <rect x="-9" y="-29" width="18" height="17" rx="5" fill={color} />
       <rect x="-14" y="-28" width="5" height="15" rx="2.5" fill={color} transform={`rotate(${(-swing * 0.8).toFixed(1)} -11 -28)`} />
       {cup ? (
-        <g className="office-arm-sip">
-          <rect x="9" y="-28" width="5" height="15" rx="2.5" fill={color} />
-          <rect className="office-cup" x="8" y="-15" width="7" height="7" rx="1" />
+        <g className="office-arm-cup">
+          <rect x="9" y="-28" width="5" height="9" rx="2.5" fill={color} />
+          <g className="office-forearm">
+            <rect x="9" y="-23" width="5" height="11" rx="2.5" fill={color} />
+            <rect className="office-cup" x="8" y="-12" width="7" height="7" rx="1" />
+          </g>
         </g>
       ) : (
         <rect x="9" y="-28" width="5" height="15" rx="2.5" fill={color} transform={`rotate(${(swing * 0.8).toFixed(1)} 11 -28)`} />
@@ -681,7 +688,11 @@ export function PlaneOfficeTab({ planeName }) {
                     <strong>{goal.text}</strong>
                     <span className={`office-tag is-${goal.state}`}>{goal.state}</span>
                   </div>
-                  {goal.result ? <p className="office-result">{goal.result}</p> : null}
+                  {goal.result ? (
+                    <Suspense fallback={<p className="office-result is-plain">{goal.result}</p>}>
+                      <GoalResult text={goal.result} />
+                    </Suspense>
+                  ) : null}
                   {ACTIVE_GOAL_STATES.has(goal.state) ? (
                     <button className="ghost-button compact-button" type="button" disabled={busy !== ""} onClick={() => post(`cancel-${goal.id}`, `goals/${goal.id}/cancel`, {})}>Cancel goal</button>
                   ) : null}

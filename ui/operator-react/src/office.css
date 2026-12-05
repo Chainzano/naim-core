@@ -261,9 +261,34 @@
   animation-delay: var(--office-delay, 0s);
 }
 
-.office-pose.is-coffee .office-arm-sip {
-  transform-origin: 11px -28px;
+/* The cup arm: the forearm turns at the elbow, the cup turns back at its
+   centre. The static transforms are the hold pose (cup at the chest), also
+   when motion is reduced. */
+.office-arm-cup .office-forearm {
+  transform-origin: 11.5px -21px;
+  transform: rotate(110deg);
+}
+
+.office-arm-cup .office-cup {
+  transform-origin: 11.5px -8.5px;
+  transform: rotate(-110deg);
+}
+
+/* The forearm crosses the body, which has the same colour: an outline keeps
+   it visible. */
+.office-forearm > rect:not(.office-cup) {
+  stroke: #1c1f1c;
+  stroke-opacity: .55;
+  stroke-width: 1;
+}
+
+.office-pose.is-coffee .office-forearm {
   animation: office-sip 5s ease-in-out infinite;
+  animation-delay: var(--office-delay, 0s);
+}
+
+.office-pose.is-coffee .office-arm-cup .office-cup {
+  animation: office-sip-cup 5s ease-in-out infinite;
   animation-delay: var(--office-delay, 0s);
 }
 
@@ -288,15 +313,29 @@
   }
 }
 
+/* Hold the cup at the chest, lift it to the mouth, tilt it a little, and put
+   it down. */
 @keyframes office-sip {
   0%,
   55%,
   100% {
-    transform: rotate(25deg);
+    transform: rotate(110deg);
   }
   68%,
   85% {
-    transform: rotate(150deg);
+    transform: rotate(143deg);
+  }
+}
+
+@keyframes office-sip-cup {
+  0%,
+  55%,
+  100% {
+    transform: rotate(-110deg);
+  }
+  68%,
+  85% {
+    transform: rotate(-173deg);
   }
 }
 
@@ -733,12 +772,98 @@
   color: var(--red);
 }
 
+/* The answer of a goal: Markdown from the model. */
 .office-result {
   margin: 0;
   border-left: 3px solid var(--green);
-  padding-left: 8px;
-  white-space: pre-wrap;
+  padding-left: 10px;
   overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.office-result.is-plain {
+  white-space: pre-wrap;
+}
+
+.office-result > :first-child {
+  margin-top: 0;
+}
+
+.office-result > :last-child {
+  margin-bottom: 0;
+}
+
+.office-result :is(p, ul, ol, pre, blockquote, .office-result-table) {
+  margin: 0 0 8px;
+}
+
+.office-result :is(h1, h2, h3, h4, h5, h6) {
+  margin: 12px 0 6px;
+  font-family: var(--font-head);
+  line-height: 1.2;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.office-result h1,
+.office-result h2 {
+  font-size: 1.1rem;
+}
+
+.office-result :is(h3, h4, h5, h6) {
+  font-size: 1rem;
+}
+
+.office-result :is(ul, ol) {
+  padding-left: 20px;
+}
+
+.office-result code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  background: #00000010;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.office-result pre {
+  overflow-x: auto;
+  padding: 8px;
+  background: #00000010;
+  border-radius: 3px;
+}
+
+.office-result pre code {
+  background: none;
+  padding: 0;
+}
+
+.office-result blockquote {
+  border-left: 3px solid var(--line-off);
+  padding-left: 8px;
+  color: var(--text-dim);
+}
+
+.office-result-table {
+  overflow-x: auto;
+}
+
+.office-result table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 0.92em;
+}
+
+.office-result :is(th, td) {
+  border: 1px solid var(--line-off);
+  padding: 4px 6px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.office-result th {
+  background: #00000014;
 }
 
 .office-muted,

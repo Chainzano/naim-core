@@ -31,7 +31,24 @@ const officeState = {
   goals: [
     { id: "goal-1", state: "running", text: "Prepare the evening scene and report the open defects of the release." },
     { id: "goal-2", state: "needs_input", text: "Order new filters for the air cleaner.", question: "Which shop do you use for filters?" },
-    { id: "goal-3", state: "done", text: "Collect the weather for tomorrow.", result: "Tomorrow: 4 °C, light rain after 15:00." },
+    {
+      id: "goal-3",
+      state: "done",
+      text: "Collect the weather for tomorrow.",
+      result: [
+        "## Weather for tomorrow",
+        "",
+        "**Light rain** after 15:00. Take an umbrella.",
+        "",
+        "| Time | Temperature | Rain |",
+        "|---|---|---|",
+        "| 09:00 | 2 °C | no |",
+        "| 15:00 | 4 °C | yes |",
+        "",
+        "- Wind: 3 m/s",
+        "- Source: `weather-module`",
+      ].join("\n"),
+    },
   ],
   tasks: [],
   approvals: [
@@ -124,8 +141,18 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(page.locator(".office-key.is-home", { hasText: "A4" })).toContainText("Rest room");
   await expect(page.getByRole("list", { name: "Office annunciator" }).locator(".annunciator-window.is-red")).toHaveCount(1);
   await expect(page.getByText("Orchestrator check: The files are older")).toBeVisible();
+  // The answer of a goal is Markdown: a heading, bold text, a table and a list.
+  const answer = page.locator(".office-card.is-done .office-result");
+  await expect(answer.getByRole("heading", { name: "Weather for tomorrow" })).toBeVisible();
+  await expect(answer.locator("strong", { hasText: "Light rain" })).toBeVisible();
+  await expect(answer.getByRole("columnheader", { name: "Temperature" })).toBeVisible();
+  await expect(answer.getByRole("row")).toHaveCount(3);
+  await expect(answer.getByRole("listitem")).toHaveCount(2);
+  await expect(answer).not.toContainText("**");
+  await expect(answer).not.toContainText("|---");
   if (reviewDir) {
     await page.screenshot({ path: `${reviewDir}/office-${testInfo.project.name}.png`, fullPage: true });
+    await page.locator(".office-cards").screenshot({ path: `${reviewDir}/office-goal-answer-${testInfo.project.name}.png` });
   }
 
   await page.getByLabel("Goal", { exact: true }).fill("Check the doors and report which are open.");
@@ -293,5 +320,42 @@ test("free agents take the sofa, the coffee machine, the cooler and stand at the
   await expect(page.locator(".office-key.is-home")).toHaveCount(7);
   if (reviewDir) {
     await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-rest-room-${testInfo.project.name}.png` });
+  }
+
+  // The coffee drinker holds the cup at the chest and lifts it to the mouth,
+  // never over the head.
+  const drinker = page.locator(".office-agent .office-pose.is-coffee");
+  const cupAt = (activeMs) =>
+    drinker.evaluate((pose, time) => {
+      for (const element of [pose, ...pose.querySelectorAll("*")]) {
+        for (const animation of element.getAnimations()) {
+          animation.pause();
+          animation.currentTime = time - Number(animation.effect.getTiming().delay || 0);
+        }
+      }
+      const head = pose.querySelector(".office-head").getBoundingClientRect();
+      const cup = pose.querySelector(".office-arm-cup .office-cup").getBoundingClientRect();
+      return {
+        headTop: head.top,
+        headMiddle: head.top + head.height / 2,
+        headBottom: head.bottom,
+        headLeft: head.left,
+        headRight: head.right,
+        cupX: cup.left + cup.width / 2,
+        cupY: cup.top + cup.height / 2,
+      };
+    }, activeMs);
+  const hold = await cupAt(1000);
+  expect(hold.cupY).toBeGreaterThan(hold.headBottom);
+  if (reviewDir) {
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-coffee-hold-${testInfo.project.name}.png` });
+  }
+  const sip = await cupAt(3750);
+  expect(sip.cupY).toBeGreaterThan(sip.headMiddle);
+  expect(sip.cupY).toBeLessThan(sip.headBottom + (sip.headBottom - sip.headTop) / 4);
+  expect(sip.cupX).toBeGreaterThan(sip.headLeft);
+  expect(sip.cupX).toBeLessThan(sip.headRight + 2);
+  if (reviewDir) {
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-coffee-sip-${testInfo.project.name}.png` });
   }
 });

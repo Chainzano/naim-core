@@ -66,6 +66,11 @@ describe("control board view model", () => {
     expect(needleAngle(null)).toBe(-120);
     expect(recorderPoints([{ value: 1 }])).toBe("");
     expect(recorderPoints([{ value: 0 }, { value: 4 }]).split(" ")).toEqual(["12.0,188.0", "408.0,12.0"]);
+    // A flat line at a quarter of the total stays at a quarter of the paper.
+    expect(recorderPoints([{ value: 1 }, { value: 1 }], 4).split(" ")).toEqual(["12.0,144.0", "408.0,144.0"]);
+    expect(recorderPoints([{ value: 0 }, { value: 4 }], 0).split(" ")).toEqual(["12.0,188.0", "408.0,12.0"]);
+    // A value above the total extends the scale.
+    expect(recorderPoints([{ value: 0 }, { value: 8 }], 4).split(" ")).toEqual(["12.0,188.0", "408.0,12.0"]);
   });
 
   it("lights the annunciator windows", () => {
