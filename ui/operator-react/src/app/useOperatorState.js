@@ -19,7 +19,7 @@ import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MOD
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
 import { buildPeerLinksFromHostRegistry, hostRegistryNodeName, peerLinkState, splitPeerLinksByRegisteredHosts, summarizePeerLinks, uniquePeerLinks } from "./nodesView.js";
-import { buildChatEnrichmentMeta, buildEmptySkillBindingForm, buildOperationProgressModel, normalizeAllowedEffects, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
+import { buildChatEnrichmentMeta, buildEmptySkillBindingForm, buildOperationProgressModel, normalizeAllowedEffects, deriveObservedRuntime, formatInstanceRoleSummary, isRoutineEvent, knowledgeContextPolicyFromDesiredState, normalizeChatLanguage, observedInstancesForObservation, planeDisplayState, planeDisplayStateClass, planeLinksFromDesiredState, selectedKnowledgeIdsFromDesiredState, sortInstances, supportedChatLanguageOptions } from "./planeView.js";
 import { MODELS_TABS, nodeNameFromPath, pageKeyFromPath, pagePath, planeEditorPath, planeNameFromPath, planePagePath, settingsSectionFromPath } from "./routes.js";
 import { useFeedback } from "./feedback.jsx";
 import { appendMetricHistory, buildPlaneMetricSamples, buildServerMetricSamples, summarizeGlobalObservations } from "./telemetry.js";
@@ -2374,6 +2374,7 @@ export function useOperatorState() {
   const rebalanceItems = rebalancePlan?.rebalance_plan || [];
   const diskItems = diskState?.items || [];
   const instances = sortInstances(desiredState?.instances || []);
+  const planeLinks = planeLinksFromDesiredState(desiredState, hostdHosts);
   const observedRuntime = deriveObservedRuntime(observationItems, nodeItems);
   const observedInstances = observedRuntime.observedInstances;
   const displayedInstances = observedInstances.length > 0 ? observedInstances : instances;
@@ -3195,6 +3196,7 @@ export function useOperatorState() {
     initialInviteToken,
     instanceRoleSummary,
     instances,
+    planeLinks,
     interactionPaneWidth,
     interactionReady,
     interactionSplitRef,

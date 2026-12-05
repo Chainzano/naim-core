@@ -267,10 +267,18 @@ json HostRegistryService::BuildPayload(
         }
       }
     }
+    // The address that the plane links of other hosts use (hostd heartbeat).
+    const json capabilities = json::parse(host.capabilities_json, nullptr, false);
+    const json link_address =
+        capabilities.is_object() && capabilities.contains("link_address") &&
+                capabilities.at("link_address").is_string()
+            ? capabilities.at("link_address")
+            : json(nullptr);
     items.push_back(json{
         {"node_name", host.node_name},
         {"advertised_address",
          host.advertised_address.empty() ? json(nullptr) : json(host.advertised_address)},
+        {"link_address", link_address},
         {"transport_mode", host.transport_mode},
         {"transport_capabilities", BuildTransportCapabilities(host)},
         {"execution_mode",

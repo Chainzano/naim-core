@@ -557,10 +557,30 @@ void TestCurrentStorageRootOverridesRegistration() {
          "current storage inventory must override the registration root");
 }
 
+void TestPayloadShowsLinkAddress() {
+  const auto db_path = MakeTempDbPath("link-address");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  SeedHost(store, "with-link", "/srv/with-link");
+  SeedHost(store, "without-link", "/srv/without-link");
+  auto host = store.LoadRegisteredHost("with-link");
+  Expect(host.has_value(), "seeded host must load");
+  host->capabilities_json =
+      json{{"storage_root", "/srv/with-link"}, {"link_address", "10.102.0.2"}}.dump();
+  store.UpsertRegisteredHost(*host);
+
+  const naim::controller::HostRegistryService service(db_path, TestEventSink());
+  Expect(service.BuildPayload("with-link").at("items").at(0).at("link_address") == "10.102.0.2",
+         "the host payload must show the link address from the heartbeat");
+  Expect(service.BuildPayload("without-link").at("items").at(0).at("link_address").is_null(),
+         "a host without a link address must show null");
+}
+
 }  // namespace
 
 int host_registry_service_tests() {
   TestCurrentStorageRootOverridesRegistration();
+  TestPayloadShowsLinkAddress();
   TestDerivesStorageRole();
   TestDerivesWorkerRole();
   TestDerivesWorkerRoleWhenGpuMemoryMetricsUnavailable();

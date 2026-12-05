@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { compactBytes, formatDashboardMegabytesMbGb, formatMilliseconds, formatTemperature, formatTimestamp, yesNo } from "../app/format.js";
 import { nodeConnectivityStatus, registeredLanPeers } from "../app/nodesView.js";
 import { useOperator } from "../app/OperatorContext.jsx";
@@ -215,7 +216,8 @@ export function HostOverviewModal({ host }) {
     ? transportCapabilities.supported_control_transports.join(", ")
     : "http-long-poll";
 
-  return (
+  // A portal keeps the dialog above the page header: a .panel parent is its own stacking context.
+  return createPortal(
     <div className="modal-backdrop" role="presentation" onClick={closeHostOverview}>
       <section
         className="modal-card node-overview-modal"
@@ -247,6 +249,7 @@ export function HostOverviewModal({ host }) {
           <div className="metric-row"><span>Supported control</span><strong>{supportedControlTransports}</strong></div>
           <div className="metric-row"><span>Resumable bulk</span><strong>{yesNo(transportCapabilities.supports_resumable_transfer)}</strong></div>
           <div className="metric-row"><span>Advertised</span><strong>{registry?.advertised_address || "n/a"}</strong></div>
+          <div className="metric-row"><span>Link address</span><strong>{registry?.link_address || "n/a"}</strong></div>
           <div className="metric-row"><span>Heartbeat</span><strong>{formatTimestamp(host?.observed_at || host?.heartbeat_at || registry?.last_heartbeat_at)}</strong></div>
         </div>
         <section className="subpanel">
@@ -348,6 +351,7 @@ export function HostOverviewModal({ host }) {
           </button>
         </div>
       </section>
-    </div>
+    </div>,
+    document.body,
   );
 }
