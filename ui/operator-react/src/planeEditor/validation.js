@@ -1,4 +1,5 @@
 import { parseNumber } from "./formHelpers.js";
+import { validateOfficeForm } from "./office.js";
 import { validatePlaneModels } from "./planeModels.js";
 
 export const RESPONSE_FEATURES = [
@@ -200,7 +201,7 @@ export function validatePlaneV2Form(form) {
     ) {
       errors.push("MTP draft token count must be at least 1.");
     }
-    if (form?.runtimeEngine === "vllm" && form?.vllmPrefixCachingEnabled) {
+    if (form?.runtimeEngine === "vllm" && form?.prefixCachingEnabled) {
       const unit = Number(form?.vllmPrefixMatchUnit);
       if (!Number.isInteger(unit) || unit < 0 || unit > 65536) {
         errors.push("vLLM prefix match unit must be a whole number from 0 to 65536.");
@@ -356,6 +357,7 @@ export function validatePlaneV2Form(form) {
   }
 
   errors.push(...validatePlaneModels(form || {}));
+  errors.push(...validateOfficeForm(form || {}));
 
   return { errors, warnings };
 }

@@ -1226,6 +1226,58 @@ const multiModelDetail = {
   },
 };
 
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`agent office roles get a priority at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneEditor(page, viewport);
+    await openEditorStep(page, "Features");
+    const office = page.getByRole("checkbox", { name: /^Office/ });
+    await expect(office).not.toBeChecked();
+    await expect(page.getByRole("button", { name: "Add role", exact: true })).toHaveCount(0);
+    await office.check();
+    await expect(page.getByRole("spinbutton", { name: /^Max agents/ })).toHaveValue("8");
+    await expect(page.getByRole("spinbutton", { name: /^Active workers/ })).toHaveValue("4");
+
+    for (const [name, priority, prompt] of [
+      ["classifier", "0", "You classify the request."],
+      ["planner", "5", "You plan the work."],
+    ]) {
+      await page.getByRole("button", { name: "Add role", exact: true }).click();
+      const role = page.locator(".plane-office-role").last();
+      await expect(role.getByRole("spinbutton", { name: /^Priority/ })).toHaveValue("100");
+      await role.getByRole("textbox", { name: "Role name" }).fill(name);
+      await role.getByRole("spinbutton", { name: /^Priority/ }).fill(priority);
+      await role.getByRole("textbox", { name: "Prompt" }).fill(prompt);
+    }
+    await expect(page.getByText(/^Office role/)).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await page.locator(".plane-office-role").last().scrollIntoViewIfNeeded();
+    await capturePrism(page, "office-roles");
+
+    const planner = page.locator(".plane-office-role").last();
+    await planner.getByRole("spinbutton", { name: /^Priority/ }).fill("101");
+    // The editor shows the errors after a save attempt; an invalid form is not sent.
+    await page.getByRole("button", { name: "Create plane" }).click();
+    await planner.scrollIntoViewIfNeeded();
+    await expect(
+      page.locator(".field-hint.is-error", { hasText: "Office role planner: the priority must be a whole number from 0 to 100." }),
+    ).toBeVisible();
+    await capturePrism(page, "office-roles-error");
+    await planner.getByRole("spinbutton", { name: /^Priority/ }).fill("5");
+
+    await openEditorStep(page, "Advanced");
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const generated = JSON.parse(await page.locator("#plane-editor-json").inputValue());
+    expect(generated.office).toEqual({
+      enabled: true,
+      limits: { max_agents: 8, max_active_workers: 4 },
+      roles: [
+        { name: "classifier", prompt: "You classify the request.", priority: 0 },
+        { name: "planner", prompt: "You plan the work.", priority: 5 },
+      ],
+    });
+  });
+}
+
 function multiModelRoutes(route, path, json) {
   if (path === "/api/v1/planes/sampleapp-demo-shared") return json(multiModelDetail);
   return undefined;

@@ -545,6 +545,40 @@
   font-size: .85rem;
 }
 
+/* Application turns: tickets in the order of the task board. */
+.office-turns {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.office-turn {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 6px 8px;
+  border-left: 4px solid #c9b48a;
+  border-radius: 2px;
+  background: #f5ecdc;
+  color: #2a1a0c;
+  font-size: .85rem;
+}
+
+.office-turn.is-leased {
+  border-left-color: #2f7d4f;
+}
+
+.office-turn span {
+  overflow-wrap: anywhere;
+}
+
+.office-turn small {
+  grid-column: 1 / -1;
+  color: #5b4630;
+}
+
 /* Red phone: a direct line from the orchestrator when a goal needs input. */
 .office-phone {
   display: grid;

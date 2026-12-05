@@ -21,6 +21,7 @@
 #include "interaction/interaction_service.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
+#include "interaction/managed_inference_policy.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
 #if !defined(_WIN32)
@@ -1154,10 +1155,47 @@ void TestEngineMetrics() {
          "an unknown segment must not produce a partial total");
 }
 
+void TestManagedInferenceRuntimeReady() {
+  const naim::controller::ManagedInferencePolicy policy;
+  using Resolution = naim::controller::PlaneInteractionResolution;
+  Resolution ready;
+  ready.desired_state.protected_plane = true;
+  ready.desired_state.inference.runtime_engine = "llama.cpp";
+  ready.desired_state.inference.enable_prefix_caching = false;
+  ready.desired_state.inference.max_num_seqs = 1;
+  ready.status_payload = {{"ready", true}, {"replica_groups_expected", 1}};
+  ready.target = naim::controller::ControllerEndpointTarget{};
+  Expect(policy.IsRuntimeReady(ready),
+         "an isolated llama.cpp plane must accept managed inference");
+  auto vllm = ready;
+  vllm.desired_state.inference.runtime_engine = "vllm";
+  Expect(policy.IsRuntimeReady(vllm),
+         "an isolated vLLM plane must accept managed inference");
+
+  const std::vector<std::pair<std::string, void (*)(Resolution &)>> refused = {
+      {"prompt cache", [](Resolution &value) { value.desired_state.inference.enable_prefix_caching = true; }},
+      {"two sequences", [](Resolution &value) { value.desired_state.inference.max_num_seqs = 2; }},
+      {"two replicas", [](Resolution &value) { value.status_payload["replica_groups_expected"] = 2; }},
+      {"unprotected plane", [](Resolution &value) { value.desired_state.protected_plane = false; }},
+      {"not ready", [](Resolution &value) { value.status_payload["ready"] = false; }},
+      {"hostd proxy", [](Resolution &value) { value.target->route_via_hostd_proxy = true; }},
+      {"no target", [](Resolution &value) { value.target.reset(); }},
+      {"other engine", [](Resolution &value) { value.desired_state.inference.runtime_engine = "sglang"; }},
+  };
+  for (const auto &[name, change] : refused) {
+    auto value = ready;
+    change(value);
+    Expect(!policy.IsRuntimeReady(value),
+           "managed inference must refuse a plane with " + name);
+  }
+  std::cout << "ok: managed-inference-runtime-ready" << '\n';
+}
+
 }  // namespace
 
 int interaction_http_support_tests() {
   TestEngineMetrics();
+  TestManagedInferenceRuntimeReady();
 #if !defined(_WIN32)
   TestPrivateRuntimeReadinessCredential();
   TestProvidedHttpFailureBeforeAcknowledgement();

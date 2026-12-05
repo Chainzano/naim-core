@@ -83,8 +83,30 @@ class OfficeStore final {
   // Ends the lease with a new task state and frees or parks the agent.
   bool FinishLease(const std::string& task_id, const std::string& lease_id,
                    const std::string& state, const std::string& result = {});
+  // Returns expired goal task leases to the board, fails expired application
+  // leases, and cancels application tasks that their application stopped
+  // waiting for.
   int ReapExpiredLeases();
   std::optional<nlohmann::json> Task(const std::string& id);
+
+  // An application task: an application (for example SampleApp) asks for a turn
+  // of a role. The task board gives it to an agent by role priority; the
+  // agent sits in the infer room while the application runs its own model
+  // call. The office keeps no content and no result of the call, only a
+  // short reason of the end.
+  // Throws std::invalid_argument when the role is not an approved role.
+  nlohmann::json CreateAppTask(const std::string& role, const std::string& title,
+                               const std::string& origin);
+  // The application task after the lease or after `wait_ms`. A call also
+  // shows that the application still waits.
+  std::optional<nlohmann::json> WaitAppTask(const std::string& id, int wait_ms);
+  bool FinishAppTask(const std::string& id, const std::string& lease_id, bool ok,
+                     const std::string& reason);
+  // Cancels a ready or leased application task and frees its agent.
+  bool CancelAppTask(const std::string& id);
+  // The application tasks that are ready or leased.
+  nlohmann::json AppTasks();
+  int LeasedAppTasks();
 
   nlohmann::json Agents();
   std::optional<nlohmann::json> Agent(const std::string& id);
@@ -137,8 +159,14 @@ class OfficeStore final {
   nlohmann::json Log(int limit);
   void Note(const std::string& kind, const nlohmann::json& payload);
 
+  // An application task in the state ready that no call saw in this time is
+  // cancelled.
+  static constexpr std::int64_t kAppTaskWaitTimeoutMs = 60000;
+
  private:
   void InitializeSchema();
+  void AddColumnIfMissing(const std::string& table, const std::string& column,
+                          const std::string& definition);
   template <typename Body>
   auto Transaction(Body&& body);
   std::int64_t AppendEventLocked(const std::string& kind, const nlohmann::json& payload);

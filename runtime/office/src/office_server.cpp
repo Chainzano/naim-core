@@ -237,6 +237,14 @@ HttpResponse OfficeServer::HandleGet(const std::vector<std::string>& parts,
   if (parts.size() == 3 && section == "roles") {
     return Json(200, {{"roles", store_.Roles()}});
   }
+  if (parts.size() == 4 && section == "tasks") {
+    const auto task =
+        store_.WaitAppTask(parts[3], QueryInt(request, "wait_ms", 0, 0, kMaxEventWaitMs));
+    if (!task) {
+      throw OfficeApiError(404, "task_not_found", "application task not found");
+    }
+    return Json(200, *task);
+  }
   throw OfficeApiError(404, "not_found", "route not found");
 }
 
@@ -279,6 +287,40 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
       throw OfficeApiError(409, "action_not_approved", "the action does not wait for a result");
     }
     return Json(200, *store_.Action(parts[3]));
+  }
+  if (parts.size() == 3 && section == "tasks") {
+    auto origin = body.value("origin", std::string("api"));
+    if (origin.empty() || origin.size() > 64) {
+      origin = "api";
+    }
+    return Json(201, store_.CreateAppTask(RequiredText(body, "role", 48),
+                                          RequiredText(body, "title", 200), origin));
+  }
+  if (parts.size() == 5 && section == "tasks" && parts[4] == "renew") {
+    const auto task = store_.Task(parts[3]);
+    if (!task || task->at("kind") != "app" ||
+        !store_.RenewLease(parts[3], RequiredText(body, "lease_id", 64),
+                           config_.office.limits.lease_seconds)) {
+      throw OfficeApiError(409, "lease_lost", "the application does not hold the lease");
+    }
+    return Json(200, *store_.WaitAppTask(parts[3], 0));
+  }
+  if (parts.size() == 5 && section == "tasks" && parts[4] == "finish") {
+    if (!body.contains("ok") || !body.at("ok").is_boolean()) {
+      throw OfficeApiError(400, "invalid_request", "ok must be a boolean");
+    }
+    const auto reason = body.value("reason", std::string());
+    if (!store_.FinishAppTask(parts[3], RequiredText(body, "lease_id", 64),
+                              body.at("ok").get<bool>(), reason)) {
+      throw OfficeApiError(409, "lease_lost", "the application does not hold the lease");
+    }
+    return Json(200, *store_.WaitAppTask(parts[3], 0));
+  }
+  if (parts.size() == 5 && section == "tasks" && parts[4] == "cancel") {
+    if (!store_.CancelAppTask(parts[3])) {
+      throw OfficeApiError(409, "task_not_active", "the application task is not active");
+    }
+    return Json(200, *store_.WaitAppTask(parts[3], 0));
   }
   throw OfficeApiError(404, "not_found", "route not found");
 }
@@ -337,6 +379,9 @@ json OfficeServer::State() {
       task.erase("history");
       tasks.push_back(std::move(task));
     }
+  }
+  for (auto task : store_.AppTasks()) {
+    tasks.push_back(std::move(task));
   }
   return {{"plane", config_.plane_name},
           {"instance", config_.instance_name},

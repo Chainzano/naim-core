@@ -16,6 +16,8 @@ import {
   officeAlarms,
   officeApiPath,
   officeKeys,
+  applicationTurns,
+  rolePriorities,
   officeRoute,
   officeSummary,
   placePeople,
@@ -404,7 +406,7 @@ function OfficeAnnunciator({ alarms }) {
   );
 }
 
-function KeyBoard({ keys }) {
+function KeyBoard({ keys, turns }) {
   return (
     <section className="office-keyboard" aria-labelledby="office-keys-title">
       <h3 className="office-keyboard-title" id="office-keys-title">Key board · who is where</h3>
@@ -419,13 +421,27 @@ function KeyBoard({ keys }) {
               <span className="office-key-tag" style={{ background: roleColor(key.role, key.state) }}>
                 <strong>{agentLabel(key.id)}</strong>
                 <span>{key.where}</span>
-                <small>{`${key.role} · ${key.state} · ${key.tokens} tok`}</small>
+                <small>{`${key.role} · P${key.priority} · ${key.state} · ${key.tokens} tok`}</small>
               </span>
             </li>
           ))}
         </ul>
       )}
-      <p className="office-keyboard-note">A key on its hook: the agent is in the Rest room. A tag shows the room of the agent.</p>
+      <p className="office-keyboard-note">A key on its hook: the agent is in the Rest room. A tag shows the room of the agent. P0 is the most important role.</p>
+      {turns.length > 0 ? (
+        <>
+          <h4 className="office-keyboard-title">Application turns · by priority</h4>
+          <ol className="office-turns">
+            {turns.map((turn) => (
+              <li key={turn.id} className={`office-turn is-${turn.state}`}>
+                <strong>{`P${turn.priority} ${turn.role}`}</strong>
+                <span>{`${turn.origin}: ${turn.title}`}</span>
+                <small>{turn.state === "leased" ? `at the desk of ${agentLabel(turn.owner)}` : "waits for a free agent"}</small>
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -470,6 +486,7 @@ export function PlaneOfficeTab({ planeName }) {
     [roomsKey, desks],
   );
   const agents = state?.agents || [];
+  const priorities = rolePriorities(state?.roles);
   const positions = useMemo(
     () => placePeople(layout, state?.agents || [], state?.orchestrator || {}),
     [layout, state?.agents, state?.orchestrator],
@@ -631,7 +648,10 @@ export function PlaneOfficeTab({ planeName }) {
             <li>Lamp over the head: lit = works, dashed = waits, none = free. ✕ = stopped. → = walks.</li>
           </ul>
         </section>
-        <KeyBoard keys={officeKeys(layout, agents, positions)} />
+        <KeyBoard
+          keys={officeKeys(layout, agents, positions, priorities)}
+          turns={applicationTurns(state.tasks, priorities)}
+        />
       </div>
 
       <div className="office-papers">

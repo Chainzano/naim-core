@@ -26,6 +26,7 @@
 
 #include "naim/runtime/model_adapter.h"
 #include "runtime/infer_control_support.h"
+#include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/local_runtime.h"
 
 namespace naim::infer {
@@ -206,6 +207,8 @@ int LlamaServerRuntime::Run() {
       "--fit",
       "off",
   };
+  const auto prompt_cache_args = LlamaPromptCachePolicy{}.LaunchArgs(config_);
+  args.insert(args.end(), prompt_cache_args.begin(), prompt_cache_args.end());
   naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
   naim::runtime::ModelAdapter::AppendSpeculativeLaunchArgs(&args, config_.speculative_config);
   // llama-server writes this message before its end-of-thinking tag when a

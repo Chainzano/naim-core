@@ -22,6 +22,7 @@
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_response_features.h"
 #include "interaction/interaction_service.h"
+#include "interaction/managed_inference_policy.h"
 #include "interaction/managed_operations_http_service.h"
 #include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
@@ -332,17 +333,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       }
       PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
-      const auto managed_inference_ready = [](const PlaneInteractionResolution &value) {
-        return value.status_payload.value("ready", false) &&
-               value.desired_state.protected_plane &&
-               value.desired_state.inference.runtime_engine == "vllm" &&
-               !value.desired_state.inference.enable_prefix_caching &&
-               value.desired_state.inference.max_num_seqs == 1 &&
-               value.status_payload.value("replica_groups_expected", 0) == 1 &&
-               value.target.has_value() && !value.target->route_via_hostd_proxy;
-      };
       json payload = resolution.status_payload;
-      bool all_managed_ready = managed_inference_ready(resolution);
+      bool all_managed_ready = ManagedInferencePolicy{}.IsRuntimeReady(resolution);
       if (!resolution.desired_state.model_members_json.empty()) {
         // A multi-model plane is ready when every model is ready.
         json models = json::array({json{
@@ -358,7 +350,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           try {
             const auto member_resolution =
                 interaction_service_.ResolvePlane(db_path_, member);
-            const bool member_ready = managed_inference_ready(member_resolution);
+            const bool member_ready = ManagedInferencePolicy{}.IsRuntimeReady(member_resolution);
             model["served_model_name"] =
                 member_resolution.status_payload.value("served_model_name", std::string{});
             model["ready"] = member_resolution.status_payload.value("ready", false);
@@ -1157,15 +1149,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       const auto managed_inference = request.headers.find("x-naim-managed-inference");
       if (managed_inference != request.headers.end()) {
         if (managed_inference->second != "required" ||
-            !resolution.desired_state.protected_plane ||
-            resolution.desired_state.inference.runtime_engine != "vllm" ||
-            resolution.desired_state.inference.enable_prefix_caching ||
-            resolution.desired_state.inference.max_num_seqs != 1 ||
-            resolution.status_payload.value("replica_groups_expected", 0) != 1 ||
-            !resolution.target.has_value() || resolution.target->route_via_hostd_proxy ||
+            !ManagedInferencePolicy{}.IsRuntimeReady(resolution) ||
             !ProvidedContextPolicy{}.IsProvidedOnly(request_context.payload))
           return build_plane_error(409, "managed_inference_configuration_required",
-              "Managed inference requires a direct cancellable runtime, protected provided context, one vLLM replica and sequence, and explicitly disabled prefix caching", false);
+              "Managed inference requires a direct cancellable runtime, protected provided context, one vLLM or llama.cpp replica and sequence, and explicitly disabled prefix caching", false);
         request_context.managed_inference = true;
       }
       // Only managed operations allows the plane skills: it checked the

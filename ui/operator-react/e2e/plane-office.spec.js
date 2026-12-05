@@ -8,6 +8,12 @@ const officeState = {
   plane: "alpha",
   instance: "office-alpha",
   settings: { limits: { max_agents: 6, max_active_workers: 4 } },
+  roles: [
+    { name: "researcher", priority: 0 },
+    { name: "operator", priority: 10 },
+    { name: "writer", priority: 50 },
+    { name: "reviewer", priority: 100 },
+  ],
   orchestrator: { state: "merging", room: "orchestrator", goal_id: "goal-1" },
   rooms: [
     { id: "orchestrator", name: "Orchestrator office", kind: "office", occupants: ["orchestrator"] },
@@ -50,7 +56,11 @@ const officeState = {
       ].join("\n"),
     },
   ],
-  tasks: [],
+  tasks: [
+    { id: "task-1", kind: "app", role: "researcher", title: "Classify the request", origin: "sampleapp", state: "leased", owner: "agent-1", created_at: 1 },
+    { id: "task-8", kind: "app", role: "reviewer", title: "Check the answer", origin: "sampleapp", state: "ready", created_at: 2 },
+    { id: "task-9", kind: "app", role: "writer", title: "Write the summary", origin: "sampleapp", state: "ready", created_at: 3 },
+  ],
   approvals: [
     {
       id: "approval-1",
@@ -139,6 +149,13 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(page.getByRole("log", { name: "Office shared log" })).toContainText("agent-1 → reviewer");
   await expect(page.locator(".office-key", { hasText: "A2" })).toContainText("Hands");
   await expect(page.locator(".office-key.is-home", { hasText: "A4" })).toContainText("Rest room");
+  await expect(page.locator(".office-key", { hasText: "A1" })).toContainText("researcher · P0");
+  // Application turns: the leased turn first, then the waiting turns by role priority.
+  await expect(page.locator(".office-turn")).toHaveText([
+    /P0 researcher.*sampleapp: Classify the request.*at the desk of A1/,
+    /P50 writer.*sampleapp: Write the summary.*waits for a free agent/,
+    /P100 reviewer.*sampleapp: Check the answer.*waits for a free agent/,
+  ]);
   await expect(page.getByRole("list", { name: "Office annunciator" }).locator(".annunciator-window.is-red")).toHaveCount(1);
   await expect(page.getByText("Orchestrator check: The files are older")).toBeVisible();
   // The answer of a goal is Markdown: a heading, bold text, a table and a list.

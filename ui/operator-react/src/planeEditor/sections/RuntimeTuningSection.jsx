@@ -80,6 +80,16 @@ export function RuntimeTuningSection() {
                   />
                 </label>
               ) : null}
+              <label className="field-label plane-checkbox">
+                <input
+                  type="checkbox"
+                  checked={form.prefixCachingEnabled}
+                  onChange={bindCheck("prefixCachingEnabled")}
+                />
+                <InfoLabel info={FIELD_INFO.prefixCachingEnabled} className="field-label-inline">
+                  Prefix caching
+                </InfoLabel>
+              </label>
             </div>
             {mtpControlsAvailable(form) ? (
               <div className="plane-form-grid">
@@ -220,16 +230,6 @@ export function RuntimeTuningSection() {
                     Language-model-only
                   </InfoLabel>
                 </label>
-                <label className="field-label plane-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={form.vllmPrefixCachingEnabled}
-                    onChange={bindCheck("vllmPrefixCachingEnabled")}
-                  />
-                  <InfoLabel info={FIELD_INFO.vllmPrefixCachingEnabled} className="field-label-inline">
-                    Prefix caching
-                  </InfoLabel>
-                </label>
                 <label className="field-label">
                   <InfoLabel info={FIELD_INFO.vllmPrefixMatchUnit}>Prefix match unit</InfoLabel>
                   <input
@@ -240,7 +240,7 @@ export function RuntimeTuningSection() {
                     step="1"
                     value={form.vllmPrefixMatchUnit}
                     onChange={bindNumber("vllmPrefixMatchUnit")}
-                    disabled={!form.vllmPrefixCachingEnabled}
+                    disabled={!form.prefixCachingEnabled}
                     aria-invalid={Boolean(prefixMatchUnitError)}
                     aria-describedby={
                       prefixMatchUnitError ? "vllm-prefix-match-unit-error" : undefined

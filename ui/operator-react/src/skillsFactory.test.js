@@ -518,7 +518,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.distributedBackend = "mp";
     form.mtpEnabled = true;
     form.mtpTokens = 1;
-    form.vllmPrefixCachingEnabled = false;
+    form.prefixCachingEnabled = false;
     form.maxNumBatchedTokens = 4096;
 
     const desiredState = buildDesiredStateV2FromForm(form);
@@ -532,7 +532,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
     expect(reparsed.mtpEnabled).toBe(true);
     expect(reparsed.mtpTokens).toBe(1);
-    expect(reparsed.vllmPrefixCachingEnabled).toBe(false);
+    expect(reparsed.prefixCachingEnabled).toBe(false);
     expect(reparsed.maxNumBatchedTokens).toBe(4096);
   });
 
@@ -559,6 +559,22 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(buildDesiredStateV2FromForm(reparsed).runtime.distributed_backend).toBeUndefined();
   });
 
+  it("round-trips a llama.cpp plane without the prompt cache", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "llama-managed-plane";
+    form.modelPath = "/models/qwen4.gguf";
+    form.runtimeEngine = "llama.cpp";
+    expect(buildDesiredStateV2FromForm(form).runtime.enable_prefix_caching).toBe(true);
+
+    form.prefixCachingEnabled = false;
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.runtime.enable_prefix_caching).toBe(false);
+    expect(desiredState.runtime.prefix_match_unit).toBeUndefined();
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.prefixCachingEnabled).toBe(false);
+    expect(buildDesiredStateV2FromForm(reparsed).runtime.enable_prefix_caching).toBe(false);
+  });
+
   it("round-trips the vLLM prefix match unit through desired state v2", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "prefix-match-plane";
@@ -574,9 +590,9 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(desiredState.runtime.prefix_match_unit).toBe(16);
     expect(buildPlaneFormStateFromDesiredStateV2(desiredState).vllmPrefixMatchUnit).toBe(16);
 
-    form.vllmPrefixCachingEnabled = false;
+    form.prefixCachingEnabled = false;
     expect(buildDesiredStateV2FromForm(form).runtime.prefix_match_unit).toBeUndefined();
-    form.vllmPrefixCachingEnabled = true;
+    form.prefixCachingEnabled = true;
     form.vllmPrefixMatchUnit = "1.5";
     expect(validatePlaneV2Form(form).errors).toContain(
       "vLLM prefix match unit must be a whole number from 0 to 65536.",
