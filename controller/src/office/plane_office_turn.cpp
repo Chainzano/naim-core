@@ -168,6 +168,11 @@ std::string PlaneOfficeTurn::NormalizeRole(const std::string& value) {
   return std::regex_match(value, kRole) ? value : std::string();
 }
 
+bool PlaneOfficeTurn::ServiceCaller(const std::string& owner_kind) {
+  return owner_kind.starts_with("service_account:") ||
+         owner_kind.starts_with("external_subject:");
+}
+
 std::string PlaneOfficeTurn::CleanText(const std::string& value, std::size_t max_size) {
   std::string result;
   for (const char ch : value) {

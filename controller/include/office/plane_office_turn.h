@@ -57,6 +57,9 @@ class PlaneOfficeTurn final {
 
   // A role name that the office accepts, or an empty string.
   static std::string NormalizeRole(const std::string& value);
+  // True for a plane-scoped service (a service account or an external
+  // subject of a service). Only these callers ask for a turn of a role.
+  static bool ServiceCaller(const std::string& owner_kind);
   // Printable ASCII text of at most `max_size` characters.
   static std::string CleanText(const std::string& value, std::size_t max_size);
 

@@ -3,12 +3,15 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "office/plane_office_call_turn.h"
 #include "office/plane_office_service.h"
 #include "office/plane_office_stream.h"
 #include "office/plane_office_turn.h"
@@ -98,6 +101,54 @@ class ScriptedOffice final : public naim::controller::OfficeTransport {
  private:
   std::deque<HttpResponse> answers_;
 };
+
+void OfficeCallTurns() {
+  using naim::controller::OfficeTurnError;
+  using naim::controller::PlaneOfficeCallTurn;
+  ScriptedOffice* office = nullptr;
+  int transports = 0;
+  const auto factory = [&]() -> std::unique_ptr<naim::controller::OfficeTransport> {
+    ++transports;
+    auto made = std::make_unique<ScriptedOffice>();
+    office = made.get();
+    office->Answer(201, {{"id", "task-1"}, {"state", "ready"}});
+    office->Answer(200, {{"id", "task-1"}, {"state", "leased"}, {"lease_id", "lease-1"}});
+    return made;
+  };
+  const auto take = [&](const std::map<std::string, std::string>& headers,
+                        const std::string& owner_kind) {
+    return PlaneOfficeCallTurn::Take(headers, owner_kind, "request-1", "interaction",
+                                     std::chrono::seconds(5), factory);
+  };
+  Expect(take({}, "service_account:sentinel") == nullptr && transports == 0,
+         "a call without an office role must not ask the office");
+  for (const auto& [headers, owner_kind] :
+       std::vector<std::pair<std::map<std::string, std::string>, std::string>>{
+           {{{"x-naim-office-role", "analysis"}}, "user:1"},
+           {{{"x-naim-office-role", "Bad Role"}}, "service_account:sentinel"}}) {
+    bool refused = false;
+    try {
+      (void)take(headers, owner_kind);
+    } catch (const OfficeTurnError& error) {
+      refused = error.status() == 400 && error.code() == "invalid_office_role";
+    }
+    Expect(refused && transports == 0,
+           "a user session or a bad role name must not take a turn: " + owner_kind);
+  }
+  {
+    auto turn = take({{"x-naim-office-role", "analysis"}, {"x-naim-office-task", "sentinel\n.x"}},
+                     "external_subject:sentinel:abc");
+    Expect(turn && turn->active() && transports == 1 &&
+               office->calls.front() ==
+                   R"(POST /tasks {"origin":"interaction","role":"analysis","title":"sentinel.x"})",
+           "a service call must take a turn with the clean task title");
+    turn->Finish(true, "done");
+  }
+  auto untitled = take({{"x-naim-office-role", "dialogue"}}, "service_account:sentinel");
+  Expect(office->calls.front() ==
+             R"(POST /tasks {"origin":"interaction","role":"dialogue","title":"request-1"})",
+         "a turn without a task title must use the request ID");
+}
 
 void OfficeTurns() {
   using naim::controller::OfficeTurnError;
@@ -294,6 +345,7 @@ int plane_office_service_tests() {
   UpstreamPaths();
   ProxyErrors();
   OfficeTurns();
+  OfficeCallTurns();
   OfficeStreams();
   std::cout << "Plane office service: upstream paths, proxy errors, office turns and streams "
                "passed\n";

@@ -28,9 +28,9 @@
 #include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
 #include "infra/controller_network_manager.h"
+#include "office/plane_office_call_turn.h"
 #include "office/plane_office_stream.h"
 #include "office/plane_office_transport.h"
-#include "office/plane_office_turn.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "knowledge/knowledge_vault_service_repository.h"
 #include "naim/knowledge/client_sync_access_codec.h"
@@ -1227,38 +1227,19 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
-      // A managed call of a plane-scoped service takes a turn of its role in
-      // the office of the plane: the roles get the model in the order of
-      // their priority. A plane without an office has no turn.
-      std::unique_ptr<PlaneOfficeTransport> office_transport;
-      std::unique_ptr<PlaneOfficeTurn> office_turn;
-      if (const auto office_role = request.headers.find("x-naim-office-role");
-          office_role != request.headers.end()) {
-        const bool service =
-            request_context.owner_kind.starts_with("service_account:") ||
-            request_context.owner_kind.starts_with("external_subject:");
-        if (!request_context.managed_inference || !service ||
-            PlaneOfficeTurn::NormalizeRole(office_role->second).empty())
-          return build_plane_error(
-              400, "invalid_office_role",
-              "an office role needs a managed call of a plane-scoped service and a role name",
-              false);
-        const auto office_task = request.headers.find("x-naim-office-task");
-        office_transport = std::make_unique<PlaneOfficeTransport>(db_path_, plane_name);
-        try {
-          office_turn = std::make_unique<PlaneOfficeTurn>(
-              *office_transport,
-              OfficeTurnRequest{
-                  office_role->second,
-                  office_task != request.headers.end()
-                      ? PlaneOfficeTurn::CleanText(office_task->second, 200)
-                      : request_id,
-                  "managed"},
-              std::chrono::milliseconds(request_context.dispatch_timeout_ms));
-        } catch (const OfficeTurnError &error) {
-          return build_plane_error(error.status(), error.code(), error.what(),
-                                   error.retryable());
-        }
+      // A call of a plane-scoped service, managed or not, takes a turn of its
+      // role in the office of the plane: the roles get the model in the order
+      // of their priority. A plane without an office has no turn.
+      std::unique_ptr<PlaneOfficeCallTurn> office_turn;
+      try {
+        office_turn = PlaneOfficeCallTurn::Take(
+            request.headers, request_context.owner_kind, request_id,
+            request_context.managed_inference ? "managed" : "interaction",
+            std::chrono::milliseconds(request_context.dispatch_timeout_ms),
+            [&] { return std::make_unique<PlaneOfficeTransport>(db_path_, plane_name); });
+      } catch (const OfficeTurnError &error) {
+        return build_plane_error(error.status(), error.code(), error.what(),
+                                 error.retryable());
       }
       try {
         naim::controller::InteractionSessionResult result;
