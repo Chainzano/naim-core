@@ -22,9 +22,8 @@ namespace naim {
 
 namespace {
 
-bool UsesLlamaRpcRuntime(const DesiredState& state) {
-  return state.inference.runtime_engine == "llama.cpp" &&
-         state.inference.distributed_backend == "llama_rpc";
+bool UsesLlamaReplicaRuntime(const DesiredState& state) {
+  return state.inference.runtime_engine == "llama.cpp";
 }
 
 bool UsesVllmRuntime(const DesiredState& state) {
@@ -112,22 +111,6 @@ int InferGatewayPort(const DesiredState& state, const InstanceSpec& instance) {
   return IntEnvValue(instance.environment, "NAIM_GATEWAY_PORT").value_or(state.gateway.listen_port);
 }
 
-int WorkerRpcPort(const WorkerGroupMemberSpec* worker_group_member) {
-  return worker_group_member != nullptr && worker_group_member->rpc_port > 0
-             ? worker_group_member->rpc_port
-             : 50052;
-}
-
-int ManagedLlamaRpcWorkerPort(
-    const DesiredState& state,
-    const InstanceSpec& instance,
-    const WorkerGroupMemberSpec* worker_group_member) {
-  if (UsesLlamaRpcRuntime(state) && instance.role == InstanceRole::Worker) {
-    return StableLlamaRpcWorkerPort(state.plane_name, instance.name);
-  }
-  return WorkerRpcPort(worker_group_member);
-}
-
 bool IsManagedInferPublishedPort(
     const DesiredState& state,
     const InstanceSpec& instance,
@@ -140,19 +123,6 @@ bool IsManagedInferPublishedPort(
   return port.host_port == infer_api_port || port.host_port == infer_gateway_port ||
          port.host_port == state.inference.api_port ||
          port.host_port == state.gateway.listen_port;
-}
-
-bool IsManagedLlamaRpcWorkerPublishedPort(
-    const DesiredState& state,
-    const InstanceSpec& instance,
-    const WorkerGroupMemberSpec* worker_group_member,
-    const PublishedPort& port) {
-  if (!UsesLlamaRpcRuntime(state) || instance.role != InstanceRole::Worker ||
-      port.host_port != port.container_port) {
-    return false;
-  }
-  return port.host_port == ManagedLlamaRpcWorkerPort(state, instance, worker_group_member) ||
-         port.host_port == 50052;
 }
 
 bool ContainsPublishedPort(
@@ -177,12 +147,23 @@ void AppendUniquePublishedPort(
   ports->push_back(port);
 }
 
-std::vector<std::string> LocalWorkerGpuDevices(const std::vector<InstanceSpec>& node_instances) {
+// GPUs of the workers on this node. With infer_instance_name, only the GPUs of
+// the workers of that infer (one llama.cpp replica).
+std::vector<std::string> LocalWorkerGpuDevices(
+    const std::vector<InstanceSpec>& node_instances,
+    const std::string& infer_instance_name = {}) {
   std::vector<std::string> gpu_devices;
   for (const auto& candidate : node_instances) {
     if (candidate.role != InstanceRole::Worker || !candidate.gpu_device.has_value() ||
         candidate.gpu_device->empty()) {
       continue;
+    }
+    // A worker without an owner infer serves any infer on its node.
+    if (!infer_instance_name.empty()) {
+      const auto owner = candidate.environment.find("NAIM_INFER_INSTANCE_NAME");
+      if (owner != candidate.environment.end() && owner->second != infer_instance_name) {
+        continue;
+      }
     }
     if (std::find(gpu_devices.begin(), gpu_devices.end(), *candidate.gpu_device) !=
         gpu_devices.end()) {
@@ -218,19 +199,6 @@ const DiskSpec& FindDiskByName(
     throw std::runtime_error("missing disk '" + disk_name + "' for node '" + node_name + "'");
   }
   return *it;
-}
-
-const WorkerGroupMemberSpec* FindWorkerGroupMember(
-    const DesiredState& state,
-    const std::string& instance_name) {
-  const auto it = std::find_if(
-      state.worker_group.members.begin(),
-      state.worker_group.members.end(),
-      [&](const WorkerGroupMemberSpec& member) { return member.name == instance_name; });
-  if (it == state.worker_group.members.end()) {
-    return nullptr;
-  }
-  return &*it;
 }
 
 void RemoveServingAuthority(std::map<std::string, std::string>& environment) {
@@ -275,7 +243,7 @@ ComposeService BuildComposeService(
   service.memory_limit_mb = instance.memory_limit_mb;
   service.memory_swap_limit_mb = instance.memory_swap_limit_mb;
   service.extra_hosts = DefaultComposeExtraHosts();
-  const bool use_llama_rpc = UsesLlamaRpcRuntime(state);
+  const bool use_llama_replicas = UsesLlamaReplicaRuntime(state);
   const bool use_vllm = UsesVllmRuntime(state);
   // vLLM engine processes exchange data through /dev/shm. Current vLLM checks
   // for at least 160 MiB at start, also with one GPU; the Docker default is
@@ -319,21 +287,6 @@ ComposeService BuildComposeService(
       service.network_aliases.push_back("app-" + app_name_it->second);
     }
   }
-  if (use_llama_rpc && instance.role == InstanceRole::Worker) {
-    const auto* worker_group_member = FindWorkerGroupMember(state, instance.name);
-    const int rpc_port = ManagedLlamaRpcWorkerPort(state, instance, worker_group_member);
-    service.environment["NAIM_WORKER_RPC_PORT"] = std::to_string(rpc_port);
-    service.environment["NAIM_WORKER_RPC_HOST"] = "0.0.0.0";
-    service.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-        instance.name + ":" + std::to_string(rpc_port);
-    const bool local_infer = std::any_of(state.instances.begin(), state.instances.end(),
-        [&](const auto& value) {
-          return value.role == InstanceRole::Infer && value.node_name == instance.node_name;
-        });
-    AppendUniquePublishedPort(
-        &service.published_ports,
-        PublishedPort{local_infer ? "127.0.0.1" : "0.0.0.0", rpc_port, rpc_port});
-  }
   if (instance.role == InstanceRole::Browsing) {
     service.security_opts.push_back("no-new-privileges:true");
   }
@@ -342,11 +295,8 @@ ComposeService BuildComposeService(
     service.labels["io.naim.runtime-config-sha256"] = ComputeSha256Hex(
         RenderInferRuntimeConfigJsonForInstance(state, instance.name));
   }
-  const auto* worker_group_member =
-      instance.role == InstanceRole::Worker ? FindWorkerGroupMember(state, instance.name) : nullptr;
   for (const auto& port : instance.published_ports) {
-    if (IsManagedInferPublishedPort(state, instance, port) ||
-        IsManagedLlamaRpcWorkerPublishedPort(state, instance, worker_group_member, port)) {
+    if (IsManagedInferPublishedPort(state, instance, port)) {
       continue;
     }
     AppendUniquePublishedPort(&service.published_ports, port);
@@ -355,14 +305,18 @@ ComposeService BuildComposeService(
       instance.role == InstanceRole::Worker)
     service.gpu_backend = state.inference.gpu_backend;
   service.gpu_device = instance.gpu_device;
-  if ((use_llama_rpc || use_vllm) && instance.role == InstanceRole::Infer) {
+  if (use_vllm && instance.role == InstanceRole::Infer) {
     service.gpu_devices = LocalWorkerGpuDevices(node_instances);
-    if (!service.gpu_device.has_value() && !service.gpu_devices.empty()) {
-      service.gpu_device = service.gpu_devices.front();
-    }
+  } else if (use_llama_replicas && instance.role == InstanceRole::Infer) {
+    // Each replica infer runs llama-server on the GPUs of its own workers. The
+    // gateway infer has no workers and gets no GPU.
+    service.gpu_devices = LocalWorkerGpuDevices(node_instances, instance.name);
+  }
+  if (!service.gpu_device.has_value() && !service.gpu_devices.empty()) {
+    service.gpu_device = service.gpu_devices.front();
   }
   if (!service.gpu_device.has_value() && instance.role == InstanceRole::Infer &&
-      !use_llama_rpc) {
+      !use_llama_replicas) {
     const auto local_gpu_worker = std::find_if(
         node_instances.begin(),
         node_instances.end(),
@@ -388,8 +342,6 @@ ComposeService BuildComposeService(
     service.environment["NAIM_GPU_DEVICE"] = *service.gpu_device;
     if (vulkan) {
       service.environment["NAIM_GPU_BACKEND"] = "vulkan";
-      if (instance.role == InstanceRole::Worker)
-        service.environment["NAIM_WORKER_RPC_DEVICE"] = "Vulkan0";
     }
     service.use_nvidia_runtime =
         service.gpu_backend == "cuda" || (vulkan && !drm);
@@ -409,7 +361,7 @@ ComposeService BuildComposeService(
           service.gpu_devices.empty() ? *service.gpu_device
                                       : JoinStrings(service.gpu_devices, ",");
     }
-  } else if ((use_llama_rpc || use_vllm) &&
+  } else if ((use_llama_replicas || use_vllm) &&
              instance.role == InstanceRole::Infer && !vulkan) {
     service.use_nvidia_runtime = service.gpu_backend == "cuda";
     if (service.use_nvidia_runtime) {

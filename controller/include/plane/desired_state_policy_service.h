@@ -81,7 +81,7 @@ class DesiredStatePolicyService {
       const naim::InstanceSpec& current_worker,
       const std::string& node_name,
       const std::string& gpu_device) const;
-  bool UsesLlamaRpcRuntime(const naim::DesiredState& desired_state) const;
+  bool UsesLlamaReplicaRuntime(const naim::DesiredState& desired_state) const;
   void ReservePlacement(
       std::map<std::pair<std::string, std::string>, PlacementUsage>* placement_usage,
       const naim::InstanceSpec& worker) const;

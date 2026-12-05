@@ -33,10 +33,6 @@ WorkerConfig WorkerConfigLoader::Load() const {
   config.boot_mode = GetEnvOr("NAIM_WORKER_BOOT_MODE", "llama-idle");
   config.llama_runtime_flavor = GetEnvOr("NAIM_LLAMA_RUNTIME_FLAVOR", "default");
   config.distributed_backend = GetEnvOr("NAIM_DISTRIBUTED_BACKEND", "local");
-  config.rpc_host = GetEnvOr("NAIM_WORKER_RPC_HOST", "0.0.0.0");
-  config.rpc_port = GetEnvIntOr("NAIM_WORKER_RPC_PORT", 50052);
-  config.rpc_endpoint = GetEnvOr("NAIM_WORKER_RPC_ENDPOINT");
-  config.rpc_device = GetEnvOr("NAIM_WORKER_RPC_DEVICE", GetEnvOr("NAIM_RPC_SERVER_DEVICE"));
   config.llama_ctx_size = GetEnvIntOr("NAIM_WORKER_CTX_SIZE", 2048);
   config.llama_threads = GetEnvIntOr("NAIM_WORKER_THREADS", 2);
   config.llama_gpu_layers = GetEnvIntOr("NAIM_LLAMA_GPU_LAYERS", 99);

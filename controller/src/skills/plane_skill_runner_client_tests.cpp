@@ -124,7 +124,7 @@ int StoreRunnerPlane(const std::string& db_path, const std::string& node_name) {
        {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
         {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
         {"served_model_name", "alpha-model"}}},
-      {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+      {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
       {"infer", {{"replicas", 1}}},
       {"skills", {{"enabled", true}, {"programs", {{"enabled", true}}}}},
       {"app", {{"enabled", false}}},

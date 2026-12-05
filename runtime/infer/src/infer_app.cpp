@@ -13,7 +13,7 @@
 #include "runtime/infer_runtime_support.h"
 #include "runtime/infer_runtime_types.h"
 #include "runtime/llama_library_engine.h"
-#include "runtime/llama_rpc_runtime.h"
+#include "runtime/llama_server_runtime.h"
 #include "runtime/local_runtime.h"
 #include "runtime/vllm_launch_argument_builder.h"
 #include "runtime/vllm_runtime.h"
@@ -69,7 +69,7 @@ namespace {
 using InferSignalService = naim::infer::InferSignalService;
 using InferCommandLineOptions = naim::infer::InferCommandLineOptions;
 using LlamaLibraryEngine = naim::infer::LlamaLibraryEngine;
-using LlamaRpcRuntime = naim::infer::LlamaRpcRuntime;
+using LlamaServerRuntime = naim::infer::LlamaServerRuntime;
 using RuntimeConfig = naim::infer::RuntimeConfig;
 using VllmRuntime = naim::infer::VllmRuntime;
 using naim::infer::IsVllmTurboQuantKvCacheDtype;
@@ -160,7 +160,7 @@ std::vector<std::string> ObservedRuntimeUpstreamBaseUrls(const RuntimeConfig& co
   if (!ready_leaders.empty()) {
     return ready_leaders;
   }
-  if (config.runtime_engine == "llama.cpp" && config.distributed_backend == "llama_rpc") {
+  if (config.runtime_engine == "llama.cpp") {
     return {"http://127.0.0.1:" + std::to_string(config.llama_port)};
   }
   return {"http://127.0.0.1:" + std::to_string(config.api_port)};
@@ -1741,20 +1741,22 @@ int LaunchLlamaRuntime(const RuntimeConfig& config, InferSignalService& signal_s
   return runtime.Run();
 }
 
-int LaunchLlamaRpcHeadRuntime(
+// A llama.cpp plane has one gateway infer and one llama-server infer for each
+// replica. The gateway gets the replica upstreams and runs no model engine.
+int LaunchLlamaServerRuntime(
     const RuntimeConfig& config,
     InferSignalService& signal_service) {
   if (!config.replica_upstreams.empty()) {
     LocalRuntime runtime(
         config,
-        "llama-rpc-gateway",
+        "llama-gateway",
         UtcNowIso(),
         nullptr,
         signal_service,
         true);
     return runtime.Run();
   }
-  LlamaRpcRuntime runtime(config, UtcNowIso(), signal_service);
+  LlamaServerRuntime runtime(config, UtcNowIso(), signal_service);
   return runtime.Run();
 }
 
@@ -1782,8 +1784,9 @@ int LaunchRuntime(
   if (requested_backend == "llama") {
     return LaunchLlamaRuntime(config, signal_service);
   }
-  if (requested_backend == "llama-rpc-head") {
-    return LaunchLlamaRpcHeadRuntime(config, signal_service);
+  // llama-rpc-head is the old backend name of stored llama.cpp planes.
+  if (requested_backend == "llama-server" || requested_backend == "llama-rpc-head") {
+    return LaunchLlamaServerRuntime(config, signal_service);
   }
   if (requested_backend == "vllm") {
     return LaunchVllmRuntime(config, signal_service);
@@ -1791,9 +1794,8 @@ int LaunchRuntime(
   if (requested_backend != "auto") {
     Throw("unsupported backend: " + requested_backend);
   }
-  if (config.runtime_engine == "llama.cpp" &&
-      config.distributed_backend == "llama_rpc") {
-    return LaunchLlamaRpcHeadRuntime(config, signal_service);
+  if (config.runtime_engine == "llama.cpp") {
+    return LaunchLlamaServerRuntime(config, signal_service);
   }
   if (config.runtime_engine == "vllm") {
     return LaunchVllmRuntime(config, signal_service);

@@ -290,10 +290,9 @@ bool DesiredStatePolicyService::HybridGpuAlreadyAssigned(
   return false;
 }
 
-bool DesiredStatePolicyService::UsesLlamaRpcRuntime(
+bool DesiredStatePolicyService::UsesLlamaReplicaRuntime(
     const naim::DesiredState& desired_state) const {
-  return desired_state.inference.runtime_engine == "llama.cpp" &&
-         desired_state.inference.distributed_backend == "llama_rpc";
+  return desired_state.inference.runtime_engine == "llama.cpp";
 }
 
 std::string DesiredStatePolicyService::InferInstanceNameForWorker(
@@ -334,7 +333,7 @@ void DesiredStatePolicyService::RefreshDerivedWorkerMetadata(
     return;
   }
 
-  const bool use_llama_rpc = UsesLlamaRpcRuntime(*desired_state);
+  const bool use_llama_replicas = UsesLlamaReplicaRuntime(*desired_state);
   desired_state->runtime_gpu_nodes.clear();
   desired_state->worker_group.members.clear();
 
@@ -362,18 +361,6 @@ void DesiredStatePolicyService::RefreshDerivedWorkerMetadata(
     member.infer_instance_name = InferInstanceNameForWorker(instance);
     member.node_name = instance.node_name;
     member.gpu_device = instance.gpu_device.value_or("");
-    if (use_llama_rpc) {
-      const int rpc_port =
-          naim::StableLlamaRpcWorkerPort(desired_state->plane_name, instance.name);
-      instance.environment["NAIM_WORKER_RPC_PORT"] = std::to_string(rpc_port);
-      instance.environment["NAIM_WORKER_RPC_HOST"] = "0.0.0.0";
-      instance.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-          instance.name + ":" + std::to_string(rpc_port);
-      member.rpc_port = rpc_port;
-    } else if (const auto rpc_port_it = instance.environment.find("NAIM_WORKER_RPC_PORT");
-               rpc_port_it != instance.environment.end() && !rpc_port_it->second.empty()) {
-      member.rpc_port = std::stoi(rpc_port_it->second);
-    }
     member.rank = static_cast<int>(desired_state->worker_group.members.size());
     member.gpu_fraction = instance.gpu_fraction;
     member.share_mode = instance.share_mode;
@@ -398,7 +385,7 @@ void DesiredStatePolicyService::RefreshDerivedWorkerMetadata(
     desired_state->worker_group.rendezvous_host =
         desired_state->worker_group.infer_instance_name;
   }
-  if (use_llama_rpc) {
+  if (use_llama_replicas) {
     std::map<std::string, int> replica_index_by_infer;
     std::map<std::string, int> replica_size_by_infer;
     int next_replica_index = 0;

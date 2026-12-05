@@ -123,20 +123,44 @@ int desired_state_v2_validator_tests() {
            {"plane_mode", "compute"},
            {"runtime", {{"engine", "custom"}, {"workers", 1}}}},
       "safe-plane-name");
-  json local_llama_state{{"version", 2},
-           {"plane_name", "local-llama"},
+  json llama_state{{"version", 2},
+           {"plane_name", "llama-plane"},
            {"plane_mode", "llm"},
            {"model",
             {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
              {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-             {"served_model_name", "qwen-local"}}},
-           {"runtime",
-            {{"engine", "llama.cpp"}, {"distributed_backend", "local"}, {"workers", 1}}},
+             {"served_model_name", "qwen"}}},
+           {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
            {"infer", {{"replicas", 1}}},
            {"app", {{"enabled", false}}}};
-  RenderValid(local_llama_state, "local-llama-backend");
+  RenderValid(llama_state, "llama-backend-empty");
+  for (const auto* legacy_backend : {"llama_rpc", "local"}) {
+    auto legacy = llama_state;
+    legacy["runtime"]["distributed_backend"] = legacy_backend;
+    const auto state = RenderValid(legacy, "llama-legacy-backend");
+    Expect(state.inference.distributed_backend.empty(),
+           "a legacy llama.cpp backend value should have no effect");
+    Expect(!naim::DesiredStateV2Projector::Project(state)["runtime"].contains(
+               "distributed_backend"),
+           "a legacy llama.cpp backend value should not be projected");
+  }
   {
-    auto vulkan = local_llama_state;
+    auto unknown_backend = llama_state;
+    unknown_backend["runtime"]["distributed_backend"] = "ray";
+    ExpectInvalid(unknown_backend, "llama-ray-backend");
+  }
+  {
+    const json mtp{{"method", "mtp"}, {"num_speculative_tokens", 2}};
+    auto llama_mtp = llama_state;
+    llama_mtp["runtime"]["speculative_config"] = mtp;
+    const auto state = RenderValid(llama_mtp, "llama-mtp");
+    Expect(naim::DesiredStateV2Projector::Project(state)["runtime"]["speculative_config"] == mtp,
+           "llama.cpp MTP config was not projected");
+    llama_mtp["runtime"]["speculative_config"]["method"] = "eagle";
+    ExpectInvalid(llama_mtp, "llama-non-mtp-speculative");
+  }
+  {
+    auto vulkan = llama_state;
     vulkan["runtime"]["gpu_backend"] = "vulkan";
     const auto state = RenderValid(vulkan, "local-vulkan-backend");
     Expect(state.inference.gpu_backend == "vulkan",
@@ -197,8 +221,8 @@ int desired_state_v2_validator_tests() {
     vulkan["runtime"]["engine"] = "vllm";
     ExpectInvalid(vulkan, "vulkan-vllm-backend");
   }
-  local_llama_state["infer"]["replicas"] = 2;
-  ExpectInvalid(local_llama_state, "local-llama-multiple-replicas");
+  llama_state["infer"]["replicas"] = 2;
+  ExpectInvalid(llama_state, "llama-workers-not-divisible-by-replicas");
     {
       const json topology_state{
           {"version", 2},
@@ -274,7 +298,7 @@ int desired_state_v2_validator_tests() {
                 {{"include_graph", true}, {"max_graph_depth", 1}, {"token_budget", 12000}}},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -301,7 +325,7 @@ int desired_state_v2_validator_tests() {
            {{"secured_connection",
              {{"enabled", true}, {"user_ids", json::array({"scu-alpha"})}}}}},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -328,7 +352,7 @@ int desired_state_v2_validator_tests() {
           {"features",
            {{"secured_connection", {{"enabled", true}, {"user_ids", json::array()}}}}},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -364,7 +388,7 @@ int desired_state_v2_validator_tests() {
            }},
           {"features", {{"turboquant", {{"enabled", true}}}}},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -408,7 +432,6 @@ int desired_state_v2_validator_tests() {
                  {{"enabled", true}, {"cache_type_k", "broken3"}, {"cache_type_v", "f16"}}}}},
               {"runtime",
                {{"engine", "llama.cpp"},
-                {"distributed_backend", "llama_rpc"},
                 {"workers", 1}}},
               {"infer", {{"replicas", 1}}},
               {"app", {{"enabled", false}}},
@@ -737,7 +760,7 @@ int desired_state_v2_validator_tests() {
            }},
           {"features", {{"context_compression", {{"enabled", true}}}}},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -782,7 +805,6 @@ int desired_state_v2_validator_tests() {
                   {"memory_priority", "balanced"}}}}},
               {"runtime",
                {{"engine", "llama.cpp"},
-                {"distributed_backend", "llama_rpc"},
                 {"workers", 1}}},
               {"infer", {{"replicas", 1}}},
               {"app", {{"enabled", false}}},
@@ -843,7 +865,6 @@ int desired_state_v2_validator_tests() {
           {"runtime",
            {
                {"engine", "llama.cpp"},
-               {"distributed_backend", "llama_rpc"},
                {"workers", 1},
            }},
           {"infer", {{"replicas", 1}}},
@@ -981,7 +1002,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-maglev"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"network",
            {{"gateway_port", 18184}, {"inference_port", 18194}, {"server_name", "maglev"}}},
@@ -1026,7 +1047,6 @@ int desired_state_v2_validator_tests() {
            }},
           {"runtime",
            {{"engine", "llama.cpp"},
-            {"distributed_backend", "llama_rpc"},
             {"workers", 1},
             {"max_model_len", 4096},
             {"llama_ctx_size", 4096}}},
@@ -1059,7 +1079,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-skills"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"skills",
            {
@@ -1091,7 +1111,6 @@ int desired_state_v2_validator_tests() {
                }},
               {"runtime",
                {{"engine", "llama.cpp"},
-                {"distributed_backend", "llama_rpc"},
                 {"workers", 1}}},
               {"infer", {{"replicas", 1}}},
               {"skills",
@@ -1118,7 +1137,6 @@ int desired_state_v2_validator_tests() {
                }},
               {"runtime",
                {{"engine", "llama.cpp"},
-                {"distributed_backend", "llama_rpc"},
                 {"workers", 1}}},
               {"infer", {{"replicas", 1}}},
               {"skills",
@@ -1149,7 +1167,7 @@ int desired_state_v2_validator_tests() {
                {"target_filename", "model.gguf"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 2}}},
+           {{"engine", "llama.cpp"}, {"workers", 2}}},
           {"topology",
            {{"nodes",
              json::array(
@@ -1210,23 +1228,22 @@ int desired_state_v2_validator_tests() {
     }
 
     {
-      const json llama_rpc_backend{
+      json llama_backend{
           {"version", 2},
-          {"plane_name", "llama-rpc-backend"},
+          {"plane_name", "llama-backend"},
           {"plane_mode", "llm"},
           {"model",
            {
                {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
                {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-               {"served_model_name", "qwen-rpc"},
+               {"served_model_name", "qwen"},
            }},
           {"runtime",
            {
                {"engine", "llama.cpp"},
-               {"distributed_backend", "llama_rpc"},
                {"workers", 2},
            }},
-          {"infer", {{"replicas", 1}}},
+          {"infer", {{"replicas", 2}}},
           {"topology",
            {{"nodes",
              json::array(
@@ -1243,66 +1260,52 @@ int desired_state_v2_validator_tests() {
                   {{"node", "remote-hostd"}, {"gpu_device", "0"}}})}}},
           {"app", {{"enabled", false}}},
       };
-      const auto state = RenderValid(llama_rpc_backend, "llama-rpc-backend");
-      Expect(state.worker_group.distributed_backend == "llama_rpc",
-             "llama-rpc-backend: worker group backend mismatch");
-      Expect(!state.worker_group.members.empty(),
-             "llama-rpc-backend: expected at least one worker group member");
-      const int expected_rpc_port = naim::StableLlamaRpcWorkerPort(
-          state.plane_name,
-          "worker-llama-rpc-backend-a");
-      Expect(state.worker_group.members.front().rpc_port == expected_rpc_port,
-             "llama-rpc-backend: worker rpc_port should use stable plane-scoped port");
-      Expect(FindInstance(state, "worker-llama-rpc-backend-a")
-                     .environment.at("NAIM_WORKER_BOOT_MODE") == "llama-rpc",
-             "llama-rpc-backend: worker boot mode mismatch");
-      Expect(FindInstance(state, "worker-llama-rpc-backend-a")
-                     .environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "default",
-             "llama-rpc-backend: worker runtime flavor mismatch");
-      Expect(FindInstance(state, "worker-llama-rpc-backend-a")
-                     .environment.at("NAIM_WORKER_RPC_PORT") ==
-                 std::to_string(expected_rpc_port),
-             "llama-rpc-backend: worker rpc env mismatch");
-      Expect(FindInstance(state, "infer-llama-rpc-backend")
-                     .environment.at("NAIM_INFER_RUNTIME_BACKEND") == "llama-rpc-head",
-             "llama-rpc-backend: infer backend mismatch");
-      Expect(FindInstance(state, "infer-llama-rpc-backend")
-                     .environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "default",
-             "llama-rpc-backend: infer runtime flavor mismatch");
-      Expect(FindInstance(state, "infer-llama-rpc-backend")
+      const auto state = RenderValid(llama_backend, "llama-backend");
+      Expect(state.inference.distributed_backend.empty() &&
+                 state.worker_group.distributed_backend.empty(),
+             "llama-backend: the legacy llama_rpc value should have no effect");
+      Expect(state.worker_group.members.size() == 2,
+             "llama-backend: expected two worker group members");
+      const auto& worker_a = FindInstance(state, "worker-llama-backend-a");
+      const auto& worker_b = FindInstance(state, "worker-llama-backend-b");
+      Expect(worker_a.environment.at("NAIM_WORKER_BOOT_MODE") == "llama-idle",
+             "llama-backend: worker boot mode mismatch");
+      Expect(worker_a.environment.count("NAIM_WORKER_RPC_PORT") == 0,
+             "llama-backend: worker should not get an rpc port");
+      Expect(worker_a.environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "default",
+             "llama-backend: worker runtime flavor mismatch");
+      Expect(worker_a.environment.at("NAIM_INFER_INSTANCE_NAME") == "infer-llama-backend-a" &&
+                 worker_b.environment.at("NAIM_INFER_INSTANCE_NAME") == "infer-llama-backend-b",
+             "llama-backend: each worker should target its own replica infer");
+      Expect(FindInstance(state, "infer-llama-backend")
                      .environment.at("NAIM_INSTANCE_SUBROLE") == "aggregator",
-             "llama-rpc-backend: primary infer should be aggregator");
-      Expect(FindInstance(state, "infer-llama-rpc-backend-a")
-                     .environment.at("NAIM_INSTANCE_SUBROLE") == "infer",
-             "llama-rpc-backend: leaf infer should be rendered for single replica");
-      Expect(FindInstance(state, "worker-llama-rpc-backend-a")
-                     .environment.at("NAIM_INFER_INSTANCE_NAME") == "infer-llama-rpc-backend-a",
-             "llama-rpc-backend: worker should target leaf infer");
+             "llama-backend: primary infer should be the gateway");
+      Expect(FindInstance(state, "infer-llama-backend-a")
+                     .environment.at("NAIM_INFER_RUNTIME_BACKEND") == "llama-server",
+             "llama-backend: replica infer backend mismatch");
+      Expect(FindInstance(state, "infer-llama-backend-a").node_name == "local-hostd" &&
+                 FindInstance(state, "infer-llama-backend-b").node_name == "remote-hostd",
+             "llama-backend: each replica infer should run on the node of its workers");
       Expect(
-          FindInstance(state, "infer-llama-rpc-backend")
+          FindInstance(state, "infer-llama-backend")
                   .environment.at("NAIM_INFER_RUNTIME_CONFIG") ==
-              "/naim/shared/control/llama-rpc-backend/infer/infer-llama-rpc-backend/infer-runtime.json",
-          "llama-rpc-backend: infer runtime config path mismatch");
-      auto stale_state = state;
-      auto& stale_worker = FindMutableInstance(&stale_state, "worker-llama-rpc-backend-a");
-      stale_worker.environment["NAIM_WORKER_RPC_PORT"] = "29600";
-      stale_worker.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-          "worker-llama-rpc-backend-a:29600";
-      stale_state.worker_group.members.front().rpc_port = 29600;
-      const auto stale_runtime_config = json::parse(
-          naim::RenderInferRuntimeConfigJsonForInstance(
-              stale_state,
-              "infer-llama-rpc-backend-a"));
-      Expect(stale_runtime_config.at("worker_group").at("members").at(0).at("rpc_port").get<int>() ==
-                 expected_rpc_port,
-             "llama-rpc-backend: infer runtime config should heal legacy worker rpc ports");
-      std::cout << "ok: llama-rpc-backend" << '\n';
+              "/naim/shared/control/llama-backend/infer/infer-llama-backend/infer-runtime.json",
+          "llama-backend: infer runtime config path mismatch");
+      const auto runtime_config = json::parse(
+          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-llama-backend-a"));
+      Expect(!runtime_config.at("worker_group").at("members").at(0).contains("rpc_port"),
+             "llama-backend: infer runtime config should not carry worker rpc ports");
+      std::cout << "ok: llama-backend" << '\n';
+
+      auto split_replica = llama_backend;
+      split_replica["infer"]["replicas"] = 1;
+      ExpectInvalid(split_replica, "llama-replica-workers-on-two-nodes");
     }
 
     {
       const json inferred_head_placement{
           {"version", 2},
-          {"plane_name", "llama-rpc-default-head"},
+          {"plane_name", "llama-replica-default-head"},
           {"plane_mode", "llm"},
           {"model",
            {
@@ -1313,7 +1316,6 @@ int desired_state_v2_validator_tests() {
           {"runtime",
            {
                {"engine", "llama.cpp"},
-               {"distributed_backend", "llama_rpc"},
                {"workers", 1},
            }},
           {"topology",
@@ -1332,18 +1334,18 @@ int desired_state_v2_validator_tests() {
                  {{{"node", "remote-worker-a"}, {"gpu_device", "0"}}})}}},
           {"app", {{"enabled", false}}},
       };
-      const auto state = RenderValid(inferred_head_placement, "llama-rpc-default-head");
+      const auto state = RenderValid(inferred_head_placement, "llama-replica-default-head");
       Expect(state.inference.primary_infer_node == "local-head",
-             "llama-rpc-default-head: primary infer node should skip worker-only nodes");
-      Expect(FindInstance(state, "infer-llama-rpc-default-head").node_name == "local-head",
-             "llama-rpc-default-head: infer instance should land on non-worker node");
-      std::cout << "ok: llama-rpc-default-head" << '\n';
+             "llama-replica-default-head: primary infer node should skip worker-only nodes");
+      Expect(FindInstance(state, "infer-llama-replica-default-head").node_name == "local-head",
+             "llama-replica-default-head: infer instance should land on non-worker node");
+      std::cout << "ok: llama-replica-default-head" << '\n';
     }
 
     {
       const json infer_port_overrides{
           {"version", 2},
-          {"plane_name", "llama-rpc-ports"},
+          {"plane_name", "llama-replica-ports"},
           {"plane_mode", "llm"},
           {"model",
            {
@@ -1354,7 +1356,6 @@ int desired_state_v2_validator_tests() {
           {"runtime",
            {
                {"engine", "llama.cpp"},
-               {"distributed_backend", "llama_rpc"},
                {"workers", 1},
            }},
           {"infer",
@@ -1367,23 +1368,23 @@ int desired_state_v2_validator_tests() {
              }}}},
           {"app", {{"enabled", false}}},
       };
-      const auto state = RenderValid(infer_port_overrides, "llama-rpc-infer-ports");
-      const auto infer_name = FindInstance(state, "infer-llama-rpc-ports").name;
+      const auto state = RenderValid(infer_port_overrides, "llama-replica-infer-ports");
+      const auto infer_name = FindInstance(state, "infer-llama-replica-ports").name;
       const auto runtime_config = json::parse(
           naim::RenderInferRuntimeConfigJsonForInstance(state, infer_name));
       Expect(runtime_config.at("inference").at("api_port").get<int>() == 19180,
-             "llama-rpc-infer-ports: api_port override mismatch");
+             "llama-replica-infer-ports: api_port override mismatch");
       Expect(runtime_config.at("inference").at("llama_port").get<int>() == 19182,
-             "llama-rpc-infer-ports: llama_port override mismatch");
+             "llama-replica-infer-ports: llama_port override mismatch");
       Expect(runtime_config.at("gateway").at("listen_port").get<int>() == 19181,
-             "llama-rpc-infer-ports: gateway port override mismatch");
-      std::cout << "ok: llama-rpc-infer-ports" << '\n';
+             "llama-replica-infer-ports: gateway port override mismatch");
+      std::cout << "ok: llama-replica-infer-ports" << '\n';
     }
 
     {
       const json llama_rpc_replica_upstreams{
           {"version", 2},
-          {"plane_name", "llama-rpc-upstreams"},
+          {"plane_name", "llama-replica-upstreams"},
           {"plane_mode", "llm"},
           {"model",
            {
@@ -1394,7 +1395,6 @@ int desired_state_v2_validator_tests() {
           {"runtime",
            {
                {"engine", "llama.cpp"},
-               {"distributed_backend", "llama_rpc"},
                {"workers", 1},
            }},
           {"infer",
@@ -1406,24 +1406,24 @@ int desired_state_v2_validator_tests() {
              }}}},
           {"app", {{"enabled", false}}},
       };
-      const auto state = RenderValid(llama_rpc_replica_upstreams, "llama-rpc-replica-upstreams");
-      const auto infer_name = FindInstance(state, "infer-llama-rpc-upstreams").name;
+      const auto state = RenderValid(llama_rpc_replica_upstreams, "llama-replica-replica-upstreams");
+      const auto infer_name = FindInstance(state, "infer-llama-replica-upstreams").name;
       const auto runtime_config = json::parse(
           naim::RenderInferRuntimeConfigJsonForInstance(state, infer_name));
       const auto upstreams = runtime_config.at("replica_upstreams");
       Expect(upstreams.is_array() && upstreams.size() == 2,
-             "llama-rpc-replica-upstreams: expected 2 upstreams");
+             "llama-replica-replica-upstreams: expected 2 upstreams");
       Expect(upstreams.at(0).get<std::string>() == "http://127.0.0.1:19190",
-             "llama-rpc-replica-upstreams: first upstream mismatch");
+             "llama-replica-replica-upstreams: first upstream mismatch");
       Expect(upstreams.at(1).get<std::string>() == "http://127.0.0.1:19191",
-             "llama-rpc-replica-upstreams: second upstream mismatch");
-      std::cout << "ok: llama-rpc-replica-upstreams" << '\n';
+             "llama-replica-replica-upstreams: second upstream mismatch");
+      std::cout << "ok: llama-replica-replica-upstreams" << '\n';
     }
 
     {
       const json llama_rpc_replicas{
           {"version", 2},
-          {"plane_name", "llama-rpc-replicas"},
+          {"plane_name", "llama-three-replicas"},
           {"plane_mode", "llm"},
           {"model",
            {
@@ -1434,7 +1434,6 @@ int desired_state_v2_validator_tests() {
           {"runtime",
            {
                {"engine", "llama.cpp"},
-               {"distributed_backend", "llama_rpc"},
                {"workers", 3},
            }},
           {"topology",
@@ -1452,38 +1451,38 @@ int desired_state_v2_validator_tests() {
                   {{"node", "local-hostd"}, {"gpu_device", "2"}}})}}},
           {"app", {{"enabled", false}}},
       };
-      const auto state = RenderValid(llama_rpc_replicas, "llama-rpc-replicas");
-      Expect(FindInstance(state, "infer-llama-rpc-replicas").environment.count("NAIM_REPLICA_UPSTREAMS") == 1,
-             "llama-rpc-replicas: aggregator should have NAIM_REPLICA_UPSTREAMS");
-      Expect(FindInstance(state, "infer-llama-rpc-replicas-a").environment.at("NAIM_GATEWAY_PORT") == "81",
-             "llama-rpc-replicas: first leaf gateway port mismatch");
-      Expect(FindInstance(state, "worker-llama-rpc-replicas-a").environment.at("NAIM_INFER_INSTANCE_NAME") ==
-                 "infer-llama-rpc-replicas-a",
-             "llama-rpc-replicas: worker a infer binding mismatch");
-      Expect(FindInstance(state, "worker-llama-rpc-replicas-c").environment.at("NAIM_INFER_INSTANCE_NAME") ==
-                 "infer-llama-rpc-replicas-c",
-             "llama-rpc-replicas: worker c infer binding mismatch");
+      const auto state = RenderValid(llama_rpc_replicas, "llama-three-replicas");
+      Expect(FindInstance(state, "infer-llama-three-replicas").environment.count("NAIM_REPLICA_UPSTREAMS") == 1,
+             "llama-three-replicas: aggregator should have NAIM_REPLICA_UPSTREAMS");
+      Expect(FindInstance(state, "infer-llama-three-replicas-a").environment.at("NAIM_GATEWAY_PORT") == "81",
+             "llama-three-replicas: first leaf gateway port mismatch");
+      Expect(FindInstance(state, "worker-llama-three-replicas-a").environment.at("NAIM_INFER_INSTANCE_NAME") ==
+                 "infer-llama-three-replicas-a",
+             "llama-three-replicas: worker a infer binding mismatch");
+      Expect(FindInstance(state, "worker-llama-three-replicas-c").environment.at("NAIM_INFER_INSTANCE_NAME") ==
+                 "infer-llama-three-replicas-c",
+             "llama-three-replicas: worker c infer binding mismatch");
       const auto runtime_config = json::parse(
-          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-llama-rpc-replicas"));
+          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-llama-three-replicas"));
       Expect(runtime_config.at("replica_upstreams").is_array() &&
                  runtime_config.at("replica_upstreams").size() == 3,
-             "llama-rpc-replicas: aggregator runtime config should expose 3 replica upstreams");
+             "llama-three-replicas: aggregator runtime config should expose 3 replica upstreams");
       Expect(
           runtime_config.at("replica_upstreams").at(0).get<std::string>() ==
-              "http://infer-llama-rpc-replicas-a:81",
-          "llama-rpc-replicas: replica a upstream mismatch");
+              "http://infer-llama-three-replicas-a:81",
+          "llama-three-replicas: replica a upstream mismatch");
       Expect(
           runtime_config.at("replica_upstreams").at(1).get<std::string>() ==
-              "http://infer-llama-rpc-replicas-b:82",
-          "llama-rpc-replicas: replica b upstream mismatch");
+              "http://infer-llama-three-replicas-b:82",
+          "llama-three-replicas: replica b upstream mismatch");
       Expect(
           runtime_config.at("replica_upstreams").at(2).get<std::string>() ==
-              "http://infer-llama-rpc-replicas-c:83",
-          "llama-rpc-replicas: replica c upstream mismatch");
+              "http://infer-llama-three-replicas-c:83",
+          "llama-three-replicas: replica c upstream mismatch");
       const auto host_plans =
           naim::BuildNodeExecutionPlans(std::nullopt, state, "/tmp/naim-artifacts");
       Expect(host_plans.size() == 1,
-             "llama-rpc-replicas: expected a single host plan for single-node topology");
+             "llama-three-replicas: expected a single host plan for single-node topology");
       std::vector<std::string> write_runtime_details;
       for (const auto& operation : host_plans.front().operations) {
         if (operation.kind == naim::HostOperationKind::WriteInferRuntimeConfig) {
@@ -1491,41 +1490,41 @@ int desired_state_v2_validator_tests() {
         }
       }
       Expect(write_runtime_details.size() == 4,
-             "llama-rpc-replicas: expected aggregator plus 3 leaf infer runtime writes");
+             "llama-three-replicas: expected aggregator plus 3 leaf infer runtime writes");
       Expect(
           std::find(
               write_runtime_details.begin(),
               write_runtime_details.end(),
-              "infer-llama-rpc-replicas") != write_runtime_details.end(),
-          "llama-rpc-replicas: missing aggregator infer runtime write");
+              "infer-llama-three-replicas") != write_runtime_details.end(),
+          "llama-three-replicas: missing aggregator infer runtime write");
       Expect(
           std::find(
               write_runtime_details.begin(),
               write_runtime_details.end(),
-              "infer-llama-rpc-replicas-a") != write_runtime_details.end(),
-          "llama-rpc-replicas: missing replica a infer runtime write");
+              "infer-llama-three-replicas-a") != write_runtime_details.end(),
+          "llama-three-replicas: missing replica a infer runtime write");
       Expect(
           std::find(
               write_runtime_details.begin(),
               write_runtime_details.end(),
-              "infer-llama-rpc-replicas-b") != write_runtime_details.end(),
-          "llama-rpc-replicas: missing replica b infer runtime write");
+              "infer-llama-three-replicas-b") != write_runtime_details.end(),
+          "llama-three-replicas: missing replica b infer runtime write");
       Expect(
           std::find(
               write_runtime_details.begin(),
               write_runtime_details.end(),
-              "infer-llama-rpc-replicas-c") != write_runtime_details.end(),
-          "llama-rpc-replicas: missing replica c infer runtime write");
+              "infer-llama-three-replicas-c") != write_runtime_details.end(),
+          "llama-three-replicas: missing replica c infer runtime write");
       auto current_state = state;
       for (auto& instance : current_state.instances) {
-        if (instance.name == "infer-llama-rpc-replicas-b") {
+        if (instance.name == "infer-llama-three-replicas-b") {
           instance.image = "naim/infer-runtime:previous";
         }
       }
       const auto refresh_plans =
           naim::BuildNodeExecutionPlans(current_state, state, "/tmp/naim-artifacts");
       Expect(refresh_plans.size() == 1,
-             "llama-rpc-replicas: expected host plan when infer service image changes");
+             "llama-three-replicas: expected host plan when infer service image changes");
       std::vector<std::string> refresh_runtime_details;
       bool saw_compose_up = false;
       for (const auto& operation : refresh_plans.front().operations) {
@@ -1537,155 +1536,87 @@ int desired_state_v2_validator_tests() {
         }
       }
       Expect(saw_compose_up,
-             "llama-rpc-replicas: expected compose up when infer service image changes");
+             "llama-three-replicas: expected compose up when infer service image changes");
       Expect(refresh_runtime_details.size() == 4,
-             "llama-rpc-replicas: compose refresh should rewrite aggregator plus 3 leaf infer runtimes");
+             "llama-three-replicas: compose refresh should rewrite aggregator plus 3 leaf infer runtimes");
       Expect(
           std::find(
               refresh_runtime_details.begin(),
               refresh_runtime_details.end(),
-              "infer-llama-rpc-replicas") != refresh_runtime_details.end(),
-          "llama-rpc-replicas: compose refresh missing aggregator infer runtime write");
+              "infer-llama-three-replicas") != refresh_runtime_details.end(),
+          "llama-three-replicas: compose refresh missing aggregator infer runtime write");
       Expect(
           std::find(
               refresh_runtime_details.begin(),
               refresh_runtime_details.end(),
-              "infer-llama-rpc-replicas-a") != refresh_runtime_details.end(),
-          "llama-rpc-replicas: compose refresh missing replica a infer runtime write");
+              "infer-llama-three-replicas-a") != refresh_runtime_details.end(),
+          "llama-three-replicas: compose refresh missing replica a infer runtime write");
       Expect(
           std::find(
               refresh_runtime_details.begin(),
               refresh_runtime_details.end(),
-              "infer-llama-rpc-replicas-b") != refresh_runtime_details.end(),
-          "llama-rpc-replicas: compose refresh missing replica b infer runtime write");
+              "infer-llama-three-replicas-b") != refresh_runtime_details.end(),
+          "llama-three-replicas: compose refresh missing replica b infer runtime write");
       Expect(
           std::find(
               refresh_runtime_details.begin(),
               refresh_runtime_details.end(),
-              "infer-llama-rpc-replicas-c") != refresh_runtime_details.end(),
-          "llama-rpc-replicas: compose refresh missing replica c infer runtime write");
+              "infer-llama-three-replicas-c") != refresh_runtime_details.end(),
+          "llama-three-replicas: compose refresh missing replica c infer runtime write");
       const auto compose_plans = naim::BuildNodeComposePlans(state);
       Expect(compose_plans.size() == 1,
-             "llama-rpc-replicas: expected a single compose plan for single-node topology");
+             "llama-three-replicas: expected a single compose plan for single-node topology");
       std::set<int> seen_infer_gateway_ports;
-      std::set<int> seen_worker_rpc_ports;
-      const std::set<int> expected_worker_rpc_ports{
-          naim::StableLlamaRpcWorkerPort(state.plane_name, "worker-llama-rpc-replicas-a"),
-          naim::StableLlamaRpcWorkerPort(state.plane_name, "worker-llama-rpc-replicas-b"),
-          naim::StableLlamaRpcWorkerPort(state.plane_name, "worker-llama-rpc-replicas-c"),
-      };
       bool saw_aggregator = false;
       bool saw_leaf_a = false;
       bool saw_leaf_b = false;
       bool saw_leaf_c = false;
       for (const auto& service : compose_plans.front().services) {
-        if (service.name.rfind("infer-llama-rpc-replicas", 0) == 0) {
+        if (service.name.rfind("infer-llama-three-replicas", 0) == 0) {
           std::set<int> host_ports;
           for (const auto& port : service.published_ports) {
             host_ports.insert(port.host_port);
           }
-          if (service.name == "infer-llama-rpc-replicas") {
+          if (service.name == "infer-llama-three-replicas") {
             saw_aggregator = true;
             Expect(host_ports.count(80) == 1 && host_ports.count(8000) == 1,
-                   "llama-rpc-replicas: aggregator should publish default gateway/api ports");
-          } else if (service.name == "infer-llama-rpc-replicas-a") {
+                   "llama-three-replicas: aggregator should publish default gateway/api ports");
+          } else if (service.name == "infer-llama-three-replicas-a") {
             saw_leaf_a = true;
             Expect(host_ports.count(81) == 1 && host_ports.count(8001) == 1,
-                   "llama-rpc-replicas: leaf a ports mismatch");
+                   "llama-three-replicas: leaf a ports mismatch");
             seen_infer_gateway_ports.insert(81);
-          } else if (service.name == "infer-llama-rpc-replicas-b") {
+          } else if (service.name == "infer-llama-three-replicas-b") {
             saw_leaf_b = true;
             Expect(host_ports.count(82) == 1 && host_ports.count(8002) == 1,
-                   "llama-rpc-replicas: leaf b ports mismatch");
+                   "llama-three-replicas: leaf b ports mismatch");
             seen_infer_gateway_ports.insert(82);
-          } else if (service.name == "infer-llama-rpc-replicas-c") {
+          } else if (service.name == "infer-llama-three-replicas-c") {
             saw_leaf_c = true;
             Expect(host_ports.count(83) == 1 && host_ports.count(8003) == 1,
-                   "llama-rpc-replicas: leaf c ports mismatch");
+                   "llama-three-replicas: leaf c ports mismatch");
             seen_infer_gateway_ports.insert(83);
           }
         }
-        if (service.name == "worker-llama-rpc-replicas-a") {
-          Expect(service.published_ports.size() == 1,
-                 "llama-rpc-replicas: worker a should publish one rpc port");
-          seen_worker_rpc_ports.insert(service.published_ports.front().host_port);
-        } else if (service.name == "worker-llama-rpc-replicas-b") {
-          Expect(service.published_ports.size() == 1,
-                 "llama-rpc-replicas: worker b should publish one rpc port");
-          seen_worker_rpc_ports.insert(service.published_ports.front().host_port);
-        } else if (service.name == "worker-llama-rpc-replicas-c") {
-          Expect(service.published_ports.size() == 1,
-                 "llama-rpc-replicas: worker c should publish one rpc port");
-          seen_worker_rpc_ports.insert(service.published_ports.front().host_port);
+        if (service.name.rfind("worker-llama-three-replicas-", 0) == 0) {
+          Expect(service.published_ports.empty(),
+                 "llama-three-replicas: workers should publish no ports");
         }
       }
       Expect(saw_aggregator && saw_leaf_a && saw_leaf_b && saw_leaf_c,
-             "llama-rpc-replicas: expected compose services for aggregator and all leaf replicas");
+             "llama-three-replicas: expected compose services for aggregator and all leaf replicas");
       Expect(seen_infer_gateway_ports.size() == 3,
-             "llama-rpc-replicas: leaf gateway ports should be unique");
-      Expect(seen_worker_rpc_ports == expected_worker_rpc_ports,
-             "llama-rpc-replicas: worker rpc ports should use stable plane-scoped ports");
-      auto stale_state = state;
-      {
-        auto& worker_a = FindMutableInstance(&stale_state, "worker-llama-rpc-replicas-a");
-        worker_a.environment["NAIM_WORKER_RPC_PORT"] = "29600";
-        worker_a.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-            "worker-llama-rpc-replicas-a:29600";
-        auto& worker_b = FindMutableInstance(&stale_state, "worker-llama-rpc-replicas-b");
-        worker_b.environment["NAIM_WORKER_RPC_PORT"] = "29601";
-        worker_b.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-            "worker-llama-rpc-replicas-b:29601";
-        auto& worker_c = FindMutableInstance(&stale_state, "worker-llama-rpc-replicas-c");
-        worker_c.environment["NAIM_WORKER_RPC_PORT"] = "29602";
-        worker_c.environment["NAIM_WORKER_RPC_ENDPOINT"] =
-            "worker-llama-rpc-replicas-c:29602";
-      }
-      stale_state.worker_group.members.at(0).rpc_port = 29600;
-      stale_state.worker_group.members.at(1).rpc_port = 29601;
-      stale_state.worker_group.members.at(2).rpc_port = 29602;
-      const auto stale_compose_plans = naim::BuildNodeComposePlans(stale_state);
-      std::set<int> healed_worker_rpc_ports;
-      for (const auto& service : stale_compose_plans.front().services) {
-        if (service.name.rfind("worker-llama-rpc-replicas-", 0) != 0) {
-          continue;
+             "llama-three-replicas: leaf gateway ports should be unique");
+      for (const auto& service : compose_plans.front().services) {
+        if (service.name == "infer-llama-three-replicas") {
+          Expect(service.gpu_devices.empty() && !service.gpu_device.has_value(),
+                 "llama-three-replicas: the gateway infer should get no GPU");
+        } else if (service.name == "infer-llama-three-replicas-b") {
+          Expect(service.gpu_device.value_or("") == "1",
+                 "llama-three-replicas: replica b infer should get the GPU of worker b");
         }
-        Expect(service.published_ports.size() == 1,
-               "llama-rpc-replicas: healed worker should publish one rpc port");
-        healed_worker_rpc_ports.insert(service.published_ports.front().host_port);
-        Expect(service.environment.at("NAIM_WORKER_RPC_PORT") ==
-                   std::to_string(service.published_ports.front().host_port),
-               "llama-rpc-replicas: healed worker env should match published rpc port");
       }
-      Expect(healed_worker_rpc_ports == expected_worker_rpc_ports,
-             "llama-rpc-replicas: compose plans should heal legacy worker rpc ports");
-      std::cout << "ok: llama-rpc-replicas" << '\n';
-    }
-
-    {
-      const auto build_plane = [](const std::string& plane_name) {
-        return json{
-            {"version", 2},
-            {"plane_name", plane_name},
-            {"plane_mode", "llm"},
-            {"model",
-             {
-                 {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-                 {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-                 {"served_model_name", plane_name + "-model"},
-             }},
-            {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
-            {"infer", {{"replicas", 1}}},
-            {"app", {{"enabled", false}}},
-        };
-      };
-      const auto alpha = RenderValid(build_plane("alpha-plane"), "llama-rpc-alpha-plane");
-      const auto beta = RenderValid(build_plane("beta-plane"), "llama-rpc-beta-plane");
-      const int alpha_rpc_port = alpha.worker_group.members.front().rpc_port;
-      const int beta_rpc_port = beta.worker_group.members.front().rpc_port;
-      Expect(alpha_rpc_port != beta_rpc_port,
-             "llama-rpc-plane-port-isolation: separate planes should not share worker rpc ports");
-      std::cout << "ok: llama-rpc-plane-port-isolation" << '\n';
+      std::cout << "ok: llama-three-replicas" << '\n';
     }
 
     {
@@ -1734,7 +1665,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-app"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"network",
            {{"gateway_port", 18084}, {"inference_port", 18094}, {"server_name", "llm-app"}}},
@@ -1782,7 +1713,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-no-private"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -1844,7 +1775,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-skills"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"skills",
            {
@@ -1917,7 +1848,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-programs"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"skills", {{"enabled", true}, {"programs", {{"enabled", true}}}}},
           {"app", {{"enabled", false}}},
@@ -2140,7 +2071,6 @@ int desired_state_v2_validator_tests() {
            }},
           {"runtime",
            {{"engine", "llama.cpp"},
-            {"distributed_backend", "llama_rpc"},
             {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"browsing",
@@ -2269,7 +2199,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-webgateway-public"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"webgateway",
            {
@@ -2297,7 +2227,7 @@ int desired_state_v2_validator_tests() {
             {"plane_name", "missing-model"},
             {"plane_mode", "llm"},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
         },
         "llm-without-model");
@@ -2314,7 +2244,7 @@ int desired_state_v2_validator_tests() {
                  {"served_model_name", "qwen"},
              }},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"}, {"workers", 1}}},
         },
         "llm-without-infer-replicas");
 
@@ -2333,7 +2263,7 @@ int desired_state_v2_validator_tests() {
     ExpectInvalid(
         json{
             {"version", 2},
-            {"plane_name", "bad-llama-rpc-dp"},
+            {"plane_name", "bad-llama-dp"},
             {"plane_mode", "llm"},
             {"model",
              {
@@ -2344,12 +2274,11 @@ int desired_state_v2_validator_tests() {
             {"runtime",
              {
                  {"engine", "llama.cpp"},
-                 {"distributed_backend", "llama_rpc"},
                  {"workers", 2},
                  {"data_parallel_mode", "auto_replicas"},
              }},
         },
-        "llama-rpc-with-data-parallel-mode");
+        "llama-replica-with-data-parallel-mode");
 
     ExpectInvalid(
         json{
@@ -2374,7 +2303,7 @@ int desired_state_v2_validator_tests() {
                  {"served_model_name", "qwen-browsing-dup-domain"},
              }},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
             {"browsing",
              {{"enabled", true},
@@ -2395,7 +2324,7 @@ int desired_state_v2_validator_tests() {
                  {"served_model_name", "qwen-browsing-bad-search-limit"},
              }},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
             {"browsing",
              {{"enabled", true}, {"policy", {{"max_search_results", 0}}}}},
@@ -2415,7 +2344,7 @@ int desired_state_v2_validator_tests() {
                  {"served_model_name", "qwen-browsing-worker-node"},
              }},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
             {"topology",
              {{"nodes",
@@ -2431,7 +2360,7 @@ int desired_state_v2_validator_tests() {
     ExpectInvalid(
         json{
             {"version", 2},
-            {"plane_name", "bad-llama-rpc-replicas"},
+            {"plane_name", "bad-llama-three-replicas"},
             {"plane_mode", "llm"},
             {"model",
              {
@@ -2442,12 +2371,11 @@ int desired_state_v2_validator_tests() {
             {"runtime",
              {
                  {"engine", "llama.cpp"},
-                 {"distributed_backend", "llama_rpc"},
                  {"workers", 3},
              }},
             {"infer", {{"replicas", 2}}},
         },
-        "llama-rpc-replicas-require-divisible-workers");
+        "llama-three-replicas-require-divisible-workers");
 
     ExpectInvalid(
         json{
@@ -2494,7 +2422,7 @@ int desired_state_v2_validator_tests() {
                  {"served_model_name", "qwen"},
              }},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
             {"resources",
              {{"worker",
@@ -2515,7 +2443,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-placement"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 2}}},
+           {{"engine", "llama.cpp"}, {"workers", 2}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
@@ -2580,7 +2508,7 @@ int desired_state_v2_validator_tests() {
                {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
                {"served_model_name", "qwen-legacy-topology"},
            }},
-          {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+          {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", true}, {"image", "example/app:dev"}, {"node", "controller-node"}}},
           {"skills", {{"enabled", true}, {"image", "example/skills:dev"}, {"node", "controller-node"}}},
@@ -2626,7 +2554,7 @@ int desired_state_v2_validator_tests() {
                  {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
                  {"served_model_name", "qwen-legacy-infer"},
              }},
-            {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+            {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}, {"node", "other-node"}}},
         },
         "legacy-infer-node-requires-topology");
@@ -2656,7 +2584,7 @@ int desired_state_v2_validator_tests() {
                {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
                {"served_model_name", "qwen-placement-app-host"},
            }},
-          {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+          {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", true}, {"image", "example/app:dev"}}},
           {"skills", {{"enabled", true}, {"image", "example/skills:dev"}}},
@@ -2723,7 +2651,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-multi-app"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"apps",
            json::array(
@@ -2764,7 +2692,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-maglev"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"features", {{"maglev_service", {{"enabled", true}, {"ttl_seconds", 90}}}}},
       };
@@ -2813,7 +2741,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-app-model"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"apps",
            json::array(
@@ -2879,7 +2807,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-voice-listener"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"app",
            {{"enabled", true},
@@ -2938,7 +2866,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-gpu-voice-listener"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 2}}},
+           {{"engine", "llama.cpp"}, {"workers", 2}}},
           {"topology",
            {{"nodes",
              json::array(
@@ -3022,7 +2950,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-voice-maker"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"topology",
            {{"nodes",
              json::array(
@@ -3240,7 +3168,7 @@ int desired_state_v2_validator_tests() {
                {"served_model_name", "qwen-multi-gpu-voice"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 2}}},
+           {{"engine", "llama.cpp"}, {"workers", 2}}},
           {"infer", {{"replicas", 1}}},
           {"topology",
            {{"nodes",
@@ -3307,7 +3235,7 @@ int desired_state_v2_validator_tests() {
              {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
               {"served_model_name", "qwen"}}},
-            {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+            {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
             {"resources",
              {{"voice_module", {{"gpu_enabled", true}, {"share_mode", "exclusive"}, {"gpu_fraction", 0.25}}}}},
@@ -3323,7 +3251,7 @@ int desired_state_v2_validator_tests() {
              {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
               {"served_model_name", "qwen"}}},
-            {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+            {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
             {"features", {{"voice_listener", {{"enabled", true}, {"wake_phrase", ""}}}}},
         },
         "bad-voice-listener");

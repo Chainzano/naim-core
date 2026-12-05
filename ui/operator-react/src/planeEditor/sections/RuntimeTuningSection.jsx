@@ -3,6 +3,7 @@ import { FIELD_INFO, VLLM_KV_CACHE_DTYPES } from "../constants.js";
 import { AdvancedSection, FieldHint, InfoLabel, updatePlaneDialogForm } from "../controls.jsx";
 import { deriveVllmTunedConfigFolder } from "../formHelpers.js";
 import { usePlaneForm } from "../PlaneFormContext.jsx";
+import { mtpControlsAvailable } from "../validation.js";
 
 export function RuntimeTuningSection() {
   const {
@@ -80,6 +81,33 @@ export function RuntimeTuningSection() {
                 </label>
               ) : null}
             </div>
+            {mtpControlsAvailable(form) ? (
+              <div className="plane-form-grid">
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.mtpEnabled}
+                    onChange={bindCheck("mtpEnabled")}
+                  />
+                  <InfoLabel info={FIELD_INFO.mtpEnabled} className="field-label-inline">
+                    MTP speculative decoding
+                  </InfoLabel>
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.mtpTokens}>MTP draft tokens</InfoLabel>
+                  <input
+                    className={inputClassName(Boolean(fieldError("MTP draft token count must be at least 1")))}
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.mtpTokens}
+                    onChange={bindText("mtpTokens")}
+                    disabled={!form.mtpEnabled}
+                  />
+                  <FieldHint message={fieldError("MTP draft token count must be at least 1")} />
+                </label>
+              </div>
+            ) : null}
             {form.runtimeEngine === "vllm" ? (
               <div className="plane-form-grid">
                 <label className="field-label">
@@ -222,29 +250,6 @@ export function RuntimeTuningSection() {
                     id="vllm-prefix-match-unit-error"
                     message={prefixMatchUnitError}
                   />
-                </label>
-                <label className="field-label plane-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={form.vllmMtpEnabled}
-                    onChange={bindCheck("vllmMtpEnabled")}
-                  />
-                  <InfoLabel info={FIELD_INFO.vllmMtpEnabled} className="field-label-inline">
-                    MTP speculative decoding
-                  </InfoLabel>
-                </label>
-                <label className="field-label">
-                  <InfoLabel info={FIELD_INFO.vllmMtpTokens}>MTP draft tokens</InfoLabel>
-                  <input
-                    className={inputClassName(Boolean(fieldError("vLLM MTP token count must be at least 1")))}
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={form.vllmMtpTokens}
-                    onChange={bindText("vllmMtpTokens")}
-                    disabled={!form.vllmMtpEnabled}
-                  />
-                  <FieldHint message={fieldError("vLLM MTP token count must be at least 1")} />
                 </label>
                 <label className="field-label plane-checkbox">
                   <input

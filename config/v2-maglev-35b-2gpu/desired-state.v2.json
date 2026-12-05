@@ -17,7 +17,6 @@
   },
   "runtime": {
     "engine": "llama.cpp",
-    "distributed_backend": "llama_rpc",
     "workers": 2,
     "max_model_len": 4096,
     "llama_ctx_size": 4096,

@@ -2,7 +2,6 @@
 
 #include <optional>
 #include <string>
-#include <sys/types.h>
 
 #include "worker_config.h"
 #include "worker_model_resolver.h"
@@ -22,10 +21,9 @@ class WorkerEngineHost final {
   int Run();
 
  private:
+  // The worker holds a GPU slot of a replica. The infer container of the
+  // replica runs the model engine on that GPU.
   int RunIdleWorker();
-  int RunRpcWorker();
-  bool EnsureTcpEndpointReady(const std::string& host, int port, int timeout_sec) const;
-  void StopChildProcess();
 
   WorkerConfig config_;
   WorkerSignalService signal_service_;
@@ -33,7 +31,6 @@ class WorkerEngineHost final {
   WorkerStatusService status_service_;
   std::string started_at_;
   std::optional<std::string> loaded_model_path_;
-  std::optional<pid_t> child_pid_;
 };
 
 }  // namespace naim::worker

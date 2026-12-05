@@ -415,4 +415,4 @@ echo "storage_root=${storage_root}"
 if [[ -n "${model_cache_root}" ]]; then
   echo "model_cache_root=${model_cache_root}"
 fi
-echo "next_step=${repo_root}/scripts/run-plane.sh v2-llama-rpc-backend"
+echo "next_step=${repo_root}/scripts/run-plane.sh v2-llama-backend"

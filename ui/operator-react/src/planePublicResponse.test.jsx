@@ -107,7 +107,6 @@ describe("plane public response", () => {
       responseStreamingEnabled: false,
       thinkingEnabled: false,
       runtimeEngine: "llama.cpp",
-      distributedBackend: "llama_rpc",
       vllmReasoningParser: "",
     })).errors).toEqual([]);
   });
@@ -127,7 +126,7 @@ describe("plane public response", () => {
 
   it("rejects an inactive parser for public thinking without summaries", () => {
     expect(validatePlaneV2Form(publicForm({
-      thinkingEnabled: true, runtimeEngine: "llama.cpp", distributedBackend: "llama_rpc",
+      thinkingEnabled: true, runtimeEngine: "llama.cpp",
     })).errors).toContain(
       "Public-v1 thinking requires a runtime reasoning parser. Select vLLM and set Reasoning parser in Runtime tuning.",
     );
@@ -147,7 +146,7 @@ describe("plane public response", () => {
   it("rejects a parser value from an inactive runtime", () => {
     const form = publicForm({
       reasoningSummariesEnabled: true, thinkingEnabled: true,
-      runtimeEngine: "llama.cpp", distributedBackend: "llama_rpc",
+      runtimeEngine: "llama.cpp",
     });
     expect(validatePlaneV2Form(form).errors).toContain(parserError);
     expect(buildDesiredStateV2FromForm(form).runtime.reasoning_parser).toBeUndefined();

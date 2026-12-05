@@ -1,6 +1,5 @@
-#include "runtime/llama_rpc_runtime.h"
+#include "runtime/llama_server_runtime.h"
 
-#include <arpa/inet.h>
 #include <netdb.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -85,25 +84,6 @@ std::optional<std::string> OptionalString(const json& value, const char* key) {
   return value.at(key).get<std::string>();
 }
 
-std::vector<std::string> SplitCommaSeparated(std::string_view text) {
-  std::vector<std::string> result;
-  std::string current;
-  for (const char ch : text) {
-    if (ch == ',') {
-      if (!current.empty()) {
-        result.push_back(current);
-        current.clear();
-      }
-      continue;
-    }
-    current.push_back(ch);
-  }
-  if (!current.empty()) {
-    result.push_back(current);
-  }
-  return result;
-}
-
 std::string ResolveLlamaServerPath(const RuntimeConfig& config) {
   const char* override_path = std::getenv("NAIM_LLAMA_SERVER_BIN");
   if (override_path != nullptr && *override_path != '\0') {
@@ -181,63 +161,9 @@ int ResolveServerCtxSize(const RuntimeConfig& config) {
   return per_slot_ctx * parallel_slots;
 }
 
-std::string BuildRpcDeviceList(const RuntimeConfig& config) {
-  const json members = config.worker_group.value("members", json::array());
-  std::ostringstream out;
-  std::size_t rpc_index = 0;
-  for (const auto& member : members) {
-    if (!member.is_object() || !member.value("enabled", true)) {
-      continue;
-    }
-    const int rpc_port = member.value("rpc_port", 0);
-    const std::string rpc_endpoint = member.value("rpc_endpoint", std::string{});
-    if (rpc_port <= 0 && rpc_endpoint.empty()) {
-      continue;
-    }
-    if (rpc_index > 0) {
-      out << ",";
-    }
-    out << "RPC" << rpc_index;
-    ++rpc_index;
-  }
-  return out.str();
-}
-
-bool CanConnectToEndpoint(std::string_view endpoint) {
-  const std::size_t separator = endpoint.rfind(':');
-  if (separator == std::string_view::npos || separator == 0 || separator + 1 >= endpoint.size()) {
-    return false;
-  }
-  const std::string host(endpoint.substr(0, separator));
-  const std::string service(endpoint.substr(separator + 1));
-  addrinfo hints{};
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  addrinfo* results = nullptr;
-  if (getaddrinfo(host.c_str(), service.c_str(), &hints, &results) != 0) {
-    return false;
-  }
-  bool connected = false;
-  for (addrinfo* current = results; current != nullptr; current = current->ai_next) {
-    const int fd = socket(current->ai_family, current->ai_socktype, current->ai_protocol);
-    if (fd < 0) {
-      continue;
-    }
-    const int rc = connect(fd, current->ai_addr, current->ai_addrlen);
-    close(fd);
-    if (rc == 0) {
-      connected = true;
-      break;
-    }
-  }
-  freeaddrinfo(results);
-  return connected;
-}
-
 }  // namespace
 
-LlamaRpcRuntime::LlamaRpcRuntime(
+LlamaServerRuntime::LlamaServerRuntime(
     const RuntimeConfig& config,
     std::string started_at,
     InferSignalService& signal_service)
@@ -245,17 +171,65 @@ LlamaRpcRuntime::LlamaRpcRuntime(
       started_at_(std::move(started_at)),
       signal_service_(signal_service) {}
 
-int LlamaRpcRuntime::Run() {
+int LlamaServerRuntime::Run() {
   signal_service_.RegisterHandlers();
 
   const std::string model_path = ResolveModelPath();
-  const std::string rpc_servers = BuildRpcServerList();
-  if (!WaitForRpcServersReady(rpc_servers, 60)) {
-    throw std::runtime_error("timed out waiting for rpc workers: " + rpc_servers);
-  }
-  const std::string rpc_devices = BuildRpcDeviceList(config_);
   kv_cache_bytes_.reset();
   kv_cache_log_lines_.clear();
+
+  // The arguments are built before fork, so that a configuration error stops
+  // the runtime with a clear message.
+  const json active_model = LoadActiveModel(config_);
+  naim::runtime::ModelIdentity model_identity =
+      naim::runtime::ModelAdapter::IdentityFromActiveModelJson(active_model);
+  if (model_identity.cached_runtime_model_path.empty()) {
+    model_identity.cached_runtime_model_path = model_path;
+  }
+  std::vector<std::string> args = {
+      ResolveLlamaServerPath(config_),
+      "--host",
+      "127.0.0.1",
+      "--port",
+      std::to_string(config_.llama_port),
+      "--model",
+      model_path,
+      "--ctx-size",
+      std::to_string(ResolveServerCtxSize(config_)),
+      "--threads",
+      std::to_string(std::max(1, config_.llama_threads)),
+      "--gpu-layers",
+      std::to_string(std::max(0, config_.llama_gpu_layers)),
+      "--parallel",
+      std::to_string(ResolveParallelSlots(config_)),
+      "--cont-batching",
+      "--fit",
+      "off",
+  };
+  naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
+  naim::runtime::ModelAdapter::AppendSpeculativeLaunchArgs(&args, config_.speculative_config);
+  // llama-server writes this message before its end-of-thinking tag when a
+  // request reasoning budget is spent.
+  if (!config_.reasoning_end_text.empty()) {
+    args.push_back("--reasoning-budget-message");
+    args.push_back(config_.reasoning_end_text);
+  }
+  if (const auto served_model_name = OptionalString(active_model, "served_model_name");
+      served_model_name.has_value() && !served_model_name->empty()) {
+    args.push_back("--alias");
+    args.push_back(*served_model_name);
+  }
+  {
+    std::ostringstream command_line;
+    for (std::size_t index = 0; index < args.size(); ++index) {
+      if (index > 0) {
+        command_line << ' ';
+      }
+      command_line << args[index];
+    }
+    std::cerr << "[naim-inferctl] launching llama-server: "
+              << command_line.str() << std::endl;
+  }
 
   int stderr_pipe[2] = {-1, -1};
   if (pipe(stderr_pipe) != 0) {
@@ -275,61 +249,6 @@ int LlamaRpcRuntime::Run() {
       _exit(127);
     }
     close(stderr_pipe[1]);
-    const json active_model = LoadActiveModel(config_);
-    naim::runtime::ModelIdentity model_identity =
-        naim::runtime::ModelAdapter::IdentityFromActiveModelJson(active_model);
-    if (model_identity.cached_runtime_model_path.empty()) {
-      model_identity.cached_runtime_model_path = model_path;
-    }
-    std::vector<std::string> args = {
-        ResolveLlamaServerPath(config_),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        std::to_string(config_.llama_port),
-        "--model",
-        model_path,
-        "--ctx-size",
-        std::to_string(ResolveServerCtxSize(config_)),
-        "--threads",
-        std::to_string(std::max(1, config_.llama_threads)),
-        "--gpu-layers",
-        std::to_string(std::max(0, config_.llama_gpu_layers)),
-        "--parallel",
-        std::to_string(ResolveParallelSlots(config_)),
-        "--cont-batching",
-        "--fit",
-        "off",
-        "--rpc",
-        rpc_servers,
-    };
-    naim::runtime::ModelAdapter::AdaptLaunchArgs(&args, model_identity);
-    // llama-server writes this message before its end-of-thinking tag when a
-    // request reasoning budget is spent.
-    if (!config_.reasoning_end_text.empty()) {
-      args.push_back("--reasoning-budget-message");
-      args.push_back(config_.reasoning_end_text);
-    }
-    if (!rpc_devices.empty()) {
-      args.push_back("--device");
-      args.push_back(rpc_devices);
-    }
-    if (const auto served_model_name = OptionalString(active_model, "served_model_name");
-        served_model_name.has_value() && !served_model_name->empty()) {
-      args.push_back("--alias");
-      args.push_back(*served_model_name);
-    }
-    {
-      std::ostringstream command_line;
-      for (std::size_t index = 0; index < args.size(); ++index) {
-        if (index > 0) {
-          command_line << ' ';
-        }
-        command_line << args[index];
-      }
-      std::cerr << "[naim-inferctl] launching llama-server: "
-                << command_line.str() << std::endl;
-    }
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
     for (auto& arg : args) {
@@ -352,7 +271,7 @@ int LlamaRpcRuntime::Run() {
 
   LocalRuntime runtime(
       config_,
-      "llama-rpc-head",
+      "llama-server",
       started_at_,
       nullptr,
       signal_service_,
@@ -364,10 +283,10 @@ int LlamaRpcRuntime::Run() {
   return runtime_rc;
 }
 
-std::string LlamaRpcRuntime::ResolveModelPath() const {
+std::string LlamaServerRuntime::ResolveModelPath() const {
   const json active_model = LoadActiveModel(config_);
   if (active_model.empty()) {
-    throw std::runtime_error("llama-rpc backend requires an active model");
+    throw std::runtime_error("llama-server backend requires an active model");
   }
   const std::vector<std::string> candidates = {
       active_model.value("cached_runtime_model_path", std::string{}),
@@ -380,60 +299,10 @@ std::string LlamaRpcRuntime::ResolveModelPath() const {
       return *resolved;
     }
   }
-  throw std::runtime_error("llama-rpc backend requires a resolvable local GGUF model");
+  throw std::runtime_error("llama-server backend requires a resolvable local GGUF model");
 }
 
-std::string LlamaRpcRuntime::BuildRpcServerList() const {
-  const json members = config_.worker_group.value("members", json::array());
-  std::vector<std::string> endpoints;
-  const char* local_node_name = std::getenv("NAIM_NODE_NAME");
-  for (const auto& member : members) {
-    if (!member.is_object() || !member.value("enabled", true)) {
-      continue;
-    }
-    const std::string explicit_endpoint = member.value("rpc_endpoint", std::string{});
-    if (!explicit_endpoint.empty()) {
-      endpoints.push_back(explicit_endpoint);
-      continue;
-    }
-    const std::string member_name = member.value("name", std::string{});
-    const std::string node_name = member.value("node_name", std::string{});
-    const int rpc_port = member.value("rpc_port", 0);
-    if (rpc_port <= 0) {
-      continue;
-    }
-    const bool colocated_with_primary_infer =
-        member.value("colocated_with_primary_infer", false);
-    std::string host;
-    if (!member_name.empty() &&
-        (colocated_with_primary_infer ||
-         (!config_.primary_infer_node.empty() && node_name == config_.primary_infer_node) ||
-         (local_node_name != nullptr && node_name == local_node_name))) {
-      host = member_name;
-    } else if (!node_name.empty()) {
-      host = node_name;
-    } else if (!member_name.empty()) {
-      host = member_name;
-    }
-    if (host.empty()) {
-      continue;
-    }
-    endpoints.push_back(host + ":" + std::to_string(rpc_port));
-  }
-  if (endpoints.empty()) {
-    throw std::runtime_error("llama-rpc backend requires at least one rpc worker endpoint");
-  }
-  std::ostringstream out;
-  for (std::size_t index = 0; index < endpoints.size(); ++index) {
-    if (index > 0) {
-      out << ",";
-    }
-    out << endpoints[index];
-  }
-  return out.str();
-}
-
-bool LlamaRpcRuntime::EnsureLocalServerReady(int timeout_sec) {
+bool LlamaServerRuntime::EnsureLocalServerReady(int timeout_sec) {
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
   while (std::chrono::steady_clock::now() < deadline &&
@@ -473,33 +342,7 @@ bool LlamaRpcRuntime::EnsureLocalServerReady(int timeout_sec) {
   return false;
 }
 
-bool LlamaRpcRuntime::WaitForRpcServersReady(
-    const std::string& rpc_servers,
-    int timeout_sec) {
-  const std::vector<std::string> endpoints = SplitCommaSeparated(rpc_servers);
-  if (endpoints.empty()) {
-    return false;
-  }
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
-  while (std::chrono::steady_clock::now() < deadline &&
-         !signal_service_.StopRequested()) {
-    bool all_ready = true;
-    for (const auto& endpoint : endpoints) {
-      if (!CanConnectToEndpoint(endpoint)) {
-        all_ready = false;
-        break;
-      }
-    }
-    if (all_ready) {
-      return true;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-  }
-  return false;
-}
-
-void LlamaRpcRuntime::StartServerLogPump(int read_fd) {
+void LlamaServerRuntime::StartServerLogPump(int read_fd) {
   child_stderr_fd_ = read_fd;
   child_stderr_thread_ = std::thread([this, read_fd]() {
     std::string pending;
@@ -542,14 +385,14 @@ void LlamaRpcRuntime::StartServerLogPump(int read_fd) {
   });
 }
 
-void LlamaRpcRuntime::StopServerLogPump() {
+void LlamaServerRuntime::StopServerLogPump() {
   if (child_stderr_thread_.joinable()) {
     child_stderr_thread_.join();
   }
   child_stderr_fd_.reset();
 }
 
-void LlamaRpcRuntime::ProcessServerLogLine(const std::string& line) {
+void LlamaServerRuntime::ProcessServerLogLine(const std::string& line) {
   const auto parsed = ParseKvCacheBytesLine(line);
   if (!parsed.has_value()) {
     return;
@@ -562,12 +405,12 @@ void LlamaRpcRuntime::ProcessServerLogLine(const std::string& line) {
   kv_cache_bytes_ = kv_cache_bytes_.value_or(0) + *parsed;
 }
 
-std::optional<std::uint64_t> LlamaRpcRuntime::CurrentKvCacheBytes() const {
+std::optional<std::uint64_t> LlamaServerRuntime::CurrentKvCacheBytes() const {
   std::lock_guard<std::mutex> guard(metrics_mutex_);
   return kv_cache_bytes_;
 }
 
-void LlamaRpcRuntime::StopServer() {
+void LlamaServerRuntime::StopServer() {
   if (!child_pid_.has_value()) {
     StopServerLogPump();
     return;

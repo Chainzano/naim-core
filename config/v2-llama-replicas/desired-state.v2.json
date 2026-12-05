@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "plane_name": "llama-rpc-backend",
+  "plane_name": "llama-replicas",
   "plane_mode": "llm",
   "protected": false,
   "model": {
@@ -13,16 +13,14 @@
       "mode": "reference",
       "local_path": "/models/gguf/Qwen3.5-9B"
     },
-    "served_model_name": "qwen3.5-9b-rpc"
+    "served_model_name": "qwen3.5-9b-replicas"
   },
   "runtime": {
     "engine": "llama.cpp",
-    "distributed_backend": "llama_rpc",
-    "workers": 2,
-    "max_model_len": 8192
-  },
-  "infer": {
-    "replicas": 1
+    "workers": 3,
+    "max_model_len": 8192,
+    "max_num_seqs": 16,
+    "gpu_memory_utilization": 0.85
   },
   "topology": {
     "nodes": [
@@ -30,17 +28,15 @@
         "name": "local-hostd",
         "execution_mode": "mixed",
         "gpu_memory_mb": {
-          "0": 24576
-        }
-      },
-      {
-        "name": "remote-worker-a",
-        "execution_mode": "worker-only",
-        "gpu_memory_mb": {
-          "0": 24576
+          "0": 24576,
+          "1": 24576,
+          "2": 24576
         }
       }
     ]
+  },
+  "infer": {
+    "replicas": 3
   },
   "worker": {
     "assignments": [
@@ -49,15 +45,19 @@
         "gpu_device": "0"
       },
       {
-        "node": "remote-worker-a",
-        "gpu_device": "0"
+        "node": "local-hostd",
+        "gpu_device": "1"
+      },
+      {
+        "node": "local-hostd",
+        "gpu_device": "2"
       }
     ]
   },
   "network": {
     "gateway_port": 18184,
     "inference_port": 18194,
-    "server_name": "llama-rpc-backend.internal"
+    "server_name": "llama-replicas.internal"
   },
   "interaction": {
     "system_prompt": "You are a helpful AI assistant. Reply clearly, concisely, and follow the user's instructions.",

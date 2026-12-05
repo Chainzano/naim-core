@@ -18,10 +18,6 @@ struct WorkerConfig {
   std::string boot_mode = "llama-idle";
   std::string llama_runtime_flavor = "default";
   std::string distributed_backend = "local";
-  std::string rpc_host = "0.0.0.0";
-  std::string rpc_endpoint;
-  std::string rpc_device;
-  int rpc_port = 50052;
   int llama_ctx_size = 2048;
   int llama_threads = 2;
   int llama_gpu_layers = 99;

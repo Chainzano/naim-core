@@ -671,7 +671,7 @@ int RunDoctor(const RuntimeConfig& config, const std::string& checks) {
       std::cout << "  turboquant: FAIL (" << *turboquant_error << ")\n";
       SaveDoctorFailureStatus(
           config,
-          "llama-rpc-head",
+          "llama-server",
           "turboquant_unsupported",
           *turboquant_error);
       rc = 1;

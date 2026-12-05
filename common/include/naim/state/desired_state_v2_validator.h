@@ -22,6 +22,7 @@ class DesiredStateV2Validator final {
   void ValidateTopology() const;
   void ValidateLegacyPlacementCompatibility() const;
   void ValidateInfer() const;
+  void ValidateReplicaWorkerNodes(int workers_per_replica) const;
   void ValidateWorker() const;
   void ValidateWorkerResources() const;
   void ValidateVoiceModuleResources() const;

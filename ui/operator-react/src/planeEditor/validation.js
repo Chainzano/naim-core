@@ -49,6 +49,14 @@ export function reasoningControlsAvailable(form) {
   return form?.planeMode === "llm";
 }
 
+// MTP speculative decoding runs in vLLM and in llama-server.
+export function mtpControlsAvailable(form) {
+  return (
+    form?.planeMode === "llm" &&
+    (form?.runtimeEngine === "vllm" || form?.runtimeEngine === "llama.cpp")
+  );
+}
+
 export function validatePlaneV2Form(form) {
   const errors = [];
   const warnings = [];
@@ -186,11 +194,11 @@ export function validatePlaneV2Form(form) {
       errors.push("vLLM MoE tuned config folder is required when MoE tuning is enabled.");
     }
     if (
-      form?.runtimeEngine === "vllm" &&
-      form?.vllmMtpEnabled &&
-      parseNumber(form?.vllmMtpTokens, 0) < 1
+      mtpControlsAvailable(form) &&
+      form?.mtpEnabled &&
+      parseNumber(form?.mtpTokens, 0) < 1
     ) {
-      errors.push("vLLM MTP token count must be at least 1.");
+      errors.push("MTP draft token count must be at least 1.");
     }
     if (form?.runtimeEngine === "vllm" && form?.vllmPrefixCachingEnabled) {
       const unit = Number(form?.vllmPrefixMatchUnit);

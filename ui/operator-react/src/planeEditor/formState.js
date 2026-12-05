@@ -101,7 +101,7 @@ export function buildNewPlaneFormState() {
     defaultResponseLanguage: "ru",
     followUserLanguage: true,
     runtimeEngine: "llama.cpp",
-    distributedBackend: "llama_rpc",
+    distributedBackend: "mp",
     tensorParallelSize: 1,
     pipelineParallelSize: 1,
     vllmDtype: "auto",
@@ -117,8 +117,8 @@ export function buildNewPlaneFormState() {
     vllmPrefixMatchUnit: 0,
     vllmTunedConfigEnabled: false,
     vllmTunedConfigFolder: "",
-    vllmMtpEnabled: false,
-    vllmMtpTokens: 1,
+    mtpEnabled: false,
+    mtpTokens: 1,
     reasoningLimitsEnabled: false,
     reasoningInstantBudget: 128,
     reasoningStandardBudget: 192,
@@ -413,8 +413,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     runtimeEngine: runtime.engine || defaults.runtimeEngine,
     gpuBackend: runtime.gpu_backend || "cuda",
     distributedBackend:
-      runtime.distributed_backend ||
-      (runtime.engine === "vllm" ? "mp" : defaults.distributedBackend),
+      runtime.engine === "vllm"
+        ? runtime.distributed_backend || defaults.distributedBackend
+        : defaults.distributedBackend,
     tensorParallelSize: Number(runtime.tensor_parallel_size ?? defaults.tensorParallelSize),
     pipelineParallelSize: Number(runtime.pipeline_parallel_size ?? defaults.pipelineParallelSize),
     vllmDtype: runtime.dtype || defaults.vllmDtype,
@@ -432,8 +433,8 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     vllmPrefixMatchUnit: Number(runtime.prefix_match_unit ?? defaults.vllmPrefixMatchUnit),
     vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
     vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",
-    vllmMtpEnabled: runtime.speculative_config?.method === "mtp",
-    vllmMtpTokens: Number(runtime.speculative_config?.num_speculative_tokens ?? 1),
+    mtpEnabled: runtime.speculative_config?.method === "mtp",
+    mtpTokens: Number(runtime.speculative_config?.num_speculative_tokens ?? 1),
     reasoningLimitsEnabled: Boolean(value?.interaction?.reasoning),
     reasoningInstantBudget: Number(
       value?.interaction?.reasoning?.instant_budget ?? defaults.reasoningInstantBudget,

@@ -1270,3 +1270,39 @@ for (const viewport of viewports) {
     await expect(generated).toContainText('"model": "model-1"');
   });
 }
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`llama.cpp replicas have no backend select and offer MTP at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneEditor(page, viewport);
+    await openEditorStep(page, "Model and engine");
+    const engine = page.getByLabel("Runtime engine", { exact: false });
+    await expect(engine).toHaveValue("llama.cpp");
+    await expect(page.getByRole("combobox", { name: /^Backend/ })).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "llama-engine");
+
+    await openEditorStep(page, "Advanced");
+    await page.getByText("Runtime tuning", { exact: true }).click();
+    const mtp = page.getByRole("checkbox", { name: /MTP speculative decoding/ });
+    const tokens = page.getByRole("spinbutton", { name: /MTP draft tokens/ });
+    await expect(tokens).toBeDisabled();
+    await mtp.check();
+    await expect(tokens).toBeEnabled();
+    await tokens.fill("2");
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "llama-mtp");
+
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
+    expect(state.runtime.engine).toBe("llama.cpp");
+    expect(state.runtime.distributed_backend).toBeUndefined();
+    expect(state.runtime.speculative_config).toEqual({ method: "mtp", num_speculative_tokens: 2 });
+
+    await openEditorStep(page, "Model and engine");
+    await engine.selectOption("vllm");
+    const backend = page.getByRole("combobox", { name: /^Backend/ });
+    await expect(backend).toHaveValue("mp");
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "vllm-engine");
+  });
+}

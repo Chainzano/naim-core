@@ -59,7 +59,7 @@ naim::DesiredState BuildPlaneDesiredState(const std::string &plane_name) {
         {"materialization", {{"mode", "reference"}, {"local_path", "/models/demo"}}},
         {"served_model_name", plane_name + "-model"}}},
       {"runtime",
-       {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+       {{"engine", "llama.cpp"}, {"workers", 1}}},
       {"infer", {{"replicas", 1}}},
       {"skills", {{"enabled", true}, {"factory_skill_ids", json::array()}}},
       {"app", {{"enabled", false}}},

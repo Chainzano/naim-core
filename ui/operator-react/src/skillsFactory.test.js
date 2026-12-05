@@ -288,7 +288,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(buildDesiredStateV2FromForm(buildPlaneFormStateFromDesiredStateV2(original)).runtime.gpu_backend).toBe("cuda");
   });
 
-  it("preserves local Vulkan execution when saving an unrelated edit", () => {
+  it("preserves Vulkan and drops the legacy llama.cpp backend when saving an unrelated edit", () => {
     const original = buildDesiredStateV2FromForm(buildNewPlaneFormState());
     original.runtime.gpu_backend = "vulkan";
     original.runtime.distributed_backend = "local";
@@ -296,7 +296,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.systemPrompt = "Updated prompt";
     const saved = buildDesiredStateV2FromForm(form);
     expect(saved.runtime.gpu_backend).toBe("vulkan");
-    expect(saved.runtime.distributed_backend).toBe("local");
+    expect(saved.runtime.distributed_backend).toBeUndefined();
   });
 
   it("derives served model and server names from plane name by default", () => {
@@ -516,8 +516,8 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.modelPath = "/models/qwen";
     form.runtimeEngine = "vllm";
     form.distributedBackend = "mp";
-    form.vllmMtpEnabled = true;
-    form.vllmMtpTokens = 1;
+    form.mtpEnabled = true;
+    form.mtpTokens = 1;
     form.vllmPrefixCachingEnabled = false;
     form.maxNumBatchedTokens = 4096;
 
@@ -530,10 +530,33 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(desiredState.runtime.max_num_batched_tokens).toBe(4096);
 
     const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
-    expect(reparsed.vllmMtpEnabled).toBe(true);
-    expect(reparsed.vllmMtpTokens).toBe(1);
+    expect(reparsed.mtpEnabled).toBe(true);
+    expect(reparsed.mtpTokens).toBe(1);
     expect(reparsed.vllmPrefixCachingEnabled).toBe(false);
     expect(reparsed.maxNumBatchedTokens).toBe(4096);
+  });
+
+  it("round-trips llama.cpp MTP speculative decoding without a distributed backend", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "llama-mtp-plane";
+    form.modelPath = "/models/qwen4.gguf";
+    form.runtimeEngine = "llama.cpp";
+    form.mtpEnabled = true;
+    form.mtpTokens = 2;
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.runtime.distributed_backend).toBeUndefined();
+    expect(desiredState.runtime.speculative_config).toEqual({
+      method: "mtp",
+      num_speculative_tokens: 2,
+    });
+    const reparsed = buildPlaneFormStateFromDesiredStateV2({
+      ...desiredState,
+      runtime: { ...desiredState.runtime, distributed_backend: "llama_rpc" },
+    });
+    expect(reparsed.mtpEnabled).toBe(true);
+    expect(reparsed.mtpTokens).toBe(2);
+    expect(buildDesiredStateV2FromForm(reparsed).runtime.distributed_backend).toBeUndefined();
   });
 
   it("round-trips the vLLM prefix match unit through desired state v2", () => {

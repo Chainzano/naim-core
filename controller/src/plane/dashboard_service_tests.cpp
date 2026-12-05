@@ -704,7 +704,7 @@ void TestRuntimePayloadIncludesKvCacheBytes() {
 
   naim::RuntimeStatus runtime_status;
   runtime_status.plane_name = desired_state.plane_name;
-  runtime_status.runtime_backend = "llama-rpc-head";
+  runtime_status.runtime_backend = "llama-server";
   runtime_status.runtime_phase = "running";
   runtime_status.launch_ready = true;
   runtime_status.kv_cache_bytes = 3ULL * 1024ULL * 1024ULL * 1024ULL;
@@ -801,7 +801,7 @@ void TestPlaneScopedNodesIgnoreForeignRuntimeStatus() {
   naim::RuntimeStatus foreign_runtime_status;
   foreign_runtime_status.plane_name = "lt-cypher-ai";
   foreign_runtime_status.instance_name = "infer-lt-cypher-ai";
-  foreign_runtime_status.runtime_backend = "llama-rpc-head";
+  foreign_runtime_status.runtime_backend = "llama-server";
   foreign_runtime_status.runtime_phase = "running";
   foreign_runtime_status.launch_ready = true;
   observation.runtime_status_json =
@@ -867,7 +867,6 @@ void TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses() {
   desired_state.nodes.push_back(node);
   desired_state.gateway.listen_port = 8010;
   desired_state.inference.runtime_engine = "llama.cpp";
-  desired_state.inference.distributed_backend = "llama_rpc";
   desired_state.turboquant = naim::TurboQuantFeatureSpec{
     true,
     std::string("turbo4"),
@@ -888,7 +887,7 @@ void TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses() {
   naim::RuntimeStatus foreign_runtime_status;
   foreign_runtime_status.plane_name = "lt-cypher-ai";
   foreign_runtime_status.instance_name = "infer-lt-cypher-ai";
-  foreign_runtime_status.runtime_backend = "llama-rpc-head";
+  foreign_runtime_status.runtime_backend = "llama-server";
   foreign_runtime_status.runtime_phase = "running";
   foreign_runtime_status.launch_ready = true;
   foreign_runtime_status.turboquant_enabled = false;

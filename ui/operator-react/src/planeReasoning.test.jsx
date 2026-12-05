@@ -46,7 +46,7 @@ describe("plane reasoning limits", () => {
     for (const overrides of [
       { vllmReasoningParser: "deepseek_r1" },
       { vllmReasoningParser: "" },
-      { runtimeEngine: "llama.cpp", distributedBackend: "llama_rpc", vllmReasoningParser: "" },
+      { runtimeEngine: "llama.cpp", vllmReasoningParser: "" },
     ]) {
       const state = buildDesiredStateV2FromForm(inklingForm({
         ...overrides,

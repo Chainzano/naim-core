@@ -203,7 +203,7 @@ int plane_desired_state_request_parser_tests() {
           {"version", 2},
           {"plane_name", "gamma"},
           {"plane_mode", "llm"},
-          {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+          {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
           {"artifacts_root", "var/artifacts"},
       });
       Expect(parsed.source_label == "api/v2", "raw v2 body should map to api/v2");

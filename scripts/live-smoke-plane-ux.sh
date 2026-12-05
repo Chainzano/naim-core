@@ -188,7 +188,6 @@ write_payloads() {
     },
     "runtime": {
       "engine": "llama.cpp",
-      "distributed_backend": "llama_rpc",
       "workers": 1,
       "max_model_len": 8192,
       "max_num_seqs": 4,
