@@ -25,6 +25,19 @@ ScopedInteractionClientCancellation::~ScopedInteractionClientCancellation() {
   current_stop_ = previous_stop_;
 }
 
+ScopedInteractionClientDetach::ScopedInteractionClientDetach()
+    : previous_(ScopedInteractionClientCancellation::current_client_),
+      previous_stop_(ScopedInteractionClientCancellation::current_stop_) {
+  ScopedInteractionClientCancellation::current_client_ =
+      naim::platform::kInvalidSocket;
+  ScopedInteractionClientCancellation::current_stop_ = nullptr;
+}
+
+ScopedInteractionClientDetach::~ScopedInteractionClientDetach() {
+  ScopedInteractionClientCancellation::current_client_ = previous_;
+  ScopedInteractionClientCancellation::current_stop_ = previous_stop_;
+}
+
 bool ScopedInteractionClientCancellation::Disconnected() {
   if (current_stop_ != nullptr && *current_stop_ && (*current_stop_)())
     return true;

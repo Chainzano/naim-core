@@ -34,7 +34,10 @@ class OfficeTurnError final : public std::runtime_error {
 // A turn of a role on the task board of the plane office. The constructor
 // waits until an agent of the office takes the turn: roles with a lower
 // priority number go first. While the model call runs, the turn renews its
-// lease. Finish() ends the turn; a turn that is not finished is cancelled.
+// lease. Finish() ends the turn; a turn that is not finished is cancelled
+// when it is destroyed. The end of a turn does not depend on the client
+// connection, and a failed end request is sent again: an end that does not
+// reach the office keeps an office agent until the lease expires.
 // A plane without an office gives an inactive turn, and the call runs as
 // before. The constructor throws OfficeTurnError when the office refuses the
 // role, does not answer, or gives no turn in `wait_limit`.
@@ -43,6 +46,9 @@ class PlaneOfficeTurn final {
   static constexpr auto kRenewInterval = std::chrono::seconds(10);
   static constexpr auto kPollInterval = std::chrono::seconds(1);
   static constexpr int kWaitSliceMs = 20000;
+  static constexpr int kReleaseAttempts = 3;
+  static constexpr auto kReleaseBackoff = std::chrono::milliseconds(200);
+  static constexpr auto kReleaseTime = std::chrono::seconds(2);
 
   PlaneOfficeTurn(OfficeTransport& transport,
                   const OfficeTurnRequest& request,
@@ -66,6 +72,7 @@ class PlaneOfficeTurn final {
  private:
   void WaitForLease(std::chrono::milliseconds wait_limit);
   void Cancel();
+  void Release(const std::string& action, const std::string& body);
   void StopRenewal();
   void RenewLoop();
 

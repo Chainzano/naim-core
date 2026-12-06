@@ -1,6 +1,7 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -11,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "http/scoped_interaction_client_cancellation.h"
 #include "office/plane_office_call_turn.h"
 #include "office/plane_office_service.h"
 #include "office/plane_office_stream.h"
@@ -71,7 +73,10 @@ void ProxyErrors() {
   std::filesystem::remove(db_path);
 }
 
-// An office that answers from a script and records the requests.
+// An office that answers from a script and records the requests that reach
+// it. An answer with status 0 is a transport failure. As in the controller
+// transport, a request does not reach the office after the client of the
+// thread left.
 class ScriptedOffice final : public naim::controller::OfficeTransport {
  public:
   void Answer(int status, const nlohmann::json& body) {
@@ -84,6 +89,7 @@ class ScriptedOffice final : public naim::controller::OfficeTransport {
                     const std::string& suffix,
                     const std::map<std::string, std::string>& query,
                     const std::string& body) override {
+    ScopedInteractionClientCancellation::Check();
     calls.push_back(method + " " + suffix + (query.contains("wait_ms") ? "?wait" : "") +
                     (body.empty() || body == "{}" ? "" : " " + body));
     if (answers_.empty()) {
@@ -94,12 +100,30 @@ class ScriptedOffice final : public naim::controller::OfficeTransport {
     }
     auto response = answers_.front();
     answers_.pop_front();
+    if (response.status_code == 0) {
+      throw std::runtime_error("connection refused");
+    }
     return response;
   }
   std::vector<std::string> calls;
 
  private:
   std::deque<HttpResponse> answers_;
+};
+
+// A transport that a call turn owns and that sends to a scripted office.
+class ForwardingOffice final : public naim::controller::OfficeTransport {
+ public:
+  explicit ForwardingOffice(ScriptedOffice& office) : office_(office) {}
+  HttpResponse Send(const std::string& method,
+                    const std::string& suffix,
+                    const std::map<std::string, std::string>& query,
+                    const std::string& body) override {
+    return office_.Send(method, suffix, query, body);
+  }
+
+ private:
+  ScriptedOffice& office_;
 };
 
 void OfficeCallTurns() {
@@ -148,6 +172,24 @@ void OfficeCallTurns() {
   Expect(office->calls.front() ==
              R"(POST /tasks {"origin":"interaction","role":"dialogue","title":"request-1"})",
          "a turn without a task title must use the request ID");
+  // The call fails after the client left: the turn still ends on the office.
+  ScriptedOffice kept;
+  kept.Answer(201, {{"id", "task-2"}, {"state", "ready"}});
+  kept.Answer(200, {{"id", "task-2"}, {"state", "leased"}, {"lease_id", "lease-2"}});
+  bool client_left = false;
+  const std::function<bool()> stopped = [&] { return client_left; };
+  try {
+    const ScopedInteractionClientCancellation cancellation(stopped);
+    auto turn = PlaneOfficeCallTurn::Take(
+        {{"x-naim-office-role", "analysis"}}, "service_account:sentinel", "request-2",
+        "interaction", std::chrono::seconds(5),
+        [&] { return std::make_unique<ForwardingOffice>(kept); });
+    client_left = true;
+    throw std::runtime_error("the stream failed");
+  } catch (const std::runtime_error&) {
+  }
+  Expect(kept.calls.size() == 3 && kept.calls[2] == "POST /tasks/task-2/cancel",
+         "a call that fails after the client left must cancel its turn");
 }
 
 void OfficeTurns() {
@@ -200,6 +242,70 @@ void OfficeTurns() {
     { PlaneOfficeTurn turn(office, request, std::chrono::seconds(5)); }
     Expect(office.calls.size() == 3 && office.calls[2] == "POST /tasks/task-8/cancel",
            "a turn that is not finished must be cancelled");
+  }
+  {
+    // A failed end request is sent again.
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-11"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-11"}, {"state", "leased"}, {"lease_id", "lease-3"}});
+    office.Answer(503, {{"status", "error"}, {"error", {{"code", "office_unavailable"}}}});
+    office.Answer(0, nlohmann::json::object());
+    office.Answer(200, {{"id", "task-11"}, {"state", "done"}});
+    PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+    turn.Finish(true, "done");
+    const std::string finish =
+        R"(POST /tasks/task-11/finish {"lease_id":"lease-3","ok":true,"reason":"done"})";
+    Expect(office.calls.size() == 5 && office.calls[2] == finish && office.calls[3] == finish &&
+               office.calls[4] == finish,
+           "a failed finish must be sent again");
+  }
+  {
+    // The number of end requests has a limit, and a refusal is not sent again.
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-12"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-12"}, {"state", "leased"}, {"lease_id", "lease-4"}});
+    for (int i = 0; i < 4; ++i) {
+      office.Answer(503, {{"status", "error"}, {"error", {{"code", "office_unavailable"}}}});
+    }
+    { PlaneOfficeTurn turn(office, request, std::chrono::seconds(5)); }
+    Expect(office.calls.size() == 2 + PlaneOfficeTurn::kReleaseAttempts &&
+               office.calls.back() == "POST /tasks/task-12/cancel",
+           "a failed cancel must be sent again up to the limit");
+
+    ScriptedOffice refusing;
+    refusing.Answer(201, {{"id", "task-13"}, {"state", "ready"}});
+    refusing.Answer(200, {{"id", "task-13"}, {"state", "leased"}, {"lease_id", "lease-5"}});
+    refusing.Answer(409, {{"error", "lease_lost"}});
+    PlaneOfficeTurn turn(refusing, request, std::chrono::seconds(5));
+    turn.Finish(false, "failed");
+    Expect(refusing.calls.size() == 3, "a refused finish must not be sent again");
+  }
+  {
+    // The stream closes the client connection before the turn ends.
+    ScriptedOffice office;
+    office.Answer(201, {{"id", "task-14"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-14"}, {"state", "leased"}, {"lease_id", "lease-6"}});
+    bool client_left = false;
+    const std::function<bool()> stopped = [&] { return client_left; };
+    const ScopedInteractionClientCancellation cancellation(stopped);
+    {
+      PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+      client_left = true;
+      turn.Finish(true, "stream ended");
+    }
+    Expect(office.calls.size() == 3 &&
+               office.calls[2] ==
+                   R"(POST /tasks/task-14/finish {"lease_id":"lease-6","ok":true,"reason":"stream ended"})",
+           "a turn must finish after the client left");
+    client_left = false;
+    office.Answer(201, {{"id", "task-15"}, {"state", "ready"}});
+    office.Answer(200, {{"id", "task-15"}, {"state", "leased"}, {"lease_id", "lease-7"}});
+    {
+      PlaneOfficeTurn turn(office, request, std::chrono::seconds(5));
+      client_left = true;
+    }
+    Expect(office.calls.size() == 6 && office.calls[5] == "POST /tasks/task-15/cancel",
+           "a leased turn must be cancelled when it ends after the client left");
   }
   {
     ScriptedOffice office;
