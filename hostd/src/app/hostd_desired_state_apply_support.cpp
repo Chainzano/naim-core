@@ -1481,6 +1481,32 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     }
   };
 
+  // The applied state is saved before this wait, because the wait reads it. A
+  // retry after a failed wait thus finds no local changes, and it must wait
+  // again: otherwise it reports a runtime that does not start as applied.
+  const auto wait_for_runtime_ready = [&] {
+    maybe_publish_progress(
+        "waiting-runtime-ready",
+        "Waiting for runtime readiness",
+        "Runtime was started; waiting for infer and worker observation to converge.",
+        97,
+        plane_name,
+        node_name);
+    if (NodeHasInferInstance(desired_node_state)) {
+      local_runtime_state_support_.WaitForLocalRuntimeStatus(
+          state_root,
+          node_name,
+          plane_name,
+          kRuntimeReadyTimeout);
+    }
+    local_runtime_state_support_.WaitForLocalInstanceRuntimeStatuses(
+        state_root,
+        node_name,
+        plane_name,
+        apply_plan_support_.ExpectedRuntimeStatusCountForComposePlan(compose_plan),
+        kRuntimeReadyTimeout);
+  };
+
   const auto app_image_targets = current_local_state.has_value()
       ? HostdDesiredStateApplyPlanSupport::AppImageUpdateTargets(*current_local_state, desired_node_state)
       : std::vector<std::string>{};
@@ -1597,6 +1623,9 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     }
     local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
     local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
+    if (compose_mode == ComposeMode::Exec && !desired_node_state.instances.empty()) {
+      wait_for_runtime_ready();
+    }
     maybe_publish_progress(
         "completed",
         "Assignment complete",
@@ -1677,26 +1706,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
   local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
   local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
   if (compose_mode == ComposeMode::Exec) {
-    maybe_publish_progress(
-        "waiting-runtime-ready",
-        "Waiting for runtime readiness",
-        "Runtime was started; waiting for infer and worker observation to converge.",
-        97,
-        plane_name,
-        node_name);
-    if (NodeHasInferInstance(desired_node_state)) {
-      local_runtime_state_support_.WaitForLocalRuntimeStatus(
-          state_root,
-          node_name,
-          plane_name,
-          kRuntimeReadyTimeout);
-    }
-    local_runtime_state_support_.WaitForLocalInstanceRuntimeStatuses(
-        state_root,
-        node_name,
-        plane_name,
-        apply_plan_support_.ExpectedRuntimeStatusCountForComposePlan(compose_plan),
-        kRuntimeReadyTimeout);
+    wait_for_runtime_ready();
     post_deploy_support_.RunIfNeeded(
         desired_node_state,
         node_name,
