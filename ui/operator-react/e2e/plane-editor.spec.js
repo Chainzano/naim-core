@@ -1403,3 +1403,86 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await capturePrism(page, "vllm-engine");
   });
 }
+
+// A stored plane with fields that the form does not show or that it puts
+// defaults in place of. A local fixture, not a production plane.
+const keepFieldsState = {
+  version: 2,
+  plane_name: "keep-fields-demo",
+  plane_mode: "llm",
+  protected: false,
+  runtime: { engine: "llama.cpp", gpu_backend: "cuda", workers: 1, max_model_len: 32768, max_num_seqs: 4, gpu_memory_utilization: 0.9, enable_prefix_caching: false },
+  network: { gateway_port: 18084, inference_port: 18094, server_name: "keep-fields-demo.local", rendezvous_port: 29500 },
+  placement: { execution_node: "buildhost" },
+  resources: { worker: { placement_mode: "auto", share_mode: "exclusive", gpu_fraction: 1, memory_cap_mb: 24576 }, shared_disk_gb: 40 },
+  model: {
+    source: { type: "library", ref: "Qwen/Qwen3.6-35B-A3B", path: LONG_SOURCE_PATH },
+    materialization: { mode: "reference", local_path: LONG_SOURCE_PATH, source_node_name: "store01", keep_source: true },
+    served_model_name: "keep-fields-demo",
+  },
+  interaction: {
+    system_prompt: "You answer about the demo.",
+    response_streaming_enabled: true,
+    default_response_language: "en",
+    supported_response_languages: ["en", "de"],
+    follow_user_language: false,
+  },
+  infer: { replicas: 1 },
+  skills: {
+    enabled: true,
+    image: "registry.example/naim/skills:demo",
+    publish: [{ host_port: 18200, container_port: 18200 }],
+    programs: { enabled: true, services: { cluster: "http://cluster.example:18300" } },
+  },
+  knowledge: {
+    enabled: true,
+    service_id: "kv_demo",
+    selection_mode: "latest",
+    selected_knowledge_ids: ["knowledge-1"],
+    context_policy: { include_graph: false, max_graph_depth: 1, token_budget: 512 },
+  },
+  app: { enabled: false },
+};
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`a plane edit saves only the changed fields at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const writes = [];
+    await mockApi(page, {
+      planes: [{ name: "keep-fields-demo", state: "stopped", plane_mode: "llm", generation: 3, applied_generation: 3 }],
+      handle: (route, path, json) => {
+        if (path !== "/api/v1/planes/keep-fields-demo") return undefined;
+        const method = route.request().method();
+        if (method !== "GET") writes.push({ method, body: route.request().postDataJSON() });
+        return json({ name: "keep-fields-demo", plane_name: "keep-fields-demo", state: "stopped", desired_state_v2: keepFieldsState });
+      },
+    });
+    await page.goto("/planes/keep-fields-demo/edit?step=advanced");
+    await expect(page.getByRole("heading", { name: "Edit plane keep-fields-demo", exact: true })).toBeVisible();
+    await expect(page.locator(".editor-copy")).toHaveText(
+      "Saving stages only the fields that you change. Other stored fields stay as they are. The Advanced step shows the desired state after save.",
+    );
+
+    // A save without changes sends nothing.
+    await page.getByRole("button", { name: "Save staged changes" }).click();
+    await expect(page.locator(".error-banner")).toHaveText("No changes to save.");
+    expect(writes).toEqual([]);
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "plane-edit-no-changes");
+
+    await page.locator("summary", { hasText: "Runtime tuning" }).click();
+    const maxNumSeqs = page.getByRole("spinbutton", { name: /^Max num seqs/ });
+    await maxNumSeqs.fill("8");
+    await page.getByText("Generated JSON", { exact: true }).click();
+    await expect(page.getByText("Desired state v2 JSON after save", { exact: true })).toBeVisible();
+    const preview = JSON.parse(await page.locator("#plane-editor-json").inputValue());
+    expect(preview).toEqual({ ...keepFieldsState, runtime: { ...keepFieldsState.runtime, max_num_seqs: 8 } });
+    await expectNoHorizontalOverflow(page);
+    await page.locator("#plane-editor-json").scrollIntoViewIfNeeded();
+    await capturePrism(page, "plane-edit-json-after-save");
+
+    await page.getByRole("button", { name: "Save staged changes" }).click();
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes[0]).toEqual({ method: "PATCH", body: { patch: { runtime: { max_num_seqs: 8 } } } });
+  });
+}
