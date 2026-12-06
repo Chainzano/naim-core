@@ -7,6 +7,7 @@ import { MODEL_LIBRARY_GGUF_QUANTIZATIONS, countModelsUsedByRunningPlanes, defau
 import { formatPlaneDashboardSkillsSummary } from "../planeSkills.js";
 import { buildDesiredStateV2FromForm } from "../planeEditor/desiredState.js";
 import { buildHostNodeOptions } from "../planeEditor/formHelpers.js";
+import { buildPlaneFormPatch, buildStoredPlaneDialogFields, hasStoredPlaneBase } from "../planeEditor/formPatch.js";
 import { buildNewPlaneFormStateWithNodes, buildPlaneFormStateFromDesiredStateV2, isDesiredStateV2 } from "../planeEditor/formState.js";
 import { validatePlaneV2Form } from "../planeEditor/validation.js";
 import { publicPath } from "../publicPath.js";
@@ -1456,6 +1457,8 @@ export function useOperatorState() {
           planeState: "",
           text: JSON.stringify(buildDesiredStateV2FromForm(form), null, 2),
           form,
+          storedState: null,
+          formBaseState: null,
           originalSkillsEnabled: false,
           showValidation: false,
           busy: false,
@@ -1467,16 +1470,19 @@ export function useOperatorState() {
         planeName === selectedPlane && planeDetail
           ? planeDetail
           : await fetchJson(planePath(planeName));
+      const storedState = isDesiredStateV2(payload?.desired_state_v2)
+        ? payload.desired_state_v2
+        : null;
+      const form = storedState ? buildPlaneFormStateFromDesiredStateV2(storedState) : null;
       setPlaneDialog({
         open: true,
         mode,
         planeName,
         planeState: payload?.state || "",
-        text: JSON.stringify(payload.desired_state_v2 || payload.desired_state || {}, null, 2),
-        form: payload.desired_state_v2
-          ? buildPlaneFormStateFromDesiredStateV2(payload.desired_state_v2)
-          : null,
-        originalSkillsEnabled: Boolean(payload?.desired_state_v2?.skills?.enabled),
+        text: JSON.stringify(storedState || payload.desired_state || {}, null, 2),
+        form,
+        ...buildStoredPlaneDialogFields(storedState, form),
+        originalSkillsEnabled: Boolean(storedState?.skills?.enabled),
         showValidation: false,
         busy: false,
         error: "",
@@ -1517,10 +1523,18 @@ export function useOperatorState() {
           return;
         }
       }
-      const requestBody = isDesiredStateV2(desiredState)
-        ? { desired_state_v2: desiredState }
-        : { desired_state: desiredState };
-      const method = planeDialog.mode === "edit" ? "PUT" : "POST";
+      // A form edit of a stored plane sends only the changed fields, so the
+      // stored fields that the form does not show stay as they are.
+      const patch = hasStoredPlaneBase(planeDialog) ? buildPlaneFormPatch(planeDialog) : null;
+      if (patch && Object.keys(patch).length === 0) {
+        throw new Error("No changes to save.");
+      }
+      const requestBody = patch
+        ? { patch }
+        : isDesiredStateV2(desiredState)
+          ? { desired_state_v2: desiredState }
+          : { desired_state: desiredState };
+      const method = patch ? "PATCH" : planeDialog.mode === "edit" ? "PUT" : "POST";
       const path =
         planeDialog.mode === "edit"
           ? planePath(planeDialog.planeName)

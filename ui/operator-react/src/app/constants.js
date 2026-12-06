@@ -49,6 +49,10 @@ export const EMPTY_PLANE_DIALOG = {
   planeState: "",
   text: "",
   form: null,
+  // Edit of a stored plane: the stored desired state and the form output when
+  // the editor opened. A save sends only the form changes (see formPatch.js).
+  storedState: null,
+  formBaseState: null,
   originalSkillsEnabled: false,
   showValidation: false,
   busy: false,

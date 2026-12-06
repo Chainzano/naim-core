@@ -1,5 +1,5 @@
-import { buildDesiredStateV2FromForm } from "./desiredState.js";
 import { buildHostNodeOptions } from "./formHelpers.js";
+import { buildPlaneDialogDesiredState } from "./formPatch.js";
 import { buildNewPlaneFormState } from "./formState.js";
 
 export function buildNodeInputListId(fieldName) {
@@ -29,7 +29,7 @@ export function updatePlaneDialogForm(setDialog, update) {
     return {
       ...current,
       form: nextForm,
-      text: JSON.stringify(buildDesiredStateV2FromForm(nextForm), null, 2),
+      text: JSON.stringify(buildPlaneDialogDesiredState(current, nextForm), null, 2),
       error: "",
     };
   });

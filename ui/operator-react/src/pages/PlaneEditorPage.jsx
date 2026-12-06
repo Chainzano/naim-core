@@ -41,11 +41,14 @@ export function PlaneEditor({
     : { errors: [], warnings: [] };
   const index = stepIndex(step);
   const title = dialog.mode === "new" ? "New plane" : `Edit plane ${dialog.planeName}`;
+  const editCopy = "Saving stages only the fields that you change. Other stored fields stay as they are.";
   const editorCopy = !showFormBuilder
     ? "This plane uses desired state v1. Edit its JSON and stage it in the controller. Runtime changes apply after Start plane."
     : dialog.mode === "edit" && dialog.planeState === "running"
-      ? "Saving stages the new desired state in the controller. You can restart the running plane right after save so that the change takes effect."
-      : "Saving stages the desired state in the controller. The Advanced step shows the generated JSON.";
+      ? `${editCopy} You can restart the running plane right after save so that the change takes effect.`
+      : dialog.mode === "edit"
+        ? `${editCopy} The Advanced step shows the desired state after save.`
+        : "Saving stages the desired state in the controller. The Advanced step shows the generated JSON.";
   const saveLabel = dialog.mode === "new"
     ? "Create plane"
     : dialog.planeState === "running"
@@ -120,7 +123,9 @@ export function PlaneEditor({
         <details className="plane-advanced-section plane-generated-json-section">
           <summary className="plane-advanced-summary">Generated JSON</summary>
           <div className="plane-advanced-body">
-            <label className="field-label" htmlFor="plane-editor-json">Generated desired state v2 JSON</label>
+            <label className="field-label" htmlFor="plane-editor-json">
+              {dialog.mode === "edit" ? "Desired state v2 JSON after save" : "Generated desired state v2 JSON"}
+            </label>
             <textarea id="plane-editor-json" className="editor-textarea" value={dialog.text} readOnly spellCheck="false" />
           </div>
         </details>
