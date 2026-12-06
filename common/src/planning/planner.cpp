@@ -529,13 +529,13 @@ void AppendPlaneLinkServices(NodeComposePlan& plan, const DesiredState& state) {
     service.image = link.image;
     if (out) {
       service.name = link.name;
-      service.command = "/runtime/bin/naim-inferctl plane-link out --listen-port " + port +
+      service.command = "/runtime/bin/naim-plane-link out --listen-port " + port +
                         " --target " +
                         (link.to_address.empty() ? link.to_node : link.to_address) + ":" + port;
     } else {
       service.name = "link-" + link.name;
       service.depends_on = {link.name};
-      service.command = "/runtime/bin/naim-inferctl plane-link in --listen-port " + port +
+      service.command = "/runtime/bin/naim-plane-link in --listen-port " + port +
                         " --target " + link.name + ":" + port;
       // Without the link address, hostd stops the apply with an error (see
       // HostdDesiredStateApplySupport::RequireNodeComposePlan).

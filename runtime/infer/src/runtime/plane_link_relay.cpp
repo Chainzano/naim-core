@@ -146,6 +146,38 @@ void PlaneLinkRelay::ParseTarget(const std::string& value, std::string* host, in
   *port = number;
 }
 
+PlaneLinkRelay::Options PlaneLinkRelay::ParseArguments(int argc, const char* const* argv) {
+  Options options;
+  if (argc < 2 || (std::string(argv[1]) != "in" && std::string(argv[1]) != "out")) {
+    throw std::invalid_argument("the first argument must be in or out");
+  }
+  options.mode = std::string(argv[1]) == "in" ? Mode::In : Mode::Out;
+  std::string target;
+  for (int index = 2; index < argc; ++index) {
+    const std::string option = argv[index];
+    if (index + 1 >= argc) {
+      throw std::invalid_argument(option + " requires a value");
+    }
+    const std::string value = argv[++index];
+    if (option == "--listen-port") {
+      std::size_t used = 0;
+      options.listen_port = std::stoi(value, &used);
+      if (used != value.size() || options.listen_port <= 0 || options.listen_port > 65535) {
+        throw std::invalid_argument("wrong --listen-port: " + value);
+      }
+    } else if (option == "--target") {
+      target = value;
+    } else {
+      throw std::invalid_argument("unknown argument: " + option);
+    }
+  }
+  if (options.listen_port == 0 || target.empty()) {
+    throw std::invalid_argument("--listen-port and --target are required");
+  }
+  ParseTarget(target, &options.target_host, &options.target_port);
+  return options;
+}
+
 void PlaneLinkRelay::Pipe(int first, int second) {
   std::array<pollfd, 2> fds{{{first, POLLIN, 0}, {second, POLLIN, 0}}};
   std::array<bool, 2> open{true, true};

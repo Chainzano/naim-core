@@ -1504,9 +1504,8 @@ int desired_state_v2_validator_tests() {
                  in_service->published_ports.size() == 1 &&
                  in_service->published_ports.front().host_ip == "10.102.0.9" &&
                  in_service->environment.at("NAIM_PLANE_LINK_KEY") == "link-key" &&
-                 in_service->command.find("plane-link in --listen-port " + port +
-                                          " --target infer-llama-backend-b:" + port) !=
-                     std::string::npos,
+                 in_service->command == "/runtime/bin/naim-plane-link in --listen-port " + port +
+                                            " --target infer-llama-backend-b:" + port,
              "plane-link: link-in service");
       const auto in_yaml = naim::RenderComposeYaml(*in_plan);
       Expect(in_yaml.find("\"10.102.0.9:" + port + ":" + port + "\"") != std::string::npos,
@@ -1518,8 +1517,8 @@ int desired_state_v2_validator_tests() {
       Expect(out_service != out_plan->services.end() &&
                  out_service->inference_component == naim::InferenceComponent::Link &&
                  out_service->published_ports.empty() && out_service->volumes.empty() &&
-                 out_service->command.find("plane-link out --listen-port " + port +
-                                           " --target 10.102.0.9:" + port) != std::string::npos,
+                 out_service->command == "/runtime/bin/naim-plane-link out --listen-port " +
+                                             port + " --target 10.102.0.9:" + port,
              "plane-link: link-out service has the name of the replica");
       naim::RenderComposeYaml(*out_plan);
       auto reported = replica_assignment;

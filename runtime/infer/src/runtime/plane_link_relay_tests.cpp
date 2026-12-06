@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -133,6 +134,39 @@ int plane_link_relay_tests() {
     Expect(thrown, std::string("wrong target ") + wrong);
   }
   std::cout << "ok: plane link target\n";
+
+  {
+    const char* in_args[] = {"naim-plane-link", "in", "--listen-port", "28686",
+                             "--target", "infer-plane-b:28686"};
+    const auto options = PlaneLinkRelay::ParseArguments(6, in_args);
+    Expect(options.mode == PlaneLinkRelay::Mode::In && options.listen_port == 28686 &&
+               options.target_host == "infer-plane-b" && options.target_port == 28686 &&
+               options.key.empty(),
+           "link-in arguments");
+    const char* out_args[] = {"naim-plane-link", "out", "--target", "10.102.0.2:28686",
+                              "--listen-port", "28686"};
+    Expect(PlaneLinkRelay::ParseArguments(6, out_args).mode == PlaneLinkRelay::Mode::Out,
+           "link-out arguments in any order");
+    const std::vector<std::vector<const char*>> wrong_args = {
+        {"naim-plane-link"},
+        {"naim-plane-link", "both", "--listen-port", "1", "--target", "a:1"},
+        {"naim-plane-link", "in", "--target", "a:1"},
+        {"naim-plane-link", "in", "--listen-port", "1"},
+        {"naim-plane-link", "in", "--listen-port", "0", "--target", "a:1"},
+        {"naim-plane-link", "in", "--listen-port", "1x", "--target", "a:1"},
+        {"naim-plane-link", "in", "--listen-port", "1", "--target"},
+        {"naim-plane-link", "in", "--listen-port", "1", "--target", "a:1", "--key", "k"}};
+    for (const auto& args : wrong_args) {
+      bool thrown = false;
+      try {
+        PlaneLinkRelay::ParseArguments(static_cast<int>(args.size()), args.data());
+      } catch (const std::exception&) {
+        thrown = true;
+      }
+      Expect(thrown, "wrong arguments are refused (" + std::to_string(args.size()) + ")");
+    }
+  }
+  std::cout << "ok: plane link arguments\n";
 
   const int echo = StartEchoServer();
   const int in_port = FreePort();

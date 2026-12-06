@@ -16,7 +16,6 @@
 #include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/llama_server_runtime.h"
 #include "runtime/local_runtime.h"
-#include "runtime/plane_link_relay.h"
 #include "runtime/vllm_launch_argument_builder.h"
 #include "runtime/vllm_runtime.h"
 #include "naim/runtime/model_adapter.h"
@@ -1988,16 +1987,6 @@ int InferApp::Run() {
     const InferCommandLineOptions args = InferCommandLine().Parse(argc_, argv_);
     if (args.command == "probe-url") {
       return ProbeUrl(args.probe_url) ? 0 : 1;
-    }
-    if (args.command == "plane-link") {
-      PlaneLinkRelay::Options link;
-      link.mode = args.plane_link_mode == "in" ? PlaneLinkRelay::Mode::In
-                                               : PlaneLinkRelay::Mode::Out;
-      link.listen_port = args.listen_port;
-      PlaneLinkRelay::ParseTarget(args.target, &link.target_host, &link.target_port);
-      const char* key = std::getenv("NAIM_PLANE_LINK_KEY");
-      link.key = key == nullptr ? "" : key;
-      return PlaneLinkRelay(std::move(link)).Run();
     }
 
     if (args.command == "list-profiles") {
