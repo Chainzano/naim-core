@@ -19,6 +19,27 @@ export function httpErrorMessage(status, payload, statusText = "") {
   return detail || payload?.status || statusText;
 }
 
+// A 401 from the controller means that the session is gone (it expired, or
+// the user signed out in another tab). The operator state registers one
+// handler that signs out at once and shows the sign-in page.
+let unauthorizedHandler = null;
+
+export function onUnauthorized(handler) {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) {
+      unauthorizedHandler = null;
+    }
+  };
+}
+
+export function reportUnauthorized(status, payload) {
+  // A wrong Hugging Face token also gets 401. It is not a sign-out.
+  if (status === 401 && payload?.status !== "authentication_failed") {
+    unauthorizedHandler?.();
+  }
+}
+
 export function fetchJson(path, init = {}) {
   // Every string body in this UI is JSON; the controller rejects other types.
   const jsonBody = typeof init.body === "string" ? { "Content-Type": "application/json" } : {};
@@ -32,6 +53,7 @@ export function fetchJson(path, init = {}) {
   }).then(async (response) => {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
+      reportUnauthorized(response.status, payload);
       throw new HttpError(
         response.status,
         httpErrorMessage(response.status, payload, response.statusText),

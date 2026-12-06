@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { reportUnauthorized } from "./app/api.js";
 import {
   buildKnowledgeGraphRequest,
   KNOWLEDGE_GRAPH_LIMIT,
@@ -58,6 +59,7 @@ export function KnowledgeBaseSelectorModal({
           signal: controller.signal,
         });
         const payload = await response.json().catch(() => ({}));
+        reportUnauthorized(response.status, payload);
         if (!response.ok) {
           throw new Error(payload?.message || payload?.status || response.statusText);
         }
@@ -100,6 +102,7 @@ export function KnowledgeBaseSelectorModal({
           signal: controller.signal,
         });
         const payload = await response.json().catch(() => ({}));
+        reportUnauthorized(response.status, payload);
         if (response.ok) {
           setGraph(payload);
         }
