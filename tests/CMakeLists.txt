@@ -55,6 +55,10 @@ if(NAIM_ENABLE_TESTS)
       OpenSSL::Crypto
       ${NAIM_EXTRA_DEPENDS_LIB}
   )
+  # The plane link relay is not in naim-infer-runtime (it is the separate
+  # program naim-plane-link), so the tests always compile it.
+  target_sources(naim-tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/plane_link_relay.cpp")
   if(NAIM_ENABLE_LLAMA_RUNTIME)
     target_link_libraries(naim-tests PRIVATE naim-infer-runtime)
   else()
@@ -68,7 +72,6 @@ if(NAIM_ENABLE_TESTS)
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/gpu_memory_preflight.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_prewarm_profile.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/plane_link_relay.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"
     )
   endif()
