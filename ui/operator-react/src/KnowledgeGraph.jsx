@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { reportUnauthorized } from "./app/api.js";
 import { publicPath } from "./publicPath.js";
 import {
   categoryKey,
@@ -124,6 +125,7 @@ export function KnowledgeGraph({
         ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
       });
       const result = await response.json();
+      reportUnauthorized(response.status, result);
       if (!response.ok)
         throw new Error(
           response.status === 409
@@ -211,6 +213,7 @@ export function KnowledgeGraph({
       signal: controller.signal,
     })
       .then(async (response) => {
+        reportUnauthorized(response.status);
         if (!response.ok)
           throw new Error(
             "Unable to open this record. Try selecting it again.",

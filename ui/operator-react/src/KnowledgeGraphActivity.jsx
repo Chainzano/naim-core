@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { reportUnauthorized } from "./app/api.js";
 import { appendActivity } from "./knowledgeGraphActivity.js";
 
 export function KnowledgeGraphActivity({ api, onEvents, onReset, motion }) {
@@ -44,6 +45,7 @@ export function KnowledgeGraphActivity({ api, onEvents, onReset, motion }) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ...cursor.current, limit: 512 }),
           });
+          reportUnauthorized(response.status);
           if (!response.ok) throw new Error("Activity unavailable");
           const result = await response.json();
           if (stopped) return;

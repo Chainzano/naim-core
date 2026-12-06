@@ -15,7 +15,7 @@ import { buildSkillsFactoryGroupTree, collectSkillsFactoryTreePaths, formatSkill
 import { hostObservationItemsFromPayload, mergeTelemetryIntoObservationPayload } from "../telemetryHostObservations.js";
 import { applyTelemetrySnapshotMetadata, createTelemetryStore, enrichTelemetryFrames, reduceTelemetryStore, selectTelemetryFrames, updateTelemetryBrowserLatency } from "../telemetryStore.js";
 import { buildTelemetryBrowserLatency, latestTelemetryFramesByNode, maxTelemetryReceiveDelayMs, parseTelemetryEventPayload, telemetryFramesFromSnapshot } from "../telemetryStreamClient.js";
-import { consumeEventStream, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, planeKnowledgeVaultPath, planePath, queryPath, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
+import { consumeEventStream, fetchJson, hostdHostsPath, interactionPath, knowledgeVaultPath, modelLibraryJobsPath, modelLibraryPath, onUnauthorized, planeKnowledgeVaultPath, planePath, queryPath, reportUnauthorized, skillsFactoryPath, skillsPath, trainingPath, userStoragePath } from "./api.js";
 import { AUTO_REFRESH_MS, EMPTY_PLANE_DIALOG, EVENT_LIMIT, FLEET_REFRESH_MS, MODEL_LIBRARY_ACTIVE_POLL_MS, MODEL_LIBRARY_BACKGROUND_POLL_MS, MODEL_LIBRARY_DELETE_POLL_ATTEMPTS, MODEL_LIBRARY_DELETE_POLL_MS, MODEL_LIBRARY_JOB_PAGE_SIZE, MODEL_LIBRARY_PAGE_SIZE, REFRESH_DEBOUNCE_MS, REFRESH_EVENT_NAMES } from "./constants.js";
 import { parseLineSeparatedValues, renderLineSeparatedValues } from "./format.js";
 import { isModelLibraryBaseGguf, isModelLibraryVllmModelDirectory, modelLibraryQuantizationOptionsForItem } from "./modelLibraryView.js";
@@ -319,7 +319,6 @@ export function useOperatorState() {
     setHuggingFaceToken("");
     setHuggingFaceError("");
     setTrainingJobs([]);
-    setTrainingBusy("");
     setSkillsFactory({
       items: [],
       groups: [],
@@ -363,6 +362,24 @@ export function useOperatorState() {
     setSshKeys([]);
     setAuthError("");
   }
+  // Any request that gets 401 while the user is signed in ends the session
+  // at once: the protected data goes, and the app shows the sign-in page.
+  // The URL stays, so the user comes back to the same page after sign-in.
+  // A 401 during sign-in is a failed sign-in, and its error message stays.
+  const signedInRef = useRef(false);
+  signedInRef.current = authState.authenticated;
+  const handleUnauthorizedRef = useRef(handleUnauthorized);
+  handleUnauthorizedRef.current = handleUnauthorized;
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        if (signedInRef.current) {
+          signedInRef.current = false;
+          handleUnauthorizedRef.current();
+        }
+      }),
+    [],
+  );
   async function refreshAuthState() {
     const payload = await fetchJson("/api/v1/auth/state");
     const nextState = {
@@ -1651,6 +1668,7 @@ export function useOperatorState() {
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
+        reportUnauthorized(response.status, payload);
         throw new Error(
           payload?.message || payload?.error?.message || response.statusText,
         );
