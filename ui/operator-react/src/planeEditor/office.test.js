@@ -29,14 +29,15 @@ describe("plane editor office", () => {
       policies: { external: { allow: [{ tool: "device_action" }] } },
       rooms: [{ name: "Hands", tools: ["device_action"] }],
       roles: [
-        { name: "planner", prompt: "You plan.", priority: 5 },
-        { name: "classifier", prompt: "You classify.", tools: ["device_action"], priority: 0 },
+        { name: "planner", prompt: "You plan.", priority: 5, agents: 1 },
+        { name: "classifier", prompt: "You classify.", tools: ["device_action"], priority: 0, agents: 2 },
       ],
     };
     const form = buildPlaneFormStateFromDesiredStateV2(desiredState);
     expect(form.officeEnabled).toBe(true);
     expect(form.officeMaxAgents).toBe("6");
     expect(form.officeRoles.map((role) => role.priority)).toEqual(["5", "0"]);
+    expect(form.officeRoles.map((role) => role.agents)).toEqual(["1", "2"]);
 
     const saved = buildDesiredStateV2FromForm(form);
     expect(saved.office).toEqual(desiredState.office);
@@ -52,7 +53,7 @@ describe("plane editor office", () => {
     form.officeMaxAgents = "4";
     form.officeMaxActiveWorkers = "2";
     form.officeRoles = [
-      { ...newOfficeRole(), name: "classifier", priority: "0", prompt: "You classify." },
+      { ...newOfficeRole(), name: "classifier", priority: "0", agents: "2", prompt: "You classify." },
       { ...newOfficeRole(), name: "planner", prompt: "You plan." },
     ];
     expect(validatePlaneV2Form(form).errors.filter((item) => item.startsWith("Office"))).toEqual([]);
@@ -61,7 +62,7 @@ describe("plane editor office", () => {
       enabled: true,
       limits: { max_agents: 4, max_active_workers: 2 },
       roles: [
-        { name: "classifier", prompt: "You classify.", priority: 0 },
+        { name: "classifier", prompt: "You classify.", priority: 0, agents: 2 },
         { name: "planner", prompt: "You plan.", priority: 100 },
       ],
     });
@@ -80,6 +81,8 @@ describe("plane editor office", () => {
       { ...newOfficeRole(), name: "Bad Name", prompt: "x" },
       { ...newOfficeRole(), name: "planner", priority: "101", prompt: "x" },
       { ...newOfficeRole(), name: "planner", priority: "-1", prompt: "" },
+      { ...newOfficeRole(), name: "writer", agents: "0", prompt: "x" },
+      { ...newOfficeRole(), name: "reviewer", agents: "3", prompt: "x" },
     ];
     const errors = validatePlaneV2Form(form).errors.filter((item) => item.startsWith("Office"));
     expect(errors).toEqual([
@@ -89,6 +92,8 @@ describe("plane editor office", () => {
       "Office role planner: the name is used two times.",
       "Office role planner: the priority must be a whole number from 0 to 100.",
       "Office role planner: the prompt is required.",
+      "Office role writer: the agents must be empty or a whole number from 1 to 16.",
+      "Office roles: the agents of the roles must not exceed office max agents.",
     ]);
   });
 });

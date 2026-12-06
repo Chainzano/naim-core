@@ -92,6 +92,18 @@ export function OfficeSection() {
                     onChange={(event) => updateRole(index, "priority", event.target.value)}
                   />
                 </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.officeRoleAgents}>Agents</InfoLabel>
+                  <input
+                    className="text-input"
+                    type="number"
+                    min="1"
+                    max="16"
+                    placeholder="on demand"
+                    value={role.agents ?? ""}
+                    onChange={(event) => updateRole(index, "agents", event.target.value)}
+                  />
+                </label>
                 <button
                   className="ghost-button"
                   type="button"

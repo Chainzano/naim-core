@@ -123,6 +123,7 @@ void OfficeScheduler::Tick() {
                              .count());
   }
   store_.RefreshTasks();
+  store_.ReconcileAgents();
   if (!orchestrator_busy_.load()) {
     if (auto job = store_.NextOrchestratorJob()) {
       orchestrator_busy_ = true;

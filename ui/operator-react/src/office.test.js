@@ -12,6 +12,10 @@ import {
   officeKeys,
   officeRoute,
   rolePriorities,
+  roleColor,
+  roleColors,
+  OTHER_ROLE_COLOR,
+  STOPPED_ROLE_COLOR,
   officeSummary,
   placePeople,
   pointAlong,
@@ -150,6 +154,21 @@ describe("office view model", () => {
     expect(keys.map((key) => [key.id, key.home, key.where])).toEqual([["agent-1", true, "Rest room"], ["agent-2", false, "Hands"], ["agent-3", false, "Work office 1"]]);
     const priorities = rolePriorities([{ name: "researcher", priority: 0 }, { name: "writer" }]);
     expect(officeKeys(layout, agents, placePeople(layout, agents, {}), priorities).map((key) => key.priority)).toEqual([0, 100, 100]);
+  });
+
+  it("gives the roles of the office their own colors", () => {
+    const colors = roleColors([
+      { name: "researcher", priority: 100 },
+      { name: "action", priority: 10 },
+      { name: "analysis", priority: 0 },
+      { name: "reviewer" },
+    ]);
+    expect(Object.keys(colors)).toEqual(["analysis", "action", "researcher", "reviewer"]);
+    expect(new Set(Object.values(colors)).size).toBe(4);
+    expect(roleColor(colors, "analysis", "working")).toBe(colors.analysis);
+    expect(roleColor(colors, "analysis", "stopped")).toBe(STOPPED_ROLE_COLOR);
+    expect(roleColor(colors, "gone", "idle")).toBe(OTHER_ROLE_COLOR);
+    expect(roleColors()).toEqual({});
   });
 
   it("orders application turns like the task board", () => {

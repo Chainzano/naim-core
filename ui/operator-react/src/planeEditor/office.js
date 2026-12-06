@@ -8,11 +8,12 @@ import { LOWEST_ROLE_PRIORITY as OFFICE_ROLE_LOWEST_PRIORITY } from "../office.j
 export const OFFICE_DEFAULT_MAX_AGENTS = 8;
 export const OFFICE_DEFAULT_MAX_ACTIVE_WORKERS = 4;
 export const OFFICE_MAX_ROLES = 16;
+export const OFFICE_MAX_ROLE_AGENTS = 16;
 
 const ROLE_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
 export function newOfficeRole() {
-  return { name: "", priority: String(OFFICE_ROLE_LOWEST_PRIORITY), prompt: "", tools: [] };
+  return { name: "", priority: String(OFFICE_ROLE_LOWEST_PRIORITY), agents: "", prompt: "", tools: [] };
 }
 
 export function officeFormFields(value) {
@@ -26,6 +27,8 @@ export function officeFormFields(value) {
       ? office.roles.map((role) => ({
           name: String(role?.name || ""),
           priority: String(role?.priority ?? OFFICE_ROLE_LOWEST_PRIORITY),
+          // Empty: the office starts agents of the role when tasks wait.
+          agents: role?.agents == null ? "" : String(role.agents),
           prompt: String(role?.prompt || ""),
           tools: Array.isArray(role?.tools) ? role.tools : [],
         }))
@@ -62,6 +65,10 @@ export function buildOfficeDesiredState(form) {
     const entry = { name: String(role.name || "").trim(), prompt: String(role.prompt || "") };
     const priority = wholeNumber(role.priority);
     entry.priority = priority === null ? OFFICE_ROLE_LOWEST_PRIORITY : priority;
+    const agents = wholeNumber(role.agents);
+    if (agents !== null) {
+      entry.agents = agents;
+    }
     if (Array.isArray(role.tools) && role.tools.length > 0) {
       entry.tools = role.tools;
     }
@@ -95,6 +102,7 @@ export function validateOfficeForm(form) {
     errors.push(`Office roles: at most ${OFFICE_MAX_ROLES} roles.`);
   }
   const names = new Set();
+  let fixedAgents = 0;
   roles.forEach((role, index) => {
     const name = String(role.name || "").trim();
     const label = name || `#${index + 1}`;
@@ -108,11 +116,22 @@ export function validateOfficeForm(form) {
     if (priority === null || priority > OFFICE_ROLE_LOWEST_PRIORITY) {
       errors.push(`Office role ${label}: the priority must be a whole number from 0 to 100.`);
     }
+    if (String(role.agents ?? "").trim()) {
+      const agents = wholeNumber(role.agents);
+      if (agents === null || agents < 1 || agents > OFFICE_MAX_ROLE_AGENTS) {
+        errors.push(`Office role ${label}: the agents must be empty or a whole number from 1 to ${OFFICE_MAX_ROLE_AGENTS}.`);
+      } else {
+        fixedAgents += agents;
+      }
+    }
     if (!String(role.prompt || "").trim()) {
       errors.push(`Office role ${label}: the prompt is required.`);
     } else if (String(role.prompt).length > 8000) {
       errors.push(`Office role ${label}: the prompt must be at most 8000 characters.`);
     }
   });
+  if (maxAgents !== null && fixedAgents > maxAgents) {
+    errors.push("Office roles: the agents of the roles must not exceed office max agents.");
+  }
   return errors;
 }

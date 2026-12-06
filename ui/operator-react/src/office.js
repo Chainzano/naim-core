@@ -305,6 +305,29 @@ export function rolePriorities(roles = []) {
   return Object.fromEntries(roles.map((role) => [role.name, role.priority ?? LOWEST_ROLE_PRIORITY]));
 }
 
+export const ORCHESTRATOR_COLOR = "var(--plate)";
+// A role that is not in the office settings, for example the old role of an agent.
+export const OTHER_ROLE_COLOR = "#4f584d";
+export const STOPPED_ROLE_COLOR = "#7d857b";
+const ROLE_PALETTE = ["var(--blue)", "var(--line-training)", "var(--line-knowledge)", "var(--line-voice)", "var(--line-llm)"];
+
+// The color of each role in the office settings. The roles take the palette
+// colors in turn: role priority first, then the name. So the colors follow
+// the roles of the plane (for example analysis and action of SampleApp).
+export function roleColors(roles = []) {
+  const names = [...roles]
+    .sort((a, b) => (a.priority ?? LOWEST_ROLE_PRIORITY) - (b.priority ?? LOWEST_ROLE_PRIORITY) || a.name.localeCompare(b.name))
+    .map((role) => role.name);
+  return Object.fromEntries(names.map((name, index) => [name, ROLE_PALETTE[index % ROLE_PALETTE.length]]));
+}
+
+export function roleColor(colors, role, state) {
+  if (state === "stopped" || state === "blocked" || state === "failed") {
+    return STOPPED_ROLE_COLOR;
+  }
+  return colors[role] || OTHER_ROLE_COLOR;
+}
+
 export function officeKeys(layout, agents = [], positions = {}, priorities = {}) {
   return agents.map((agent) => {
     const roomId = positions[agent.id]?.room;

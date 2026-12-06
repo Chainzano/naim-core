@@ -62,7 +62,8 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
       config.roles.push_back(Role{role.value("name", std::string()),
                                   role.value("prompt", std::string()),
                                   StringList(role.value("tools", json::array())),
-                                  LimitValue(role, "priority", kLowestRolePriority)});
+                                  LimitValue(role, "priority", kLowestRolePriority),
+                                  LimitValue(role, "agents", 0)});
     }
   }
   const auto external =

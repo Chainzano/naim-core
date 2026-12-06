@@ -1904,8 +1904,9 @@ void DesiredStateV2Validator::ValidateOffice() const {
     const auto& roles = office.at("roles");
     if (!roles.is_array() || roles.size() > 16) fail("roles must be an array of at most 16 roles");
     std::set<std::string> names;
+    int fixed_agents = 0;
     for (const auto& role : roles) {
-      require_keys(role, {"name", "prompt", "tools", "priority"}, "roles entry");
+      require_keys(role, {"name", "prompt", "tools", "priority", "agents"}, "roles entry");
       const auto name = role.value("name", std::string());
       if (!std::regex_match(name, kName) || !names.insert(name).second)
         fail("roles entry needs a unique name that matches [a-z0-9][a-z0-9_-]{0,47}");
@@ -1914,12 +1915,22 @@ void DesiredStateV2Validator::ValidateOffice() const {
           (!role.at("priority").is_number_integer() || role.at("priority").get<int>() < 0 ||
            role.at("priority").get<int>() > 100))
         fail("roles." + name + ".priority must be an integer from 0 to 100");
+      // A fixed number of agents of the role. Without it, the office starts
+      // agents of the role when tasks wait.
+      if (role.contains("agents")) {
+        if (!role.at("agents").is_number_integer() || role.at("agents").get<int>() < 1 ||
+            role.at("agents").get<int>() > 16)
+          fail("roles." + name + ".agents must be an integer from 1 to 16");
+        fixed_agents += role.at("agents").get<int>();
+      }
       if (!role.contains("prompt") || !role.at("prompt").is_string() ||
           role.at("prompt").get<std::string>().empty())
         fail("roles." + name + ".prompt must be a non-empty string");
       text_field(role, "prompt", 8000, "roles." + name);
       require_tools(role, "roles." + name);
     }
+    if (fixed_agents > office.value("limits", nlohmann::json::object()).value("max_agents", 8))
+      fail("the agents of the roles must not exceed limits.max_agents");
   }
 
   if (office.contains("rooms")) {
