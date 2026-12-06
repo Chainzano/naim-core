@@ -1171,16 +1171,42 @@ void TestManagedInferenceRuntimeReady() {
   vllm.desired_state.inference.runtime_engine = "vllm";
   Expect(policy.IsRuntimeReady(vllm),
          "an isolated vLLM plane must accept managed inference");
+  for (auto parallel : {ready, vllm}) {
+    parallel.desired_state.inference.max_num_seqs = 3;
+    Expect(policy.IsRuntimeReady(parallel),
+           "an isolated plane with parallel sequences must accept managed "
+           "inference");
+  }
 
   const std::vector<std::pair<std::string, void (*)(Resolution &)>> refused = {
-      {"prompt cache", [](Resolution &value) { value.desired_state.inference.enable_prefix_caching = true; }},
-      {"two sequences", [](Resolution &value) { value.desired_state.inference.max_num_seqs = 2; }},
-      {"two replicas", [](Resolution &value) { value.status_payload["replica_groups_expected"] = 2; }},
-      {"unprotected plane", [](Resolution &value) { value.desired_state.protected_plane = false; }},
-      {"not ready", [](Resolution &value) { value.status_payload["ready"] = false; }},
-      {"hostd proxy", [](Resolution &value) { value.target->route_via_hostd_proxy = true; }},
+      {"prompt cache",
+       [](Resolution &value) {
+         value.desired_state.inference.enable_prefix_caching = true;
+       }},
+      {"parallel sequences with a prompt cache",
+       [](Resolution &value) {
+         value.desired_state.inference.max_num_seqs = 3;
+         value.desired_state.inference.enable_prefix_caching = true;
+       }},
+      {"no sequence",
+       [](Resolution &value) {
+         value.desired_state.inference.max_num_seqs = 0;
+       }},
+      {"two replicas",
+       [](Resolution &value) {
+         value.status_payload["replica_groups_expected"] = 2;
+       }},
+      {"unprotected plane",
+       [](Resolution &value) { value.desired_state.protected_plane = false; }},
+      {"not ready",
+       [](Resolution &value) { value.status_payload["ready"] = false; }},
+      {"hostd proxy",
+       [](Resolution &value) { value.target->route_via_hostd_proxy = true; }},
       {"no target", [](Resolution &value) { value.target.reset(); }},
-      {"other engine", [](Resolution &value) { value.desired_state.inference.runtime_engine = "sglang"; }},
+      {"other engine",
+       [](Resolution &value) {
+         value.desired_state.inference.runtime_engine = "sglang";
+       }},
   };
   for (const auto &[name, change] : refused) {
     auto value = ready;
