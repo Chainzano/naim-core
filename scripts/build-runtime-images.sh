@@ -212,7 +212,7 @@ if [[ "${full_release}" == yes && "${inference_only}" == yes ]]; then
 fi
 if [[ "${inference_only}" == yes ]]; then
   "${cmake_exe}" --build "${build_dir}" --parallel "${NAIM_BUILD_JOBS:-4}" \
-    --target naim-controller naim-hostd naim-node naim-inferctl naim-workerd llama-server llama-fit-params
+    --target naim-controller naim-hostd naim-node naim-inferctl naim-plane-link naim-workerd llama-server llama-fit-params
 else
   "${cmake_exe}" --build "${build_dir}" --target all
 fi
@@ -250,7 +250,7 @@ overlay_generated_runtime_dockerfiles() {
   done < <(find "${generated_runtime_dir}" -type f -name Dockerfile | sort)
 }
 overlay_generated_runtime_dockerfiles
-binaries=(naim-controller naim-hostd naim-node naim-inferctl naim-workerd)
+binaries=(naim-controller naim-hostd naim-node naim-inferctl naim-plane-link naim-workerd)
 if [[ "${inference_only}" != yes ]]; then
   binaries+=(naim-skillsd naim-officed naim-knowledged naim-webgatewayd naim-interactiond naim-voice-moduled)
 fi

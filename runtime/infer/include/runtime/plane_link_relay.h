@@ -45,6 +45,10 @@ class PlaneLinkRelay final {
   static void Pipe(int first, int second);
   // Parses "<host>:<port>". Throws on a wrong value.
   static void ParseTarget(const std::string& value, std::string* host, int* port);
+  // Parses the arguments of naim-plane-link:
+  //   <in|out> --listen-port <port> --target <host>:<port>
+  // The key is not an argument (see NAIM_PLANE_LINK_KEY). Throws on a wrong value.
+  static Options ParseArguments(int argc, const char* const* argv);
 
  private:
   void Serve(int client) const;

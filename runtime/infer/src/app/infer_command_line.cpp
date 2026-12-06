@@ -64,9 +64,7 @@ void InferCommandLine::PrintUsage() const {
       << "  naim-inferctl launch-embedded-runtime [--config <path>]\n"
       << "  naim-inferctl launch-runtime [--config <path>] [--backend <auto|embedded|llama|llama-server|vllm>]\n"
       << "  naim-inferctl vllm-worker\n"
-      << "  naim-inferctl probe-url <url>\n"
-      << "  naim-inferctl plane-link <in|out> --listen-port <port> --target <host>:<port>\n"
-      << "      (the key is in NAIM_PLANE_LINK_KEY)\n";
+      << "  naim-inferctl probe-url <url>\n";
 }
 
 InferCommandLineOptions InferCommandLine::Parse(int argc, char** argv) const {
@@ -96,13 +94,6 @@ InferCommandLineOptions InferCommandLine::Parse(int argc, char** argv) const {
     }
     options.probe_url = argv[2];
     return options;
-  }
-  if (options.command == "plane-link") {
-    if (argc < 3 || (std::string_view(argv[2]) != "in" && std::string_view(argv[2]) != "out")) {
-      throw std::runtime_error("plane-link requires the mode in or out");
-    }
-    options.plane_link_mode = argv[2];
-    index = 3;
   }
 
   while (index < argc) {
@@ -151,10 +142,6 @@ InferCommandLineOptions InferCommandLine::Parse(int argc, char** argv) const {
       options.warmup = std::stoi(need_value("--warmup"));
     } else if (option == "--iterations") {
       options.iterations = std::stoi(need_value("--iterations"));
-    } else if (option == "--listen-port") {
-      options.listen_port = std::stoi(need_value("--listen-port"));
-    } else if (option == "--target") {
-      options.target = need_value("--target");
     } else if (option == "--apply") {
       options.apply = true;
     } else if (option == "-h" || option == "--help") {

@@ -233,6 +233,52 @@ int hostd_disk_runtime_support_tests() {
     fs::remove_all(temp_root, cleanup_error);
   }
 
+  {
+    // An image that was mounted after its last check: resize2fs refuses an
+    // offline resize of it unless e2fsck -f runs first. A regular file stands
+    // in for the loop device.
+    namespace fs = std::filesystem;
+    const bool tools_present = fs::exists("/usr/sbin/mkfs.ext4") &&
+                               fs::exists("/usr/sbin/debugfs") &&
+                               fs::exists("/usr/sbin/dumpe2fs") &&
+                               fs::exists("/usr/sbin/e2fsck") &&
+                               fs::exists("/usr/sbin/resize2fs");
+    if (tools_present) {
+      const fs::path temp_root =
+        fs::temp_directory_path() /
+        ("naim-hostd-ext4-reconcile-tests-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+      fs::create_directories(temp_root);
+      const std::string image = (temp_root / "disk.img").string();
+      const std::string quoted = command_support.ShellQuote(image);
+      std::ofstream(image).close();
+      fs::resize_file(image, 32ULL * 1024ULL * 1024ULL);
+      Expect(
+        command_support.RunCommandOk(
+          "/usr/sbin/mkfs.ext4 -F -q -b 4096 " + quoted + " >/dev/null 2>&1"),
+        "mkfs.ext4 should format the test image");
+      Expect(
+        command_support.RunCommandOk(
+          "/usr/sbin/debugfs -w -R 'ssv mtime 20301231000000' " + quoted +
+          " >/dev/null 2>&1"),
+        "debugfs should set a last mount time after the last check");
+      fs::resize_file(image, 64ULL * 1024ULL * 1024ULL);
+      Expect(
+        !command_support.RunCommandOk("/usr/sbin/resize2fs " + quoted + " >/dev/null 2>&1"),
+        "resize2fs alone should refuse an image mounted after its last check");
+      support.ReconcileExt4Capacity(image, false, image);
+      const std::string block_count = command_support.Trim(command_support.RunCommandCapture(
+        "/usr/sbin/dumpe2fs -h " + quoted +
+        " 2>/dev/null | sed -n 's/^Block count: *//p'"));
+      Expect(block_count == "16384", "the filesystem should grow to the image size");
+      std::error_code cleanup_error;
+      fs::remove_all(temp_root, cleanup_error);
+      std::cout << "ok: hostd-disk-runtime-support-ext4-reconcile-after-mount\n";
+    } else {
+      std::cout << "skip: hostd-disk-runtime-support-ext4-reconcile-after-mount (no e2fsprogs)\n";
+    }
+  }
+
   std::cout << "ok: hostd-disk-runtime-support-split-key\n";
   std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
   std::cout << "ok: hostd-disk-runtime-support-grow-only-capacity\n";

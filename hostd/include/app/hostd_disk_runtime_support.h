@@ -69,6 +69,14 @@ class HostdDiskRuntimeSupport final {
   static bool ImageRequiresGrowth(std::uintmax_t current_size_bytes, int requested_size_gb);
   static bool DirectoryHasManagedDiskPayload(const std::filesystem::path& path);
 
+  // Repairs the ext4 journal and grows the filesystem to the device size. An
+  // unmounted filesystem gets a full check first: resize2fs refuses an offline
+  // resize when the last check is older than the last mount.
+  void ReconcileExt4Capacity(
+      const std::string& device_path,
+      bool mounted,
+      const std::string& image_path) const;
+
   bool IsManagedDiskMountCandidate(
       const std::string& source,
       const std::string& mount_point,

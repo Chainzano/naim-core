@@ -525,6 +525,7 @@ configure_file(controller/include/skills/mcp_common_skill.h.in
 #   |   ├─ naim-hostd (exe)
 #   |   └─ naim-launcher-core ──── naim-node (exe)
 #   ├─ naim-infer-runtime (llama) ─── naim-inferctl (exe)
+#   ├─ naim-plane-link (exe, no llama: plane link relay)
 #   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)
 #
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.

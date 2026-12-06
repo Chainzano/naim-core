@@ -556,6 +556,27 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::BuildDiskRuntimeState(
   return state;
 }
 
+void HostdDiskRuntimeSupport::ReconcileExt4Capacity(
+    const std::string& device_path,
+    bool mounted,
+    const std::string& image_path) const {
+  // e2fsck exit codes 0 and 1 mean a clean or a repaired filesystem.
+  if (!mounted &&
+      !command_support_.RunCommandOk(
+          "/usr/sbin/e2fsck -f -p " + command_support_.ShellQuote(device_path) +
+          " >/dev/null 2>&1; status=$?; "
+          "[ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]")) {
+    throw std::runtime_error(
+        "failed to repair ext4 journal for managed disk image '" + image_path + "'");
+  }
+  if (!command_support_.RunCommandOk(
+          "/usr/sbin/resize2fs " + command_support_.ShellQuote(device_path) +
+          " >/dev/null 2>&1")) {
+    throw std::runtime_error(
+        "failed to reconcile ext4 capacity for managed disk image '" + image_path + "'");
+  }
+}
+
 naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
     const naim::DiskSpec& disk,
     const std::string& storage_root,
@@ -615,24 +636,10 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
           "failed to refresh loop capacity for managed disk image '" +
           runtime_state.image_path + "'");
     }
-    if (!IsPathMounted(runtime_state.mount_point) &&
-        !command_support_.RunCommandOk(
-            "/usr/sbin/e2fsck -p " +
-            command_support_.ShellQuote(runtime_state.loop_device) +
-            " >/dev/null 2>&1; status=$?; "
-            "[ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]")) {
-      throw std::runtime_error(
-          "failed to repair ext4 journal for managed disk image '" +
-          runtime_state.image_path + "'");
-    }
-    if (!command_support_.RunCommandOk(
-            "/usr/sbin/resize2fs " +
-            command_support_.ShellQuote(runtime_state.loop_device) +
-            " >/dev/null 2>&1")) {
-      throw std::runtime_error(
-          "failed to reconcile ext4 capacity for managed disk image '" +
-          runtime_state.image_path + "'");
-    }
+    ReconcileExt4Capacity(
+        runtime_state.loop_device,
+        IsPathMounted(runtime_state.mount_point),
+        runtime_state.image_path);
   } else if (image_grew) {
     throw std::runtime_error(
         "cannot grow unsupported managed disk filesystem '" +
