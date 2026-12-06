@@ -47,6 +47,10 @@ class OfficeStore final {
 
   // Writes the base and configured roles as approved roles.
   void SyncRoles(const std::vector<OfficeConfig::Role>& catalog);
+  // Keeps the agents of the roles with a fixed number of agents: starts the
+  // missing agents and removes the free extra agents. Also removes the free
+  // agents of roles that the office does not have now.
+  void ReconcileAgents();
   // Returns leased tasks to the board and sets working agents idle.
   void RecoverAfterRestart();
 
@@ -176,6 +180,8 @@ class OfficeStore final {
                       const std::optional<std::string>& task_id, const std::string& room);
   void FailGoalLocked(const std::string& id, const std::string& reason);
   std::string NextIdLocked(const std::string& prefix);
+  // A new free agent of `role`, with its event.
+  nlohmann::json CreateAgentLocked(const std::string& role);
   nlohmann::json GoalLocked(const std::string& id);
   std::optional<nlohmann::json> TaskLocked(const std::string& id);
   std::optional<nlohmann::json> AgentLocked(const std::string& id);

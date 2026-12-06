@@ -100,6 +100,7 @@ export const FIELD_INFO = {
   officeMaxAgents: "The office starts at most this number of agents (1 to 32).",
   officeMaxActiveWorkers: "At most this number of agents work at the same time (1 to 16). An application task also takes one place.",
   officeRolePriority: "0 is the most important role. A free agent takes the ready task of the role with the lowest number first; equal numbers go by age.",
+  officeRoleAgents: "A fixed number of agents of the role. The office keeps exactly this number, removes free extra agents and gives the tasks of the role only to them. For SampleApp, use the number of Head workers of the role. Empty: the office starts agents when tasks wait.",
   maglevServiceEnabled: "Enable the Maglev discovery helper app. It publishes model and capability hints but does not own Maglev auth, mesh, KV, Skills, prompts, or relay traffic.",
   securedConnectionEnabled: "Require HTTPS/TLS plus SSH key authentication for users explicitly selected from User Storage.",
   securedConnectionUserIds: "Select User Storage identities that are allowed to authenticate to this plane.",

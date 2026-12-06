@@ -35,6 +35,11 @@ class OfficeConfig final {
     // The task board gives ready tasks first to the roles with the lower
     // number, then in the order of their creation.
     int priority = kLowestRolePriority;
+    // A fixed number of agents of this role. The office keeps exactly this
+    // number: it starts the missing agents, removes the free extra agents and
+    // gives tasks of the role only to them. 0: the office starts agents of
+    // the role when tasks wait, up to limits.max_agents.
+    int agents = 0;
   };
   struct Tool {
     std::string name;

@@ -1238,15 +1238,17 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(page.getByRole("spinbutton", { name: /^Max agents/ })).toHaveValue("8");
     await expect(page.getByRole("spinbutton", { name: /^Active workers/ })).toHaveValue("4");
 
-    for (const [name, priority, prompt] of [
-      ["classifier", "0", "You classify the request."],
-      ["planner", "5", "You plan the work."],
+    for (const [name, priority, agents, prompt] of [
+      ["classifier", "0", "2", "You classify the request."],
+      ["planner", "5", "", "You plan the work."],
     ]) {
       await page.getByRole("button", { name: "Add role", exact: true }).click();
       const role = page.locator(".plane-office-role").last();
       await expect(role.getByRole("spinbutton", { name: /^Priority/ })).toHaveValue("100");
       await role.getByRole("textbox", { name: "Role name" }).fill(name);
       await role.getByRole("spinbutton", { name: /^Priority/ }).fill(priority);
+      await expect(role.getByRole("spinbutton", { name: /^Agents/ })).toHaveValue("");
+      await role.getByRole("spinbutton", { name: /^Agents/ }).fill(agents);
       await role.getByRole("textbox", { name: "Prompt" }).fill(prompt);
     }
     await expect(page.getByText(/^Office role/)).toHaveCount(0);
@@ -1272,7 +1274,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       enabled: true,
       limits: { max_agents: 8, max_active_workers: 4 },
       roles: [
-        { name: "classifier", prompt: "You classify the request.", priority: 0 },
+        { name: "classifier", prompt: "You classify the request.", priority: 0, agents: 2 },
         { name: "planner", prompt: "You plan the work.", priority: 5 },
       ],
     });

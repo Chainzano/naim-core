@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS events(
   AddColumnIfMissing("roles", "priority",
                      "INTEGER NOT NULL DEFAULT " +
                          std::to_string(OfficeConfig::kLowestRolePriority));
+  AddColumnIfMissing("roles", "agents", "INTEGER NOT NULL DEFAULT 0");
   AddColumnIfMissing("tasks", "kind", "TEXT NOT NULL DEFAULT 'goal'");
   AddColumnIfMissing("tasks", "origin", "TEXT NOT NULL DEFAULT ''");
   AddColumnIfMissing("tasks", "seen_at", "INTEGER");
@@ -172,16 +173,65 @@ std::string OfficeStore::NextIdLocked(const std::string& prefix) {
   return prefix + "-" + std::to_string(next);
 }
 
+json OfficeStore::CreateAgentLocked(const std::string& role) {
+  const auto id = NextIdLocked("agent");
+  const auto now = NowMs();
+  db_.Exec("INSERT INTO agents(id, role, state, room, heartbeat_at, created_at) "
+           "VALUES(?, ?, 'idle', ?, ?, ?)",
+           {id, role, "agent:" + id, I(now), I(now)});
+  AppendEventLocked("agent", {{"id", id},
+                              {"role", role},
+                              {"state", "idle"},
+                              {"room", "agent:" + id},
+                              {"created", true}});
+  return *db_.QueryOne("SELECT * FROM agents WHERE id = ?", {id});
+}
+
 void OfficeStore::SyncRoles(const std::vector<OfficeConfig::Role>& catalog) {
   Transaction([&] {
     // A configured role that the operator removed is not in the catalog.
     db_.Exec("DELETE FROM roles WHERE source = 'config'");
     for (const auto& role : catalog) {
       db_.Exec("INSERT INTO roles(name, prompt, tools_json, source, approved, priority, "
-               "created_at) VALUES(?, ?, ?, 'config', 1, ?, ?) ON CONFLICT(name) DO UPDATE SET "
-               "prompt = excluded.prompt, tools_json = excluded.tools_json, "
-               "source = 'config', approved = 1, priority = excluded.priority",
-               {role.name, role.prompt, json(role.tools).dump(), I(role.priority), I(NowMs())});
+               "agents, created_at) VALUES(?, ?, ?, 'config', 1, ?, ?, ?) ON CONFLICT(name) DO "
+               "UPDATE SET prompt = excluded.prompt, tools_json = excluded.tools_json, "
+               "source = 'config', approved = 1, priority = excluded.priority, "
+               "agents = excluded.agents",
+               {role.name, role.prompt, json(role.tools).dump(), I(role.priority),
+                I(role.agents), I(NowMs())});
+    }
+  });
+}
+
+void OfficeStore::ReconcileAgents() {
+  Transaction([&] {
+    const auto remove = [&](const json& agent) {
+      const auto id = agent.at("id").get<std::string>();
+      db_.Exec("DELETE FROM agents WHERE id = ?", {id});
+      AppendEventLocked("agent", {{"id", id}, {"role", agent.at("role")}, {"removed", true}});
+    };
+    for (const auto& agent :
+         db_.Query("SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND role NOT IN "
+                   "(SELECT name FROM roles) ORDER BY created_at, id")) {
+      remove(agent);
+    }
+    for (const auto& role : db_.Query("SELECT name, agents FROM roles WHERE agents > 0")) {
+      const auto name = role.at("name").get<std::string>();
+      const auto wanted = role.at("agents").get<int>();
+      auto count =
+          db_.QueryOne("SELECT COUNT(*) AS n FROM agents WHERE role = ?", {name})->at("n").get<int>();
+      for (; count < wanted; ++count) {
+        CreateAgentLocked(name);
+      }
+      if (count > wanted) {
+        // The newest free agents go first. A working extra agent goes when it is free.
+        for (const auto& agent :
+             db_.Query("SELECT * FROM agents WHERE role = ? AND state IN ('idle', 'stopped') "
+                       "ORDER BY created_at DESC, id DESC LIMIT ?",
+                       {name, I(count - wanted)})) {
+          remove(agent);
+        }
+      }
     }
   });
 }
@@ -605,10 +655,17 @@ std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_
     for (const auto& task : tasks) {
       const auto role = task.at("role").get<std::string>();
       const auto task_id = task.at("id").get<std::string>();
+      // A role with a fixed number of agents uses only its own agents: the
+      // task waits until one of them is free.
+      const auto fixed = db_.QueryOne("SELECT agents FROM roles WHERE name = ? AND agents > 0",
+                                      {role});
       std::optional<json> agent;
       if (task.at("owner").is_string()) {
-        agent = db_.QueryOne("SELECT * FROM agents WHERE id = ? AND state IN ('idle', 'stopped')",
-                             {task.at("owner").get<std::string>()});
+        // The former agent of the task, if it is free and can take the role.
+        agent = db_.QueryOne(
+            "SELECT * FROM agents WHERE id = ? AND state IN ('idle', 'stopped') AND (role = ? OR "
+            "(? = 0 AND role NOT IN (SELECT name FROM roles WHERE agents > 0)))",
+            {task.at("owner").get<std::string>(), role, I(fixed ? 1 : 0)});
       }
       if (!agent) {
         agent = db_.QueryOne(
@@ -616,29 +673,27 @@ std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_
             "ORDER BY created_at LIMIT 1",
             {role});
       }
-      if (!agent) {
+      if (fixed) {
+        if (!agent) {
+          continue;
+        }
+      } else if (!agent) {
         const auto count = db_.QueryOne("SELECT COUNT(*) AS n FROM agents");
         if (count && count->at("n").get<int>() < max_agents) {
-          const auto id = NextIdLocked("agent");
-          const auto now = NowMs();
-          db_.Exec("INSERT INTO agents(id, role, state, room, heartbeat_at, created_at) "
-                   "VALUES(?, ?, 'idle', ?, ?, ?)",
-                   {id, role, "agent:" + id, I(now), I(now)});
-          AppendEventLocked("agent", {{"id", id},
-                                      {"role", role},
-                                      {"state", "idle"},
-                                      {"room", "agent:" + id},
-                                      {"created", true}});
-          agent = db_.QueryOne("SELECT * FROM agents WHERE id = ?", {id});
+          agent = CreateAgentLocked(role);
         }
       }
-      if (!agent) {
-        // A free agent of another role takes the role of the task.
+      if (!agent && !fixed) {
+        // A free agent of another role takes the role of the task. The agents
+        // of a role with a fixed number of agents keep their role.
         agent = db_.QueryOne(
-            "SELECT * FROM agents WHERE state IN ('idle', 'stopped') ORDER BY created_at LIMIT 1");
+            "SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND role NOT IN "
+            "(SELECT name FROM roles WHERE agents > 0) ORDER BY created_at LIMIT 1");
       }
       if (!agent) {
-        return std::nullopt;
+        // No agent for this task. A task of a role with its own agents can
+        // still go.
+        continue;
       }
       const auto agent_id = agent->at("id").get<std::string>();
       if (agent->at("role") != role) {

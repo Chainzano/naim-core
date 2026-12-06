@@ -19,7 +19,10 @@ import {
   officeApiPath,
   officeKeys,
   applicationTurns,
+  ORCHESTRATOR_COLOR,
   rolePriorities,
+  roleColor,
+  roleColors,
   officeRoute,
   officeSummary,
   placePeople,
@@ -41,17 +44,6 @@ const QUICK_POLL_PAUSE_MS = 2000;
 const WALK_SPEED = 140;
 const ACTIVE_GOAL_STATES = new Set(["planning", "running", "merging", "needs_input"]);
 const WORKING_STATES = new Set(["working", "merging", "planning"]);
-const ROLE_COLOR = {
-  orchestrator: "var(--plate)",
-  researcher: "var(--blue)",
-  writer: "var(--line-training)",
-  reviewer: "var(--line-knowledge)",
-  operator: "var(--line-voice)",
-  executor: "var(--line-voice)",
-};
-const OTHER_ROLE_COLOR = "#4f584d";
-const STOPPED_COLOR = "#7d857b";
-const LEGEND_ROLES = ["orchestrator", "researcher", "writer", "reviewer", "operator"];
 
 function prefersReducedMotion() {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -66,9 +58,6 @@ function isStopped(state) {
   return state === "stopped" || state === "blocked" || state === "failed";
 }
 
-function roleColor(role, state) {
-  return isStopped(state) ? STOPPED_COLOR : ROLE_COLOR[role] || OTHER_ROLE_COLOR;
-}
 
 // People walk from their old place to the new one when the office moves them
 // to another room. The hook gives the place of each person at this frame.
@@ -519,7 +508,7 @@ function TaskBoard({ room, cards }) {
   );
 }
 
-function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks }) {
+function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks, colors }) {
   const boardCards = taskBoardCards(tasks);
   const roomName = (id) => layout.roomsById[id]?.name || id;
   const occupied = new Set(Object.values(places).filter((place) => !place.walking).map((place) => place.room));
@@ -588,7 +577,7 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks
         <Figure
           className={`office-person office-orchestrator is-${orchestrator?.state || "idle"}`}
           place={places.orchestrator}
-          color={ROLE_COLOR.orchestrator}
+          color={ORCHESTRATOR_COLOR}
           label="O"
           state={orchestrator?.state || "idle"}
           title={`orchestrator · ${orchestrator?.state || "idle"}`}
@@ -600,7 +589,7 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks
             key={agent.id}
             className={`office-person office-agent is-${agent.state}`}
             place={places[agent.id]}
-            color={roleColor(agent.role, agent.state)}
+            color={roleColor(colors, agent.role, agent.state)}
             label={agentLabel(agent.id)}
             state={agent.state}
             title={`${agent.id} · ${agent.role} · ${agent.state}`}
@@ -630,7 +619,7 @@ function OfficeAnnunciator({ alarms }) {
   );
 }
 
-function KeyBoard({ keys, turns }) {
+function KeyBoard({ keys, turns, colors }) {
   return (
     <section className="office-keyboard" aria-labelledby="office-keys-title">
       <h3 className="office-keyboard-title" id="office-keys-title">Key board · who is where</h3>
@@ -642,7 +631,7 @@ function KeyBoard({ keys, turns }) {
             <li key={key.id} className={key.home ? "office-key is-home" : "office-key"}>
               <span className="office-key-hook" aria-hidden="true" />
               <span className="office-key-cord" aria-hidden="true" />
-              <span className="office-key-tag" style={{ background: roleColor(key.role, key.state) }}>
+              <span className="office-key-tag" style={{ background: roleColor(colors, key.role, key.state) }}>
                 <strong>{agentLabel(key.id)}</strong>
                 <span>{key.where}</span>
                 <small>{`${key.role} · P${key.priority} · ${key.state} · ${key.tokens} tok`}</small>
@@ -711,6 +700,7 @@ export function PlaneOfficeTab({ planeName }) {
   );
   const agents = state?.agents || [];
   const priorities = rolePriorities(state?.roles);
+  const colors = roleColors(state?.roles);
   const positions = useMemo(
     () => placePeople(layout, state?.agents || [], state?.orchestrator || {}),
     [layout, state?.agents, state?.orchestrator],
@@ -868,12 +858,16 @@ export function PlaneOfficeTab({ planeName }) {
               agents={agents}
               orchestrator={state.orchestrator}
               tasks={Array.isArray(state.tasks) ? state.tasks : []}
+              colors={colors}
             />
           </div>
           <ul className="office-legend">
-            {LEGEND_ROLES.map((role) => (
+            <li>
+              <span className="office-legend-swatch" style={{ background: ORCHESTRATOR_COLOR }} aria-hidden="true" /> orchestrator
+            </li>
+            {Object.entries(colors).map(([role, color]) => (
               <li key={role}>
-                <span className="office-legend-swatch" style={{ background: ROLE_COLOR[role] }} aria-hidden="true" /> {role}
+                <span className="office-legend-swatch" style={{ background: color }} aria-hidden="true" /> {role}
               </li>
             ))}
             <li>Lamp over the head: lit = works, dashed = waits, none = free. ✕ = stopped. → = walks.</li>
@@ -882,6 +876,7 @@ export function PlaneOfficeTab({ planeName }) {
         <KeyBoard
           keys={officeKeys(layout, agents, positions, priorities)}
           turns={applicationTurns(state.tasks, priorities)}
+          colors={colors}
         />
       </div>
 

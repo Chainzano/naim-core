@@ -323,6 +323,15 @@ int desired_state_v2_validator_tests() {
                           [](json& o) { o["roles"][0]["priority"] = -1; });
     expect_invalid_office("office-role-priority-text",
                           [](json& o) { o["roles"][0]["priority"] = "1"; });
+    expect_invalid_office("office-role-agents-zero",
+                          [](json& o) { o["roles"][0]["agents"] = 0; });
+    expect_invalid_office("office-role-agents-text",
+                          [](json& o) { o["roles"][0]["agents"] = "2"; });
+    expect_invalid_office("office-role-agents-over-max-agents", [](json& o) {
+      o["limits"]["max_agents"] = 2;
+      o["limits"]["max_active_workers"] = 2;
+      o["roles"][0]["agents"] = 3;
+    });
     expect_invalid_office("office-room-unknown-tool",
                           [](json& o) { o["rooms"][0]["tools"] = {"nothing"}; });
     expect_invalid_office("office-policy-not-external", [](json& o) {

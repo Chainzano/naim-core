@@ -153,6 +153,8 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(page.locator(".office-key", { hasText: "A2" })).toContainText("Hands");
   await expect(page.locator(".office-key.is-home", { hasText: "A4" })).toContainText("Rest room");
   await expect(page.locator(".office-key", { hasText: "A1" })).toContainText("researcher · P0");
+  // The legend shows the roles of this office in the order of priority.
+  await expect(page.locator(".office-legend li")).toHaveText([/orchestrator/, /researcher/, /operator/, /writer/, /reviewer/, /Lamp over the head/]);
   // Application turns: the leased turn first, then the waiting turns by role priority.
   await expect(page.locator(".office-turn")).toHaveText([
     /P0 researcher.*sampleapp: Classify the request.*at the desk of A1/,
@@ -341,6 +343,63 @@ test("reduced motion stops the idle motion of the office", async ({ page }) => {
     ),
   );
   expect(names).toEqual(["none", "none", "none"]);
+});
+
+test("the roles of a SampleApp office get their own colors", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  // The roles of the plane sampleapp-demo-shared: two analysis agents and one
+  // action agent, as the SampleApp Head workers.
+  const sampleapp = {
+    ...officeState,
+    settings: { limits: { max_agents: 8, max_active_workers: 4 } },
+    roles: [
+      { name: "analysis", priority: 0, agents: 2 },
+      { name: "action", priority: 10, agents: 1 },
+      { name: "researcher", priority: 100 },
+      { name: "reviewer", priority: 100 },
+      { name: "writer", priority: 100 },
+    ],
+    approvals: [],
+    goals: [],
+    agents: [
+      { id: "agent-6", role: "analysis", state: "working", room: "infer", task_id: "task-1", tokens: 0 },
+      { id: "agent-7", role: "analysis", state: "idle", room: "agent:agent-7", task_id: null, tokens: 0 },
+      { id: "agent-8", role: "action", state: "working", room: "infer", task_id: "task-2", tokens: 0 },
+    ],
+    tasks: [
+      { id: "task-1", kind: "app", role: "analysis", title: "event-pattern abc", origin: "managed", state: "leased", owner: "agent-6", created_at: 1 },
+      { id: "task-2", kind: "app", role: "action", title: "investigation def", origin: "managed", state: "leased", owner: "agent-8", created_at: 2 },
+    ],
+  };
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({ name: "alpha", plane_name: "alpha", state: "running", desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } } });
+    }
+    if (path === "/api/v1/planes/alpha/office") return json(sampleapp);
+    if (path === "/api/v1/planes/alpha/office/log") return json({ log: [] });
+    if (path === "/api/v1/planes/alpha/office/events") {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 40 });
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  await expect(page.locator(".office-key")).toHaveCount(3);
+  await expect(page.locator(".office-legend li")).toHaveText([/orchestrator/, /analysis/, /action/, /researcher/, /reviewer/, /writer/, /Lamp over the head/]);
+  const tags = await page.locator(".office-key-tag").evaluateAll((items) => items.map((item) => getComputedStyle(item).backgroundColor));
+  const other = "rgb(79, 88, 77)";
+  expect(tags[0]).toBe(tags[1]);
+  expect(tags[0]).not.toBe(tags[2]);
+  expect(tags).not.toContain(other);
+  if (reviewDir) {
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-sampleapp-roles-${testInfo.project.name}.png` });
+    await page.locator(".office-keyboard").screenshot({ path: `${reviewDir}/office-sampleapp-keys-${testInfo.project.name}.png` });
+    await page.locator(".office-legend").screenshot({ path: `${reviewDir}/office-sampleapp-legend-${testInfo.project.name}.png` });
+  }
 });
 
 test("free agents take the sofa, the coffee machine, the cooler and stand at the clock", async ({ page }, testInfo) => {

@@ -142,6 +142,89 @@ void LeasesAndRestart() {
   std::filesystem::remove(path);
 }
 
+// Roles with a fixed number of agents: the office keeps that number, removes
+// the free extra agents and gives the tasks of the role only to them.
+void FixedRoleAgents() {
+  const auto path = TempDb("fixed-agents");
+  const auto roles = [](int analysis, bool planner) {
+    json list = json::array({{{"name", "analysis"}, {"prompt", "You classify."}, {"priority", 0}},
+                             {{"name", "action"}, {"prompt", "You plan."}, {"priority", 10}}});
+    if (analysis > 0) {
+      list[0]["agents"] = analysis;
+      list[1]["agents"] = 1;
+    }
+    if (planner) {
+      list.push_back({{"name", "planner"}, {"prompt", "Old role."}});
+    }
+    return OfficeConfig::FromJson(json{{"limits", {{"max_agents", 6}}}, {"roles", list}},
+                                  {"infer"});
+  };
+  OfficeStore store(path);
+  const auto count_role = [&](const std::string& role) {
+    const auto agents = store.Agents();
+    return std::count_if(agents.begin(), agents.end(),
+                         [&](const json& agent) { return agent.at("role") == role; });
+  };
+  // On demand: three analysis calls at the same time give three agents, and
+  // the old planner role gets one.
+  store.SyncRoles(roles(0, true).CatalogRoles());
+  std::vector<naim::office::OfficeLease> leases;
+  for (int i = 0; i < 3; ++i) {
+    store.CreateAppTask("analysis", "Classify", "sampleapp");
+  }
+  store.CreateAppTask("planner", "Plan", "sampleapp");
+  while (auto lease = store.LeaseNextTask(6, 30)) {
+    leases.push_back(*lease);
+  }
+  Expect(leases.size() == 4 && count_role("analysis") == 3 && count_role("planner") == 1,
+         "on-demand roles did not start agents");
+  for (const auto& lease : leases) {
+    store.FinishAppTask(lease.task.at("id").get<std::string>(), lease.lease_id, true, "ok");
+  }
+  leases.clear();
+
+  // Fixed numbers: two analysis agents and one action agent; the extra
+  // analysis agent and the agent of the removed planner role go.
+  store.SyncRoles(roles(2, false).CatalogRoles());
+  store.ReconcileAgents();
+  Expect(count_role("analysis") == 2 && count_role("action") == 1 && count_role("planner") == 0 &&
+             store.Agents().size() == 3,
+         "the office did not keep the fixed number of agents");
+  store.ReconcileAgents();
+  Expect(store.Agents().size() == 3, "a second reconcile changed the agents");
+
+  // Three analysis calls: two run, the third waits for a free analysis agent.
+  // The action task gets the action agent, and a researcher task gets a new
+  // agent and does not take one of the fixed agents.
+  std::vector<std::string> analysis;
+  for (int i = 0; i < 3; ++i) {
+    analysis.push_back(store.CreateAppTask("analysis", "Classify", "sampleapp").at("id").get<std::string>());
+  }
+  store.CreateAppTask("action", "Plan", "sampleapp");
+  store.CreateAppTask("researcher", "Read", "sampleapp");
+  while (auto lease = store.LeaseNextTask(6, 30)) {
+    leases.push_back(*lease);
+  }
+  Expect(leases.size() == 4, "the fixed roles did not limit the leases");
+  Expect(store.Task(analysis[2])->at("state") == "ready", "a third analysis task was leased");
+  Expect(count_role("analysis") == 2 && count_role("action") == 1 && count_role("researcher") == 1,
+         "a fixed agent changed its role or an extra agent was started");
+
+  // Less agents: a working extra agent stays until its task ends.
+  store.SyncRoles(roles(1, false).CatalogRoles());
+  store.ReconcileAgents();
+  Expect(count_role("analysis") == 2, "a working agent was removed");
+  for (const auto& lease : leases) {
+    if (lease.task.at("role") == "analysis") {
+      store.FinishAppTask(lease.task.at("id").get<std::string>(), lease.lease_id, true, "ok");
+      break;
+    }
+  }
+  store.ReconcileAgents();
+  Expect(count_role("analysis") == 1, "the free extra agent was not removed");
+  std::filesystem::remove(path);
+}
+
 // Application tasks: role priority, lease, finish, cancel, expiry and restart.
 void AppTasksAndPriority() {
   const auto path = TempDb("app-tasks");
@@ -529,6 +612,7 @@ void FullCycle() {
 int office_runtime_tests() {
   LeasesAndRestart();
   AppTasksAndPriority();
+  FixedRoleAgents();
   MessagesAndLoops();
   EffectRules();
   FullCycle();
