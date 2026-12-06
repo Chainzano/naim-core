@@ -23,9 +23,26 @@ public:
   }
 
 private:
+  friend class ScopedInteractionClientDetach;
   static bool Disconnected();
   static thread_local naim::platform::SocketHandle current_client_;
   static thread_local const std::function<bool()> *current_stop_;
+  naim::platform::SocketHandle previous_;
+  const std::function<bool()> *previous_stop_;
+};
+
+// Unbind the downstream connection and the stop check on this thread. Use it
+// for work that must also end after the client leaves, for example the
+// release of an office turn.
+class ScopedInteractionClientDetach {
+public:
+  ScopedInteractionClientDetach();
+  ~ScopedInteractionClientDetach();
+  ScopedInteractionClientDetach(const ScopedInteractionClientDetach &) = delete;
+  ScopedInteractionClientDetach &
+  operator=(const ScopedInteractionClientDetach &) = delete;
+
+private:
   naim::platform::SocketHandle previous_;
   const std::function<bool()> *previous_stop_;
 };

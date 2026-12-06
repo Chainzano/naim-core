@@ -1,11 +1,13 @@
 #include "office/plane_office_turn.h"
 
 #include <algorithm>
+#include <iostream>
 #include <regex>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
+#include "http/scoped_interaction_client_cancellation.h"
 #include "office/plane_office_service.h"
 
 namespace naim::controller {
@@ -145,22 +147,47 @@ void PlaneOfficeTurn::Finish(bool ok, const std::string& reason) {
     return;
   }
   ended_ = true;
-  try {
-    transport_.Send("POST", "/tasks/" + task_id_ + "/finish", {},
-                    json{{"lease_id", lease_id_}, {"ok", ok}, {"reason", CleanText(reason, 200)}}
-                        .dump());
-  } catch (const std::exception&) {
-    // The office fails the lease when it ends.
-  }
+  Release("finish",
+          json{{"lease_id", lease_id_}, {"ok", ok}, {"reason", CleanText(reason, 200)}}.dump());
 }
 
 void PlaneOfficeTurn::Cancel() {
   ended_ = true;
-  try {
-    transport_.Send("POST", "/tasks/" + task_id_ + "/cancel", {}, "{}");
-  } catch (const std::exception&) {
-    // The office cancels a turn that nobody waits for.
+  // The office also cancels a leased task without the lease id.
+  Release("cancel", "{}");
+}
+
+void PlaneOfficeTurn::Release(const std::string& action, const std::string& body) {
+  // The stream of a call closes the client connection before the turn ends.
+  // The end request must not stop because the client left.
+  const ScopedInteractionClientDetach detach;
+  const auto deadline = Clock::now() + kReleaseTime;
+  std::string failure;
+  for (int attempt = 1;; ++attempt) {
+    try {
+      const auto response =
+          transport_.Send("POST", "/tasks/" + task_id_ + "/" + action, {}, body);
+      if (Succeeded(response)) {
+        return;
+      }
+      const auto code = PlaneOfficeService::ErrorCode(response);
+      failure = "status=" + std::to_string(response.status_code) +
+                (code.empty() ? "" : " error=" + CleanText(code, 64));
+      // The office refused the request: a new request gets the same answer.
+      if (response.status_code < 500 && response.status_code != 429) {
+        break;
+      }
+    } catch (const std::exception& error) {
+      failure = "error=" + CleanText(error.what(), 200);
+    }
+    const auto pause = kReleaseBackoff * attempt;
+    if (attempt >= kReleaseAttempts || Clock::now() + pause >= deadline) {
+      break;
+    }
+    std::this_thread::sleep_for(pause);
   }
+  std::cerr << ("office_turn_release_failed task=" + task_id_ + " action=" + action + " " +
+                failure + "\n");
 }
 
 std::string PlaneOfficeTurn::NormalizeRole(const std::string& value) {
