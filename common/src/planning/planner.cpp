@@ -69,6 +69,35 @@ std::string HostFromUrl(std::string_view url) {
   return std::string(url.substr(0, url.find(':')));
 }
 
+// The explicit port of a URL, or an empty string.
+std::string PortFromUrl(std::string_view url) {
+  const auto scheme = url.find("://");
+  if (scheme != std::string_view::npos) {
+    url.remove_prefix(scheme + 3);
+  }
+  url = url.substr(0, url.find('/'));
+  const auto user_info = url.rfind('@');
+  if (user_info != std::string_view::npos) {
+    url.remove_prefix(user_info + 1);
+  }
+  if (url.starts_with('[')) {
+    const auto close = url.find(']');
+    if (close == std::string_view::npos) {
+      return {};
+    }
+    url.remove_prefix(close + 1);
+  }
+  const auto colon = url.find(':');
+  if (colon == std::string_view::npos) {
+    return {};
+  }
+  const auto port = url.substr(colon + 1);
+  const bool digits = !port.empty() && std::all_of(port.begin(), port.end(), [](char ch) {
+    return ch >= '0' && ch <= '9';
+  });
+  return digits ? std::string(port) : std::string{};
+}
+
 std::string ControllerInternalHost() {
   const char* configured = std::getenv("NAIM_CONTROLLER_INTERNAL_HOST");
   if (configured != nullptr && *configured != '\0' && !IsLoopbackHost(configured)) {
@@ -80,6 +109,24 @@ std::string ControllerInternalHost() {
   }
   std::string derived = HostFromUrl(controller_url);
   return IsLoopbackHost(derived) ? std::string{} : derived;
+}
+
+// A remote node reaches the controller at the port of its hostd controller URL.
+// A host-local controller keeps the default port behind the host gateway.
+std::string ControllerUrlForNode(const std::string& value) {
+  if (value != "http://controller.internal:18080") {
+    return value;
+  }
+  const char* controller_url = std::getenv("NAIM_HOSTD_CONTROLLER_URL");
+  if (controller_url == nullptr || *controller_url == '\0') {
+    return value;
+  }
+  const std::string host = HostFromUrl(controller_url);
+  const std::string port = PortFromUrl(controller_url);
+  if (host.empty() || IsLoopbackHost(host) || port.empty() || host != ControllerInternalHost()) {
+    return value;
+  }
+  return "http://controller.internal:" + port;
 }
 
 std::vector<std::string> DefaultComposeExtraHosts() {
@@ -261,6 +308,10 @@ ComposeService BuildComposeService(
     }
   }
   service.environment = instance.environment;
+  if (const auto controller = service.environment.find("NAIM_CONTROLLER_URL");
+      controller != service.environment.end()) {
+    controller->second = ControllerUrlForNode(controller->second);
+  }
   service.environment["NAIM_PLANE_NAME"] = state.plane_name;
   service.environment["NAIM_PLANE_PROTECTED"] = state.protected_plane ? "1" : "0";
   if (instance.role == InstanceRole::Infer || instance.role == InstanceRole::Worker) {

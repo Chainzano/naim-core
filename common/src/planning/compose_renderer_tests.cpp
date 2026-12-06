@@ -224,14 +224,21 @@ int compose_renderer_tests() {
   control_instance.name = "control-synthetic";
   control_instance.node_name = control_state.nodes.front().name;
   control_instance.role = naim::InstanceRole::Interaction;
+  control_instance.environment["NAIM_CONTROLLER_URL"] = "http://controller.internal:18080";
   control_state.instances.push_back(control_instance);
-  const auto control_hosts = [](const auto& values) -> const std::vector<std::string>& {
+  const auto control_service = [](const auto& values) -> const naim::ComposeService& {
     const auto& services = values.front().services;
     const auto found = std::find_if(services.begin(), services.end(), [](const auto& service) {
       return service.name == "control-synthetic";
     });
     Expect(found != services.end(), "the control service must remain in the plan");
-    return found->extra_hosts;
+    return *found;
+  };
+  const auto control_hosts = [&](const auto& values) -> const std::vector<std::string>& {
+    return control_service(values).extra_hosts;
+  };
+  const auto control_url = [&](const auto& values) {
+    return control_service(values).environment.at("NAIM_CONTROLLER_URL");
   };
   const auto plans = naim::BuildNodeComposePlans(control_state);
   Expect(!plans.empty(), "planner should render at least one compose plan");
@@ -241,6 +248,8 @@ int compose_renderer_tests() {
     std::find(extra_hosts.begin(), extra_hosts.end(), "controller.internal:10.101.21.13") !=
       extra_hosts.end(),
     "planner should map controller.internal to the configured internal host");
+  Expect(control_url(plans) == "http://controller.internal:18084",
+         "a remote node should reach the controller at the port of its hostd controller URL");
 
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1");
@@ -255,6 +264,8 @@ int compose_renderer_tests() {
     std::find(recovered_hosts.begin(), recovered_hosts.end(), "controller.internal:10.102.0.1") !=
       recovered_hosts.end(),
     "planner should recover a remote controller host when the configured alias is loopback");
+  Expect(control_url(recovered_plans) == "http://controller.internal:18084",
+         "a recovered remote controller host should keep the port of the hostd controller URL");
 
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1");
@@ -269,6 +280,8 @@ int compose_renderer_tests() {
     std::find(local_controller_hosts.begin(), local_controller_hosts.end(),
               "controller.internal:host-gateway") != local_controller_hosts.end(),
     "planner should map a host-local controller through the container host gateway");
+  Expect(control_url(local_controller_plans) == "http://controller.internal:18080",
+         "a host-local controller should keep the default controller port");
 
   auto llama_state = naim::BuildDemoState();
   llama_state.inference.runtime_engine = "llama.cpp";
