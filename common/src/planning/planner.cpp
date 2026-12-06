@@ -517,10 +517,28 @@ void AppendVoiceMakerServices(
 // gateway node, the link-out service has the name of the replica, so the
 // gateway infer calls it as a local replica. On the replica node, the link-in
 // service publishes the replica port on the link address of the node.
+//
+// A link service exists only with its infer on the node: link-out with the
+// gateway infer, link-in with the replica. A stopped or deleted plane has no
+// instances, so its node plans have no link services, and they need no key.
 void AppendPlaneLinkServices(NodeComposePlan& plan, const DesiredState& state) {
+  const auto infer_on_node = [&](const auto& matches) {
+    return std::any_of(state.instances.begin(), state.instances.end(),
+                       [&](const InstanceSpec& instance) {
+                         return instance.role == InstanceRole::Infer &&
+                                instance.node_name == plan.node_name && matches(instance);
+                       });
+  };
   for (const auto& link : state.plane_links) {
     const bool out = link.from_node == plan.node_name;
     if (!out && link.to_node != plan.node_name) continue;
+    const bool has_infer =
+        out ? infer_on_node([](const InstanceSpec& instance) {
+                return instance.environment.count("NAIM_REPLICA_UPSTREAMS") > 0;
+              })
+            : infer_on_node(
+                  [&](const InstanceSpec& instance) { return instance.name == link.name; });
+    if (!has_infer) continue;
     if (link.port <= 0 || link.image.empty())
       throw std::runtime_error("plane link '" + link.name + "' has no port or image");
     const std::string port = std::to_string(link.port);

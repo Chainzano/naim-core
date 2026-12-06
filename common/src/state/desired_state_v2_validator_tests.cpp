@@ -1526,6 +1526,24 @@ int desired_state_v2_validator_tests() {
       Expect(reported.plane_links.front().key.empty() &&
                  naim::SerializeDesiredStateJson(reported).find("link-key") == std::string::npos,
              "plane-link: a reported state has no link key");
+      // A stop or a delete sends the node slice without instances and without
+      // the link key: the node plans must have no link services.
+      for (const auto& [node, slice] :
+           {std::pair{"local-hostd", naim::SliceDesiredStateForNode(state, "local-hostd")},
+            std::pair{"remote-hostd", naim::SliceDesiredStateForNode(state, "remote-hostd")}}) {
+        auto stopped = slice;
+        stopped.instances.clear();
+        Expect(!stopped.plane_links.empty() && stopped.plane_links.front().key.empty(),
+               "plane-link: a stopped slice keeps its link without the key");
+        const auto stopped_plan = naim::FindNodeComposePlan(stopped, node);
+        Expect(!stopped_plan.has_value() ||
+                   std::none_of(stopped_plan->services.begin(), stopped_plan->services.end(),
+                                [](const auto& service) {
+                                  return service.inference_component ==
+                                         naim::InferenceComponent::Link;
+                                }),
+               std::string("plane-link: no link services without instances on ") + node);
+      }
       std::cout << "ok: plane-link" << '\n';
 
       auto split_replica = llama_backend;
