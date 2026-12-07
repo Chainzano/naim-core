@@ -61,7 +61,12 @@ class OfficeStore final {
   void ProposeRole(const std::string& goal_id, const std::string& name,
                    const std::string& prompt, const std::vector<std::string>& tools);
 
-  nlohmann::json CreateGoal(const std::string& text, const std::string& origin);
+  // `result_schema`: null or the JSON schema of the result. `tasks`: an empty
+  // array, or the tasks of the goal in the AddTasks format; then the goal
+  // starts without the plan of the orchestrator.
+  nlohmann::json CreateGoal(const std::string& text, const std::string& origin,
+                            const nlohmann::json& result_schema = nullptr,
+                            const nlohmann::json& tasks = nlohmann::json::array());
   std::optional<nlohmann::json> Goal(const std::string& id);
   nlohmann::json Goals(int limit);
   void SetGoalState(const std::string& id, const std::string& state,
@@ -190,6 +195,7 @@ class OfficeStore final {
   // A new free agent of `role`, with its event.
   nlohmann::json CreateAgentLocked(const std::string& role);
   nlohmann::json GoalLocked(const std::string& id);
+  void AddTasksLocked(const std::string& goal_id, const nlohmann::json& tasks);
   std::optional<nlohmann::json> TaskLocked(const std::string& id);
   std::optional<nlohmann::json> AgentLocked(const std::string& id);
   static nlohmann::json Decode(nlohmann::json row);

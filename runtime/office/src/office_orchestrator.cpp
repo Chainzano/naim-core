@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "office/office_policy.h"
+#include "office/office_result_schema.h"
 #include "office/office_text.h"
 
 namespace naim::office {
@@ -162,9 +163,47 @@ int OfficeOrchestrator::AddPlannedTasks(const std::string& goal_id, const json& 
   return static_cast<int>(tasks.size());
 }
 
+std::optional<std::string> OfficeOrchestrator::GoalResult(const json& goal, const json& value) {
+  const auto schema = goal.value("result_schema", json());
+  if (!schema.is_object()) {
+    return AsText(value);
+  }
+  const auto object =
+      value.is_string() ? json::parse(value.get<std::string>(), nullptr, false) : value;
+  if (!object.is_object() || !OfficeResultSchema(schema).Matches(object)) {
+    return std::nullopt;
+  }
+  return object.dump();
+}
+
+std::optional<std::string> OfficeOrchestrator::SinkResult(const json& goal) {
+  if (!goal.value("result_schema", json()).is_object()) {
+    return std::nullopt;
+  }
+  std::set<std::string> needed;
+  for (const auto& task : goal.at("tasks")) {
+    if (task.value("state", std::string()) != "done") {
+      return std::nullopt;
+    }
+    for (const auto& dependency : task.value("depends_on", json::array())) {
+      needed.insert(dependency.get<std::string>());
+    }
+  }
+  std::optional<json> sink;
+  for (const auto& task : goal.at("tasks")) {
+    if (!needed.contains(task.at("id").get<std::string>())) {
+      if (sink) {
+        return std::nullopt;
+      }
+      sink = task;
+    }
+  }
+  return sink ? GoalResult(goal, sink->value("result", json())) : std::nullopt;
+}
+
 void OfficeOrchestrator::Plan(const json& goal) {
   const auto goal_id = goal.at("id").get<std::string>();
-  const std::string instruction =
+  std::string instruction =
       "A new goal of the user came. Split it into tasks for worker agents. Answer with JSON:\n"
       R"({"answer": "the final answer when the goal needs no workers, else null", )"
       R"("tasks": [)" + std::string(kTaskFormat) +
@@ -179,10 +218,14 @@ void OfficeOrchestrator::Plan(const json& goal) {
       "last task is a check of these facts by a reviewer, with the corrected result.\n"
       "- Write each task so that one agent can do it alone with the results of its "
       "dependencies. Give clear acceptance criteria.";
-  const json input{{"goal", goal.at("text")},
-                   {"roles", RoleCatalog()},
-                   {"tools", ToolCatalog()},
-                   {"max_active_workers", config_.limits.max_active_workers}};
+  json input{{"goal", goal.at("text")},
+             {"roles", RoleCatalog()},
+             {"tools", ToolCatalog()},
+             {"max_active_workers", config_.limits.max_active_workers}};
+  if (goal.value("result_schema", json()).is_object()) {
+    instruction += "\n- The answer is one JSON object that matches result_schema of the input.";
+    input["result_schema"] = goal.at("result_schema");
+  }
   const auto plan = Ask(goal_id, instruction, input);
   if (!plan) {
     store_.CountGoalFailure(goal_id, kMaxFailures);
@@ -192,16 +235,25 @@ void OfficeOrchestrator::Plan(const json& goal) {
     store_.SetGoalState(goal_id, "running");
     return;
   }
-  const auto answer = AsText(plan->value("answer", json()));
-  if (!answer.empty() && answer != "null") {
-    store_.SetGoalState(goal_id, "done", answer);
-    return;
+  const auto answer = plan->value("answer", json());
+  if (const auto text = AsText(answer); !text.empty() && text != "null") {
+    if (const auto result = GoalResult(goal, answer)) {
+      store_.SetGoalState(goal_id, "done", *result);
+      return;
+    }
+    std::cerr << "[naim-office] the answer of goal " << goal_id
+              << " does not match result_schema\n";
   }
   store_.CountGoalFailure(goal_id, kMaxFailures);
 }
 
 void OfficeOrchestrator::Merge(const json& goal) {
   const auto goal_id = goal.at("id").get<std::string>();
+  // The last task already gives the result in the schema: no model turn.
+  if (const auto result = SinkResult(goal)) {
+    store_.SetGoalState(goal_id, "done", *result);
+    return;
+  }
   store_.SetGoalState(goal_id, "merging");
   json tasks = json::array();
   for (const auto& task : goal.at("tasks")) {
@@ -212,7 +264,7 @@ void OfficeOrchestrator::Merge(const json& goal) {
                      {"result", Clip(AsText(task.value("result", json())), 6000)}});
   }
   const int rounds_left = config_.limits.max_rounds - goal.value("rounds", 0);
-  const std::string instruction =
+  std::string instruction =
       "All tasks of the goal ended. Write the final result for the user. Answer with JSON:\n"
       R"({"status": "done" or "failed" or "continue", "result": "the final text for the user", )"
       R"("tasks": [)" + std::string(kTaskFormat) + "]}\n"
@@ -223,7 +275,13 @@ void OfficeOrchestrator::Merge(const json& goal) {
       "left: " + std::to_string(std::max(0, rounds_left)) + ". New tasks can depend on the "
       "keys of the old tasks.\n"
       "- Use \"failed\" when the goal cannot be done; explain why in the result.";
-  const auto merged = Ask(goal_id, instruction, {{"goal", goal.at("text")}, {"tasks", tasks}});
+  json input{{"goal", goal.at("text")}, {"tasks", tasks}};
+  if (goal.value("result_schema", json()).is_object()) {
+    instruction += "\n- With the status \"done\", the result is one JSON object that matches "
+                   "result_schema of the input, not text.";
+    input["result_schema"] = goal.at("result_schema");
+  }
+  const auto merged = Ask(goal_id, instruction, input);
   if (!merged) {
     // A spent token budget already failed the goal.
     const auto current = store_.Goal(goal_id);
@@ -240,11 +298,21 @@ void OfficeOrchestrator::Merge(const json& goal) {
       return;
     }
   }
-  auto result = AsText(merged->value("result", json()));
-  if (result.empty()) {
+  const auto failed = status == "failed";
+  auto result = failed ? std::make_optional(AsText(merged->value("result", json())))
+                       : GoalResult(goal, merged->value("result", json()));
+  if (!result) {
+    // The next merge turn tries again; the failures limit stops a loop.
+    std::cerr << "[naim-office] the result of goal " << goal_id
+              << " does not match result_schema\n";
+    store_.SetGoalState(goal_id, "running");
+    store_.CountGoalFailure(goal_id, kMaxFailures);
+    return;
+  }
+  if (result->empty()) {
     result = "The office did not produce a result.";
   }
-  store_.SetGoalState(goal_id, status == "failed" ? "failed" : "done", result);
+  store_.SetGoalState(goal_id, failed ? "failed" : "done", *result);
 }
 
 void OfficeOrchestrator::Check(const json& action) {

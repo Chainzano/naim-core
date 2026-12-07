@@ -19,6 +19,7 @@ target_link_libraries(
     naim-common
     naim-controller-http
   PRIVATE
+    nlohmann_json_schema_validator::validator
     unofficial::sqlite3::sqlite3
 )
 naim_enable_strict_warnings(naim-office-runtime)

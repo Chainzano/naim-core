@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -13,6 +14,7 @@
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
 #include "office/office_api_error.h"
+#include "office/office_result_schema.h"
 
 namespace naim::office {
 
@@ -20,7 +22,7 @@ namespace {
 
 using nlohmann::json;
 
-constexpr std::size_t kMaxGoalChars = 20000;
+constexpr std::size_t kMaxGoalChars = 64000;
 constexpr int kMaxEventWaitMs = 25000;
 // The office writes its summary into the runtime status file at this interval.
 constexpr auto kStatusRefreshInterval = std::chrono::seconds(15);
@@ -261,6 +263,78 @@ HttpResponse OfficeServer::HandleGet(const std::vector<std::string>& parts,
   throw OfficeApiError(404, "not_found", "route not found");
 }
 
+json OfficeServer::GoalTasks(const json& body) {
+  json tasks = json::array();
+  if (!body.contains("tasks") || body.at("tasks").is_null()) {
+    return tasks;
+  }
+  const auto& given = body.at("tasks");
+  const auto max_tasks = config_.office.limits.max_tasks_per_goal;
+  if (!given.is_array() || given.empty() || static_cast<int>(given.size()) > max_tasks) {
+    throw OfficeApiError(400, "invalid_request",
+                         "tasks must be a list of 1 to " + std::to_string(max_tasks) + " tasks");
+  }
+  std::set<std::string> roles;
+  for (const auto& role : store_.Roles()) {
+    if (role.value("approved", 0) > 0) {
+      roles.insert(role.at("name").get<std::string>());
+    }
+  }
+  // A task can depend only on the tasks before it, so the tasks have no loop.
+  std::set<std::string> keys;
+  for (const auto& task : given) {
+    if (!task.is_object()) {
+      throw OfficeApiError(400, "invalid_request", "each task must be an object");
+    }
+    const auto key = RequiredText(task, "key", 48);
+    const auto role = RequiredText(task, "role", 48);
+    if (keys.contains(key)) {
+      throw OfficeApiError(400, "invalid_request", "task keys must be unique: " + key);
+    }
+    if (!roles.contains(role)) {
+      throw OfficeApiError(400, "invalid_request", "the role of a task is not approved: " + role);
+    }
+    const auto depends_on = task.value("depends_on", json::array());
+    if (!depends_on.is_array()) {
+      throw OfficeApiError(400, "invalid_request", "depends_on must be a list");
+    }
+    for (const auto& dependency : depends_on) {
+      if (!dependency.is_string() || !keys.contains(dependency.get<std::string>())) {
+        throw OfficeApiError(400, "invalid_request",
+                             "a task can depend only on the tasks before it: " + key);
+      }
+    }
+    keys.insert(key);
+    tasks.push_back(
+        {{"key", key},
+         {"title", task.contains("title") ? RequiredText(task, "title", 200) : key},
+         {"goal", RequiredText(task, "goal", kMaxGoalChars)},
+         {"acceptance",
+          task.contains("acceptance") ? RequiredText(task, "acceptance", kMaxGoalChars) : ""},
+         {"role", role},
+         {"depends_on", depends_on}});
+  }
+  return tasks;
+}
+
+json OfficeServer::GoalResultSchema(const json& body) {
+  if (!body.contains("result_schema") || body.at("result_schema").is_null()) {
+    return nullptr;
+  }
+  const auto& schema = body.at("result_schema");
+  if (schema.dump().size() > OfficeResultSchema::kMaxSchemaChars) {
+    throw OfficeApiError(400, "invalid_request",
+                         "result_schema is longer than " +
+                             std::to_string(OfficeResultSchema::kMaxSchemaChars));
+  }
+  try {
+    [[maybe_unused]] const OfficeResultSchema check(schema);
+  } catch (const std::invalid_argument& error) {
+    throw OfficeApiError(400, "invalid_result_schema", error.what());
+  }
+  return schema;
+}
+
 HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
                                       const HttpRequest& request) {
   const auto body = ParseJsonBody(request);
@@ -270,7 +344,8 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
     if (origin.empty() || origin.size() > 64) {
       origin = "api";
     }
-    return Json(201, store_.CreateGoal(RequiredText(body, "text", kMaxGoalChars), origin));
+    const auto text = RequiredText(body, "text", kMaxGoalChars);
+    return Json(201, store_.CreateGoal(text, origin, GoalResultSchema(body), GoalTasks(body)));
   }
   if (parts.size() == 5 && section == "goals" && parts[4] == "answer") {
     if (!store_.AnswerGoal(parts[3], RequiredText(body, "text", kMaxGoalChars))) {
