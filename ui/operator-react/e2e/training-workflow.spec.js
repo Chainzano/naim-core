@@ -1752,6 +1752,21 @@ test("native recovery explains unavailable state and starts fresh optimization f
   expect(state.errors).toEqual([]);
 });
 
+test("opening a run keeps focus that moved into the run before the reveal",async({page})=>{
+  await page.addInitScript(()=>{
+    const frame=window.requestAnimationFrame.bind(window);let held=[];
+    window.requestAnimationFrame=callback=>{if(!held)return frame(callback);held.push(callback);return 0;};
+    window.__releaseFrames=()=>{const callbacks=held;held=null;callbacks.forEach(callback=>frame(callback));};
+  });
+  const {panel}=await nativeRecoveryFixture(page);
+  const summary=panel.getByText("Why some saved outputs are unavailable",{exact:true});
+  await summary.focus();
+  await page.evaluate(()=>{window.__releaseFrames();return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+  await expect(summary).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByText(/Step 50 · Attempt 2: This saved state uses a different pinned runtime/)).toBeVisible();
+});
+
 test("native recovery shows the next attempt as queued without old failure activity",async({page},testInfo)=>{
   const {state,panel,checkpoint}=await nativeRecoveryFixture(page);
   const run=state.runs[0],stage=run.stages[0];
