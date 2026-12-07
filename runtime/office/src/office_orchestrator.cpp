@@ -6,6 +6,7 @@
 #include <set>
 #include <utility>
 
+#include "office/office_policy.h"
 #include "office/office_text.h"
 
 namespace naim::office {
@@ -276,6 +277,12 @@ void OfficeOrchestrator::Check(const json& action) {
   }
   const auto reason = AsText(decision->value("reason", json()));
   if (decision->value("decision", std::string()) == "forward") {
+    // A rule of the plane policy signs the action in place of the user.
+    if (const auto rule = OfficePolicy(config_).DangerousRule(action.at("tool").get<std::string>(),
+                                                              action.at("arguments"))) {
+      store_.SetActionState(action_id, "approved", "", "orchestrator check, " + *rule);
+      return;
+    }
     store_.SetActionState(action_id, "awaiting_user", "", "orchestrator check");
     store_.CreateApproval("action", action_id, goal_id,
                           action.at("agent_id").get<std::string>() + " wants to run " +

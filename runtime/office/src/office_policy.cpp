@@ -6,7 +6,7 @@ namespace naim::office {
 
 OfficePolicy::OfficePolicy(const OfficeConfig& config) : config_(config) {}
 
-bool OfficePolicy::RuleMatches(const OfficeConfig::ExternalRule& rule,
+bool OfficePolicy::RuleMatches(const OfficeConfig::AllowRule& rule,
                                const nlohmann::json& arguments) {
   for (const auto& [key, allowed] : rule.arguments) {
     if (!arguments.is_object() || !arguments.contains(key)) {
@@ -54,6 +54,17 @@ OfficePolicy::Decision OfficePolicy::Decide(const nlohmann::json& role_tools,
             ""};
   }
   return {"checking", effect, "", ""};
+}
+
+std::optional<std::string> OfficePolicy::DangerousRule(const std::string& tool,
+                                                       const nlohmann::json& arguments) const {
+  for (std::size_t i = 0; i < config_.dangerous_rules.size(); ++i) {
+    const auto& rule = config_.dangerous_rules[i];
+    if (rule.tool == tool && RuleMatches(rule, arguments)) {
+      return "office.policies.dangerous.allow[" + std::to_string(i) + "]";
+    }
+  }
+  return std::nullopt;
 }
 
 }  // namespace naim::office

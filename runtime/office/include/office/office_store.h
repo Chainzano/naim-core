@@ -120,8 +120,10 @@ class OfficeStore final {
   void SetOrchestrator(const std::string& state, const std::string& room,
                        const std::string& goal_id);
   nlohmann::json Orchestrator();
-  // The counts of agents, pending approvals, open questions and active goals.
-  naim::OfficeRuntimeSummary Summary();
+  // The counts of agents, pending approvals, open questions and active goals,
+  // and the oldest pending approvals and open questions. The risk of an
+  // approval comes from `config`; without it each approval has high risk.
+  naim::OfficeRuntimeSummary Summary(const OfficeConfig* config = nullptr);
 
   // A direct message. It goes into the mailbox of the recipient and into
   // the shared log in one transaction. A message loop between two agents
@@ -169,6 +171,8 @@ class OfficeStore final {
   // An application task in the state ready that no call saw in this time is
   // cancelled.
   static constexpr std::int64_t kAppTaskWaitTimeoutMs = 60000;
+  // The largest arguments of an inbox item in the runtime summary, in bytes.
+  static constexpr std::size_t kInboxArgumentsLimit = 2000;
 
  private:
   void InitializeSchema();

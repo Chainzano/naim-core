@@ -49,6 +49,8 @@ class CampusSnapshotBuilder final {
                                      const NodeMap& nodes, const CampusGroupView* view);
   static void AddOffice(CampusOfficeCounts* counts, const naim::OfficeRuntimeSummary& office);
   static void WriteOffice(const CampusOfficeCounts& counts, nlohmann::json* value);
+  static void AddInbox(const std::string& plane, const std::string& district,
+                       const naim::OfficeRuntimeSummary& office, CampusSnapshot* snapshot);
   static nlohmann::json OfficeJson(const naim::OfficeRuntimeSummary& office);
   static std::vector<std::string> Sorted(const std::set<std::string>& values);
 

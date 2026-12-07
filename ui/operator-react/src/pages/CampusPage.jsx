@@ -205,6 +205,7 @@ export function CampusPage() {
             {inboxOpen ? (
               <CampusInbox
                 planes={districtPlanes}
+                district={district}
                 total={needs}
                 onSelect={(value) => reveal({ select: value, panel: "" })}
                 onClose={() => updateParams({ panel: "" })}
@@ -221,7 +222,12 @@ export function CampusPage() {
               />
             )}
           </div>
-          <CampusOrderDesk plane={selectedPlane} />
+          <CampusOrderDesk
+            plane={selectedPlane}
+            district={district}
+            districtPlanes={districtPlanes}
+            filterPlanes={query ? shown : null}
+          />
         </>
       ) : null}
     </section>

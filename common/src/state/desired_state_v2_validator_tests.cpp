@@ -267,11 +267,16 @@ int desired_state_v2_validator_tests() {
         {"limits", {{"max_agents", 6}, {"max_active_workers", 4}}},
         {"tools",
          {{"device_action", {{"effect", "external"}, {"description", "Switch a device."}}},
+          {"file_delete",
+           {{"effect", "dangerous"}, {"description", "Delete a file."}, {"risk", "normal"}}},
           {"web_search", {{"effect", "read"}}}}},
         {"policies",
          {{"external",
            {{"allow", json::array({{{"tool", "device_action"},
-                                    {"arguments", {{"device", {"kitchen_light"}}}}}})}}}}},
+                                    {"arguments", {{"device", {"kitchen_light"}}}}}})}}},
+          {"dangerous",
+           {{"allow", json::array({{{"tool", "file_delete"},
+                                    {"arguments", {{"path", {"/tmp/cache"}}}}}})}}}}},
         {"roles", json::array({{{"name", "operator"},
                                 {"prompt", "You run device actions."},
                                 {"tools", {"device_action"}},
@@ -343,7 +348,7 @@ int desired_state_v2_validator_tests() {
     expect_invalid_office("office-unknown-effect",
                           [](json& o) { o["tools"]["web_search"]["effect"] = "maybe"; });
     expect_invalid_office("office-role-unknown-tool",
-                          [](json& o) { o["roles"][0]["tools"] = {"file_delete"}; });
+                          [](json& o) { o["roles"][0]["tools"] = {"missing_tool"}; });
     expect_invalid_office("office-role-name", [](json& o) { o["roles"][0]["name"] = "Bad Name"; });
     expect_invalid_office("office-role-priority-range",
                           [](json& o) { o["roles"][0]["priority"] = 101; });
@@ -368,6 +373,16 @@ int desired_state_v2_validator_tests() {
     expect_invalid_office("office-policy-arguments", [](json& o) {
       o["policies"]["external"]["allow"][0]["arguments"]["device"] = json::array();
     });
+    expect_invalid_office("office-tool-risk",
+                          [](json& o) { o["tools"]["file_delete"]["risk"] = "low"; });
+    expect_invalid_office("office-dangerous-policy-not-dangerous", [](json& o) {
+      o["policies"]["dangerous"]["allow"][0]["tool"] = "device_action";
+    });
+    expect_invalid_office("office-dangerous-policy-arguments", [](json& o) {
+      o["policies"]["dangerous"]["allow"][0]["arguments"]["path"] = json::array({1});
+    });
+    expect_invalid_office("office-unknown-policy",
+                          [](json& o) { o["policies"]["internal"] = json::object(); });
     auto compute = with_office;
     compute["plane_mode"] = "compute";
     compute.erase("model");

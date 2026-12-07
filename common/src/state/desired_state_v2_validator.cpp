@@ -1901,10 +1901,14 @@ void DesiredStateV2Validator::ValidateOffice() const {
     for (const auto& item : tools.items()) {
       const auto where = "tools." + item.key();
       if (!std::regex_match(item.key(), kName)) fail(where + " has an invalid name");
-      require_keys(item.value(), {"effect", "description", "parameters"}, where);
+      require_keys(item.value(), {"effect", "description", "parameters", "risk"}, where);
       const auto effect = item.value().value("effect", std::string());
       if (!kEffects.contains(effect))
         fail(where + ".effect must be read, internal, knowledge_write, external or dangerous");
+      // The operator signs the approvals of a normal tool as a group.
+      if (item.value().contains("risk") && item.value().at("risk") != "high" &&
+          item.value().at("risk") != "normal")
+        fail(where + ".risk must be high or normal");
       text_field(item.value(), "description", 1000, where);
       if (item.value().contains("parameters") && !item.value().at("parameters").is_object())
         fail(where + ".parameters must be an object");
@@ -1968,28 +1972,32 @@ void DesiredStateV2Validator::ValidateOffice() const {
   }
 
   if (office.contains("policies")) {
-    require_keys(office.at("policies"), {"external"}, "policies");
-    if (office.at("policies").contains("external")) {
-      const auto& external = office.at("policies").at("external");
-      require_keys(external, {"allow"}, "policies.external");
-      const auto allow = external.value("allow", nlohmann::json::array());
+    require_keys(office.at("policies"), {"external", "dangerous"}, "policies");
+    // external.allow permits external actions; dangerous.allow signs the
+    // dangerous actions that the orchestrator gives to the user.
+    for (const std::string kind : {"external", "dangerous"}) {
+      if (!office.at("policies").contains(kind)) continue;
+      const auto& policy = office.at("policies").at(kind);
+      const auto where = "policies." + kind + ".allow";
+      require_keys(policy, {"allow"}, "policies." + kind);
+      const auto allow = policy.value("allow", nlohmann::json::array());
       if (!allow.is_array() || allow.size() > 64)
-        fail("policies.external.allow must be an array of at most 64 rules");
+        fail(where + " must be an array of at most 64 rules");
       for (const auto& rule : allow) {
-        require_keys(rule, {"tool", "arguments"}, "policies.external.allow entry");
+        require_keys(rule, {"tool", "arguments"}, where + " entry");
         const auto tool = rule.value("tool", std::string());
         const auto effect = tool_effects.find(tool);
-        if (effect == tool_effects.end() || effect->second != "external")
-          fail("policies.external.allow entry must name a tool with effect external");
+        if (effect == tool_effects.end() || effect->second != kind)
+          fail(where + " entry must name a tool with effect " + kind);
         if (!rule.contains("arguments")) continue;
         const auto& arguments = rule.at("arguments");
-        if (!arguments.is_object()) fail("policies.external.allow arguments must be an object");
+        if (!arguments.is_object()) fail(where + " arguments must be an object");
         for (const auto& argument : arguments.items()) {
           if (!argument.value().is_array() || argument.value().empty())
-            fail("policies.external.allow arguments must map names to non-empty string arrays");
+            fail(where + " arguments must map names to non-empty string arrays");
           for (const auto& allowed : argument.value()) {
             if (!allowed.is_string())
-              fail("policies.external.allow arguments must map names to non-empty string arrays");
+              fail(where + " arguments must map names to non-empty string arrays");
           }
         }
       }

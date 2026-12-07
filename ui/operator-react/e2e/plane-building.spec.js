@@ -61,7 +61,7 @@ const desiredState = {
   ],
 };
 
-async function mockBuilding(page, office) {
+async function mockBuilding(page, office, { desiredOffice = null, patches = [] } = {}) {
   await installApiFixtures(page);
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -69,13 +69,17 @@ async function mockBuilding(page, office) {
     if (path === "/api/v1/planes") {
       return json({ items: [{ name: "demoapp-support-eu", state: "running", plane_mode: "llm", generation: 4, applied_generation: 4 }] });
     }
+    if (path === "/api/v1/planes/demoapp-support-eu" && route.request().method() === "PATCH") {
+      patches.push(route.request().postDataJSON());
+      return json({ status: "ok" });
+    }
     if (path === "/api/v1/planes/demoapp-support-eu") {
       return json({
         name: "demoapp-support-eu",
         plane_name: "demoapp-support-eu",
         state: "running",
         desired_state: desiredState,
-        desired_state_v2: { version: 2, plane_name: "demoapp-support-eu", plane_mode: "llm", office: { enabled: Boolean(office) } },
+        desired_state_v2: { version: 2, plane_name: "demoapp-support-eu", plane_mode: "llm", office: desiredOffice || { enabled: Boolean(office) } },
       });
     }
     if (path === "/api/v1/planes/demoapp-support-eu/interaction/status") {
@@ -223,3 +227,89 @@ test("the building section has no serious WCAG A/AA violations", async ({ page }
   });
   expect(violations).toEqual([]);
 });
+
+// A small office for the blueprint: the fixed agents of the desired state
+// are at most 16 for a role and 32 in all.
+function smallOffice() {
+  const office = largeOffice();
+  const agents = [
+    ["analysis-001", "analysis", "working", "infer"], ["analysis-002", "analysis", "idle", "rest"], ["analysis-003", "analysis", "working", "infer"],
+    ["action-001", "action", "working", "infer"], ["action-002", "action", "waiting", "infer"], ["review-001", "review", "idle", "rest"],
+  ];
+  return {
+    ...office,
+    roles: [
+      { name: "analysis", priority: 0, prompt: "Analyse the queue.", tools: ["search"], approved: 1 },
+      { name: "action", priority: 10, prompt: "Close the tickets.", tools: ["ticket_close"], approved: 1 },
+      { name: "review", priority: 20, prompt: "Review the answers.", tools: [], approved: 1 },
+    ],
+    agents: agents.map(([id, role, state, room]) => ({ id, role, state, room, task_id: null, tokens: 1 })),
+    tasks: office.tasks.slice(0, 30),
+    active_workers: 3,
+  };
+}
+
+const desiredOffice = {
+  enabled: true,
+  limits: { max_agents: 8, max_active_workers: 4 },
+  tools: { search: { effect: "read" }, ticket_close: { effect: "dangerous", risk: "normal" } },
+  roles: [{ name: "action", prompt: "Close the tickets.", tools: ["ticket_close"], priority: 10, agents: 2 }],
+};
+
+test("the blueprint shows a work order in the building and signs it as a PATCH", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
+  const patches = [];
+  await mockBuilding(page, smallOffice(), { desiredOffice, patches });
+  await page.goto("/planes/demoapp-support-eu");
+  await expect(page.getByRole("group", { name: "Building of demoapp-support-eu" })).toContainText("6 agents");
+  await page.getByRole("button", { name: "Blueprint · work order" }).click();
+  await expect(page.getByRole("button", { name: "Blueprint · work order" })).toHaveAttribute("aria-pressed", "true");
+  const order = page.getByRole("region", { name: /^Work order/ });
+  await expect(order.getByLabel("action", { exact: true })).toHaveValue("2");
+  await expect(order.getByLabel("analysis", { exact: true })).toHaveValue("0");
+  await expect(order.getByRole("button", { name: "Sign the work order" })).toBeDisabled();
+
+  // Two new analysts are outlines; one agent of the action office leaves.
+  await order.getByLabel("analysis", { exact: true }).selectOption("5");
+  await order.getByLabel("action", { exact: true }).selectOption("1");
+  await expect(page.locator(".pb-ghost")).toHaveCount(2);
+  await expect(page.locator(".pb-leaving")).toHaveCount(1);
+  await expect(order).toContainText("+2 new");
+  await expect(order).toContainText("−1 leave");
+  await expect(page.locator(".pb-building")).toHaveClass(/is-blueprint/);
+  await shot(page, testInfo, "building-blueprint", ".pb-section");
+
+  // The validator limits: the fixed agents must fit the agent limit.
+  await order.getByLabel("Agent limit").fill("4");
+  await expect(order.getByRole("alert")).toContainText("exceed the agent limit");
+  await expect(order.getByRole("button", { name: "Sign the work order" })).toBeDisabled();
+  await shot(page, testInfo, "building-blueprint-problem", ".pb-work-order");
+  await order.getByLabel("Agent limit").fill("8");
+  await order.getByRole("button", { name: "Sign the work order" }).click();
+  await expect(order.getByRole("status")).toContainText("The work order is signed");
+  expect(patches).toEqual([{
+    patch: {
+      office: {
+        roles: [
+          { name: "action", prompt: "Close the tickets.", tools: ["ticket_close"], priority: 10, agents: 1 },
+          { name: "analysis", prompt: "Analyse the queue.", tools: ["search"], priority: 0, agents: 5 },
+        ],
+        limits: { max_agents: 8, max_active_workers: 4 },
+      },
+    },
+  }]);
+  expect(await seriousViolations(page)).toEqual([]);
+  await page.getByRole("button", { name: "Close the blueprint" }).click();
+  await expect(page.locator(".pb-ghost")).toHaveCount(0);
+});
+
+async function seriousViolations(page) {
+  await page.addScriptTag({ content: axe.source });
+  return page.evaluate(async () => {
+    const result = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } });
+    return result.violations
+      .filter(({ impact }) => impact === "serious" || impact === "critical")
+      .map(({ id, nodes }) => ({ id, targets: nodes.slice(0, 5).map(({ target }) => target.join(" ")) }));
+  });
+}

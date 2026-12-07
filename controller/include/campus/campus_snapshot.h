@@ -27,6 +27,12 @@ struct CampusEntry {
 struct CampusSnapshot {
   nlohmann::json totals = nlohmann::json::object();
   std::vector<CampusEntry> entries;
+  // The pending approvals and open questions that the offices report, with
+  // the plane and the district of each item.
+  nlohmann::json inbox = nlohmann::json::array();
+  // The planes that need the operator: their counts and the number of their
+  // items in `inbox`. An office reports only its oldest items.
+  nlohmann::json inbox_planes = nlohmann::json::array();
 };
 
 // The answer of the revision log for one request.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -28,8 +29,14 @@ class OfficePolicy final {
   Decision Decide(const nlohmann::json& role_tools, const std::string& tool,
                   const nlohmann::json& arguments) const;
 
+  // The `office.policies.dangerous.allow` entry that approves a dangerous
+  // action after the orchestrator check, or nullopt when the user must
+  // approve it.
+  std::optional<std::string> DangerousRule(const std::string& tool,
+                                           const nlohmann::json& arguments) const;
+
  private:
-  static bool RuleMatches(const OfficeConfig::ExternalRule& rule, const nlohmann::json& arguments);
+  static bool RuleMatches(const OfficeConfig::AllowRule& rule, const nlohmann::json& arguments);
 
   const OfficeConfig& config_;
 };

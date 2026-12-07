@@ -1338,7 +1338,7 @@ json OfficeStore::Events(std::int64_t after, int limit) {
   return result;
 }
 
-naim::OfficeRuntimeSummary OfficeStore::Summary() {
+naim::OfficeRuntimeSummary OfficeStore::Summary(const OfficeConfig* config) {
   std::lock_guard lock(mutex_);
   naim::OfficeRuntimeSummary summary;
   for (const auto& row : db_.Query("SELECT state, COUNT(*) AS n FROM agents GROUP BY state")) {
@@ -1364,6 +1364,53 @@ naim::OfficeRuntimeSummary OfficeStore::Summary() {
   summary.open_questions = count("SELECT COUNT(*) AS n FROM goals WHERE state = 'needs_input'");
   summary.active_goals = count(
       "SELECT COUNT(*) AS n FROM goals WHERE state NOT IN ('done', 'failed', 'cancelled')");
+  const auto text = [](const json& value) {
+    return value.is_string() ? value.get<std::string>() : std::string();
+  };
+  for (const auto& row : db_.Query(
+           "SELECT p.id, p.kind, p.summary, p.goal_id, p.created_at, a.tool, a.arguments_json "
+           "FROM approvals p LEFT JOIN actions a ON p.kind = 'action' AND a.id = p.ref_id "
+           "WHERE p.state = 'pending' ORDER BY p.created_at, p.rowid LIMIT ?",
+           {I(naim::kOfficeInboxLimit)})) {
+    naim::OfficeInboxItem item;
+    item.kind = "approval";
+    item.id = text(row.at("id"));
+    item.approval_kind = text(row.at("kind"));
+    item.tool = text(row.at("tool"));
+    item.risk = item.approval_kind == "action" && config != nullptr
+                    ? config->RiskOfTool(item.tool)
+                    : "high";
+    // The summary goes into the runtime status of each plane: long arguments
+    // stay out. Without arguments no rule matches, so the item is signed alone.
+    const auto arguments = text(row.at("arguments_json"));
+    if (!arguments.empty() && arguments.size() <= kInboxArgumentsLimit) {
+      item.arguments_json = arguments;
+    }
+    item.text = Clip(text(row.at("summary")), 1000);
+    item.goal_id = text(row.at("goal_id"));
+    item.created_at = row.at("created_at").get<std::int64_t>();
+    summary.inbox.push_back(std::move(item));
+  }
+  for (const auto& row : db_.Query(
+           "SELECT id, text, question, updated_at FROM goals WHERE state = 'needs_input' "
+           "ORDER BY updated_at LIMIT ?",
+           {I(naim::kOfficeInboxLimit)})) {
+    naim::OfficeInboxItem item;
+    item.kind = "question";
+    item.id = text(row.at("id"));
+    item.text = Clip(text(row.at("question")), 1000);
+    item.goal_id = item.id;
+    item.goal = Clip(text(row.at("text")), 200);
+    item.created_at = row.at("updated_at").get<std::int64_t>();
+    summary.inbox.push_back(std::move(item));
+  }
+  std::stable_sort(summary.inbox.begin(), summary.inbox.end(),
+                   [](const auto& left, const auto& right) {
+                     return left.created_at < right.created_at;
+                   });
+  if (summary.inbox.size() > static_cast<std::size_t>(naim::kOfficeInboxLimit)) {
+    summary.inbox.resize(naim::kOfficeInboxLimit);
+  }
   return summary;
 }
 

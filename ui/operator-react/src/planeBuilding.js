@@ -17,7 +17,7 @@ import {
   rolePriorities,
 } from "./office.js";
 
-const DESKS_PER_OFFICE = 40;
+export const DESKS_PER_OFFICE = 40;
 export const DESKS_IN_ROW = 20;
 // The section draws at most 16 offices; the other offices are bars on one
 // collapsed floor.
