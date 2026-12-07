@@ -36,9 +36,13 @@ class OfficeOrchestrator final {
   // Adds valid tasks of the model to the goal. New roles wait for approval.
   int AddPlannedTasks(const std::string& goal_id, const nlohmann::json& plan);
   // The goal result as stored text. With a result schema, the result must be
-  // a JSON object (or its text) that matches the schema, else no value.
+  // a JSON object (or its text) that matches the schema, else no value. It
+  // writes no log, because the value can contain private data.
   static std::optional<std::string> GoalResult(const nlohmann::json& goal,
                                                const nlohmann::json& value);
+  // The result of the only last task of a goal with a result schema, when
+  // all tasks are done and the result matches; else no value.
+  static std::optional<std::string> SinkResult(const nlohmann::json& goal);
   std::string SystemPrompt() const;
   nlohmann::json RoleCatalog() const;
   nlohmann::json ToolCatalog() const;

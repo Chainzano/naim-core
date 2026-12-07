@@ -417,6 +417,9 @@ class ScriptedModel final : public naim::office::OfficeModel {
     if (request_class == "orchestrator") {
       return Reply(Orchestrator(user));
     }
+    if (user.find("Your task: Classify as JSON") != std::string::npos) {
+      return Reply({{"status", "done"}, {"result", {{"cause", "network"}}}});
+    }
     if (user.find("Your task: Classify") != std::string::npos) {
       return Reply({{"status", "done"}, {"result", "The cause is the disk."}});
     }
@@ -758,6 +761,23 @@ void GoalTasksAndResultSchema() {
   Expect(done.at("failures") == 1 && scripted->schema_merges() == 2,
          "the result that did not match the schema was not merged again");
   Expect(scripted->plans() == 0, "the orchestrator planned a goal with given tasks");
+
+  // The only task gives a result in the schema: the goal ends without a merge
+  // turn of the orchestrator.
+  const auto direct = post({{"text", "Classify the network incident"},
+                            {"result_schema", schema},
+                            {"tasks", json::array({{{"key", "classify"},
+                                                    {"title", "Classify as JSON"},
+                                                    {"goal", "Classify the incident"},
+                                                    {"role", "researcher"}}})}},
+                           201);
+  const auto direct_path = "/v1/office/goals/" + direct.at("id").get<std::string>();
+  WaitFor([&] { return Call(server, "GET", direct_path).at("state") == "done"; },
+          "the goal with a schema result of its task did not finish");
+  const auto direct_done = Call(server, "GET", direct_path);
+  Expect(json::parse(direct_done.at("result").get<std::string>()) == json{{"cause", "network"}} &&
+             direct_done.at("failures") == 0 && scripted->schema_merges() == 2,
+         "the task result in the schema did not become the goal result: " + direct_done.dump());
   server.scheduler().Stop();
   std::filesystem::remove(path);
 }

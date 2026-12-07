@@ -171,11 +171,34 @@ std::optional<std::string> OfficeOrchestrator::GoalResult(const json& goal, cons
   const auto object =
       value.is_string() ? json::parse(value.get<std::string>(), nullptr, false) : value;
   if (!object.is_object() || !OfficeResultSchema(schema).Matches(object)) {
-    std::cerr << "[naim-office] the result of goal " << goal.value("id", std::string())
-              << " does not match result_schema\n";
     return std::nullopt;
   }
   return object.dump();
+}
+
+std::optional<std::string> OfficeOrchestrator::SinkResult(const json& goal) {
+  if (!goal.value("result_schema", json()).is_object()) {
+    return std::nullopt;
+  }
+  std::set<std::string> needed;
+  for (const auto& task : goal.at("tasks")) {
+    if (task.value("state", std::string()) != "done") {
+      return std::nullopt;
+    }
+    for (const auto& dependency : task.value("depends_on", json::array())) {
+      needed.insert(dependency.get<std::string>());
+    }
+  }
+  std::optional<json> sink;
+  for (const auto& task : goal.at("tasks")) {
+    if (!needed.contains(task.at("id").get<std::string>())) {
+      if (sink) {
+        return std::nullopt;
+      }
+      sink = task;
+    }
+  }
+  return sink ? GoalResult(goal, sink->value("result", json())) : std::nullopt;
 }
 
 void OfficeOrchestrator::Plan(const json& goal) {
@@ -218,12 +241,19 @@ void OfficeOrchestrator::Plan(const json& goal) {
       store_.SetGoalState(goal_id, "done", *result);
       return;
     }
+    std::cerr << "[naim-office] the answer of goal " << goal_id
+              << " does not match result_schema\n";
   }
   store_.CountGoalFailure(goal_id, kMaxFailures);
 }
 
 void OfficeOrchestrator::Merge(const json& goal) {
   const auto goal_id = goal.at("id").get<std::string>();
+  // The last task already gives the result in the schema: no model turn.
+  if (const auto result = SinkResult(goal)) {
+    store_.SetGoalState(goal_id, "done", *result);
+    return;
+  }
   store_.SetGoalState(goal_id, "merging");
   json tasks = json::array();
   for (const auto& task : goal.at("tasks")) {
@@ -273,6 +303,8 @@ void OfficeOrchestrator::Merge(const json& goal) {
                        : GoalResult(goal, merged->value("result", json()));
   if (!result) {
     // The next merge turn tries again; the failures limit stops a loop.
+    std::cerr << "[naim-office] the result of goal " << goal_id
+              << " does not match result_schema\n";
     store_.SetGoalState(goal_id, "running");
     store_.CountGoalFailure(goal_id, kMaxFailures);
     return;

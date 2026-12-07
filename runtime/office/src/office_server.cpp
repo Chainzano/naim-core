@@ -22,7 +22,7 @@ namespace {
 
 using nlohmann::json;
 
-constexpr std::size_t kMaxGoalChars = 20000;
+constexpr std::size_t kMaxGoalChars = 64000;
 constexpr int kMaxEventWaitMs = 25000;
 // The office writes its summary into the runtime status file at this interval.
 constexpr auto kStatusRefreshInterval = std::chrono::seconds(15);
