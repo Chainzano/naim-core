@@ -148,7 +148,8 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     store_.SetAgentRoom(agent_id, "infer");
     OfficeModelReply reply;
     try {
-      reply = model_.Complete(messages, "background", config_.limits.max_output_tokens);
+      reply = model_.Complete(messages, "background", config_.limits.max_output_tokens,
+                              OfficeModel::JsonObject());
     } catch (const std::exception& error) {
       std::cerr << "[naim-office] agent " << agent_id << " model call failed: " << error.what()
                 << "\n";

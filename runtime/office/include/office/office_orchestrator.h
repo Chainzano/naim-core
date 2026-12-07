@@ -28,11 +28,16 @@ class OfficeOrchestrator final {
  private:
   void Plan(const nlohmann::json& goal);
   void Merge(const nlohmann::json& goal);
+  // The merge turn of a goal with a result schema: the answer is the result,
+  // with the schema as structured output.
+  void MergeWithSchema(const nlohmann::json& goal, const nlohmann::json& tasks);
   void Check(const nlohmann::json& action);
   void Answer(const nlohmann::json& message);
-  // One model turn for a goal. Returns null when the turn failed.
+  // One model turn for a goal with the structured output `response_format`.
+  // Returns null when the turn failed.
   std::optional<nlohmann::json> Ask(const std::string& goal_id, const std::string& instruction,
-                                    const nlohmann::json& input);
+                                    const nlohmann::json& input,
+                                    const nlohmann::json& response_format);
   // Adds valid tasks of the model to the goal. New roles wait for approval.
   int AddPlannedTasks(const std::string& goal_id, const nlohmann::json& plan);
   // The goal result as stored text. With a result schema, the result must be
