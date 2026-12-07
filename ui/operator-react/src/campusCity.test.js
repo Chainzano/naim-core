@@ -9,11 +9,12 @@ import {
   nodeTone,
   plantCells,
   plantTone,
+  shortName,
   sortDistricts,
   sortPlants,
   streetPlanes,
-  shortName,
   towerFloors,
+  walkerCount,
 } from "./campusCity.js";
 
 const plane = (name, status = "ok", needs = 0, agents = 10) => ({ name, status, needs, office: { agents }, district: "A" });
@@ -81,5 +82,13 @@ describe("campus city", () => {
     const { cells, hidden } = plantCells({ nodes: [node("a", 10), node("b", 90), node("c", 5, { offline: true })] }, 2);
     expect(cells.map((item) => item.name)).toEqual(["c", "b"]);
     expect(hidden).toBe(1);
+  });
+
+  it("puts more people on the sidewalk when more agents work", () => {
+    expect(walkerCount(0, 4)).toBe(1);
+    expect(walkerCount(undefined, 4)).toBe(1);
+    expect(walkerCount(0.5, 4)).toBe(3);
+    expect(walkerCount(1, 4)).toBe(4);
+    expect(walkerCount(2, 8)).toBe(8);
   });
 });

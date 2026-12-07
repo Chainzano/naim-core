@@ -26,7 +26,9 @@ const KNOWLEDGE_FLOOR = [
 const ROOMS_PER_FLOOR = 4;
 const DESKS_PER_OFFICE = 2;
 const STAIR_X = [120, 50];
-const SLOT = 34;
+// The standing people of a room are at least this far apart: the name label
+// with the lamp over a head is about 44 units wide.
+const STAND_STEP = 46;
 // The seat of a desk is this far from the left side of its part of the room.
 const SEAT_OFFSET = 22;
 export const OFFICE_LOG_LIMIT = 200;
@@ -71,18 +73,19 @@ export function isAgentRoom(id) {
 // The places of the Rest room, in the order that free agents take them: two
 // seats on the sofa, the coffee machine, the water cooler, then standing
 // places. `x` is from the left wall; a negative `x` is from the right wall.
-const REST_SPOTS = [
+// The Rest room has no more places: it counts the other free agents.
+export const REST_SPOTS = [
   { x: -92, pose: "sit", activity: "sofa" },
   { x: -60, pose: "sit", activity: "sofa" },
   { x: 76, pose: "stand", activity: "coffee" },
   { x: 128, pose: "stand", activity: "cooler" },
-  { x: 156, pose: "stand", activity: "idle" },
-  { x: 184, pose: "stand", activity: "idle" },
-  { x: 212, pose: "stand", activity: "idle" },
+  { x: 166, pose: "stand", activity: "idle" },
+  { x: 200, pose: "stand", activity: "idle" },
 ];
-// More free agents than places stand between the standing places.
-const REST_CROWD_X = 170;
-const REST_CROWD_STEP = 28;
+// The standing people of the other rooms: from this far from the left wall to
+// this far from the right wall.
+const STAND_LEFT = 26;
+const STAND_RIGHT = 18;
 
 // The seats of a room: the desks of a work office, the desk of the
 // orchestrator, and the places of the Rest room.
@@ -190,11 +193,21 @@ function seatPosition(layout, seat) {
   return { x: seat.x, y: layout.floors[room.floor].level, floor: room.floor, room: room.id, pose: seat.pose, activity: seat.activity, seat: seat.id };
 }
 
+// The standing places of a room: the x of each place from the left wall. A
+// room has places for the people that it can hold inside its walls.
+function standingPlaces(room, count) {
+  if (room.id === REST_ROOM_ID) return [];
+  const free = room.width - STAND_LEFT - STAND_RIGHT;
+  const shown = Math.min(count, Math.floor(free / STAND_STEP) + 1);
+  return Array.from({ length: shown }, (_, index) => STAND_LEFT + index * STAND_STEP);
+}
+
 // Positions of the orchestrator and of each agent: the feet of the figure on
 // the floor of its room. An agent that calls the model sits at its own desk in
 // the work offices; the orchestrator works at its own desk in its office. Free
 // agents take the places of the Rest room. A person in an unknown room waits
-// in the Rest room.
+// in the Rest room. The people that a room cannot hold get `hidden`: they are
+// not drawn, and the room counts them.
 export function placePeople(layout, agents = [], orchestrator = {}) {
   const fallback = layout.roomsById[REST_ROOM_ID];
   const positions = {};
@@ -212,7 +225,8 @@ export function placePeople(layout, agents = [], orchestrator = {}) {
       return;
     }
     const room = layout.roomsById[agent.room] || fallback;
-    byRoom.set(room.id, [...(byRoom.get(room.id) || []), agent.id]);
+    if (!byRoom.has(room.id)) byRoom.set(room.id, []);
+    byRoom.get(room.id).push(agent.id);
   });
   for (const [roomId, ids] of byRoom) {
     const room = layout.roomsById[roomId];
@@ -222,12 +236,12 @@ export function placePeople(layout, agents = [], orchestrator = {}) {
     ids.slice(0, spots.length).forEach((id, index) => {
       positions[id] = seatPosition(layout, spots[index]);
     });
-    // In the Rest room the people without a place stand in a group at the clock.
     const rest = room.id === REST_ROOM_ID;
-    const left = rest ? REST_CROWD_X : 26;
-    const spacing = rest ? REST_CROWD_STEP : Math.min(SLOT, (room.width - 44) / Math.max(standing.length - 1, 1));
+    const xs = standingPlaces(room, standing.length);
     standing.forEach((id, index) => {
-      positions[id] = { x: room.x + left + index * spacing, y: floor.level, floor: room.floor, room: room.id, pose: "stand", activity: rest ? "idle" : "" };
+      const hidden = index >= xs.length;
+      const x = room.x + (xs[Math.min(index, xs.length - 1)] ?? STAND_LEFT);
+      positions[id] = { x, y: floor.level, floor: room.floor, room: room.id, pose: "stand", activity: rest ? "idle" : "", ...(hidden ? { hidden } : {}) };
     });
   }
   return positions;

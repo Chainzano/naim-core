@@ -8,6 +8,19 @@ const reviewDir = process.env.BUILDING_REVIEW_DIR || "";
 // A large office: 640 agents in 4 roles, 18 offices of up to 40 desks.
 const ROLES = [["analysis", 0, 288], ["action", 10, 192], ["review", 20, 112], ["writer", 30, 48]];
 
+// Tools of each effect: the Hands floor draws a machine for each of the first eight.
+const TOOLS = {
+  knowledge_search: { effect: "read" },
+  signal_history: { effect: "read" },
+  ticket_note: { effect: "knowledge_write" },
+  queue_sort: { effect: "internal" },
+  mail_send: { effect: "external" },
+  ticket_close: { effect: "dangerous" },
+  file_delete: { effect: "dangerous" },
+  cluster_read: { effect: "read" },
+  zz_spare: { effect: "internal" },
+};
+
 function largeOffice() {
   const agents = [];
   let index = 0;
@@ -27,7 +40,7 @@ function largeOffice() {
   return {
     plane: "demoapp-support-eu",
     instance: "office-demoapp-support-eu",
-    settings: { limits: { max_agents: 640, max_active_workers: 512 } },
+    settings: { limits: { max_agents: 640, max_active_workers: 512 }, tools: TOOLS },
     roles: ROLES.map(([name, priority]) => ({ name, priority })),
     orchestrator: { state: "working", room: "orchestrator", goal_id: "goal-1" },
     rooms: [],
@@ -95,11 +108,44 @@ async function mockBuilding(page, office, { desiredOffice = null, patches = [] }
   });
 }
 
-async function shot(page, testInfo, name, part = ".plane-detail-page") {
+async function shot(page, testInfo, name, part = ".plane-detail-page", block = "start") {
   if (!reviewDir) return;
-  await page.locator(part).first().evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await page.locator(part).first().evaluate((element, where) => element.scrollIntoView({ block: where }), block);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.screenshot({ path: `${reviewDir}/${name}-${testInfo.project.name}.png` });
+}
+
+// The drawings that cross a wall: each shape of a room must be inside the
+// frame of the room and must not cross a partition of the room. The frames
+// and the shapes are compared on the screen, with the transforms applied.
+async function wallCrossings(page) {
+  return page.evaluate(() => {
+    const shapes = "rect, circle, ellipse, path, line, polygon, polyline, text";
+    const found = [];
+    for (const room of document.querySelectorAll(".pb-building .pb-room")) {
+      const frame = room.querySelector(":scope > .pb-room-frame").getBoundingClientRect();
+      const walls = [...room.querySelectorAll(".pb-partition")].map((line) => line.getBoundingClientRect().left);
+      for (const shape of room.querySelectorAll(shapes)) {
+        if (shape.matches(".pb-room-frame, .pb-partition")) continue;
+        const box = shape.getBoundingClientRect();
+        if (!box.width && !box.height) continue;
+        const outside = box.left < frame.left - 0.5 || box.right > frame.right + 0.5 || box.top < frame.top - 0.5 || box.bottom > frame.bottom + 0.5;
+        const crosses = walls.some((wall) => box.left < wall - 0.5 && box.right > wall + 0.5);
+        if (!outside && !crosses) continue;
+        const owner = shape.closest("[data-tool], [class*='office-'], .art-person, [class*='pb-']");
+        found.push({
+          room: room.getAttribute("aria-label") || room.querySelector(".pb-room-title")?.textContent,
+          shape: `${shape.tagName}.${shape.getAttribute("class") || ""}`,
+          owner: owner ? `${owner.tagName}.${owner.getAttribute("class") || ""}${owner.dataset?.tool ? `[${owner.dataset.tool}]` : ""}` : "",
+          text: shape.tagName === "text" ? shape.textContent : "",
+          why: outside ? "outside" : "partition",
+          box: [box.left, box.top, box.right, box.bottom].map((value) => Math.round(value)),
+          frame: [frame.left, frame.top, frame.right, frame.bottom].map((value) => Math.round(value)),
+        });
+      }
+    }
+    return found;
+  });
 }
 
 const isPhone = (testInfo) => testInfo.project.name.startsWith("phone-");
@@ -115,12 +161,20 @@ test("the plane page shows the building section and its rooms are the tabs", asy
   await expect(building).toContainText("ANALYSIS · OFFICE 1");
   await expect(building).toContainText("2 MORE OFFICES · 1 FLOOR");
   await expect(building).toContainText("3 papers wait for you");
-  await expect(page.locator(".pb-person")).not.toHaveCount(0);
+  await expect(page.locator(".art-person")).not.toHaveCount(0);
+  // The machines of the tools: the reading tools on the left, the dangerous tools on the right.
+  await expect(page.locator(".pb-machine")).toHaveCount(8);
+  await expect(page.locator(".pb-machine").first()).toHaveAttribute("data-tool", "cluster_read");
+  await expect(page.locator(".pb-machine").last()).toHaveAttribute("data-tool", "file_delete");
+  await expect(building).toContainText("+1 tools");
+  // No desk, machine, person or label crosses a wall of its room.
+  expect(await wallCrossings(page)).toEqual([]);
   await expect(page.getByRole("tab")).toHaveCount(4);
   // The engine room is the Status tab and is open at the start.
   await expect(page.getByRole("tab", { name: /^Status/ })).toHaveAttribute("aria-selected", "true");
   await expect(building).toContainText("inf…lica-2");
   await shot(page, testInfo, "building-status");
+  await shot(page, testInfo, "building-lower", ".pb-building", "end");
 
   // The reception is the Interaction tab. Firefox cannot scroll to an SVG group for a click: click its frame.
   await page.getByRole("tab", { name: /^Interaction/ }).locator(".pb-room-frame").click();
@@ -129,11 +183,13 @@ test("the plane page shows the building section and its rooms are the tabs", asy
   await page.getByRole("tab", { name: /^Knowledge/ }).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("tab", { name: /^Knowledge/ })).toHaveAttribute("aria-selected", "true");
-  // A role office opens the Office tab.
-  await page.locator(".pb-room[data-tab='office'] .pb-room-frame").first().click();
+  // A role office opens the Office tab. People sit in the middle of the room: click its free corner.
+  await page.locator(".pb-room[data-tab='office'] .pb-room-frame").first().click({ position: { x: 6, y: 40 } });
   await expect(page.getByRole("tab", { name: /^Office/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("img", { name: /Agent office building/ })).toBeVisible();
   await shot(page, testInfo, "building-office", ".pb-section");
+  await shot(page, testInfo, "office-tab", ".office-building");
+  await shot(page, testInfo, "office-tab-lower", ".office-building", "end");
 });
 
 // Two free agents go to their desks and one agent goes to the task board.

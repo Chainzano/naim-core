@@ -209,7 +209,8 @@
 .campus-avenue-plants { display: flex; align-items: flex-end; gap: 2px; }
 .campus-mini-plant { display: grid; justify-items: center; gap: 1px; width: 34px; padding: 2px 0; border: 0; border-bottom: 3px solid var(--lamp-off-text); border-radius: 2px; background: transparent; color: var(--text-dim); font: inherit; cursor: pointer; }
 .campus-mini-plant svg { width: 22px; height: 40px; }
-.campus-mini-plant span { font-family: var(--font-mono); font-size: .65rem; }
+.campus-mini-plant-art { position: relative; display: block; width: 22px; height: 40px; }
+.campus-mini-plant-name { font-family: var(--font-mono); font-size: .65rem; }
 .campus-mini-plant:hover { background: var(--panel-surface-strong); }
 .campus-mini-plant:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 .campus-mini-plant.is-healthy { border-bottom-color: #3fbf6a; }
@@ -217,22 +218,22 @@
 .campus-mini-plant.is-critical { border-bottom-color: var(--lamp-red); }
 .campus-avenue-more { align-self: center; color: var(--text-dim); font-family: var(--font-mono); font-size: .75rem; }
 .campus-cooler { fill: #c6ccc3; stroke: var(--c-line); stroke-width: 1.2; }
-.campus-steam { fill: #fff; opacity: .85; }
-.campus-steam.is-hot { fill: #f3c2bb; }
 .campus-avenue-street { min-width: 0; overflow: hidden; border-bottom: 3px solid var(--c-street); border-radius: var(--radius-md) var(--radius-md) 0 0; }
 .campus-avenue-street.is-hot { border-bottom-color: var(--lamp-red); }
-.campus-skyline { display: block; width: 100%; height: 64px; }
+.campus-avenue-scene { position: relative; }
+.campus-avenue-art { display: block; width: 100%; height: auto; }
 .campus-avenue-cards { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .campus-avenue-card, .campus-avenue-card:any-link, .campus-avenue-card:any-link:hover { color: var(--plate-text); }
 .campus-avenue-card { display: grid; gap: 6px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--plate); text-decoration: none; }
 .campus-avenue-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
 .campus-avenue-card-head strong { font-family: var(--font-head); text-transform: uppercase; }
-.campus-avenue-card .campus-skyline { height: 44px; border-radius: 2px; }
+.campus-avenue-card .campus-avenue-scene { overflow: hidden; border-radius: 2px; }
 .campus-avenue-card .campus-avenue-meta { white-space: normal; }
 .campus-nowrap { white-space: nowrap; }
 
 /* District street: band of all planes, plant halls and the front towers. */
-.campus-district-street { display: block; width: 100%; height: auto; }
+/* Its own layer: WebKit then does not paint the street again under the walkers and the steam. */
+.campus-district-street { display: block; width: 100%; height: auto; will-change: transform; }
 .campus-band { fill: var(--c-sky-2); stroke: var(--c-line); stroke-width: 1.5; }
 .campus-big-label { fill: var(--text); font-family: var(--font-mono); font-size: 18px; font-weight: 700; }
 .campus-small-label { fill: var(--text-dim); font-family: var(--font-mono); font-size: 15px; }
@@ -277,6 +278,39 @@
 .campus-server.is-full { fill: #1f4e8c; }
 .campus-server.is-hot { fill: var(--lamp-red); }
 .campus-server.is-offline { fill: #000; stroke: var(--lamp-red); stroke-width: 1.5; }
+.campus-rack { fill: #2c312c; }
+.campus-server-led { fill: #3fbf6a; }
+.campus-server-led.is-hot { fill: var(--lamp-red); }
+.campus-server-led.is-off { fill: #555b55; }
+
+/* The illustrated streets: houses of the front planes, trees, lamps and
+   walkers. The walkers are in their own SVG layer over the street. */
+.campus-street-frame { position: relative; }
+.campus-fx-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; container-type: inline-size; }
+.campus-sidewalk { fill: var(--c-wall-2); }
+.campus-house-body { fill: var(--c-wall); stroke: var(--c-line); stroke-width: 1.2; }
+.campus-house.is-selected .campus-house-body { stroke-width: 2.4; }
+.campus-house.is-dim { opacity: .2; }
+.campus-house-mast { stroke: var(--c-metal); stroke-width: 1.2; }
+.campus-house .campus-roof-lamp { stroke-width: .8; }
+.campus-badge.is-small .campus-badge-paper, .campus-badge.is-small .campus-badge-ball { stroke-width: 1; }
+.campus-badge.is-small .campus-badge-number { font-size: 7px; }
+.campus-tree-trunk { fill: #6b4a2f; }
+.campus-tree-crown { fill: #5e8a4f; }
+.campus-tree-crown.is-light { fill: #7fa86a; }
+.campus-lamp-pole { fill: none; stroke: var(--c-metal); stroke-width: 1.5; }
+.campus-lamp-light { fill: var(--c-window-on); stroke: var(--c-line); stroke-width: .6; }
+.campus-walker { position: absolute; left: 0; aspect-ratio: 30 / 54; overflow: visible; animation: campus-walk linear infinite; will-change: transform; }
+.campus-walker.is-left { animation-name: campus-walk-left; }
+/* The people of a district row are small: their legs do not swing, so WebKit paints less. */
+.campus-avenue-scene .campus-walker * { animation: none; }
+@keyframes campus-walk { from { transform: translateX(-100%); } to { transform: translateX(100cqw); } }
+@keyframes campus-walk-left { from { transform: translateX(100cqw); } to { transform: translateX(-100%); } }
+.campus-puff { position: absolute; aspect-ratio: 1; border-radius: 50%; background: #fff; opacity: .85; transform: translate(-50%, -50%); animation: campus-puff 3.2s ease-in-out infinite alternate; will-change: transform; }
+.campus-puff.is-hot { background: #f3c2bb; }
+.campus-puff.is-late { animation-delay: -1.6s; }
+.campus-puff.is-still { animation: none; will-change: auto; transform: translate(-50%, -60%); }
+@keyframes campus-puff { from { transform: translate(-50%, -45%) scale(.85); } to { transform: translate(-50%, -75%) scale(1.12); } }
 
 .campus-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; color: var(--text-dim); font-size: .8rem; }
 .campus-legend span { display: inline-flex; align-items: center; gap: 4px; }
@@ -325,4 +359,6 @@
 @media (prefers-reduced-motion: reduce) {
   .campus-annunciator .annunciator-window.is-red { animation: none; }
   .campus-flow { animation: none; }
+  .campus-puff { animation: none; }
+  .campus-walker { animation: none; transform: translateX(calc(var(--walk-part) * 100cqw)); }
 }

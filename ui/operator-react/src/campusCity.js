@@ -138,3 +138,16 @@ export function plantCells(plant, max = 40) {
   );
   return { cells: nodes.slice(0, max), hidden: Math.max(0, nodes.length - max) };
 }
+
+// The people on the sidewalk of a street: at least one, more when more agents work.
+export function walkerCount(share, max) {
+  return Math.max(1, Math.min(max, 1 + Math.round((Number(share) || 0) * (max - 1))));
+}
+
+// The heat of a power plant: hot when a server is hot or offline; load from 0 to 1.
+export function plantHeat(plant) {
+  return {
+    hot: Number(plant?.hot_nodes) > 0 || Number(plant?.offline_nodes) > 0,
+    load: (Number(plant?.load_pct) || 0) / 100,
+  };
+}

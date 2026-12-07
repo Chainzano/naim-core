@@ -1,6 +1,8 @@
+import { Fragment } from "react";
 import { STATUS_LABELS, statusTone, workingShare } from "../../campus.js";
-import { foregroundPlanes, litWindows, nodeLoad, nodeTone, plantCells, shortName, sortPlants, towerFloors } from "../../campusCity.js";
-import { Building, coolerPath } from "./CampusCityParts.jsx";
+import { foregroundPlanes, litWindows, nodeLoad, nodeTone, plantCells, plantHeat, shortName, sortPlants, towerFloors, walkerCount } from "../../campusCity.js";
+import { Person } from "../../components/OfficeArt.jsx";
+import { Building, coolerPath, SteamPuff, StreetLamp, StreetTree, StreetWalkers } from "./CampusCityParts.jsx";
 
 const W = 1120;
 const H = 760;
@@ -11,6 +13,15 @@ const TOWER_GAP = 7;
 const TOWER_X = 378;
 const WIRE_Y = 270;
 const SHOWN_PLANTS = 3;
+const PLANT_WIDTH = 108;
+const PLANT_STEP = 116;
+const PLANT_HEIGHT = 175;
+// A plant hall has four racks of ten servers; the engineer stands under them.
+const RACKS = 4;
+const RACK_UNITS = 10;
+const UNIT_STEP = 10.4;
+const ENGINEER_COLOR = "#3f6f8a";
+const STREET_WALKERS = 8;
 
 function onKeySelect(event, select) {
   if (event.key === "Enter" || event.key === " ") {
@@ -99,14 +110,16 @@ function Tower({ plane, x, selected, dim, onSelect }) {
   );
 }
 
+// A power plant: the cooling tower and the hall with the server racks and
+// its engineer. Each server is one unit with its LED, in the color of its
+// load. The steam is in the layer over the street.
 function PlantHall({ plant, x, selected, onSelect }) {
-  const width = 108;
-  const height = 150;
+  const width = PLANT_WIDTH;
+  const height = PLANT_HEIGHT;
   const hallY = GROUND - height;
-  const hot = Number(plant.hot_nodes) > 0 || Number(plant.offline_nodes) > 0;
-  const load = (Number(plant.load_pct) || 0) / 100;
-  // 40 cells fit the hall; the plate shows the other servers as "+N".
-  const { cells, hidden } = plantCells(plant, 40);
+  const { load } = plantHeat(plant);
+  // 40 units fit the racks; the plate shows the other servers as "+N".
+  const { cells, hidden } = plantCells(plant, RACKS * RACK_UNITS);
   const select = () => onSelect(`plant:${plant.name}`);
   const label = `Power plant ${plant.name}: ${plant.node_count || 0} servers, load ${Math.round(load * 100)}%` +
     `${Number(plant.hot_nodes) ? `, ${plant.hot_nodes} hot` : ""}${Number(plant.offline_nodes) ? `, ${plant.offline_nodes} offline` : ""}`;
@@ -121,33 +134,35 @@ function PlantHall({ plant, x, selected, onSelect }) {
       onKeyDown={(event) => onKeySelect(event, select)}
     >
       <path className="campus-cooler" d={coolerPath(x + 54, hallY, 70, 130)} />
-      <circle className={`campus-steam${hot ? " is-hot" : ""}`} cx={x + 48} cy={hallY - 140} r={(9 + load * 9).toFixed(1)} />
-      <circle className={`campus-steam is-late${hot ? " is-hot" : ""}`} cx={x + 62} cy={hallY - 148} r={(11 + load * 9).toFixed(1)} />
       <rect className="campus-plant-hall" x={x} y={hallY} width={width} height={height} />
       <rect className="campus-plant-plate" x={x + 5} y={hallY + 5} width={width - 10} height="17" />
       <text className="campus-plant-name" x={x + 10} y={hallY + 18}>
         {plant.name} · {Math.round(load * 100)}%{hidden ? ` · +${hidden}` : ""}
       </text>
-      {cells.map((node, index) => (
-        <rect
-          key={node.name}
-          className={`campus-server ${nodeTone(node)}`}
-          x={x + 9 + (index % 5) * 18}
-          y={hallY + 26 + Math.floor(index / 5) * 14.6}
-          width="16"
-          height="12.4"
-          rx="1"
-        >
-          <title>{`${node.name}: ${node.offline ? "offline" : node.hot ? "hot" : "online"}, load ${Math.round(nodeLoad(node) * 100)}%`}</title>
-        </rect>
+      {Array.from({ length: RACKS }, (_, rack) => (
+        <rect key={`rack-${rack}`} className="campus-rack" x={x + 7 + rack * 24} y={hallY + 26} width="22" height={RACK_UNITS * UNIT_STEP + 3} rx="1" />
       ))}
+      {cells.map((node, index) => {
+        const ux = x + 9 + Math.floor(index / RACK_UNITS) * 24;
+        const uy = hallY + 28 + (index % RACK_UNITS) * UNIT_STEP;
+        return (
+          <g key={node.name}>
+            <rect className={`campus-server ${nodeTone(node)}`} x={ux} y={uy} width="18" height={UNIT_STEP - 1.6} rx="1">
+              <title>{`${node.name}: ${node.offline ? "offline" : node.hot ? "hot" : "online"}, load ${Math.round(nodeLoad(node) * 100)}%`}</title>
+            </rect>
+            <circle className={`campus-server-led${node.offline ? " is-off" : node.hot ? " is-hot" : ""}`} cx={ux + 15} cy={uy + (UNIT_STEP - 1.6) / 2} r="1.4" />
+          </g>
+        );
+      })}
+      <Person x={x + 22} y={GROUND - 1} color={ENGINEER_COLOR} scale={0.5} />
     </g>
   );
 }
 
 // The district street (variant A, district level): a band with all planes,
-// the planes that need the operator and the largest in front, and the power
-// plants with one cell for each server.
+// the planes that need the operator and the largest in front, the power
+// plants with one rack unit for each server, lamps, trees and people who walk
+// along the sidewalk (more people when more agents work).
 export function CampusDistrictStreet({ district, planes, plants, order, selection, matches, onSelect }) {
   const front = foregroundPlanes(planes, 10);
   const frontSet = new Set(front.map((plane) => plane.name));
@@ -156,66 +171,89 @@ export function CampusDistrictStreet({ district, planes, plants, order, selectio
   const bandWidth = 1080 / Math.max(1, planes.length);
   const selectedName = selection?.kind === "plane" ? selection.name : "";
   const selectedPlant = selection?.kind === "plant" ? selection.name : "";
-  const hot = shownPlants.some((plant) => Number(plant.hot_nodes) > 0 || Number(plant.offline_nodes) > 0);
-  const lineStart = 16 + shownPlants.length * 116 - 40;
+  const hot = shownPlants.some((plant) => plantHeat(plant).hot);
+  const lineStart = 16 + shownPlants.length * PLANT_STEP - 40;
   const line = `M${lineStart} ${GROUND - 240} L362 ${WIRE_Y} Q551 ${WIRE_Y + 22} 740 ${WIRE_Y} Q926 ${WIRE_Y + 22} 1112 ${WIRE_Y}`;
   return (
-    <svg className="campus-district-street" viewBox={`0 0 ${W} ${H}`} role="group" aria-label={`District ${district.name}: ${planes.length} planes`}>
-      <rect className="campus-sky" width={W} height={GROUND} />
-      <rect className="campus-band" x="10" y="14" width="1100" height="196" rx="3" />
-      <text className="campus-big-label" x="20" y="36">
-        Avenue · all {planes.length} planes · {order === "needs" ? "needs first" : "stable order"}
-      </text>
-      <text className="campus-small-label" x="1100" y="36" textAnchor="end">blue mark = in front</text>
-      <g role="img" aria-label={`All ${planes.length} buildings of ${district.name}`}>
-        {planes.map((plane, index) => (
-          <Building
+    <div className="campus-street-frame">
+      <svg className="campus-district-street art-scene" viewBox={`0 0 ${W} ${H}`} role="group" aria-label={`District ${district.name}: ${planes.length} planes`}>
+        <rect className="campus-sky" width={W} height={GROUND} />
+        <rect className="campus-band" x="10" y="14" width="1100" height="196" rx="3" />
+        <text className="campus-big-label" x="20" y="36">
+          Avenue · all {planes.length} planes · {order === "needs" ? "needs first" : "stable order"}
+        </text>
+        <text className="campus-small-label" x="1100" y="36" textAnchor="end">blue mark = in front</text>
+        <g role="img" aria-label={`All ${planes.length} buildings of ${district.name}`}>
+          {planes.map((plane, index) => (
+            <Building
+              key={plane.name}
+              plane={plane}
+              x={20 + index * bandWidth}
+              width={bandWidth}
+              base={188}
+              top={46}
+              scale={13}
+              max={136}
+              selected={plane.name === selectedName}
+              dim={matches ? !matches.has(plane.name) : false}
+              front={frontSet.has(plane.name)}
+            />
+          ))}
+        </g>
+        <rect className="campus-ground" y={GROUND} width={W} height={H - GROUND} />
+        <rect className="campus-sidewalk" y={GROUND} width={W} height="18" />
+        <rect className="campus-street" y={GROUND + 18} width={W} height="24" />
+        <line className="campus-lane" x1="0" y1={GROUND + 30} x2={W} y2={GROUND + 30} />
+        {[362, 740, 1112].map((px) => (
+          <path key={px} className="campus-pylon" d={`M${px - 12} ${GROUND} L${px} ${WIRE_Y - 6} L${px + 12} ${GROUND} M${px - 16} ${WIRE_Y + 6} h32`} />
+        ))}
+        <path className="campus-wire" d={line} />
+        <path className={`campus-flow${hot ? " is-hot" : ""}`} d={line} />
+        {front.map((plane, index) => {
+          const cx = TOWER_X + index * (TOWER_WIDTH + TOWER_GAP) + 12;
+          const top = GROUND - towerFloors(plane.office?.agents) * FLOOR - 22;
+          return <path key={plane.name} className={`campus-flow${plane.status === "stopped" ? " is-idle" : hot ? " is-hot" : ""}`} d={`M${cx} ${WIRE_Y + 14} V${top - 2}`} />;
+        })}
+        {shownPlants.map((plant, index) => (
+          <PlantHall key={plant.name} plant={plant} x={16 + index * PLANT_STEP} selected={plant.name === selectedPlant} onSelect={onSelect} />
+        ))}
+        {shownPlants.slice(1).map((plant, index) => (
+          <StreetTree key={plant.name} x={16 + index * PLANT_STEP + PLANT_WIDTH + 4} base={GROUND + 12} size={1.2} />
+        ))}
+        {front.map((plane, index) => (
+          <Tower
             key={plane.name}
             plane={plane}
-            x={20 + index * bandWidth}
-            width={bandWidth}
-            base={188}
-            top={46}
-            scale={13}
-            max={136}
+            x={TOWER_X + index * (TOWER_WIDTH + TOWER_GAP)}
             selected={plane.name === selectedName}
             dim={matches ? !matches.has(plane.name) : false}
-            front={frontSet.has(plane.name)}
+            onSelect={onSelect}
           />
         ))}
-      </g>
-      <rect className="campus-ground" y={GROUND} width={W} height={H - GROUND} />
-      <rect className="campus-street" y={GROUND + 18} width={W} height="24" />
-      <line className="campus-lane" x1="0" y1={GROUND + 30} x2={W} y2={GROUND + 30} />
-      {[362, 740, 1112].map((px) => (
-        <path key={px} className="campus-pylon" d={`M${px - 12} ${GROUND} L${px} ${WIRE_Y - 6} L${px + 12} ${GROUND} M${px - 16} ${WIRE_Y + 6} h32`} />
-      ))}
-      <path className="campus-wire" d={line} />
-      <path className={`campus-flow${hot ? " is-hot" : ""}`} d={line} />
-      {front.map((plane, index) => {
-        const cx = TOWER_X + index * (TOWER_WIDTH + TOWER_GAP) + 12;
-        const top = GROUND - towerFloors(plane.office?.agents) * FLOOR - 22;
-        return <path key={plane.name} className={`campus-flow${plane.status === "stopped" ? " is-idle" : hot ? " is-hot" : ""}`} d={`M${cx} ${WIRE_Y + 14} V${top - 2}`} />;
-      })}
-      {shownPlants.map((plant, index) => (
-        <PlantHall key={plant.name} plant={plant} x={16 + index * 116} selected={plant.name === selectedPlant} onSelect={onSelect} />
-      ))}
-      {front.map((plane, index) => (
-        <Tower
-          key={plane.name}
-          plane={plane}
-          x={TOWER_X + index * (TOWER_WIDTH + TOWER_GAP)}
-          selected={plane.name === selectedName}
-          dim={matches ? !matches.has(plane.name) : false}
-          onSelect={onSelect}
-        />
-      ))}
-      <text className="campus-big-label" x="16" y={GROUND + 66}>
-        Power {shownPlants.map((plant) => plant.name).join(" ")}{hiddenPlants > 0 ? ` +${hiddenPlants}` : ""}
-      </text>
-      <text className="campus-big-label" x={TOWER_X} y={GROUND + 66}>
-        Needs me and the largest · {front.length} of {planes.length}
-      </text>
-    </svg>
+        {front.slice(1).map((plane, index) => (
+          <StreetLamp key={plane.name} x={TOWER_X + (index + 1) * (TOWER_WIDTH + TOWER_GAP) - TOWER_GAP / 2} base={GROUND + 12} size={1.3} />
+        ))}
+        <text className="campus-big-label" x="16" y={GROUND + 66}>
+          Power {shownPlants.map((plant) => plant.name).join(" ")}{hiddenPlants > 0 ? ` +${hiddenPlants}` : ""}
+        </text>
+        <text className="campus-big-label" x={TOWER_X} y={GROUND + 66}>
+          Needs me and the largest · {front.length} of {planes.length}
+        </text>
+      </svg>
+      <div className="campus-fx-layer" aria-hidden="true">
+        {shownPlants.map((plant, index) => {
+          const { hot, load } = plantHeat(plant);
+          const x = 16 + index * PLANT_STEP;
+          const top = GROUND - PLANT_HEIGHT;
+          return (
+            <Fragment key={plant.name}>
+              <SteamPuff cx={x + 48} cy={top - 140} r={9 + load * 9} viewWidth={W} viewHeight={H} hot={hot} />
+              <SteamPuff cx={x + 62} cy={top - 148} r={11 + load * 9} viewWidth={W} viewHeight={H} hot={hot} late />
+            </Fragment>
+          );
+        })}
+        <StreetWalkers seed={district.name} count={walkerCount(workingShare(district), STREET_WALKERS)} y={GROUND + 15} viewHeight={H} scale={0.6} />
+      </div>
+    </div>
   );
 }
