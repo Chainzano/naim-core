@@ -303,6 +303,7 @@ void DesiredStateV2Renderer::RenderIdentity() {
   state_.control_root = "/naim/shared/control/" + state_.plane_name;
   state_.plane_mode = ParsePlaneMode(value_.value("plane_mode", std::string("llm")));
   state_.protected_plane = value_.value("protected", false);
+  state_.district = value_.value("district", std::string{});
   // The controller realizes the `models` entries as member planes; this
   // plane keeps the list so that the v2 projection returns it unchanged.
   if (value_.contains("models") && !value_.at("models").empty())

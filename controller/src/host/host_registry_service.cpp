@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -290,6 +291,7 @@ json HostRegistryService::BuildPayload(
         {"derived_role", derived_role},
         {"role_eligible", derived_role == "storage" || derived_role == "worker"},
         {"storage_role_enabled", host.storage_role_enabled},
+        {"pool", host.pool.empty() ? json(nullptr) : json(host.pool)},
         {"storage_role_eligible",
          IsStorageRoleEligible(inventory, derived_role)},
         {"role_reason", role_reason.empty() ? json(nullptr) : json(role_reason)},
@@ -612,6 +614,36 @@ int HostRegistryService::SetHostStorageRole(
     const std::optional<std::string>& status_message) const {
   std::cout << SetHostStorageRolePayload(node_name, enabled, status_message).dump(2) << "\n";
   return 0;
+}
+
+nlohmann::json HostRegistryService::SetHostPoolPayload(const std::string& node_name,
+                                                       const std::string& pool) const {
+  static const std::regex kPoolPattern("^[a-z0-9][a-z0-9-]{0,62}$");
+  if (!pool.empty() && !std::regex_match(pool, kPoolPattern)) {
+    throw std::invalid_argument(
+        "pool must be 1 to 63 characters: lowercase letters, digits and '-', "
+        "and must start with a letter or a digit");
+  }
+  naim::ControllerStore store(db_path_);
+  store.Initialize();
+  const auto host = store.LoadRegisteredHost(node_name);
+  if (!host.has_value()) {
+    throw std::out_of_range("registered host '" + node_name + "' not found");
+  }
+  if (!store.UpdateRegisteredHostPool(node_name, pool)) {
+    throw std::out_of_range("registered host '" + node_name + "' not found");
+  }
+  event_sink_(
+      store,
+      "pool-updated",
+      pool.empty() ? "node pool removed by operator" : "node pool set by operator",
+      json{{"previous_pool", host->pool.empty() ? json(nullptr) : json(host->pool)},
+           {"pool", pool.empty() ? json(nullptr) : json(pool)}},
+      node_name,
+      "info");
+  return json{{"service", "naim-controller"},
+              {"node_name", node_name},
+              {"pool", pool.empty() ? json(nullptr) : json(pool)}};
 }
 
 nlohmann::json HostRegistryService::StartManagedReleaseRolloutPayload(

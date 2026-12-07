@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/runtime/runtime_status.h"
 #include "office/office_config.h"
 #include "office/office_database.h"
 
@@ -119,6 +120,8 @@ class OfficeStore final {
   void SetOrchestrator(const std::string& state, const std::string& room,
                        const std::string& goal_id);
   nlohmann::json Orchestrator();
+  // The counts of agents, pending approvals, open questions and active goals.
+  naim::OfficeRuntimeSummary Summary();
 
   // A direct message. It goes into the mailbox of the recipient and into
   // the shared log in one transaction. A message loop between two agents

@@ -7,6 +7,19 @@
 
 namespace naim {
 
+// The short state of a plane office. The office writes it into its runtime
+// status file; hostd reports it to the controller with the instance status.
+struct OfficeRuntimeSummary {
+  int agents = 0;
+  int working = 0;
+  int waiting = 0;
+  int idle = 0;
+  int stopped = 0;
+  int pending_approvals = 0;
+  int open_questions = 0;
+  int active_goals = 0;
+};
+
 struct RuntimeProcessStatus {
   std::string instance_name;
   std::string instance_role;
@@ -22,6 +35,7 @@ struct RuntimeProcessStatus {
   std::string plane_name;
   std::string status_reason;
   std::string failure_detail;
+  std::optional<OfficeRuntimeSummary> office;
 };
 
 struct GpuProcessTelemetry {
@@ -246,6 +260,7 @@ struct RuntimeStatus {
   bool inference_ready = false;
   bool gateway_ready = false;
   bool launch_ready = false;
+  std::optional<OfficeRuntimeSummary> office;
 };
 
 class RuntimeStatusJsonCodec {

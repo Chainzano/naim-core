@@ -319,6 +319,7 @@ json DesiredStateToJson(const DesiredState& state) {
       {"plane_shared_disk_name", state.plane_shared_disk_name},
       {"control_root", state.control_root},
       {"plane_mode", ToString(state.plane_mode)},
+      {"district", state.district},
       {"protected",
        state.protected_plane || (state.secured_connection.has_value() &&
                                  state.secured_connection->enabled)},
@@ -507,6 +508,7 @@ DesiredState DesiredStateFromJson(const json& value) {
       value.value("control_root", "/naim/shared/control/" + state.plane_name);
   state.plane_mode = ParsePlaneMode(value.value("plane_mode", std::string("compute")));
   state.protected_plane = value.value("protected", state.protected_plane);
+  state.district = value.value("district", std::string{});
   if (value.contains("models") && value.at("models").is_array() && !value.at("models").empty())
     state.model_members_json = value.at("models").dump();
   if (value.contains("office") && value.at("office").is_object())
@@ -1028,6 +1030,7 @@ DesiredState SliceDesiredStateForNode(
   result.control_root = state.control_root;
   result.plane_mode = state.plane_mode;
   result.protected_plane = state.protected_plane;
+  result.district = state.district;
   result.model_members_json = state.model_members_json;
   result.office_json = state.office_json;
   result.parent_plane = state.parent_plane;

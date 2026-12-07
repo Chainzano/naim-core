@@ -16,6 +16,7 @@ int webauthn_service_tests();
 int interaction_browsing_service_tests();
 int bundle_cli_service_tests();
 int host_registry_service_tests();
+int campus_service_tests();
 int hostd_http_service_tests();
 int hostd_peer_service_tests();
 int interaction_completion_policy_support_tests();
@@ -275,6 +276,7 @@ int main(int argc, char** argv) {
         {"hostd_controller_transport_support_tests",
          hostd_controller_transport_support_tests},
         {"host_registry_service_tests", host_registry_service_tests},
+        {"campus_service_tests", campus_service_tests},
         {"hostd_http_service_tests", hostd_http_service_tests},
         {"file_batch_tests", file_batch_tests},
         {"hostd_desired_state_apply_plan_support_tests",
@@ -434,6 +436,7 @@ int main(int argc, char** argv) {
     interaction_browsing_service_tests();
     bundle_cli_service_tests();
     host_registry_service_tests();
+    campus_service_tests();
     hostd_http_service_tests();
     file_batch_tests();
     hostd_peer_service_tests();

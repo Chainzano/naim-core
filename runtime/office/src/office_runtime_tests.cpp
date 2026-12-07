@@ -109,6 +109,11 @@ void LeasesAndRestart() {
     Expect(lease && lease->task.at("id") == first, "the ready task was not leased");
     Expect(lease->agent.at("state") == "working", "the agent did not start working");
     Expect(!store.LeaseNextTask(4, 30), "a waiting task was leased");
+    const auto summary = store.Summary();
+    Expect(summary.agents == 1 && summary.working == 1 && summary.idle == 0 &&
+               summary.active_goals == 1 && summary.pending_approvals == 0 &&
+               summary.open_questions == 0,
+           "the office summary does not count the working agent and the goal");
   }
   {
     // A restart: the agent and the board stay; the lease returns the task.

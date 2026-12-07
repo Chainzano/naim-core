@@ -576,6 +576,48 @@ void TestPayloadShowsLinkAddress() {
          "a host without a link address must show null");
 }
 
+void TestSetHostPool() {
+  const auto db_path = MakeTempDbPath("set-pool");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  SeedHost(store, "pool-node", "/srv/pool-node");
+  const naim::controller::HostRegistryService service(db_path, TestEventSink());
+  Expect(service.BuildPayload("pool-node").at("items").at(0).at("pool").is_null(),
+         "a node without a pool must show null");
+
+  Expect(service.SetHostPoolPayload("pool-node", "rack-a").at("pool") == "rack-a",
+         "the pool answer must show the new pool");
+  Expect(store.LoadRegisteredHost("pool-node")->pool == "rack-a", "the pool must persist");
+  Expect(service.BuildPayload("pool-node").at("items").at(0).at("pool") == "rack-a",
+         "the host listing must show the pool");
+
+  // A new heartbeat writes the host again; the pool must stay.
+  auto host = store.LoadRegisteredHost("pool-node");
+  host->status_message = "heartbeat";
+  store.UpsertRegisteredHost(*host);
+  Expect(store.LoadRegisteredHost("pool-node")->pool == "rack-a",
+         "a host update must not clear the pool");
+
+  bool rejected = false;
+  try {
+    service.SetHostPoolPayload("pool-node", "Rack A");
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  Expect(rejected, "a bad pool name must be rejected");
+  bool unknown = false;
+  try {
+    service.SetHostPoolPayload("missing-node", "rack-a");
+  } catch (const std::out_of_range&) {
+    unknown = true;
+  }
+  Expect(unknown, "an unknown node must be rejected");
+
+  Expect(service.SetHostPoolPayload("pool-node", "").at("pool").is_null(),
+         "an empty pool must remove the pool");
+  Expect(store.LoadRegisteredHost("pool-node")->pool.empty(), "the pool was not removed");
+}
+
 }  // namespace
 
 int host_registry_service_tests() {
@@ -587,6 +629,7 @@ int host_registry_service_tests() {
   TestDerivesIneligibleRole();
   TestHostRegistryPrunesExpiredLanPeers();
   TestSetHostStorageRole();
+  TestSetHostPool();
   TestResetOnboardingIssuesNewKeyAndClearsIdentity();
   TestResetOnboardingRejectsConnectedHost();
   TestResetOnboardingRejectsActiveAssignments();

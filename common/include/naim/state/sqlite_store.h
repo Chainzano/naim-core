@@ -191,6 +191,8 @@ struct RegisteredHostRecord {
   std::string derived_role;
   std::string role_reason;
   bool storage_role_enabled = false;
+  // The node pool (the campus power plant). Empty: the node is its own pool.
+  std::string pool;
   std::string last_inventory_scan_at;
   std::string session_state;
   std::string session_token;
@@ -750,6 +752,8 @@ public:
   LoadRegisteredHost(const std::string &node_name) const;
   std::vector<RegisteredHostRecord> LoadRegisteredHosts(
       const std::optional<std::string> &node_name = std::nullopt) const;
+  // Sets the pool of a registered node; returns false for an unknown node.
+  bool UpdateRegisteredHostPool(const std::string &node_name, const std::string &pool);
   void UpsertHostPeerLink(const HostPeerLinkRecord &link);
   int DeleteStaleHostPeerLinks(const std::string &cutoff_timestamp);
   std::vector<HostPeerLinkRecord> LoadHostPeerLinks(

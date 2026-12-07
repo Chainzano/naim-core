@@ -1578,6 +1578,38 @@ HttpResponse HostdHttpService::HandleHostPath(
           {});
     }
   }
+  const auto pool_pos = remainder.find("/pool");
+  if (pool_pos != std::string::npos && pool_pos + std::string("/pool").size() == remainder.size()) {
+    if (request.method != "POST") {
+      return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    }
+    const std::string node_name = remainder.substr(0, pool_pos);
+    try {
+      const json body = ParseJsonBody(request);
+      if (!body.contains("pool") || !(body["pool"].is_string() || body["pool"].is_null())) {
+        return support_.build_json_response(
+            400,
+            json{{"status", "bad_request"},
+                 {"message", "missing required field 'pool' (string, or null to remove)"}},
+            {});
+      }
+      const std::string pool = body["pool"].is_null() ? "" : body["pool"].get<std::string>();
+      const auto service =
+          naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+      return support_.build_json_response(200, service.SetHostPoolPayload(node_name, pool), {});
+    } catch (const std::invalid_argument& error) {
+      return support_.build_json_response(
+          400, json{{"status", "bad_request"}, {"message", error.what()}}, {});
+    } catch (const std::out_of_range& error) {
+      return support_.build_json_response(
+          404, json{{"status", "not_found"}, {"message", error.what()}}, {});
+    } catch (const std::exception& error) {
+      return support_.build_json_response(
+          500,
+          json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
+          {});
+    }
+  }
   return support_.build_json_response(404, json{{"status", "not_found"}}, {});
 }
 
