@@ -40,7 +40,7 @@ test("the campus shows a full site, its districts, plants and planes", async ({ 
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "goal-1" }) });
   });
 
-  await page.goto("/campus");
+  await page.goto("/campus?view=plain");
   await expect(page.getByRole("heading", { name: /^Site · 2081 planes/ })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "2081 of 2081 planes" })).toBeVisible();
   // Only the visible rows are in the page.
@@ -115,12 +115,105 @@ test("the campus applies a delta of the API", async ({ page }) => {
     url.searchParams.get("since")
       ? { ...campus, revision: 2, full: false, districts: [], plants: [], planes: [changed], removed: { districts: [], plants: [], planes: ["sandbox-chat-121"] } }
       : campus);
-  await page.goto("/campus?q=sampleapp-chat-1");
+  await page.goto("/campus?view=plain&q=sampleapp-chat-1");
   await expect(page.locator(".campus-rows li").first()).toContainText("OK");
   // The next poll (every 5 seconds) gets the delta.
   await expect(page.locator(".campus-rows li").first()).toContainText("Alarm", { timeout: 12000 });
   await page.getByLabel("Filter planes").fill("sandbox-chat-121");
   await expect(page.getByText("No planes match the filter.")).toBeVisible();
+});
+
+test("the avenues show each district as a street and each plane as a building", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("phone-"), "a phone shows district cards");
+  await setReviewViewport(page, testInfo);
+  await installCampus(page, []);
+  await page.goto("/campus");
+  const avenues = page.getByRole("list", { name: "Avenues" });
+  await expect(avenues.locator(".campus-avenue")).toHaveCount(12);
+  await expect(page.locator(".campus-city [data-plane]")).toHaveCount(2081);
+  // Stable order: the districts and the buildings keep their places.
+  await expect(avenues.locator(".campus-avenue").first()).toContainText("CASI");
+  await expect(avenues.locator(".campus-avenue").last()).toContainText("tenant-nordbank");
+  await shot(page, testInfo, "campus-avenues", ".campus-city");
+
+  // A building opens its plane in the inspector.
+  const building = page.locator('.campus-city [data-plane="tenant-nordbank-support-8"]');
+  await building.dispatchEvent("click");
+  await expect(page).toHaveURL(/select=plane%3Atenant-nordbank-support-8/);
+  const inspector = page.locator(".campus-inspector");
+  await expect(inspector.getByRole("heading", { name: "tenant-nordbank-support-8" })).toBeVisible();
+  await expect(building).toHaveClass(/is-selected/);
+
+  // The hover card names the building under the pointer.
+  if (testInfo.project.name.startsWith("desktop-")) {
+    const box = await page.locator('.campus-city [data-plane="sampleapp-chat-1"] .campus-hit').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 2);
+    await expect(page.locator(".campus-hover-card")).toContainText("sampleapp-chat-1");
+    await page.mouse.move(0, 0);
+    await expect(page.locator(".campus-hover-card")).toHaveCount(0);
+  }
+
+  // A lamp filter dims the other buildings.
+  await page.getByRole("list", { name: "Annunciator" }).getByRole("button", { name: /Needs me/ }).click();
+  const needPlanes = campus.planes.filter((plane) => plane.needs > 0).length;
+  await expect(page.getByRole("status").filter({ hasText: `Filter needs · ${needPlanes} of 2081 planes` })).toBeVisible();
+  await expect(page.locator(".campus-building.is-dim")).toHaveCount(2081 - needPlanes);
+  await shot(page, testInfo, "campus-avenues-filter", ".campus-city");
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect(page.locator(".campus-building.is-dim")).toHaveCount(0);
+
+  // "Needs first" puts the worst district first; the URL keeps the order.
+  await page.getByRole("button", { name: "Needs first" }).click();
+  await expect(page).toHaveURL(/street=needs/);
+  await expect(avenues.locator(".campus-avenue").first()).toContainText("tenant-nordbank");
+  await shot(page, testInfo, "campus-avenues-needs", ".campus-city");
+
+  // The plate of a district opens its street and keeps the order.
+  await page.getByRole("link", { name: /^District DemoApp AI:/ }).click();
+  await expect(page).toHaveURL(/\/campus\/districts\/DemoApp%20AI\?.*street=needs/);
+  await expect(page.getByRole("heading", { name: "Street of DemoApp AI" })).toBeVisible();
+  const towers = page.locator(".campus-tower");
+  await expect(towers).toHaveCount(10);
+  await expect(page.locator(".campus-plant")).toHaveCount(3);
+  await expect(page.locator(".campus-city [data-plane]")).toHaveCount(253 + 10);
+  await expect(page.getByText(/Power P-14 P-0\d P-0\d \+1/)).toBeVisible();
+  await shot(page, testInfo, "campus-street", ".campus-city");
+
+  // A tower is a button: the keyboard selects it.
+  const first = towers.first();
+  const name = await first.getAttribute("data-plane");
+  await first.focus();
+  await page.keyboard.press("Enter");
+  await expect(inspector.getByRole("heading", { name })).toBeVisible();
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await shot(page, testInfo, "campus-street-plane");
+
+  // A plant hall opens the plant; the hot plant comes first.
+  await page.getByRole("button", { name: /^Power plant P-14:/ }).click();
+  await expect(inspector.getByRole("heading", { name: "P-14" })).toBeVisible();
+  await expect(page.locator(".campus-plant .campus-server.is-hot")).toHaveCount(6);
+  await shot(page, testInfo, "campus-street-plant");
+
+  // Plain view keeps the district and shows the rail.
+  await page.getByRole("button", { name: "Plain view" }).click();
+  await expect(page).toHaveURL(/view=plain/);
+  await expect(page.getByRole("status").filter({ hasText: "253 of 253 planes" })).toBeVisible();
+  await expect(page.locator(".campus-rail")).toBeVisible();
+});
+
+test("a phone shows the districts as cards and a district as a list", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("phone-"), "only a phone has the cards");
+  await installCampus(page, []);
+  await page.goto("/campus");
+  const cards = page.getByRole("list", { name: "Districts" });
+  await expect(cards.getByRole("link")).toHaveCount(12);
+  await expect(page.locator(".campus-rail")).toHaveCount(0);
+  await shot(page, testInfo, "campus-avenues", ".campus-city");
+  await cards.getByRole("link", { name: /^District DemoApp AI:/ }).click();
+  await expect(page).toHaveURL(/\/campus\/districts\/DemoApp%20AI/);
+  await expect(page.getByText("On a small screen a district is a list.")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "253 of 253 planes" })).toBeVisible();
+  await shot(page, testInfo, "campus-street", ".campus-scene");
 });
 
 async function seriousViolations(page) {
@@ -135,8 +228,14 @@ async function seriousViolations(page) {
 test("the campus with live data has no serious WCAG A/AA violations", async ({ page }) => {
   await installCampus(page, []);
   await page.addInitScript(axe.source);
-  await page.goto("/campus");
+  await page.goto("/campus?view=plain");
   await expect(page.getByRole("status").filter({ hasText: "2081 of 2081 planes" })).toBeVisible();
+  expect(await seriousViolations(page)).toEqual([]);
+  await page.goto("/campus");
+  await expect(page.locator(".campus-city [data-plane]").first()).toBeAttached();
+  expect(await seriousViolations(page)).toEqual([]);
+  await page.goto("/campus?q=needs");
+  await expect(page.locator(".campus-filter-chip, .campus-avenue-cards").first()).toBeVisible();
   expect(await seriousViolations(page)).toEqual([]);
   await page.goto("/campus/districts/DemoApp%20AI?select=plane%3Ademoapp-ai-chat-1");
   await expect(page.locator(".campus-inspector").getByRole("heading", { name: "demoapp-ai-chat-1" })).toBeVisible();

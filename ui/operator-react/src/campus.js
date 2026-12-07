@@ -35,6 +35,8 @@ function byName(items = []) {
 }
 
 function applyChanges(current, changed = [], removed = []) {
+  // No change keeps the same map, so the views of unchanged entries can skip work.
+  if (changed.length === 0 && removed.length === 0) return current;
   const next = { ...current };
   for (const item of changed) {
     next[item.name] = item;

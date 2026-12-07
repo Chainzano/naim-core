@@ -75,7 +75,7 @@ function ServerCells({ plants }) {
   );
 }
 
-function PlaneInspector({ plane, onSelect }) {
+function PlaneInspector({ plane, hrefFor, onSelect }) {
   return (
     <>
       <div className="campus-plate">
@@ -89,7 +89,7 @@ function PlaneInspector({ plane, onSelect }) {
         </ul>
       ) : null}
       <dl className="campus-facts">
-        <Fact label="District"><Link to={campusPagePath(plane.district)}>{plane.district}</Link></Fact>
+        <Fact label="District"><Link to={hrefFor(plane.district)}>{plane.district}</Link></Fact>
         {plane.parent ? <Fact label="Parent plane"><button type="button" className="campus-link" onClick={() => onSelect(`plane:${plane.parent}`)}>{plane.parent}</button></Fact> : null}
         <Fact label="Plants">
           {(plane.plants || []).length
@@ -178,7 +178,7 @@ function DistrictInspector({ district, plants, onFilter }) {
   );
 }
 
-function SiteInspector({ totals, planes, districts, onSelect }) {
+function SiteInspector({ totals, planes, districts, hrefFor, onSelect }) {
   const problems = sortPlanes(planes.filter((plane) => plane.status === "alarm"), "worst").slice(0, 5);
   return (
     <>
@@ -214,7 +214,7 @@ function SiteInspector({ totals, planes, districts, onSelect }) {
         <tbody>
           {districts.map((district) => (
             <tr key={district.name}>
-              <th scope="row"><Link to={campusPagePath(district.name)}>{district.name}</Link></th>
+              <th scope="row"><Link to={hrefFor(district.name)}>{district.name}</Link></th>
               <td>{district.planes}</td>
               <td><span className="campus-meter"><span style={{ width: `${Math.round(workingShare(district) * 100)}%` }} /></span></td>
               <td>{district.needs || "–"}</td>
@@ -227,21 +227,22 @@ function SiteInspector({ totals, planes, districts, onSelect }) {
 }
 
 // The right panel: the selected plane or plant, else the district or the site.
-export function CampusInspector({ campus, district, selection, planes, onSelect, onFilter }) {
+// hrefFor gives the link of a district with the kept view and filter.
+export function CampusInspector({ campus, district, selection, planes, hrefFor = campusPagePath, onSelect, onFilter }) {
   const plane = selection?.kind === "plane" ? campus.planes[selection.name] : null;
   const plant = selection?.kind === "plant" ? campus.plants[selection.name] : null;
   const districtEntry = campus.districts[selection?.kind === "district" ? selection.name : district];
   const districts = Object.values(campus.districts).sort((left, right) => left.name.localeCompare(right.name));
   let content;
   if (plane) {
-    content = <PlaneInspector plane={plane} onSelect={onSelect} />;
+    content = <PlaneInspector plane={plane} hrefFor={hrefFor} onSelect={onSelect} />;
   } else if (plant) {
     content = <PlantInspector plant={plant} onFilter={onFilter} />;
   } else if (districtEntry) {
     const plants = (districtEntry.plants || []).map((name) => campus.plants[name]).filter(Boolean);
     content = <DistrictInspector district={districtEntry} plants={plants} onFilter={onFilter} />;
   } else {
-    content = <SiteInspector totals={campus.totals} planes={planes} districts={districts} onSelect={onSelect} />;
+    content = <SiteInspector totals={campus.totals} planes={planes} districts={districts} hrefFor={hrefFor} onSelect={onSelect} />;
   }
   return (
     <aside className="campus-inspector panel" aria-labelledby="campus-inspector-title">

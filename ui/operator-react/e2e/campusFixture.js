@@ -1,10 +1,13 @@
 // A campus at full scale for the operator UI tests: 12 districts, 2,081
-// planes, 32 plants of 40 servers. Plant P-14 is hot, so its planes are slow.
+// planes, 32 plants of 40 servers. Each district runs on 3 plants (the next
+// district takes the next 3); DemoApp AI also has P-14. Plant P-14 is hot, so its
+// planes are slow. Plant P-21 has one offline server.
 const DISTRICTS = [
   ["SampleApp", 247], ["DemoApp AI", 253], ["LX Polygraph", 160], ["Maglev", 186], ["CASI", 180], ["DemoExchange", 173],
   ["RaccoonLine", 138], ["Sentinel", 122], ["tenant-acme", 167], ["tenant-nordbank", 189], ["tenant-medlab", 141], ["sandbox", 125],
 ];
 const PLANT_COUNT = 32;
+const PLANTS_PER_DISTRICT = 3;
 const NODES_PER_PLANT = 40;
 const HOT_PLANT = "P-14";
 
@@ -26,9 +29,10 @@ export function buildCampus() {
   const next = random(7);
   const planes = [];
   let index = 0;
-  for (const [district, count] of DISTRICTS) {
+  for (const [districtIndex, [district, count]] of DISTRICTS.entries()) {
     for (let number = 0; number < count; number += 1, index += 1) {
-      const plant = district === "DemoApp AI" && number < 136 ? HOT_PLANT : plantName(Math.floor(next() * PLANT_COUNT));
+      const own = (districtIndex * PLANTS_PER_DISTRICT + Math.floor(next() * PLANTS_PER_DISTRICT)) % PLANT_COUNT;
+      const plant = district === "DemoApp AI" && number < 136 ? HOT_PLANT : plantName(own);
       const node = `${slug(plant)}-n${String(1 + Math.floor(next() * NODES_PER_PLANT)).padStart(2, "0")}`;
       const agents = 10 + Math.floor(next() * 150);
       const working = Math.floor(agents * (0.3 + next() * 0.5));
