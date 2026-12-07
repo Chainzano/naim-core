@@ -484,3 +484,42 @@ test("free agents take the sofa, the coffee machine and the cooler, and the rest
     await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-coffee-sip-${testInfo.project.name}.png` });
   }
 });
+
+test("the agents of the office show the names of their profiles", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  const profile = (name, hair) => ({ name, speech_style: "Short sentences.", appearance: { hair_color: hair } });
+  const universal = {
+    ...officeState,
+    roles: [{ name: "researcher", priority: 100 }, { name: "writer", priority: 100 }],
+    approvals: [],
+    goals: [],
+    tasks: [],
+    agents: [
+      { id: "agent-1", role: "researcher", home_role: "universal", slot: 0, state: "working", room: "infer", task_id: "task-1", tokens: 0, profile_state: "ready", profile: profile("Mia", "#CC3322") },
+      { id: "agent-2", role: "universal", home_role: "universal", slot: 1, state: "idle", room: "agent:agent-2", task_id: null, tokens: 0, profile_state: "ready", profile: profile("Leo", "#3A6FD8") },
+      { id: "agent-3", role: "universal", home_role: "universal", slot: 2, state: "idle", room: "agent:agent-3", task_id: null, tokens: 0, profile_state: "pending", profile: null, profile_text: "Ada: curious." },
+    ],
+  };
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") return json({ items: [{ name: "alpha", state: "running", plane_mode: "llm" }] });
+    if (path === "/api/v1/planes/alpha") {
+      return json({ name: "alpha", plane_name: "alpha", state: "running", desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } } });
+    }
+    if (path === "/api/v1/planes/alpha/office") return json(universal);
+    if (path === "/api/v1/planes/alpha/office/log") return json({ log: [] });
+    if (path === "/api/v1/planes/alpha/office/events") {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 40 });
+    }
+    return route.fallback();
+  });
+  await page.goto("/planes/alpha");
+  await page.getByRole("tab", { name: /Office/ }).click();
+  await expect(page.locator(".office-key-tag strong")).toHaveText(["Mia", "Leo", "A3"]);
+  if (reviewDir) {
+    await page.locator(".office-keyboard").screenshot({ path: `${reviewDir}/office-agent-names-${testInfo.project.name}.png` });
+    await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-agent-building-${testInfo.project.name}.png` });
+  }
+});

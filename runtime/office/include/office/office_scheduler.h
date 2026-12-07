@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 
+#include "office/office_agent_profiler.h"
 #include "office/office_agent_runner.h"
 #include "office/office_config.h"
 #include "office/office_model.h"
@@ -19,8 +20,9 @@
 
 namespace naim::office {
 
-// Runs the office: one orchestrator job at a time and at most
-// `limits.max_active_workers` worker agents at the same time. It returns
+// Runs the office: one orchestrator job at a time, at most
+// `limits.max_active_workers` worker agents at the same time, and one
+// interpretation of an `office.agents` text at a time. It returns
 // expired leases to the board and moves waiting tasks to ready.
 class OfficeScheduler final {
  public:
@@ -51,12 +53,14 @@ class OfficeScheduler final {
   void Tick();
   void Launch(std::function<void()> work);
   void JoinFinished();
+  void InterpretProfile(const nlohmann::json& job);
 
   OfficeStore& store_;
   const OfficeConfig& config_;
   OfficePolicy policy_;
   OfficeOrchestrator orchestrator_;
   OfficeAgentRunner runner_;
+  OfficeAgentProfiler profiler_;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stop_ = false;
@@ -65,6 +69,7 @@ class OfficeScheduler final {
   std::list<Worker> workers_;
   std::atomic<int> active_workers_{0};
   std::atomic<bool> orchestrator_busy_{false};
+  std::atomic<bool> profile_busy_{false};
   std::chrono::steady_clock::time_point last_reap_{};
 };
 

@@ -1267,6 +1267,24 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await capturePrism(page, "office-roles-error");
     await planner.getByRole("spinbutton", { name: /^Priority/ }).fill("5");
 
+    // Agents in free text: a universal agent and the agent of a role with
+    // fixed agents.
+    for (const [role, text] of [
+      ["", "Mia: cheerful, short sentences, likes cats; red hair, green coat."],
+      ["classifier", "Strict classifier: lists, looks for errors."],
+    ]) {
+      await page.getByRole("button", { name: "Add agent", exact: true }).click();
+      const agent = page.locator(".plane-office-agent").last();
+      await expect(agent.getByRole("combobox", { name: "Role" })).toHaveValue("");
+      await agent.getByRole("combobox", { name: "Role" }).selectOption(role);
+      await agent.getByRole("textbox", { name: "Description" }).fill(text);
+    }
+    await expect(page.getByRole("combobox", { name: "Role" }).last().locator("option")).toHaveText(["Universal", "classifier"]);
+    await expect(page.getByText(/^Office agent/)).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await page.locator(".plane-office-agent").last().scrollIntoViewIfNeeded();
+    await capturePrism(page, "office-agents");
+
     await openEditorStep(page, "Advanced");
     await page.getByText("Generated JSON", { exact: true }).click();
     const generated = JSON.parse(await page.locator("#plane-editor-json").inputValue());
@@ -1276,6 +1294,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       roles: [
         { name: "classifier", prompt: "You classify the request.", priority: 0, agents: 2 },
         { name: "planner", prompt: "You plan the work.", priority: 5 },
+      ],
+      agents: [
+        { text: "Mia: cheerful, short sentences, likes cats; red hair, green coat." },
+        { role: "classifier", text: "Strict classifier: lists, looks for errors." },
       ],
     });
   });

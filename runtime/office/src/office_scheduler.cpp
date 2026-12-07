@@ -19,7 +19,8 @@ OfficeScheduler::OfficeScheduler(OfficeStore& store, OfficeModel& model,
       config_(config),
       policy_(config),
       orchestrator_(store, model, config, plane_name),
-      runner_(store, model, config, policy_) {}
+      runner_(store, model, config, policy_),
+      profiler_(model) {}
 
 OfficeScheduler::~OfficeScheduler() { Stop(); }
 
@@ -113,6 +114,19 @@ void OfficeScheduler::JoinFinished() {
   }
 }
 
+void OfficeScheduler::InterpretProfile(const nlohmann::json& job) {
+  const auto slot = job.at("slot").get<int>();
+  const auto text = job.at("text").get<std::string>();
+  try {
+    store_.SetProfile(slot, text,
+                      profiler_.Interpret(job.at("role").get<std::string>(), text, slot));
+  } catch (const std::exception& error) {
+    std::cerr << "[naim-office] agent profile " << slot << " failed: " << error.what() << "\n";
+    store_.FailProfile(slot, text, error.what(), OfficeAgentProfiler::kMaxAttempts,
+                       OfficeAgentProfiler::kRetryMs);
+  }
+}
+
 void OfficeScheduler::Tick() {
   JoinFinished();
   const auto now = std::chrono::steady_clock::now();
@@ -124,6 +138,20 @@ void OfficeScheduler::Tick() {
   }
   store_.RefreshTasks();
   store_.ReconcileAgents();
+  if (!profile_busy_.load()) {
+    if (auto job = store_.NextProfileJob()) {
+      profile_busy_ = true;
+      Launch([this, job = std::move(*job)] {
+        try {
+          InterpretProfile(job);
+        } catch (...) {
+          profile_busy_ = false;
+          throw;
+        }
+        profile_busy_ = false;
+      });
+    }
+  }
   if (!orchestrator_busy_.load()) {
     if (auto job = store_.NextOrchestratorJob()) {
       orchestrator_busy_ = true;

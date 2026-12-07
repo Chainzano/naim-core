@@ -1858,7 +1858,8 @@ void DesiredStateV2Validator::ValidateOffice() const {
   static const std::set<std::string> kEffects{"read", "internal", "knowledge_write", "external",
                                               "dangerous"};
   require_keys(office,
-               {"enabled", "image", "orchestrator", "limits", "policies", "roles", "rooms", "tools"},
+               {"enabled", "image", "orchestrator", "limits", "policies", "roles", "rooms", "tools",
+                "agents"},
                "office");
   if (office.contains("enabled") && !office.at("enabled").is_boolean())
     fail("enabled must be a boolean");
@@ -1925,16 +1926,22 @@ void DesiredStateV2Validator::ValidateOffice() const {
     }
   };
 
+  // The fixed agents of each role with `agents`.
+  std::map<std::string, int> role_agents;
+  int fixed_agents = 0;
+  const int max_agents =
+      office.value("limits", nlohmann::json::object()).value("max_agents", 8);
   if (office.contains("roles")) {
     const auto& roles = office.at("roles");
     if (!roles.is_array() || roles.size() > 16) fail("roles must be an array of at most 16 roles");
     std::set<std::string> names;
-    int fixed_agents = 0;
     for (const auto& role : roles) {
       require_keys(role, {"name", "prompt", "tools", "priority", "agents"}, "roles entry");
       const auto name = role.value("name", std::string());
       if (!std::regex_match(name, kName) || !names.insert(name).second)
         fail("roles entry needs a unique name that matches [a-z0-9][a-z0-9_-]{0,47}");
+      // The role of the universal agents while they are free.
+      if (name == "universal") fail("roles entry name universal is reserved");
       // 0 is the most important role; its ready tasks go first.
       if (role.contains("priority") &&
           (!role.at("priority").is_number_integer() || role.at("priority").get<int>() < 0 ||
@@ -1947,6 +1954,7 @@ void DesiredStateV2Validator::ValidateOffice() const {
             role.at("agents").get<int>() > 16)
           fail("roles." + name + ".agents must be an integer from 1 to 16");
         fixed_agents += role.at("agents").get<int>();
+        role_agents[name] = role.at("agents").get<int>();
       }
       if (!role.contains("prompt") || !role.at("prompt").is_string() ||
           role.at("prompt").get<std::string>().empty())
@@ -1954,8 +1962,37 @@ void DesiredStateV2Validator::ValidateOffice() const {
       text_field(role, "prompt", 8000, "roles." + name);
       require_tools(role, "roles." + name);
     }
-    if (fixed_agents > office.value("limits", nlohmann::json::object()).value("max_agents", 8))
+    if (fixed_agents > max_agents)
       fail("the agents of the roles must not exceed limits.max_agents");
+  }
+
+  // Free text of the operator about each agent. The office model interprets
+  // it into the agent profile. An entry without a role is a universal agent.
+  if (office.contains("agents")) {
+    const auto& agents = office.at("agents");
+    if (!agents.is_array() || agents.size() > 16)
+      fail("agents must be an array of at most 16 entries");
+    std::map<std::string, int> entries_of_role;
+    int universal = 0;
+    for (const auto& agent : agents) {
+      require_keys(agent, {"text", "role"}, "agents entry");
+      if (!agent.contains("text") || !agent.at("text").is_string() ||
+          agent.at("text").get<std::string>().empty())
+        fail("agents entry needs a non-empty text");
+      text_field(agent, "text", 2000, "agents entry");
+      if (!agent.contains("role")) {
+        ++universal;
+        continue;
+      }
+      const auto role = agent.at("role").is_string() ? agent.at("role").get<std::string>() : "";
+      const auto fixed = role_agents.find(role);
+      if (fixed == role_agents.end())
+        fail("agents entry role must name a roles entry with agents");
+      if (++entries_of_role[role] > fixed->second)
+        fail("agents entries of role " + role + " must not exceed roles." + role + ".agents");
+    }
+    if (universal + fixed_agents > max_agents)
+      fail("the universal agents and the agents of the roles must not exceed limits.max_agents");
   }
 
   if (office.contains("rooms")) {

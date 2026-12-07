@@ -56,6 +56,7 @@ OfficeServer::OfficeServer(OfficeRuntimeConfig config, std::unique_ptr<OfficeMod
       store_(config_.db_path),
       scheduler_(store_, *model_, config_.office, config_.plane_name) {
   store_.SyncRoles(config_.office.CatalogRoles());
+  store_.SyncProfiles(config_.office.agents);
   store_.RecoverAfterRestart();
 }
 

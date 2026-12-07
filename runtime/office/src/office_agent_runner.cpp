@@ -5,6 +5,7 @@
 #include <set>
 #include <thread>
 
+#include "office/office_agent_profiler.h"
 #include "office/office_text.h"
 
 namespace naim::office {
@@ -42,20 +43,25 @@ std::string OfficeAgentRunner::ToolList(const json& role_tools) const {
   return text.empty() ? "You have no tools.\n" : text;
 }
 
-json OfficeAgentRunner::BuildMessages(const json& task, const std::string& agent_id,
-                                      const json& role, const json& goal, const json& mailbox,
+json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const json& role,
+                                      const json& goal, const json& mailbox,
                                       const json& actions) const {
+  const auto agent_id = agent.at("id").get<std::string>();
   std::string colleagues;
-  for (const auto& agent : store_.Agents()) {
-    if (agent.at("id") != agent_id && colleagues.size() < 2000) {
-      colleagues += "- " + agent.at("id").get<std::string>() + " (role " +
-                    agent.at("role").get<std::string>() + ", " +
-                    agent.at("state").get<std::string>() + ")\n";
+  for (const auto& other : store_.Agents()) {
+    if (other.at("id") != agent_id && colleagues.size() < 2000) {
+      const auto name = OfficeAgentProfiler::Name(other);
+      colleagues += "- " + other.at("id").get<std::string>() +
+                    (name.empty() ? std::string() : " " + name) + " (role " +
+                    other.at("role").get<std::string>() + ", " +
+                    other.at("state").get<std::string>() + ")\n";
     }
   }
+  const auto persona = OfficeAgentProfiler::Persona(agent);
   const std::string system =
       "You are agent " + agent_id + " in the agent office of a NAIM plane. Your role: " +
       role.value("name", std::string()) + ". " + role.value("prompt", std::string()) +
+      (persona.empty() ? std::string() : "\n\n" + persona) +
       "\n\nYou work on one task. Each turn, answer with one JSON object and no other text:\n"
       R"({"thought": "short note for the log", )"
       R"("messages": [{"to": "orchestrator or an agent id", "kind": "question or note or handoff", "text": "..."}], )"
@@ -144,7 +150,7 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     }
     const auto mailbox = store_.TakeMailbox(agent_id);
     const auto messages =
-        BuildMessages(*task, agent_id, *role, *goal, mailbox, store_.TaskActions(task_id));
+        BuildMessages(*task, lease.agent, *role, *goal, mailbox, store_.TaskActions(task_id));
     store_.SetAgentRoom(agent_id, "infer");
     OfficeModelReply reply;
     try {

@@ -48,10 +48,24 @@ class OfficeStore final {
 
   // Writes the base and configured roles as approved roles.
   void SyncRoles(const std::vector<OfficeConfig::Role>& catalog);
-  // Keeps the agents of the roles with a fixed number of agents: starts the
+  // Keeps the agents of the roles with a fixed number of agents and one
+  // universal agent for each `office.agents` entry without a role: starts the
   // missing agents and removes the free extra agents. Also removes the free
-  // agents of roles that the office does not have now.
+  // agents of roles that the office does not have now, and, when the office
+  // has universal agents, the free agents on demand. A free universal agent
+  // goes back to the universal role.
   void ReconcileAgents();
+  // Writes the `office.agents` entries. A new or changed text waits for the
+  // model again (state pending); the profile of an unchanged text stays.
+  void SyncProfiles(const std::vector<OfficeConfig::AgentEntry>& entries);
+  // The next entry that waits for the model: slot, role, text, attempts.
+  std::optional<nlohmann::json> NextProfileJob();
+  // Writes the profile of the entry if its text did not change since the job.
+  void SetProfile(int slot, const std::string& text, const nlohmann::json& profile);
+  // The model could not interpret the entry. After `max_attempts` the entry
+  // is failed; the agent then uses the raw text.
+  void FailProfile(int slot, const std::string& text, const std::string& error,
+                   int max_attempts, std::int64_t retry_ms);
   // Returns leased tasks to the board and sets working agents idle.
   void RecoverAfterRestart();
 
@@ -198,7 +212,8 @@ class OfficeStore final {
   void FailGoalLocked(const std::string& id, const std::string& reason);
   std::string NextIdLocked(const std::string& prefix);
   // A new free agent of `role`, with its event.
-  nlohmann::json CreateAgentLocked(const std::string& role);
+  nlohmann::json CreateAgentLocked(const std::string& role, const std::string& home_role,
+                                   std::optional<int> slot);
   nlohmann::json GoalLocked(const std::string& id);
   void AddTasksLocked(const std::string& goal_id, const nlohmann::json& tasks);
   std::optional<nlohmann::json> TaskLocked(const std::string& id);

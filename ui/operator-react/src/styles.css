@@ -3088,6 +3088,9 @@ button:disabled { cursor:default; }
 .plane-office-role .plane-form-grid-extra-app-heading { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto; }
 @media (max-width: 1080px) { .plane-office-role .plane-form-grid-extra-app-heading { grid-template-columns: minmax(0, 1fr); } }
 .plane-office-role { display:grid; gap:10px; padding:12px; border:1px solid var(--panel-border); border-radius:var(--radius-md); background:var(--card-surface); }
+.plane-office-agent .plane-form-grid-extra-app-heading { grid-template-columns: minmax(0, 1fr) auto; }
+.plane-office-agent { display:grid; gap:10px; padding:12px; border:1px solid var(--panel-border); border-radius:var(--radius-md); background:var(--card-surface); }
+.plane-office-agents-heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-top:8px; }
 .plane-feature-toggle:hover:not(:disabled) { background:var(--bg-2); box-shadow:none; transform:none; }
 @media (max-width:1200px) and (min-width:641px) {
   .main-grid:not(.is-navigation-collapsed) .side-menu-list { grid-template-columns:repeat(3,minmax(0,1fr)); }

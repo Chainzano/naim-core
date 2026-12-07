@@ -101,6 +101,12 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
           Room{room.value("name", std::string()), StringList(room.value("tools", json::array()))});
     }
   }
+  for (const auto& agent : section.value("agents", json::array())) {
+    if (agent.is_object()) {
+      config.agents.push_back(
+          AgentEntry{agent.value("role", std::string()), agent.value("text", std::string())});
+    }
+  }
   return config;
 }
 
@@ -161,6 +167,10 @@ json OfficeConfig::ToJson() const {
   for (const auto& room : rooms) {
     room_items.push_back({{"name", room.name}, {"tools", room.tools}});
   }
+  json agent_items = json::array();
+  for (const auto& agent : agents) {
+    agent_items.push_back({{"role", agent.role}, {"text", agent.text}});
+  }
   return {{"orchestrator_prompt", orchestrator_prompt},
           {"limits",
            {{"max_agents", limits.max_agents},
@@ -178,6 +188,7 @@ json OfficeConfig::ToJson() const {
            {{"external", {{"allow", AllowRulesJson(external_rules)}}},
             {"dangerous", {{"allow", AllowRulesJson(dangerous_rules)}}}}},
           {"rooms", room_items},
+          {"agents", agent_items},
           {"modules", modules}};
 }
 

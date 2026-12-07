@@ -1,7 +1,8 @@
 // The agent office of a plane in the plane editor. The form edits the switch,
-// the two agent limits and the roles. It keeps the other office fields
-// (image, orchestrator, other limits, tools, policies, rooms) as they are, so
-// a save does not remove them.
+// the two agent limits, the roles and the agents (free text of the operator
+// about each agent; the office model makes the agent profile from it). It
+// keeps the other office fields (image, orchestrator, other limits, tools,
+// policies, rooms) as they are, so a save does not remove them.
 
 import { LOWEST_ROLE_PRIORITY as OFFICE_ROLE_LOWEST_PRIORITY } from "../office.js";
 
@@ -9,11 +10,19 @@ export const OFFICE_DEFAULT_MAX_AGENTS = 8;
 export const OFFICE_DEFAULT_MAX_ACTIVE_WORKERS = 4;
 export const OFFICE_MAX_ROLES = 16;
 export const OFFICE_MAX_ROLE_AGENTS = 16;
+export const OFFICE_MAX_AGENT_ENTRIES = 16;
+export const OFFICE_AGENT_TEXT_LIMIT = 2000;
 
 const ROLE_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
 export function newOfficeRole() {
   return { name: "", priority: String(OFFICE_ROLE_LOWEST_PRIORITY), agents: "", prompt: "", tools: [] };
+}
+
+// An agent without a role is a universal agent: it takes the tasks of each
+// role without fixed agents.
+export function newOfficeAgent() {
+  return { role: "", text: "" };
 }
 
 export function officeFormFields(value) {
@@ -32,6 +41,9 @@ export function officeFormFields(value) {
           prompt: String(role?.prompt || ""),
           tools: Array.isArray(role?.tools) ? role.tools : [],
         }))
+      : [],
+    officeAgents: Array.isArray(office?.agents)
+      ? office.agents.map((agent) => ({ role: String(agent?.role || ""), text: String(agent?.text || "") }))
       : [],
     officeConfig: office || {},
   };
@@ -79,6 +91,15 @@ export function buildOfficeDesiredState(form) {
   } else {
     delete office.roles;
   }
+  const agents = (form.officeAgents || []).map((agent) => {
+    const role = String(agent.role || "").trim();
+    return role ? { role, text: String(agent.text || "") } : { text: String(agent.text || "") };
+  });
+  if (agents.length > 0) {
+    office.agents = agents;
+  } else {
+    delete office.agents;
+  }
   return office;
 }
 
@@ -110,6 +131,8 @@ export function validateOfficeForm(form) {
       errors.push(`Office role ${label}: the name must use a-z, 0-9, "_" or "-" (at most 48).`);
     } else if (names.has(name)) {
       errors.push(`Office role ${label}: the name is used two times.`);
+    } else if (name === "universal") {
+      errors.push("Office role universal: the name is kept for the universal agents.");
     }
     names.add(name);
     const priority = wholeNumber(role.priority);
@@ -132,6 +155,43 @@ export function validateOfficeForm(form) {
   });
   if (maxAgents !== null && fixedAgents > maxAgents) {
     errors.push("Office roles: the agents of the roles must not exceed office max agents.");
+  }
+  const agents = form.officeAgents || [];
+  if (agents.length > OFFICE_MAX_AGENT_ENTRIES) {
+    errors.push(`Office agents: at most ${OFFICE_MAX_AGENT_ENTRIES} agents.`);
+  }
+  const fixedOfRole = new Map(
+    roles
+      .filter((role) => wholeNumber(role.agents) !== null)
+      .map((role) => [String(role.name || "").trim(), wholeNumber(role.agents)]),
+  );
+  const entriesOfRole = new Map();
+  let universal = 0;
+  agents.forEach((agent, index) => {
+    const label = `#${index + 1}`;
+    const text = String(agent.text || "");
+    if (!text.trim()) {
+      errors.push(`Office agent ${label}: the description is required.`);
+    } else if (text.length > OFFICE_AGENT_TEXT_LIMIT) {
+      errors.push(`Office agent ${label}: the description must be at most ${OFFICE_AGENT_TEXT_LIMIT} characters.`);
+    }
+    const role = String(agent.role || "").trim();
+    if (!role) {
+      universal += 1;
+      return;
+    }
+    if (!fixedOfRole.has(role)) {
+      errors.push(`Office agent ${label}: the role ${role} must have a fixed number of agents.`);
+      return;
+    }
+    const count = (entriesOfRole.get(role) || 0) + 1;
+    entriesOfRole.set(role, count);
+    if (count === fixedOfRole.get(role) + 1) {
+      errors.push(`Office agents: the role ${role} has more descriptions than agents.`);
+    }
+  });
+  if (maxAgents !== null && universal > 0 && universal + fixedAgents > maxAgents) {
+    errors.push("Office agents: the universal agents and the agents of the roles must not exceed office max agents.");
   }
   return errors;
 }
