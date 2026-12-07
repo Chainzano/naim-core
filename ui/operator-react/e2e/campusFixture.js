@@ -1,0 +1,116 @@
+// A campus at full scale for the operator UI tests: 12 districts, 2,081
+// planes, 32 plants of 40 servers. Plant P-14 is hot, so its planes are slow.
+const DISTRICTS = [
+  ["SampleApp", 247], ["DemoApp AI", 253], ["LX Polygraph", 160], ["Maglev", 186], ["CASI", 180], ["DemoExchange", 173],
+  ["RaccoonLine", 138], ["Sentinel", 122], ["tenant-acme", 167], ["tenant-nordbank", 189], ["tenant-medlab", 141], ["sandbox", 125],
+];
+const PLANT_COUNT = 32;
+const NODES_PER_PLANT = 40;
+const HOT_PLANT = "P-14";
+
+function random(seed) {
+  let value = seed;
+  return () => {
+    value = (value * 1103515245 + 12345) % 2147483648;
+    return value / 2147483648;
+  };
+}
+
+function slug(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+
+const plantName = (index) => `P-${String(index + 1).padStart(2, "0")}`;
+
+export function buildCampus() {
+  const next = random(7);
+  const planes = [];
+  let index = 0;
+  for (const [district, count] of DISTRICTS) {
+    for (let number = 0; number < count; number += 1, index += 1) {
+      const plant = district === "DemoApp AI" && number < 136 ? HOT_PLANT : plantName(Math.floor(next() * PLANT_COUNT));
+      const node = `${slug(plant)}-n${String(1 + Math.floor(next() * NODES_PER_PLANT)).padStart(2, "0")}`;
+      const agents = 10 + Math.floor(next() * 150);
+      const working = Math.floor(agents * (0.3 + next() * 0.5));
+      const approvals = index % 10 === 3 ? 1 + Math.floor(next() * 3) : 0;
+      const questions = index % 17 === 5 ? 1 : 0;
+      let status = "ok";
+      const reasons = [];
+      if (plant === HOT_PLANT) {
+        status = "slow";
+        reasons.push(`hot_node:${node}`);
+      } else if (district === "tenant-nordbank" && number < 15) {
+        status = "alarm";
+        reasons.push(number % 2 ? `instance_failed:infer-${number}` : `node_offline:${node}`);
+      } else if (index % 19 === 0) {
+        status = "stopped";
+      } else if (index % 97 === 0) {
+        status = "updating";
+        reasons.push("generation:4/5");
+      } else if (index % 89 === 0) {
+        status = "starting";
+        reasons.push(`instance_starting:worker-${number}`);
+      }
+      const office = status === "stopped" ? null : {
+        agents, working, waiting: Math.floor((agents - working) / 3), idle: agents - working - Math.floor((agents - working) / 3),
+        stopped: 0, pending_approvals: approvals, open_questions: questions, active_goals: 1 + (index % 4),
+      };
+      planes.push({
+        name: `${slug(district)}-${["chat", "search", "ingest", "billing", "review", "docs", "alerts", "support"][number % 8]}-${number + 1}`,
+        district, parent: null, state: status === "stopped" ? "stopped" : "running", status, reasons,
+        generation: status === "updating" ? 5 : 4, applied_generation: 4, nodes: [node], plants: [plant],
+        instances: { expected: 4, reported: status === "stopped" ? 0 : 4, ready: status === "ok" || status === "slow" ? 4 : 2 },
+        office, needs: office ? approvals + questions : 0,
+      });
+    }
+  }
+  const plants = [];
+  for (let plantIndex = 0; plantIndex < PLANT_COUNT; plantIndex += 1) {
+    const name = plantName(plantIndex);
+    const hot = name === HOT_PLANT;
+    const nodes = [];
+    for (let nodeIndex = 0; nodeIndex < NODES_PER_PLANT; nodeIndex += 1) {
+      const nodeHot = hot && nodeIndex < 6;
+      const offline = name === "P-21" && nodeIndex === 3;
+      nodes.push({
+        name: `${slug(name)}-n${String(nodeIndex + 1).padStart(2, "0")}`, health: offline ? "stale" : "online",
+        availability: "active", offline, hot: nodeHot,
+        gpus: [{ device: "0", utilization_pct: Math.floor(next() * 100), temperature_c: nodeHot ? 91 : 55 + Math.floor(next() * 20), used_vram_mb: 20000, total_vram_mb: 81920 }],
+      });
+    }
+    const onPlant = planes.filter((plane) => plane.plants.includes(name));
+    plants.push({
+      name, nodes, node_count: NODES_PER_PLANT, gpu_count: NODES_PER_PLANT,
+      load_pct: Math.round(nodes.reduce((sum, node) => sum + node.gpus[0].utilization_pct, 0) / NODES_PER_PLANT),
+      max_temperature_c: hot ? 91 : 74, hot_nodes: nodes.filter((node) => node.hot).length,
+      offline_nodes: nodes.filter((node) => node.offline).length, planes: onPlant.length,
+      districts: [...new Set(onPlant.map((plane) => plane.district))].sort(),
+    });
+  }
+  const districts = DISTRICTS.map(([name]) => {
+    const members = planes.filter((plane) => plane.district === name);
+    const statuses = {};
+    const office = { agents: 0, working: 0, waiting: 0, idle: 0, pending_approvals: 0, open_questions: 0 };
+    for (const plane of members) {
+      statuses[plane.status] = (statuses[plane.status] || 0) + 1;
+      for (const key of Object.keys(office)) office[key] += plane.office?.[key] || 0;
+    }
+    return {
+      name, planes: members.length, statuses, plants: [...new Set(members.flatMap((plane) => plane.plants))].sort(),
+      ...office, needs: office.pending_approvals + office.open_questions,
+    };
+  });
+  const statuses = {};
+  for (const plane of planes) statuses[plane.status] = (statuses[plane.status] || 0) + 1;
+  const sum = (key) => districts.reduce((total, district) => total + district[key], 0);
+  const totals = {
+    planes: planes.length, districts: districts.length, plants: plants.length, nodes: PLANT_COUNT * NODES_PER_PLANT,
+    gpus: PLANT_COUNT * NODES_PER_PLANT, hot_nodes: 6, offline_nodes: 1, statuses,
+    agents: sum("agents"), working: sum("working"), waiting: sum("waiting"), idle: sum("idle"),
+    pending_approvals: sum("pending_approvals"), open_questions: sum("open_questions"), needs: sum("needs"),
+  };
+  return {
+    contract: "naim-campus/1", epoch: "fixture-epoch", revision: 1, full: true, totals, districts, plants, planes,
+    removed: { districts: [], plants: [], planes: [] },
+  };
+}

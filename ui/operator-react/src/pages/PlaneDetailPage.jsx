@@ -1,7 +1,8 @@
 import { compactBytes, formatDashboardBytesMbGb, formatTimestamp, yesNo } from "../app/format.js";
 import { bootstrapModelSourceLabel, bootstrapModelTargetPath } from "../app/modelLibraryView.js";
 import { nodeStatusLabel } from "../app/nodesView.js";
-import { Link, useParams } from "react-router";
+import { useEffect } from "react";
+import { Link, useParams, useSearchParams } from "react-router";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath } from "../app/routes.js";
 import { alertSeverityClass, browsingIndicatorCompact, browsingTraceCompact, compactSkillList, eventSeverityClass, instanceRole, interactionReasonMessage, runtimeIndicatorClass } from "../app/planeView.js";
@@ -81,6 +82,13 @@ export function PlaneDetailPage() {
     skillsEnabled,
     stopChatStream,
   } = useOperator();
+  // The campus opens the office of a plane with ?tab=office. The tab is
+  // available only after the plane state shows the office.
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  useEffect(() => {
+    if (requestedTab === "office" && officeEnabled) setSelectedTab("office");
+  }, [requestedTab, officeEnabled, setSelectedTab]);
   if (!selectedPlane || !planeRecord) {
     return (
       <section className="panel page-panel" aria-labelledby="plane-detail-title">
