@@ -2,21 +2,28 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../app/api.js";
 import { ORCHESTRATOR_COLOR, officeApiPath, pointAlong, roleColor, roleColors, routeLength } from "../../office.js";
 import { workOrderDiff } from "../../campusActions.js";
+import { Bookshelf, Desk, FileCabinet, Person, RestRoomFurniture, SeatedBody, ServerRack, toolMachine } from "../../components/OfficeArt.jsx";
 import {
-  DESKS_IN_ROW,
-  DESKS_PER_OFFICE,
+  ART_SCALE,
+  DRAWN_DESKS,
+  MACHINES_LEFT,
   MAX_BARS,
   MAX_SHOWN,
   ROOF_HEIGHT,
   ROOMS_LEFT,
   ROOMS_RIGHT,
   SHAFT_LEFT,
+  SHELF_STEP,
+  SHELVES,
+  SHELVES_LEFT,
   VIEW_WIDTH,
   agentPlaces,
   agentTone,
   buildingLayout,
   buildingRoute,
+  deskSeat,
   mailCount,
+  restRoomWidth,
   stairFlights,
   taskCounts,
 } from "../../planeBuilding.js";
@@ -27,8 +34,10 @@ import "../../planeBuilding.css";
 // the building, and the rooms are the tabs. The engine room is Status, the
 // reception is Interaction, the knowledge floor is Knowledge, and the
 // management floor with the offices is Office. A phone shows the tab strip.
-// People walk between their desks, the rest room, the task board, the tools
-// and the archive when the office moves them to another room.
+// The people and the furniture are the drawings of the Office tab: people sit
+// at desks, rest on the sofa, drink coffee, stand at the task board, at the
+// machines of the tools and at the bookshelves, and walk between them when
+// the office moves them to another room.
 
 const REFRESH_MS = 5000;
 const NARROW_QUERY = "(max-width: 640px)";
@@ -41,6 +50,8 @@ const MAX_WALK_MS = 4500;
 const MAX_WALKERS = 48;
 // The walker layer gives the arrivals to the building at most this often.
 const ARRIVAL_FLUSH_MS = 250;
+// The receptionist of the Interaction room.
+const RECEPTION_COLOR = "#5f6b73";
 
 const TABS = {
   status: ["Status", "Plane, nodes, rollout, events"],
@@ -152,13 +163,13 @@ function walkPoint(walk, now) {
 }
 
 function walkTransform(point, now) {
-  const bob = point.stairs ? 0 : -Math.abs(Math.sin(now / 90)) * 1.5;
+  const bob = point.stairs ? 0 : -Math.abs(Math.sin(now / 90)) * 1.2;
   return `translate(${point.x.toFixed(1)} ${(point.y + bob).toFixed(1)})`;
 }
 
 // The walking people. The frames move the figures through their refs, so the
-// building is not drawn again for each frame; the arrivals go to the building
-// in groups.
+// building is not drawn again for each frame; the legs swing by CSS; the
+// arrivals go to the building in groups.
 function WalkerLayer({ walks, agentsById, colors, onArrive }) {
   const nodes = useRef(new Map());
   useEffect(() => {
@@ -203,7 +214,7 @@ function WalkerLayer({ walks, agentsById, colors, onArrive }) {
             transform={walkTransform(walkPoint(walk, now), now)}
             ref={(node) => (node ? nodes.current.set(walk.id, node) : nodes.current.delete(walk.id))}
           >
-            <Person x={0} y={0} color={roleColor(colors, agent?.role, agent?.state)} tone={agentTone(agent?.state)} />
+            <Person x={0} y={0} color={roleColor(colors, agent?.role, agent?.state)} tone={agentTone(agent?.state)} scale={ART_SCALE} walking />
             <title>{`${walk.id} → ${ZONE_NAMES[walk.target.zone]}`}</title>
           </g>
         );
@@ -245,6 +256,12 @@ function onKeySelect(event, select) {
   }
 }
 
+// A drawing of the Office tab at the scale of the section. (x, y) is the
+// floor under the drawing; the drawing gets x = 0 and level = 0.
+function Scaled({ x, y, scale = ART_SCALE, children }) {
+  return <g transform={`translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${scale})`}>{children}</g>;
+}
+
 // A room that is a tab: the frame shows the selection and the focus.
 function RoomTab({ tab, selected, onSelect, x, y, width, height, label, children }) {
   return (
@@ -283,42 +300,52 @@ function RoomLabel({ x, y, title, meta, end }) {
   );
 }
 
-function Person({ x, y, color, tone }) {
+// A person at a place of the section. `delay` makes the idle motion of
+// people start at different times.
+function ScenePerson({ id, place, agent, color, tone, delay = 0 }) {
   return (
-    <g className={`pb-person is-${tone}`}>
-      <circle className="pb-head" cx={x} cy={y} r="3.4" style={{ fill: color }} />
-      <rect className="pb-torso" x={x - 3.6} y={y + 4} width="7.2" height="9" rx="1.5" style={{ fill: color }} />
+    <g>
+      <Person
+        x={place.x}
+        y={place.y}
+        color={color}
+        tone={tone ?? agentTone(agent?.state)}
+        pose={place.pose}
+        activity={place.activity}
+        scale={ART_SCALE}
+        delay={delay}
+      />
+      <title>{`${id} · ${agent?.role || "other"} · ${agent?.state || "idle"}`}</title>
     </g>
   );
 }
 
-// The people who stand at a place of a zone and do not walk now.
+// The people who stand or sit at the places of a zone and do not walk now.
 function ZonePeople({ ids, places, agentsById, colors, idle = false }) {
-  return ids.map((id) => {
-    const place = places[id];
+  return ids.map((id, index) => {
     const agent = agentsById.get(id);
     return (
-      <g key={id}>
-        <Person x={place.x} y={place.y} color={roleColor(colors, agent?.role, agent?.state)} tone={idle ? "idle" : agentTone(agent?.state)} />
-        <title>{`${id} · ${agent?.role || "other"} · ${agent?.state || "idle"}`}</title>
-      </g>
+      <ScenePerson key={id} id={id} place={places[id]} agent={agent} color={roleColor(colors, agent?.role, agent?.state)}
+        tone={idle ? "idle" : undefined} delay={index * 1.3} />
     );
   });
 }
 
-// An office: a desk for each agent. The person sits at the desk while the
-// agent calls the model; an empty desk means the agent is in another room.
-// An office is drawn again only when its people change (`seatedKey`), not on
-// each arrival in another room. In the blueprint the last office of a role
-// shows the new agents of the work order as outlines (`ghosts`) and the
-// agents that leave (`leaving`, the last desks) as dashed desks.
-const Office = memo(function Office({ office, box, seated, colors, ghosts = 0, leaving = 0 }) {
-  const step = (box.width - 20) / DESKS_IN_ROW;
+// An office: two rows of desks with chairs and computers. The agents at the
+// drawn desks sit and type; their screens are lit while they work. The
+// header counts all agents of the office; "+N at desks" are the agents at
+// desks that have no drawn desk. An office is drawn again only when its
+// people change (`seatedKey`), not on each arrival in another room. In the
+// blueprint the last office of a role shows the new agents of the work order
+// as outlines (`ghosts`) and the agents that leave as dashed desks.
+const Office = memo(function Office({ office, box, seated, atDesks, colors, ghosts = 0, leaving = 0 }) {
   const { x, width } = box;
   const { y } = box.floor;
-  const at = (index) => ({ px: x + 10 + (index % DESKS_IN_ROW) * step + step / 2, py: y + 32 + Math.floor(index / DESKS_IN_ROW) * 26 });
-  const shownGhosts = Math.min(ghosts, DESKS_PER_OFFICE - office.agents.length);
+  const free = [];
+  for (let slot = 0; slot < DRAWN_DESKS && free.length < ghosts; slot += 1) if (!seated.has(slot)) free.push(slot);
+  const leavingSlots = Math.min(leaving, DRAWN_DESKS);
   const plan = [ghosts ? `+${ghosts} new` : "", leaving ? `−${leaving} leave` : ""].filter(Boolean).join(" · ");
+  const more = Math.max(0, atDesks - DRAWN_DESKS);
   return (
     <>
       <RoomLabel
@@ -327,48 +354,62 @@ const Office = memo(function Office({ office, box, seated, colors, ghosts = 0, l
         title={`${office.role.toUpperCase()} · OFFICE ${office.number}`}
         end={{ x: x + width - 8, text: `${office.agents.length} agents · ${office.working} work · ${office.waiting} wait${office.failed ? ` · ${office.failed} failed` : ""}${plan ? ` · ${plan}` : ""}` }}
       />
-      {office.agents.map((agent, index) => {
-        const { px, py } = at(index);
-        const atDesk = seated.has(agent.id);
-        const tone = agentTone(agent.state);
-        const leaves = index >= office.agents.length - leaving;
+      {Array.from({ length: DRAWN_DESKS }, (_, slot) => {
+        const seat = deskSeat(box, slot);
+        const agent = seated.get(slot);
+        const tone = agent ? agentTone(agent.state) : "idle";
         return (
-          <g key={agent.id}>
-            <rect className="pb-desk" x={px - step / 2 + 2} y={py + 14} width={step - 4} height="4" />
-            {atDesk ? <Person x={px} y={py} color={roleColor(colors, office.role, agent.state)} tone={tone} /> : null}
-            {atDesk && tone !== "idle" ? <circle className={`pb-lamp is-${tone}`} cx={px + step / 2 - 4} cy={py - 2} r="2.2" /> : null}
-            {leaves ? <rect className="pb-leaving" x={px - step / 2 + 1} y={py - 6} width={step - 2} height="25" /> : null}
-            <title>{`${agent.id} · ${agent.role || "other"} · ${agent.state || "idle"}${atDesk ? "" : " · away from the desk"}${leaves ? " · leaves by the work order" : ""}`}</title>
+          <g key={slot}>
+            <Scaled x={seat.x} y={seat.y}>
+              <Desk x={0} level={0} lit={tone === "working"} />
+            </Scaled>
+            {agent ? (
+              <ScenePerson id={agent.id} place={{ x: seat.x, y: seat.y, pose: "sit", activity: "desk" }} agent={agent}
+                color={roleColor(colors, office.role, agent.state)} delay={slot * 0.7} />
+            ) : null}
+            {slot >= DRAWN_DESKS - leavingSlots ? <rect className="pb-leaving" x={seat.x - 12} y={seat.y - 42} width="54" height="44" /> : null}
           </g>
         );
       })}
-      {Array.from({ length: shownGhosts }, (_, offset) => {
-        const { px, py } = at(office.agents.length + offset);
+      {free.map((slot) => {
+        const seat = deskSeat(box, slot);
         return (
-          <g key={`ghost-${offset}`} className="pb-ghost">
-            <rect x={px - step / 2 + 2} y={py + 14} width={step - 4} height="4" />
-            <circle cx={px} cy={py} r="3.4" />
-            <rect x={px - 3.6} y={py + 4} width="7.2" height="9" rx="1.5" />
+          <g key={`ghost-${slot}`} className="pb-ghost">
+            <Scaled x={seat.x} y={seat.y}>
+              <SeatedBody color="none" atDesk />
+            </Scaled>
             <title>{`new ${office.role} agent by the work order`}</title>
           </g>
         );
       })}
+      {more ? <text className="pb-room-meta" x={x + width - 8} y={y + 28} textAnchor="end">+{more} more at desks</text> : null}
     </>
   );
 }, (previous, next) =>
-  previous.office === next.office && previous.box === next.box && previous.colors === next.colors && previous.seatedKey === next.seatedKey &&
-  previous.ghosts === next.ghosts && previous.leaving === next.leaving);
+  sameOffice(previous.office, next.office) && previous.box === next.box && previous.colors === next.colors && previous.seatedKey === next.seatedKey &&
+  previous.atDesks === next.atDesks && previous.ghosts === next.ghosts && previous.leaving === next.leaving);
 
-const Books = memo(function Books({ x, y, width }) {
-  const books = [];
-  let left = x;
-  for (let index = 0; left < x + width; index += 1) {
-    const bookWidth = 4 + (index * 7) % 4;
-    const height = 18 + (index * 5) % 9;
-    books.push(<rect key={index} className={`pb-book is-${index % 5}`} x={left} y={y - height} width={bookWidth} height={height} />);
-    left += bookWidth + 1;
-  }
-  return <g aria-hidden="true">{books}</g>;
+// Each read of the office makes new office objects. The drawing of an office
+// uses only these fields of it; its people are in `seatedKey`.
+function sameOffice(left, right) {
+  return left === right || (left.key === right.key && left.role === right.role && left.number === right.number &&
+    left.agents.length === right.agents.length && left.working === right.working && left.waiting === right.waiting && left.failed === right.failed);
+}
+
+// The knowledge floor: bookshelves, a card index and two storage servers.
+const KnowledgeShelves = memo(function KnowledgeShelves({ level }) {
+  return (
+    <Scaled x={SHELVES_LEFT} y={level}>
+      <g aria-hidden="true">
+        {Array.from({ length: SHELVES }, (_, index) => (
+          <Bookshelf key={index} x={index * SHELF_STEP} level={0} seed={index * 7} />
+        ))}
+        <FileCabinet x={SHELVES * SHELF_STEP + 6} level={0} />
+        <ServerRack x={SHELVES * SHELF_STEP + 52} level={0} />
+        <ServerRack x={SHELVES * SHELF_STEP + 82} level={0} />
+      </g>
+    </Scaled>
+  );
 });
 
 export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane, officeEnabled, selectedTab, onSelectTab, instances, modelName, runtimeReady, interactionReady }) {
@@ -384,7 +425,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   const colors = useMemo(() => roleColors(office?.roles || []), [office?.roles]);
   const tasks = taskCounts(office?.tasks || []);
   const mail = mailCount(office);
-  const { floors, offices, hidden, showOffice, inner, boardLeft, restLeft, receptionRight } = layout;
+  const { floors, offices, hidden, showOffice, inner, boardLeft, restLeft, receptionRight, machines, hiddenMachines } = layout;
   // The blueprint: the work order of the office and what it changes.
   const [blueprint, setBlueprint] = useState(false);
   const officeRoles = useMemo(() => office?.roles || [], [office?.roles]);
@@ -403,8 +444,6 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
     counts[place.zone] += 1;
     if (place.zone !== "desk" && place.shown && !walking.has(id)) zones[place.zone].push(id);
   }
-  const handsIds = Object.keys(places).filter((id) => places[id].zone === "hands" && places[id].shown);
-  handsIds.sort((left, right) => places[left].x - places[right].x);
 
   const officeSelected = selectedTab === "office";
   const drawn = layout.boxes.size;
@@ -419,7 +458,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   };
 
   const draw = (floor) => {
-    const { y: fy, h } = floor;
+    const { y: fy, h, level } = floor;
     if (floor.key === "management" && !office) {
       return (
         <RoomTab tab="office" selected={officeSelected} onSelect={onSelectTab} x={ROOMS_LEFT} y={fy} width={inner} height={h}
@@ -431,30 +470,39 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
     if (floor.key === "management") {
       const a = boardLeft;
       const b = restLeft;
+      const orchestrator = office.orchestrator?.state || "idle";
       return (
         <RoomTab tab="office" selected={officeSelected} onSelect={onSelectTab} x={ROOMS_LEFT} y={fy} width={inner} height={h}
           label={`Office: management, task board, rest room and ${offices.length} offices`}>
-          <RoomLabel x={ROOMS_LEFT} y={fy} title="MANAGEMENT" meta={`orchestrator · ${office.orchestrator?.state || "idle"}`} />
-          <Person x={ROOMS_LEFT + 40} y={fy + 62} color={ORCHESTRATOR_COLOR} tone={agentTone(office.orchestrator?.state)} />
-          <rect className="pb-desk" x={ROOMS_LEFT + 28} y={fy + 78} width="24" height="4" />
+          <RoomLabel x={ROOMS_LEFT} y={fy} title="MANAGEMENT" meta={`orchestrator · ${orchestrator}`} />
+          <Scaled x={ROOMS_LEFT + 40} y={level}>
+            <Desk x={0} level={0} lit={agentTone(orchestrator) === "working"} />
+          </Scaled>
+          <ScenePerson id="orchestrator" place={{ x: ROOMS_LEFT + 40, y: level, pose: "sit", activity: "desk" }}
+            agent={{ role: "orchestrator", state: orchestrator }} color={ORCHESTRATOR_COLOR} />
+          <Scaled x={a - 44} y={level}>
+            <FileCabinet x={0} level={0} />
+          </Scaled>
           <line className="pb-partition" x1={a} y1={fy} x2={a} y2={fy + h} />
           <RoomLabel x={a} y={fy} title="TASK BOARD" end={counts.board ? { x: b - 8, text: `${counts.board} at the board` } : null} />
-          <rect className="pb-board" x={a + 12} y={fy + 22} width={b - a - 24} height={h - 50} />
+          <rect className="pb-board" x={a + 12} y={fy + 22} width={b - a - 24} height="44" rx="2" />
           {[["To do", tasks.todo], ["Doing", tasks.doing], ["Done", tasks.done]].map(([name, count], index) => {
             const cw = (b - a - 40) / 3;
             const cx = a + 20 + index * (cw + 4);
             return (
               <g key={name}>
-                <rect className="pb-card" x={cx} y={fy + 28} width={cw} height={h - 62} />
-                <text className="pb-card-name" x={cx + cw / 2} y={fy + 42}>{name}</text>
-                <text className="pb-card-count" x={cx + cw / 2} y={fy + 60}>{count}</text>
+                <rect className="pb-card" x={cx} y={fy + 27} width={cw} height="34" />
+                <text className="pb-card-name" x={cx + cw / 2} y={fy + 39}>{name}</text>
+                <text className="pb-card-count" x={cx + cw / 2} y={fy + 56}>{count}</text>
               </g>
             );
           })}
           <ZonePeople ids={zones.board} {...people} />
           <line className="pb-partition" x1={b} y1={fy} x2={b} y2={fy + h} />
           <RoomLabel x={b} y={fy} title="REST ROOM" end={{ x: ROOMS_RIGHT - 8, text: `${counts.rest} here${counts.rest > MAX_SHOWN.rest ? ` · ${MAX_SHOWN.rest} drawn` : ""}` }} />
-          <rect className="pb-sofa" x={b + 14} y={fy + 74} width="70" height="10" rx="3" />
+          <g transform={`translate(${b} ${fy + 10}) scale(${ART_SCALE})`}>
+            <RestRoomFurniture room={{ x: 0, y: 0, width: restRoomWidth(layout) }} level={(level - fy - 10) / ART_SCALE} note={false} />
+          </g>
           <ZonePeople ids={zones.rest} {...people} idle />
         </RoomTab>
       );
@@ -464,7 +512,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
         <RoomTab tab="knowledge" selected={selectedTab === "knowledge"} onSelect={onSelectTab} x={ROOMS_LEFT} y={fy} width={inner} height={h}
           label="Knowledge: vault graph and enrichment">
           <RoomLabel x={ROOMS_LEFT} y={fy} title="KNOWLEDGE" meta={counts.knowledge ? `vault graph · ${counts.knowledge} reading` : "vault graph and enrichment"} />
-          <Books x={ROOMS_LEFT + 330} y={fy + h - 10} width={inner - 350} />
+          <KnowledgeShelves level={level} />
           <ZonePeople ids={zones.knowledge} {...people} />
         </RoomTab>
       );
@@ -472,11 +520,19 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
     if (floor.kind === "work") {
       return floor.pair.map((item) => {
         const box = layout.boxes.get(item.key);
-        const seated = new Set(item.agents.filter((agent) => places[agent.id]?.zone === "desk" && !walking.has(agent.id)).map((agent) => agent.id));
+        const seated = new Map();
+        let atDesks = 0;
+        for (const agent of item.agents) {
+          const place = places[agent.id];
+          if (place?.zone !== "desk") continue;
+          atDesks += 1;
+          if (place.shown && !walking.has(agent.id)) seated.set(place.slot, agent);
+        }
+        const seatedKey = [...seated].map(([slot, agent]) => `${slot}:${agent.id}:${agent.state}`).join(",");
         const change = lastOffice[item.role] === item.key ? diff[item.role] : null;
         return (
           <OfficeRoom key={item.key} x={box.x} y={fy} width={box.width} height={h} selected={officeSelected}>
-            <Office office={item} box={box} seated={seated} seatedKey={[...seated].join(",")} colors={colors}
+            <Office office={item} box={box} seated={seated} seatedKey={seatedKey} atDesks={atDesks} colors={colors}
               ghosts={change?.added || 0} leaving={Math.min(change?.removed || 0, item.agents.length)} />
           </OfficeRoom>
         );
@@ -506,19 +562,19 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
       return (
         <OfficeRoom x={ROOMS_LEFT} y={fy} width={inner} height={h} selected={officeSelected}>
           <RoomLabel x={ROOMS_LEFT} y={fy} title="HANDS · TOOLS" meta={`${counts.hands} agents at the tools`} />
-          {handsIds.map((id, index) => {
-            const mx = ROOMS_LEFT + 200 + index * 88;
-            const agent = agentsById.get(id);
-            return (
-              <g key={id}>
-                <rect className="pb-machine" x={mx} y={fy + 14} width="70" height="22" rx="2" />
-                <circle className={`pb-lamp is-${walking.has(id) ? "waiting" : agentTone(agent?.state)}`} cx={mx + 9} cy={fy + 25} r="3" />
-                <text className="pb-machine-text" x={mx + 16} y={fy + 29}>{shortId(id, 8)}</text>
-              </g>
-            );
-          })}
+          {machines.map((machine) => (
+            <g key={machine.name} className="pb-machine" data-tool={machine.name}>
+              <Scaled x={machine.x} y={level}>
+                <g aria-hidden="true">{toolMachine(machine.effect).draw(0, 0)}</g>
+              </Scaled>
+              <text className="pb-machine-label" x={machine.x} y={fy + 34}>{short(machine.name, 13)}</text>
+              <title>{`${machine.name} · ${machine.effect || "tool"}`}</title>
+            </g>
+          ))}
+          {machines.length ? null : <text className="pb-room-meta" x={MACHINES_LEFT} y={fy + 34}>no tools in the office settings</text>}
+          {hiddenMachines > 0 ? <text className="pb-room-meta" x={ROOMS_RIGHT - 8} y={fy + 15} textAnchor="end">+{hiddenMachines} tools</text> : null}
           <ZonePeople ids={zones.hands} {...people} />
-          {counts.hands > MAX_SHOWN.hands ? <text className="pb-room-meta" x={ROOMS_LEFT + 200 + MAX_SHOWN.hands * 88} y={fy + 29}>+{counts.hands - MAX_SHOWN.hands}</text> : null}
+          {counts.hands > MAX_SHOWN.hands ? <text className="pb-room-meta" x={ROOMS_LEFT + 8} y={fy + 42}>+{counts.hands - MAX_SHOWN.hands} more at the tools</text> : null}
         </OfficeRoom>
       );
     }
@@ -530,8 +586,11 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
             <RoomTab tab="interaction" selected={selectedTab === "interaction"} onSelect={onSelectTab} x={ROOMS_LEFT} y={fy} width={split - ROOMS_LEFT} height={h}
               label={`Interaction: reception, chat with the running model, ${interactionReady ? "ready" : "not ready"}`}>
               <RoomLabel x={ROOMS_LEFT} y={fy} title="RECEPTION · CHAT" meta={`${short(modelName || "no model", 40)} · ${interactionReady ? "ready" : "not ready"}`} />
-              <rect className="pb-counter" x={ROOMS_LEFT + 40} y={fy + h - 30} width="120" height="22" />
-              <Person x={ROOMS_LEFT + 100} y={fy + h - 48} color="var(--plate)" tone={interactionReady ? "working" : "waiting"} />
+              <Scaled x={ROOMS_LEFT + 60} y={level}>
+                <Desk x={0} level={0} lit={interactionReady} />
+              </Scaled>
+              <ScenePerson id="reception" place={{ x: ROOMS_LEFT + 60, y: level, pose: "sit", activity: "desk" }}
+                agent={{ role: "reception", state: interactionReady ? "working" : "waiting" }} color={RECEPTION_COLOR} />
               <circle className={`pb-lamp is-${interactionReady ? "ready" : "waiting"}`} cx={split - 16} cy={fy + 12} r="5" />
               <ZonePeople ids={zones.reception} {...people} />
             </RoomTab>
@@ -539,12 +598,15 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
           {showOffice ? (
             <OfficeRoom x={split} y={fy} width={ROOMS_RIGHT - split} height={h} selected={officeSelected}>
               <RoomLabel x={split} y={fy} title="MAIL ROOM · PERMITS · QUESTIONS" meta={mail.total ? `${mail.total} papers wait for you` : "no papers"} />
-              <rect className="pb-mailbox" x={split + 20} y={fy + 40} width="44" height="36" />
+              <rect className="pb-mailbox" x={split + 20} y={fy + 44} width="44" height="36" />
+              {[0, 1, 2].map((row) => (
+                <line key={row} className="pb-mailbox-slot" x1={split + 24} y1={fy + 54 + row * 9} x2={split + 60} y2={fy + 54 + row * 9} />
+              ))}
               {mail.total ? (
                 <g className="pb-badge">
-                  <rect className="pb-paper" x={split + 80} y={fy + 40} width="24" height="30" rx="2" transform={`rotate(8 ${split + 92} ${fy + 55})`} />
-                  <circle className="pb-badge-ball" cx={split + 112} cy={fy + 40} r="10" />
-                  <text className="pb-badge-number" x={split + 112} y={fy + 44}>{mail.total}</text>
+                  <rect className="pb-paper" x={split + 80} y={fy + 44} width="24" height="30" rx="2" transform={`rotate(8 ${split + 92} ${fy + 59})`} />
+                  <circle className="pb-badge-ball" cx={split + 112} cy={fy + 44} r="10" />
+                  <text className="pb-badge-number" x={split + 112} y={fy + 48}>{mail.total}</text>
                 </g>
               ) : null}
             </OfficeRoom>
@@ -557,14 +619,22 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
       <RoomTab tab="status" selected={selectedTab === "status"} onSelect={onSelectTab} x={ROOMS_LEFT} y={fy} width={inner} height={h}
         label={`Status: engine room, ${instances.length} instances, ${runtimeReady ? "ready" : "not ready"}`}>
         <RoomLabel x={ROOMS_LEFT} y={fy} title="ENGINE ROOM · RUNTIME" meta={`${short(modelName || "no model", 34)} · ${instances.length} instances`} />
-        {racks.map((instance, index) => (
-          <g key={instance.name}>
-            <rect className="pb-rack" x={ROOMS_LEFT + 260 + index * 82} y={fy + 16} width="76" height={h - 26} rx="2" />
-            <circle className={`pb-lamp is-${runtimeReady ? "ready" : "waiting"}`} cx={ROOMS_LEFT + 270 + index * 82} cy={fy + 28} r="3.2" />
-            <text className="pb-rack-text" x={ROOMS_LEFT + 298 + index * 82} y={fy + 50}>{shortId(instance.name, 10)}</text>
-            <text className="pb-rack-text is-dim" x={ROOMS_LEFT + 298 + index * 82} y={fy + 64}>{shortId(instance.node_name || "auto", 10)}</text>
-          </g>
-        ))}
+        {racks.map((instance, index) => {
+          const rx = ROOMS_LEFT + 260 + index * 82;
+          return (
+            <g key={instance.name}>
+              <circle className={`pb-lamp is-${runtimeReady ? "ready" : "waiting"}`} cx={rx + 4} cy={fy + 14} r="3.2" />
+              <text className="pb-rack-label" x={rx + 12} y={fy + 18}>{shortId(instance.name, 10)}</text>
+              <text className="pb-rack-label is-dim" x={rx + 12} y={fy + 30}>{shortId(instance.node_name || "auto", 10)}</text>
+              <Scaled x={rx} y={level} scale={0.85}>
+                <g aria-hidden="true">
+                  <ServerRack x={0} level={0} height={82} />
+                  <ServerRack x={30} level={0} height={82} />
+                </g>
+              </Scaled>
+            </g>
+          );
+        })}
         {instances.length > racks.length ? <text className="pb-room-meta" x={ROOMS_LEFT + 260 + racks.length * 82} y={fy + 50}>+{instances.length - racks.length}</text> : null}
       </RoomTab>
     );
@@ -582,7 +652,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
         </div>
       ) : null}
       <div className="pb-frame">
-        <svg className={`pb-building${blueprint ? " is-blueprint" : ""}`} viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
+        <svg className={`pb-building art-scene${blueprint ? " is-blueprint" : ""}${officeSelected ? " is-still" : ""}`} viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
           <rect className="pb-sky" width={VIEW_WIDTH} height={layout.height} />
           <rect className="pb-roof" x={SHAFT_LEFT - 8} y="8" width={ROOMS_RIGHT - SHAFT_LEFT + 16} height={ROOF_HEIGHT - 8} />
           <text className="pb-roof-name" x={SHAFT_LEFT + 8} y="32">{planeName}</text>
@@ -603,7 +673,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
           <rect className="pb-ground" x="0" y={layout.height - 18} width={VIEW_WIDTH} height="18" />
         </svg>
         {/* The walkers have their own layer: a moving person does not paint the building again. */}
-        <svg className="pb-walker-layer" viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} aria-hidden="true">
+        <svg className="pb-walker-layer art-scene" viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} aria-hidden="true">
           <WalkerLayer walks={walks} agentsById={agentsById} colors={colors} onArrive={arrive} />
         </svg>
       </div>
@@ -616,8 +686,9 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
             <span key={role}><i style={{ background: color }} />{role}</span>
           ))}
           <span><i className="is-orchestrator" />orchestrator</span>
-          <span>lamp: <i className="is-lamp-working" />works <i className="is-lamp-waiting" />waits <i className="is-lamp-failed" />failed</span>
-          <span>empty desk = the agent is in the rest room, at the task board, at the tools or in the archive</span>
+          <span>lamp over the head: <i className="is-lamp-working" />works <i className="is-lamp-waiting" />waits <i className="is-lamp-failed" />failed</span>
+          <span>machine of a tool: terminal reads, cabinet writes knowledge, gears internal, arm outside, press dangerous</span>
+          <span>an office draws {DRAWN_DESKS} desks; an empty desk = the agent is in another room</span>
         </p>
       ) : null}
     </div>

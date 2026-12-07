@@ -49,7 +49,7 @@ describe("office view model", () => {
     expect(layout.desks).toHaveLength(6);
     expect(layout.roomsById.infer.name).toBe("Work offices");
     expect(layout.roomsById.orchestrator.seats).toHaveLength(1);
-    expect(layout.roomsById[REST_ROOM_ID].seats.map((seat) => seat.activity)).toEqual(["sofa", "sofa", "coffee", "cooler", "idle", "idle", "idle"]);
+    expect(layout.roomsById[REST_ROOM_ID].seats.map((seat) => seat.activity)).toEqual(["sofa", "sofa", "coffee", "cooler", "idle", "idle"]);
     expect(buildOfficeLayout(rooms).desks).toHaveLength(2);
     expect(layout.roomsById["agent:agent-4"]).toBe(layout.roomsById[REST_ROOM_ID]);
     for (const room of Object.values(layout.roomsById)) {
@@ -109,16 +109,42 @@ describe("office view model", () => {
     expect(placePeople(layout, [], { room: "task-board" }).orchestrator).toMatchObject({ room: "task-board", pose: "stand" });
   });
 
-  it("gives free agents the Rest room places and lets the others stand", () => {
+  it("gives free agents the Rest room places and counts the others", () => {
     const layout = buildOfficeLayout(rooms, 8);
     const agents = Array.from({ length: 8 }, (_, index) => ({ id: `agent-${index + 1}`, room: `agent:agent-${index + 1}` }));
     const positions = placePeople(layout, agents, {});
     expect(agents.map((agent) => positions[agent.id].activity)).toEqual(["sofa", "sofa", "coffee", "cooler", "idle", "idle", "idle", "idle"]);
+    expect(agents.map((agent) => Boolean(positions[agent.id].hidden))).toEqual([false, false, false, false, false, false, true, true]);
     const rest = layout.roomsById[REST_ROOM_ID];
     for (const agent of agents) {
       expect(positions[agent.id].x).toBeGreaterThan(rest.x);
       expect(positions[agent.id].x).toBeLessThan(rest.x + rest.width);
     }
+  });
+
+  it("keeps all drawn people inside the walls of their rooms and counts the others", () => {
+    const layout = buildOfficeLayout(rooms, 2);
+    const agents = [
+      ...Array.from({ length: 200 }, (_, index) => ({ id: `free-${index}`, room: `agent:free-${index}` })),
+      ...Array.from({ length: 30 }, (_, index) => ({ id: `board-${index}`, room: "task-board" })),
+      ...Array.from({ length: 40 }, (_, index) => ({ id: `reader-${index}`, room: "knowledge" })),
+    ];
+    const positions = placePeople(layout, agents, {});
+    for (const roomId of [REST_ROOM_ID, "task-board", "knowledge"]) {
+      const room = layout.roomsById[roomId];
+      const inRoom = Object.values(positions).filter((place) => place.room === roomId);
+      const shown = inRoom.filter((place) => !place.hidden).map((place) => place.x).sort((a, b) => a - b);
+      expect(shown.length).toBeGreaterThan(0);
+      expect(inRoom.length - shown.length).toBeGreaterThan(0);
+      for (const x of shown) {
+        expect(x).toBeGreaterThan(room.x + 10);
+        expect(x).toBeLessThan(room.x + room.width - 10);
+      }
+      // The people do not cover the names of each other.
+      shown.slice(1).forEach((x, index) => expect(x - shown[index]).toBeGreaterThanOrEqual(32));
+    }
+    expect(positions["free-0"].hidden).toBeUndefined();
+    expect(positions["free-199"]).toMatchObject({ room: REST_ROOM_ID, hidden: true });
   });
 
   it("walks along the floor, down the stairs, and along the next floor", () => {

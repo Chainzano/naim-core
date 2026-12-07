@@ -141,7 +141,8 @@ test("the plane office shows the building, goals, approvals and the shared log",
   // with a lit screen; the free agent-4 sits on the sofa of the Rest room.
   await expect(page.locator(".office-orchestrator .office-pose.is-desk")).toHaveCount(1);
   await expect(page.locator(".office-agent", { hasText: "A1" }).locator(".office-pose.is-desk")).toHaveCount(1);
-  await expect(page.locator(".office-screen.is-lit")).toHaveCount(2);
+  // The building section above the tab draws desks too: count the screens of the office building.
+  await expect(page.locator(".office-building .office-screen.is-lit")).toHaveCount(2);
   await expect(page.locator(".office-agent", { hasText: "A4" }).locator(".office-pose.is-sofa")).toHaveCount(1);
   await expect(page.locator(".office-key", { hasText: "A1" })).toContainText("Work office 1");
   await expect(page.locator(".office-room-label", { hasText: /Machine|Infer/ })).toHaveCount(0);
@@ -400,7 +401,7 @@ test("the roles of a SampleApp office get their own colors", async ({ page }, te
   }
 });
 
-test("free agents take the sofa, the coffee machine, the cooler and stand at the clock", async ({ page }, testInfo) => {
+test("free agents take the sofa, the coffee machine and the cooler, and the rest room counts the others", async ({ page }, testInfo) => {
   await installApiFixtures(page);
   const roles = ["researcher", "writer", "reviewer", "operator", "researcher", "writer", "reviewer"];
   const idle = {
@@ -428,11 +429,13 @@ test("free agents take the sofa, the coffee machine, the cooler and stand at the
   await page.goto("/planes/alpha");
   await page.getByRole("tab", { name: /Office/ }).click();
   const poses = page.locator(".office-agent .office-pose");
-  await expect(poses).toHaveCount(7);
+  // The rest room has six places: the seventh free agent is not drawn, the room counts it.
+  await expect(poses).toHaveCount(6);
   await expect(page.locator(".office-agent .office-pose.is-sofa")).toHaveCount(2);
   await expect(page.locator(".office-agent .office-pose.is-coffee")).toHaveCount(1);
   await expect(page.locator(".office-agent .office-pose.is-cooler")).toHaveCount(1);
-  await expect(page.locator(".office-agent .office-pose.is-idle")).toHaveCount(3);
+  await expect(page.locator(".office-agent .office-pose.is-idle")).toHaveCount(2);
+  await expect(page.locator(".office-room-label", { hasText: "Rest room · +1" })).toHaveCount(1);
   await expect(page.locator(".office-key.is-home")).toHaveCount(7);
   if (reviewDir) {
     await page.locator(".office-building").screenshot({ path: `${reviewDir}/office-rest-room-${testInfo.project.name}.png` });

@@ -133,14 +133,17 @@ test("the avenues show each district as a street and each plane as a building", 
   await page.goto("/campus");
   const avenues = page.getByRole("list", { name: "Avenues" });
   await expect(avenues.locator(".campus-avenue")).toHaveCount(12);
-  await expect(page.locator(".campus-city [data-plane]")).toHaveCount(2081);
+  await expect(page.locator(".campus-city .campus-building")).toHaveCount(2081);
+  // In front of each skyline: the houses of four planes, trees, lamps and people on the sidewalk.
+  await expect(page.locator(".campus-city .campus-house")).toHaveCount(12 * 4);
+  await expect(page.locator(".campus-city .campus-walker").first()).toBeAttached();
   // Stable order: the districts and the buildings keep their places.
   await expect(avenues.locator(".campus-avenue").first()).toContainText("CASI");
   await expect(avenues.locator(".campus-avenue").last()).toContainText("tenant-nordbank");
   await shot(page, testInfo, "campus-avenues", ".campus-city");
 
   // A building opens its plane in the inspector.
-  const building = page.locator('.campus-city [data-plane="tenant-nordbank-support-8"]');
+  const building = page.locator('.campus-city .campus-building[data-plane="tenant-nordbank-support-8"]');
   await building.dispatchEvent("click");
   await expect(page).toHaveURL(/select=plane%3Atenant-nordbank-support-8/);
   const inspector = page.locator(".campus-inspector");
@@ -150,7 +153,8 @@ test("the avenues show each district as a street and each plane as a building", 
   // The hover card names the building under the pointer.
   if (testInfo.project.name.startsWith("desktop-")) {
     const box = await page.locator('.campus-city [data-plane="sampleapp-chat-1"] .campus-hit').boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 2);
+    // The top of the skyline: the houses stand in front of its lower part.
+    await page.mouse.move(box.x + box.width / 2, box.y + 2);
     await expect(page.locator(".campus-hover-card")).toContainText("sampleapp-chat-1");
     await page.mouse.move(0, 0);
     await expect(page.locator(".campus-hover-card")).toHaveCount(0);
@@ -178,9 +182,18 @@ test("the avenues show each district as a street and each plane as a building", 
   const towers = page.locator(".campus-tower");
   await expect(towers).toHaveCount(10);
   await expect(page.locator(".campus-plant")).toHaveCount(3);
+  // A plant hall has racks with one unit and one LED for each server, and an engineer.
+  await expect(page.locator(".campus-plant").first().locator(".campus-server-led")).not.toHaveCount(0);
+  await expect(page.locator(".campus-plant .art-person")).toHaveCount(3);
   await expect(page.locator(".campus-city [data-plane]")).toHaveCount(253 + 10);
   await expect(page.getByText(/Power P-14 P-0\d P-0\d \+1/)).toBeVisible();
   await shot(page, testInfo, "campus-street", ".campus-city");
+  if (reviewDir && testInfo.project.name.startsWith("desktop-")) {
+    // A tall window shows the whole street above the goal bar.
+    await page.setViewportSize({ width: 1440, height: 1500 });
+    await page.locator(".campus-street-frame").screenshot({ path: `${reviewDir}/campus-street-art-${testInfo.project.name}.png` });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
 
   // A tower is a button: the keyboard selects it.
   const first = towers.first();

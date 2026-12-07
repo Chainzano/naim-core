@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  ART_SCALE,
+  DESKS_IN_ROW,
+  DRAWN_DESKS,
+  MAX_MACHINES,
   MAX_SHOWN,
   ROOMS_LEFT,
+  ROOMS_RIGHT,
   agentPlaces,
   agentTone,
   agentZone,
   buildingLayout,
   buildingOffices,
   buildingRoute,
+  deskSeat,
   mailCount,
+  officeMachines,
   taskCounts,
   workFloors,
 } from "./planeBuilding.js";
@@ -86,12 +93,67 @@ describe("plane building", () => {
     // The 17th analysis office is on the collapsed floor: its desks are not drawn.
     expect(places["a-640"]).toMatchObject({ zone: "desk", shown: false, floor: 10 });
     expect(places["r-00"]).toMatchObject({ zone: "rest", shown: true, floor: 0 });
-    expect(places[`r-${MAX_SHOWN.rest}`]).toMatchObject({ zone: "rest", shown: false });
+    expect(places[`r-${String(MAX_SHOWN.rest).padStart(2, "0")}`]).toMatchObject({ zone: "rest", shown: false });
     expect(places["b-1"]).toMatchObject({ zone: "board", shown: true, floor: 0 });
     expect(places["k-1"]).toMatchObject({ zone: "knowledge", shown: true, floor: 1 });
     // Without the knowledge floor, the reader waits in the rest room.
     const noKnowledge = buildingLayout({ office, llmPlane: false, officeEnabled: true });
     expect(agentPlaces(noKnowledge, agents)["k-1"].zone).toBe("rest");
+  });
+
+  it("orders the machines of the tools by effect and draws them inside the Hands floor", () => {
+    const tools = Object.fromEntries([
+      ["zeta_delete", "dangerous"], ["alpha_read", "read"], ["mail", "external"], ["note", "knowledge_write"],
+      ["sort", "internal"], ["beta_read", "read"], ["odd", ""], ["gamma_read", "read"], ["x_internal", "internal"],
+    ].map(([name, effect]) => [name, { effect }]));
+    const office = { agents: [], roles: [], settings: { tools } };
+    expect(officeMachines(office).map((machine) => machine.name)).toEqual([
+      "alpha_read", "beta_read", "gamma_read", "note", "sort", "x_internal", "mail", "zeta_delete", "odd",
+    ]);
+    expect(officeMachines(null)).toEqual([]);
+    const layout = buildingLayout({ office, llmPlane: true, officeEnabled: true });
+    expect(layout.machines).toHaveLength(MAX_MACHINES);
+    expect(layout.hiddenMachines).toBe(1);
+    // The widest machine (the robot arm) is 60 art units wide.
+    for (const machine of layout.machines) expect(machine.x + 60 * ART_SCALE).toBeLessThan(ROOMS_RIGHT);
+  });
+
+  it("puts the drawn desks in two rows inside the office", () => {
+    const agents = Array.from({ length: 40 }, (_, index) => agent(`a-${index}`, "analysis"));
+    const layout = buildingLayout({ office: { agents, roles: [] }, llmPlane: true, officeEnabled: true });
+    const box = [...layout.boxes.values()][0];
+    const seats = Array.from({ length: DRAWN_DESKS }, (_, slot) => deskSeat(box, slot));
+    expect(new Set(seats.map((seat) => seat.y)).size).toBe(2);
+    expect(seats[0].y).toBeLessThan(seats[DESKS_IN_ROW].y);
+    expect(seats[DESKS_IN_ROW].y).toBe(box.floor.level);
+    for (const seat of seats) {
+      expect(seat.x).toBeGreaterThan(box.x);
+      // A desk at the art scale is about 60 units wide.
+      expect(seat.x + 60 * ART_SCALE).toBeLessThan(box.x + box.width);
+    }
+  });
+
+  it("draws the agents with a problem first and sends the others to the office door", () => {
+    const states = ["idle", "working", "failed", "waiting"];
+    const agents = Array.from({ length: 20 }, (_, index) => ({ ...agent(`a-${String(index).padStart(2, "0")}`, "analysis", states[index % 4]), room: "infer" }));
+    const layout = buildingLayout({ office: { agents, roles: [] }, llmPlane: true, officeEnabled: true });
+    const places = agentPlaces(layout, agents);
+    const drawn = agents.filter((item) => places[item.id].shown);
+    expect(drawn).toHaveLength(DRAWN_DESKS);
+    const count = (state) => drawn.filter((item) => item.state === state).length;
+    expect([count("failed"), count("waiting"), count("working"), count("idle")]).toEqual([5, 5, 2, 0]);
+    // The drawn agents sit in the order of the ids.
+    const bySlot = [...drawn].sort((left, right) => places[left.id].slot - places[right.id].slot).map((item) => item.id);
+    expect(bySlot).toEqual(drawn.map((item) => item.id).sort());
+  });
+
+  it("keeps a drawn agent at its desk when its state changes", () => {
+    const agents = Array.from({ length: 8 }, (_, index) => ({ ...agent(`a-${index}`, "analysis", "working"), room: "infer" }));
+    const layout = buildingLayout({ office: { agents, roles: [] }, llmPlane: true, officeEnabled: true });
+    const before = agentPlaces(layout, agents);
+    const changed = agents.map((item, index) => (index === 5 ? { ...item, state: "failed" } : item));
+    const after = agentPlaces(layout, changed);
+    for (const item of agents) expect(after[item.id].slot).toBe(before[item.id].slot);
   });
 
   it("walks along the floor, through the stair shaft, and to the new place", () => {
