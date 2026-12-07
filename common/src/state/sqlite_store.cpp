@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS registered_hosts (
     derived_role TEXT NOT NULL DEFAULT 'ineligible',
     role_reason TEXT NOT NULL DEFAULT '',
     storage_role_enabled INTEGER NOT NULL DEFAULT 0,
+    pool TEXT NOT NULL DEFAULT '',
     last_inventory_scan_at TEXT NOT NULL DEFAULT '',
     session_state TEXT NOT NULL DEFAULT 'disconnected',
     session_token TEXT NOT NULL DEFAULT '',
@@ -1075,6 +1076,11 @@ ControllerStore::LoadRegisteredHost(const std::string &node_name) const {
 std::vector<RegisteredHostRecord> ControllerStore::LoadRegisteredHosts(
     const std::optional<std::string> &node_name) const {
   return RegisteredHostRepository(AsSqlite(db_)).LoadRegisteredHosts(node_name);
+}
+
+bool ControllerStore::UpdateRegisteredHostPool(const std::string &node_name,
+                                               const std::string &pool) {
+  return RegisteredHostRepository(AsSqlite(db_)).UpdateRegisteredHostPool(node_name, pool);
 }
 
 void ControllerStore::UpsertHostPeerLink(const HostPeerLinkRecord &link) {

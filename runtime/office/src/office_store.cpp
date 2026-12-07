@@ -1338,6 +1338,35 @@ json OfficeStore::Events(std::int64_t after, int limit) {
   return result;
 }
 
+naim::OfficeRuntimeSummary OfficeStore::Summary() {
+  std::lock_guard lock(mutex_);
+  naim::OfficeRuntimeSummary summary;
+  for (const auto& row : db_.Query("SELECT state, COUNT(*) AS n FROM agents GROUP BY state")) {
+    const auto state = row.at("state").get<std::string>();
+    const auto count = row.at("n").get<int>();
+    summary.agents += count;
+    if (state == "working") {
+      summary.working += count;
+    } else if (state == "waiting") {
+      summary.waiting += count;
+    } else if (state == "idle") {
+      summary.idle += count;
+    } else if (state == "stopped") {
+      summary.stopped += count;
+    }
+  }
+  const auto count = [&](const std::string& sql) {
+    const auto row = db_.QueryOne(sql);
+    return row ? row->at("n").get<int>() : 0;
+  };
+  summary.pending_approvals =
+      count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending'");
+  summary.open_questions = count("SELECT COUNT(*) AS n FROM goals WHERE state = 'needs_input'");
+  summary.active_goals = count(
+      "SELECT COUNT(*) AS n FROM goals WHERE state NOT IN ('done', 'failed', 'cancelled')");
+  return summary;
+}
+
 std::int64_t OfficeStore::LastSeq() {
   std::lock_guard lock(mutex_);
   const auto row = db_.QueryOne("SELECT COALESCE(MAX(seq), 0) AS seq FROM events");

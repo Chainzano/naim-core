@@ -3,7 +3,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <stdexcept>
+#include <system_error>
 
 #include <nlohmann/json.hpp>
 
@@ -12,6 +14,41 @@ namespace naim {
 namespace {
 
 using nlohmann::json;
+
+json ToJson(const OfficeRuntimeSummary& office) {
+  return json{
+      {"agents", office.agents},
+      {"working", office.working},
+      {"waiting", office.waiting},
+      {"idle", office.idle},
+      {"stopped", office.stopped},
+      {"pending_approvals", office.pending_approvals},
+      {"open_questions", office.open_questions},
+      {"active_goals", office.active_goals},
+  };
+}
+
+json ToJson(const std::optional<OfficeRuntimeSummary>& office) {
+  return office.has_value() ? ToJson(*office) : json(nullptr);
+}
+
+// The `office` object of a runtime status, or nullopt for other instances.
+std::optional<OfficeRuntimeSummary> OfficeRuntimeSummaryFromJson(const json& value) {
+  if (!value.contains("office") || !value.at("office").is_object()) {
+    return std::nullopt;
+  }
+  const auto& office = value.at("office");
+  OfficeRuntimeSummary summary;
+  summary.agents = office.value("agents", 0);
+  summary.working = office.value("working", 0);
+  summary.waiting = office.value("waiting", 0);
+  summary.idle = office.value("idle", 0);
+  summary.stopped = office.value("stopped", 0);
+  summary.pending_approvals = office.value("pending_approvals", 0);
+  summary.open_questions = office.value("open_questions", 0);
+  summary.active_goals = office.value("active_goals", 0);
+  return summary;
+}
 
 json ToJson(const RuntimeProcessStatus& status) {
   return json{
@@ -29,6 +66,7 @@ json ToJson(const RuntimeProcessStatus& status) {
       {"plane_name", status.plane_name},
       {"status_reason", status.status_reason},
       {"failure_detail", status.failure_detail},
+      {"office", ToJson(status.office)},
   };
 }
 
@@ -48,6 +86,7 @@ RuntimeProcessStatus RuntimeProcessStatusFromJson(const json& value) {
   status.plane_name = value.value("plane_name", std::string{});
   status.status_reason = value.value("status_reason", std::string{});
   status.failure_detail = value.value("failure_detail", std::string{});
+  status.office = OfficeRuntimeSummaryFromJson(value);
   return status;
 }
 
@@ -588,6 +627,7 @@ json ToJson(const RuntimeStatus& status) {
       {"inference_ready", status.inference_ready},
       {"gateway_ready", status.gateway_ready},
       {"launch_ready", status.launch_ready},
+      {"office", ToJson(status.office)},
   };
 }
 
@@ -692,6 +732,7 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
   status.inference_ready = value.value("inference_ready", false);
   status.gateway_ready = value.value("gateway_ready", false);
   status.launch_ready = value.value("launch_ready", false);
+  status.office = OfficeRuntimeSummaryFromJson(value);
   return status;
 }
 
@@ -854,13 +895,25 @@ void RuntimeStatusFileStore::Save(const RuntimeStatus& status, const std::string
     std::filesystem::create_directories(file_path.parent_path());
   }
 
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  if (!output.is_open()) {
-    throw std::runtime_error("failed to open runtime status file for write: " + path);
+  // Readers (hostd) read the file at any time: write a temporary file and
+  // rename it, so that a reader never gets a part of the status. Each write
+  // has its own temporary file, so that two writers do not mix their data.
+  const std::string temporary_path = path + ".tmp-" + std::to_string(std::random_device{}());
+  bool written = false;
+  {
+    std::ofstream output(temporary_path, std::ios::binary | std::ios::trunc);
+    if (output.is_open()) {
+      output << SerializeRuntimeStatusJson(status) << "\n";
+      output.close();
+      written = !output.fail();
+    }
   }
-
-  output << SerializeRuntimeStatusJson(status) << "\n";
-  if (!output.good()) {
+  std::error_code error;
+  if (written) {
+    std::filesystem::rename(temporary_path, file_path, error);
+  }
+  if (!written || error) {
+    std::filesystem::remove(temporary_path, error);
     throw std::runtime_error("failed to write runtime status file: " + path);
   }
 }

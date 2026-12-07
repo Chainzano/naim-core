@@ -328,6 +328,27 @@ void DesiredStateV2Validator::Validate() {
   ValidateBrowsing();
   ValidateHooks();
   ValidateModelMembers();
+  ValidateDistrict();
+}
+
+// `district` names the campus district of the plane: 1 to 64 bytes of text
+// without control characters and without spaces at the ends.
+void DesiredStateV2Validator::ValidateDistrict() const {
+  if (!value_.contains("district")) {
+    return;
+  }
+  const auto& district = value_.at("district");
+  const std::string text = district.is_string() ? district.get<std::string>() : std::string{};
+  const bool control = std::any_of(text.begin(), text.end(), [](char ch) {
+    const auto byte = static_cast<unsigned char>(ch);
+    return byte < 0x20 || byte == 0x7f;
+  });
+  if (!district.is_string() || text.empty() || text.size() > 64 || control ||
+      text.front() == ' ' || text.back() == ' ') {
+    throw std::runtime_error(
+        "desired-state v2 district must be text of 1 to 64 bytes without control characters "
+        "and without spaces at the ends");
+  }
 }
 
 void DesiredStateV2Validator::ValidateModelMembers() const {

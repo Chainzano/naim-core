@@ -22,6 +22,8 @@ using nlohmann::json;
 
 constexpr std::size_t kMaxGoalChars = 20000;
 constexpr int kMaxEventWaitMs = 25000;
+// The office writes its summary into the runtime status file at this interval.
+constexpr auto kStatusRefreshInterval = std::chrono::seconds(15);
 
 std::atomic<bool>* g_stop_requested = nullptr;
 
@@ -73,9 +75,20 @@ int OfficeServer::Run() {
   WriteRuntimeStatus("running", true);
   SetReadyFile(true);
   // A signal sets the flag; this thread closes the socket so accept returns.
+  // It also refreshes the summary in the runtime status file.
   std::thread stop_watch([this] {
+    auto next_status = std::chrono::steady_clock::now() + kStatusRefreshInterval;
     while (!stop_requested_.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      if (std::chrono::steady_clock::now() < next_status) {
+        continue;
+      }
+      next_status = std::chrono::steady_clock::now() + kStatusRefreshInterval;
+      try {
+        WriteRuntimeStatus("running", true);
+      } catch (const std::exception& error) {
+        std::cerr << "[naim-office] runtime status refresh failed: " << error.what() << "\n";
+      }
     }
     naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(listen_fd_);
   });
@@ -455,7 +468,7 @@ HttpResponse OfficeServer::Json(int status_code, const json& payload) {
   return response;
 }
 
-void OfficeServer::WriteRuntimeStatus(const std::string& phase, bool ready) const {
+void OfficeServer::WriteRuntimeStatus(const std::string& phase, bool ready) {
   naim::RuntimeStatus status;
   status.plane_name = config_.plane_name;
   status.control_root = config_.control_root;
@@ -473,6 +486,9 @@ void OfficeServer::WriteRuntimeStatus(const std::string& phase, bool ready) cons
   status.inference_ready = ready;
   status.gateway_ready = false;
   status.launch_ready = ready;
+  if (ready) {
+    status.office = store_.Summary();
+  }
   SaveRuntimeStatusJson(status, config_.status_path.string());
 }
 

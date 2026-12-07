@@ -519,6 +519,9 @@ struct DesiredState {
   std::string control_root;
   PlaneMode plane_mode = PlaneMode::Compute;
   bool protected_plane = false;
+  // The campus district of the plane (a project, product or tenant). Empty
+  // means that the plane has no district.
+  std::string district;
   // Multi-model planes. A parent plane keeps the desired-state v2 `models`
   // list as JSON text; the controller realizes each entry as a member plane
   // named `<parent>--<model>`. A member plane names its parent.

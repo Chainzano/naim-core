@@ -97,6 +97,31 @@ void ValidRuntimeStatusFilesStillLoad() {
   std::cout << "ok: valid-runtime-status-loads\n";
 }
 
+void OfficeSummarySurvivesTheCodecs() {
+  const naim::OfficeRuntimeSummary summary{7, 3, 1, 2, 1, 4, 2, 5};
+  naim::RuntimeStatus status;
+  status.ready = true;
+  status.office = summary;
+  const auto loaded = naim::DeserializeRuntimeStatusJson(naim::SerializeRuntimeStatusJson(status));
+  Expect(loaded.office.has_value() && loaded.office->agents == 7 &&
+             loaded.office->pending_approvals == 4 && loaded.office->active_goals == 5,
+         "the runtime status lost the office summary");
+  Expect(!naim::DeserializeRuntimeStatusJson(
+              naim::SerializeRuntimeStatusJson(naim::RuntimeStatus{}))
+              .office.has_value(),
+         "a status without an office got an office summary");
+
+  naim::RuntimeProcessStatus process;
+  process.instance_name = "office-alpha";
+  process.office = summary;
+  const auto list =
+      naim::DeserializeRuntimeStatusListJson(naim::SerializeRuntimeStatusListJson({process}));
+  Expect(list.size() == 1 && list.front().office.has_value() &&
+             list.front().office->working == 3 && list.front().office->open_questions == 2,
+         "the instance status list lost the office summary");
+  std::cout << "ok: office-summary-codecs\n";
+}
+
 }  // namespace
 
 int runtime_status_tests() {
@@ -104,6 +129,7 @@ int runtime_status_tests() {
     EmptyRuntimeStatusFilesAreTreatedAsMissing();
     PartialRuntimeStatusFilesAreTreatedAsMissing();
     ValidRuntimeStatusFilesStillLoad();
+    OfficeSummarySurvivesTheCodecs();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "runtime_status_tests failed: " << error.what() << "\n";

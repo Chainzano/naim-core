@@ -60,6 +60,12 @@ class HostRegistryService : public IHostRegistryService {
       bool enabled,
       const std::optional<std::string>& status_message) const override;
 
+  // Sets the pool (power plant) of a node. An empty pool removes it, and the
+  // node is then its own plant. Throws std::invalid_argument for a bad pool
+  // name and std::out_of_range for an unknown node.
+  nlohmann::json SetHostPoolPayload(const std::string& node_name,
+                                    const std::string& pool) const;
+
   nlohmann::json StartManagedReleaseRolloutPayload(
       const std::string& manifest_path,
       const std::optional<std::string>& status_message) const;

@@ -124,6 +124,34 @@ int desired_state_v2_validator_tests() {
            {"plane_mode", "compute"},
            {"runtime", {{"engine", "custom"}, {"workers", 1}}}},
       "safe-plane-name");
+  {
+    json district{{"version", 2},
+                  {"plane_name", "district-plane"},
+                  {"plane_mode", "compute"},
+                  {"district", "Research & Ops"},
+                  {"runtime", {{"engine", "custom"}, {"workers", 1}}}};
+    const auto state = RenderValid(district, "district");
+    Expect(state.district == "Research & Ops", "the district was not rendered");
+    Expect(naim::DesiredStateV2Projector::Project(state)["district"] == "Research & Ops",
+           "the district was not projected");
+    Expect(naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(state)).district ==
+               "Research & Ops",
+           "the district was lost in the state JSON");
+    Expect(!naim::DesiredStateV2Projector::Project(
+                RenderValid(json{{"version", 2},
+                                 {"plane_name", "no-district"},
+                                 {"plane_mode", "compute"},
+                                 {"runtime", {{"engine", "custom"}, {"workers", 1}}}},
+                            "no-district"))
+                .contains("district"),
+           "a plane without a district got a district");
+    for (const auto& bad : {json(""), json(" Ops"), json("Ops "), json("a\tb"),
+                            json(std::string(65, 'x')), json(5), json(nullptr)}) {
+      auto invalid = district;
+      invalid["district"] = bad;
+      ExpectInvalid(invalid, "bad-district");
+    }
+  }
   json llama_state{{"version", 2},
            {"plane_name", "llama-plane"},
            {"plane_mode", "llm"},

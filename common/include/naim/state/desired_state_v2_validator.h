@@ -37,6 +37,7 @@ class DesiredStateV2Validator final {
   void ValidateBrowsing() const;
   void ValidateHooks() const;
   void ValidateModelMembers() const;
+  void ValidateDistrict() const;
 
   void RequireObject(const char* field_name) const;
   void ValidateStartBlock(const nlohmann::json& service_json, const char* service_name) const;

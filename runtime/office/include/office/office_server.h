@@ -61,7 +61,8 @@ class OfficeServer final {
   static int QueryInt(const HttpRequest& request, const std::string& name, int fallback, int min,
                       int max);
   static HttpResponse Json(int status_code, const nlohmann::json& payload);
-  void WriteRuntimeStatus(const std::string& phase, bool ready) const;
+  // Writes the runtime status file; a ready office adds its summary.
+  void WriteRuntimeStatus(const std::string& phase, bool ready);
   void SetReadyFile(bool ready) const;
 
   OfficeRuntimeConfig config_;

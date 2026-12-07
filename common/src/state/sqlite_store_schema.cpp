@@ -598,6 +598,7 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
       "registered_hosts",
       "last_inventory_scan_at",
       "last_inventory_scan_at TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "registered_hosts", "pool", "pool TEXT NOT NULL DEFAULT ''");
   EnsureColumn(
       db,
       "registered_hosts",

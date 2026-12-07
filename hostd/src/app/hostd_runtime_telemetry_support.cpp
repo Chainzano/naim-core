@@ -236,7 +236,8 @@ std::optional<std::string> HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPath
       instance.role != naim::InstanceRole::Skills &&
       instance.role != naim::InstanceRole::Browsing &&
       instance.role != naim::InstanceRole::VoiceModule &&
-      instance.role != naim::InstanceRole::Interaction) {
+      instance.role != naim::InstanceRole::Interaction &&
+      instance.role != naim::InstanceRole::Office) {
     return std::nullopt;
   }
   for (const auto& disk : state.disks) {
@@ -250,7 +251,9 @@ std::optional<std::string> HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPath
         (instance.role == naim::InstanceRole::VoiceModule &&
          disk.kind == naim::DiskKind::VoiceModulePrivate) ||
         (instance.role == naim::InstanceRole::Interaction &&
-         disk.kind == naim::DiskKind::InteractionPrivate);
+         disk.kind == naim::DiskKind::InteractionPrivate) ||
+        (instance.role == naim::InstanceRole::Office &&
+         disk.kind == naim::DiskKind::OfficePrivate);
     if (matching_disk_kind && disk.owner_name == instance.name &&
         disk.node_name == instance.node_name) {
       return (fs::path(disk.host_path) /
@@ -262,6 +265,8 @@ std::optional<std::string> HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPath
                          ? "voice-module-runtime-status.json"
                    : instance.role == naim::InstanceRole::Interaction
                          ? "interaction-runtime-status.json"
+                   : instance.role == naim::InstanceRole::Office
+                         ? "office-runtime-status.json"
                    : "worker-runtime-status.json"))
           .string();
     }
@@ -294,6 +299,7 @@ naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
   process.plane_name = status.plane_name;
   process.status_reason = status.status_reason;
   process.failure_detail = status.failure_detail;
+  process.office = status.office;
   return process;
 }
 

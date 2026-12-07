@@ -38,6 +38,7 @@ RegisteredHostRecord RegisteredHostFromStatement(sqlite3_stmt* statement) {
   host.last_heartbeat_at = ToColumnText(statement, 21);
   host.created_at = ToColumnText(statement, 22);
   host.updated_at = ToColumnText(statement, 23);
+  host.pool = ToColumnText(statement, 24);
   return host;
 }
 
@@ -169,13 +170,26 @@ std::optional<RegisteredHostRecord> RegisteredHostRepository::LoadRegisteredHost
       " last_session_at,"
       " last_heartbeat_at,"
       " created_at,"
-      " updated_at"
+      " updated_at,"
+      " pool"
       " FROM registered_hosts WHERE node_name = ?1;");
   statement.BindText(1, node_name);
   if (!statement.StepRow()) {
     return std::nullopt;
   }
   return RegisteredHostFromStatement(statement.raw());
+}
+
+bool RegisteredHostRepository::UpdateRegisteredHostPool(const std::string& node_name,
+                                                        const std::string& pool) {
+  Statement statement(
+      db_,
+      "UPDATE registered_hosts SET pool = ?2, updated_at = CURRENT_TIMESTAMP "
+      "WHERE node_name = ?1;");
+  statement.BindText(1, node_name);
+  statement.BindText(2, pool);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
 }
 
 std::vector<RegisteredHostRecord> RegisteredHostRepository::LoadRegisteredHosts(
@@ -204,7 +218,8 @@ std::vector<RegisteredHostRecord> RegisteredHostRepository::LoadRegisteredHosts(
       " last_session_at,"
       " last_heartbeat_at,"
       " created_at,"
-      " updated_at"
+      " updated_at,"
+      " pool"
       " FROM registered_hosts";
   if (node_name.has_value()) {
     sql += " WHERE node_name = ?1";
