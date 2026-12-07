@@ -55,6 +55,11 @@ class OfficeServer final {
   HttpResponse HandleGet(const std::vector<std::string>& parts, const HttpRequest& request);
   HttpResponse HandlePost(const std::vector<std::string>& parts, const HttpRequest& request);
   nlohmann::json State();
+  // The tasks that the caller gives with a goal, checked; an empty list when
+  // the body has no tasks.
+  nlohmann::json GoalTasks(const nlohmann::json& body);
+  // The JSON schema of the goal result, checked; null when the body has none.
+  static nlohmann::json GoalResultSchema(const nlohmann::json& body);
   nlohmann::json Rooms(const nlohmann::json& agents, const nlohmann::json& orchestrator) const;
   static std::vector<std::string> SplitPath(const std::string& path);
   static nlohmann::json ParseJsonBody(const HttpRequest& request);

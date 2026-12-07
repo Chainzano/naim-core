@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS events(
   AddColumnIfMissing("tasks", "kind", "TEXT NOT NULL DEFAULT 'goal'");
   AddColumnIfMissing("tasks", "origin", "TEXT NOT NULL DEFAULT ''");
   AddColumnIfMissing("tasks", "seen_at", "INTEGER");
+  AddColumnIfMissing("goals", "result_schema_json", "TEXT");
 }
 
 void OfficeStore::AddColumnIfMissing(const std::string& table, const std::string& column,
@@ -301,19 +302,28 @@ void OfficeStore::ProposeRole(const std::string& goal_id, const std::string& nam
   });
 }
 
-json OfficeStore::CreateGoal(const std::string& text, const std::string& origin) {
-  return Transaction([&] {
-    const auto id = NextIdLocked("goal");
+json OfficeStore::CreateGoal(const std::string& text, const std::string& origin,
+                             const json& result_schema, const json& tasks) {
+  const auto id = Transaction([&] {
+    const auto goal_id = NextIdLocked("goal");
     const auto now = NowMs();
-    db_.Exec("INSERT INTO goals(id, text, origin, state, created_at, updated_at) "
-             "VALUES(?, ?, ?, 'planning', ?, ?)",
-             {id, text, origin, I(now), I(now)});
-    AppendEventLocked("goal", {{"id", id},
-                               {"state", "planning"},
+    const std::string state = tasks.empty() ? "planning" : "running";
+    db_.Exec("INSERT INTO goals(id, text, origin, state, result_schema_json, created_at, "
+             "updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+             {goal_id, text, origin, state,
+              result_schema.is_null() ? V(nullptr) : V(result_schema.dump()), I(now), I(now)});
+    AppendEventLocked("goal", {{"id", goal_id},
+                               {"state", state},
                                {"text", Clip(text, 400)},
                                {"origin", origin}});
-    return GoalLocked(id);
+    AddTasksLocked(goal_id, tasks);
+    return goal_id;
   });
+  if (!tasks.empty()) {
+    RefreshTasks();
+  }
+  std::lock_guard lock(mutex_);
+  return GoalLocked(id);
 }
 
 json OfficeStore::GoalLocked(const std::string& id) {
@@ -507,47 +517,49 @@ bool OfficeStore::AddGoalTokens(const std::string& goal_id, std::int64_t tokens,
 }
 
 void OfficeStore::AddTasks(const std::string& goal_id, const json& tasks) {
-  Transaction([&] {
-    std::map<std::string, std::string> ids;
-    for (const auto& existing :
-         db_.Query("SELECT id, key FROM tasks WHERE goal_id = ?", {goal_id})) {
-      ids[existing.at("key").get<std::string>()] = existing.at("id").get<std::string>();
-    }
-    std::vector<std::pair<std::string, json>> created;
-    for (const auto& task : tasks) {
-      auto key = task.value("key", std::string());
-      if (key.empty() || ids.contains(key)) {
-        key = "t" + std::to_string(ids.size() + 1);
-      }
-      ids[key] = NextIdLocked("task");
-      created.emplace_back(key, task);
-    }
-    for (const auto& [key, task] : created) {
-      json depends = json::array();
-      for (const auto& dependency : task.value("depends_on", json::array())) {
-        if (dependency.is_string() && ids.contains(dependency.get<std::string>()) &&
-            dependency.get<std::string>() != key) {
-          depends.push_back(ids.at(dependency.get<std::string>()));
-        }
-      }
-      const auto now = NowMs();
-      const auto& id = ids.at(key);
-      const auto title = Clip(task.value("title", key), 200);
-      const auto role = task.value("role", std::string("writer"));
-      db_.Exec("INSERT INTO tasks(id, goal_id, key, title, goal, acceptance, role, "
-               "depends_on_json, state, created_at, updated_at) "
-               "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
-               {id, goal_id, key, title, task.value("goal", std::string()),
-                task.value("acceptance", std::string()), role, depends.dump(), I(now), I(now)});
-      AppendEventLocked("task", {{"id", id},
-                                 {"goal_id", goal_id},
-                                 {"state", "waiting"},
-                                 {"title", title},
-                                 {"role", role},
-                                 {"depends_on", depends}});
-    }
-  });
+  Transaction([&] { AddTasksLocked(goal_id, tasks); });
   RefreshTasks();
+}
+
+void OfficeStore::AddTasksLocked(const std::string& goal_id, const json& tasks) {
+  std::map<std::string, std::string> ids;
+  for (const auto& existing :
+       db_.Query("SELECT id, key FROM tasks WHERE goal_id = ?", {goal_id})) {
+    ids[existing.at("key").get<std::string>()] = existing.at("id").get<std::string>();
+  }
+  std::vector<std::pair<std::string, json>> created;
+  for (const auto& task : tasks) {
+    auto key = task.value("key", std::string());
+    if (key.empty() || ids.contains(key)) {
+      key = "t" + std::to_string(ids.size() + 1);
+    }
+    ids[key] = NextIdLocked("task");
+    created.emplace_back(key, task);
+  }
+  for (const auto& [key, task] : created) {
+    json depends = json::array();
+    for (const auto& dependency : task.value("depends_on", json::array())) {
+      if (dependency.is_string() && ids.contains(dependency.get<std::string>()) &&
+          dependency.get<std::string>() != key) {
+        depends.push_back(ids.at(dependency.get<std::string>()));
+      }
+    }
+    const auto now = NowMs();
+    const auto& id = ids.at(key);
+    const auto title = Clip(task.value("title", key), 200);
+    const auto role = task.value("role", std::string("writer"));
+    db_.Exec("INSERT INTO tasks(id, goal_id, key, title, goal, acceptance, role, "
+             "depends_on_json, state, created_at, updated_at) "
+             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+             {id, goal_id, key, title, task.value("goal", std::string()),
+              task.value("acceptance", std::string()), role, depends.dump(), I(now), I(now)});
+    AppendEventLocked("task", {{"id", id},
+                               {"goal_id", goal_id},
+                               {"state", "waiting"},
+                               {"title", title},
+                               {"role", role},
+                               {"depends_on", depends}});
+  }
 }
 
 void OfficeStore::SetTaskStateLocked(const json& task, const std::string& state,
