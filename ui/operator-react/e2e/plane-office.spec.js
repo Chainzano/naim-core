@@ -288,7 +288,6 @@ test("a plane without an office has no office tab", async ({ page }, testInfo) =
 
 test("an agent walks from the Rest room down the stairs to its new room", async ({ page }, testInfo) => {
   await installApiFixtures(page);
-  let stateCalls = 0;
   let eventCalls = 0;
   const moved = {
     ...officeState,
@@ -302,8 +301,7 @@ test("an agent walks from the Rest room down the stairs to its new room", async 
       return json({ name: "alpha", plane_name: "alpha", state: "running", desired_state_v2: { version: 2, plane_name: "alpha", plane_mode: "llm", office: { enabled: true } } });
     }
     if (path === "/api/v1/planes/alpha/office") {
-      stateCalls += 1;
-      return json(stateCalls === 1 ? officeState : moved);
+      return json(eventCalls >= 1 ? moved : officeState);
     }
     if (path === "/api/v1/planes/alpha/office/log") return json({ log: officeLog });
     if (path === "/api/v1/planes/alpha/office/events") {

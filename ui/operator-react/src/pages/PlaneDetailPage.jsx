@@ -7,6 +7,7 @@ import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath } from "../app/routes.js";
 import { alertSeverityClass, browsingIndicatorCompact, browsingTraceCompact, compactSkillList, eventSeverityClass, instanceRole, interactionReasonMessage, runtimeIndicatorClass } from "../app/planeView.js";
 import { EmptyState, SummaryCard, statusDot } from "../components/common.jsx";
+import { PlaneRooms } from "./plane/PlaneBuildingSection.jsx";
 import { PlaneKnowledgeTab } from "./plane/PlaneKnowledgeTab.jsx";
 import { PlaneOfficeTab } from "./plane/PlaneOfficeTab.jsx";
 
@@ -82,13 +83,17 @@ export function PlaneDetailPage() {
     skillsEnabled,
     stopChatStream,
   } = useOperator();
-  // The campus opens the office of a plane with ?tab=office. The tab is
-  // available only after the plane state shows the office.
+  // A link can open a room of the building with ?tab= (the campus opens the
+  // office with ?tab=office). A room is available only when the plane has it.
   const [searchParams] = useSearchParams();
   const requestedTab = searchParams.get("tab");
   useEffect(() => {
-    if (requestedTab === "office" && officeEnabled) setSelectedTab("office");
-  }, [requestedTab, officeEnabled, setSelectedTab]);
+    const available =
+      requestedTab === "status" ||
+      ((requestedTab === "interaction" || requestedTab === "knowledge") && llmPlane) ||
+      (requestedTab === "office" && officeEnabled);
+    if (available) setSelectedTab(requestedTab);
+  }, [requestedTab, llmPlane, officeEnabled, setSelectedTab]);
   if (!selectedPlane || !planeRecord) {
     return (
       <section className="panel page-panel" aria-labelledby="plane-detail-title">
@@ -182,54 +187,17 @@ export function PlaneDetailPage() {
           </div>
         </div>
 
-        <div className="tab-strip" role="tablist" aria-label="Plane detail tabs">
-          <button
-            className={`tab-button ${selectedTab === "status" ? "is-active" : ""}`}
-            type="button"
-            role="tab"
-            aria-selected={selectedTab === "status"}
-            onClick={() => setSelectedTab("status")}
-          >
-            <span className="tab-button-title">Status</span>
-            <span className="tab-button-meta">Plane, nodes, rollout, events</span>
-          </button>
-          {llmPlane ? (
-            <button
-              className={`tab-button ${selectedTab === "interaction" ? "is-active" : ""}`}
-              type="button"
-              role="tab"
-              aria-selected={selectedTab === "interaction"}
-              onClick={() => setSelectedTab("interaction")}
-            >
-              <span className="tab-button-title">Interaction</span>
-              <span className="tab-button-meta">Chat with the running model</span>
-            </button>
-          ) : null}
-          {llmPlane ? (
-            <button
-              className={`tab-button ${selectedTab === "knowledge" ? "is-active" : ""}`}
-              type="button"
-              role="tab"
-              aria-selected={selectedTab === "knowledge"}
-              onClick={() => setSelectedTab("knowledge")}
-            >
-              <span className="tab-button-title">Knowledge</span>
-              <span className="tab-button-meta">Vault graph and enrichment</span>
-            </button>
-          ) : null}
-          {officeEnabled ? (
-            <button
-              className={`tab-button ${selectedTab === "office" ? "is-active" : ""}`}
-              type="button"
-              role="tab"
-              aria-selected={selectedTab === "office"}
-              onClick={() => setSelectedTab("office")}
-            >
-              <span className="tab-button-title">Office</span>
-              <span className="tab-button-meta">Agents, goals and approvals</span>
-            </button>
-          ) : null}
-        </div>
+        <PlaneRooms
+          planeName={selectedPlane}
+          llmPlane={llmPlane}
+          officeEnabled={officeEnabled}
+          selectedTab={selectedTab}
+          onSelectTab={setSelectedTab}
+          instances={displayedInstances}
+          modelName={interactionStatus?.served_model_name || interactionStatus?.active_model_id || ""}
+          runtimeReady={planeRecord.state === "running" && readyNodes > 0 && notReadyNodes === 0}
+          interactionReady={interactionReady}
+        />
 
         {apiError ? <div className="error-banner">{apiError}</div> : null}
 

@@ -1,0 +1,225 @@
+import axe from "axe-core";
+import { expect, test } from "@playwright/test";
+import { installApiFixtures } from "./apiFixtures.js";
+
+// Screens of the building section for the design review, when BUILDING_REVIEW_DIR is set.
+const reviewDir = process.env.BUILDING_REVIEW_DIR || "";
+
+// A large office: 640 agents in 4 roles, 18 offices of up to 40 desks.
+const ROLES = [["analysis", 0, 288], ["action", 10, 192], ["review", 20, 112], ["writer", 30, 48]];
+
+function largeOffice() {
+  const agents = [];
+  let index = 0;
+  for (const [role, , count] of ROLES) {
+    for (let number = 0; number < count; number += 1, index += 1) {
+      const pick = (index * 37) % 100;
+      const state = pick < 63 ? "working" : pick < 67 ? "waiting" : pick < 70 ? "failed" : "idle";
+      const room =
+        state === "idle" ? "rest"
+          : state !== "working" ? "infer"
+            : index % 53 === 0 ? "room:Hands"
+              : index % 41 === 1 ? "task-board"
+                : index % 67 === 2 ? "knowledge" : "infer";
+      agents.push({ id: `${role}-${String(number + 1).padStart(3, "0")}`, role, state, room, task_id: null, tokens: 100 });
+    }
+  }
+  return {
+    plane: "demoapp-support-eu",
+    instance: "office-demoapp-support-eu",
+    settings: { limits: { max_agents: 640, max_active_workers: 512 } },
+    roles: ROLES.map(([name, priority]) => ({ name, priority })),
+    orchestrator: { state: "working", room: "orchestrator", goal_id: "goal-1" },
+    rooms: [],
+    agents,
+    goals: [
+      { id: "goal-1", state: "running", text: "Answer the support queue of the night." },
+      { id: "goal-2", state: "needs_input", text: "Close the old tickets.", question: "Which tickets are old?" },
+    ],
+    tasks: [
+      ...Array.from({ length: 397 }, (_, n) => ({ id: `t-r-${n}`, state: "ready" })),
+      ...Array.from({ length: 424 }, (_, n) => ({ id: `t-l-${n}`, state: "leased" })),
+      ...Array.from({ length: 1360 }, (_, n) => ({ id: `t-d-${n}`, state: "done" })),
+    ],
+    approvals: [
+      { id: "approval-1", kind: "action", goal_id: "goal-1", state: "pending", summary: "action-001 wants to send a mail" },
+      { id: "approval-2", kind: "action", goal_id: "goal-1", state: "pending", summary: "action-002 wants to close a ticket" },
+    ],
+    active_workers: 400,
+    last_seq: 10,
+  };
+}
+
+const desiredState = {
+  plane_name: "demoapp-support-eu",
+  plane_mode: "llm",
+  instances: [
+    { name: "infer-demoapp-support", role: "infer", node_name: "p-14-n02", environment: {} },
+    { name: "infer-replica-0", role: "infer", node_name: "p-14-n03", gpu_device: "0", environment: {} },
+    { name: "infer-replica-1", role: "infer", node_name: "p-02-n11", gpu_device: "1", environment: {} },
+    { name: "infer-replica-2", role: "infer", node_name: "p-26-n07", gpu_device: "0", environment: {} },
+  ],
+};
+
+async function mockBuilding(page, office) {
+  await installApiFixtures(page);
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (path === "/api/v1/planes") {
+      return json({ items: [{ name: "demoapp-support-eu", state: "running", plane_mode: "llm", generation: 4, applied_generation: 4 }] });
+    }
+    if (path === "/api/v1/planes/demoapp-support-eu") {
+      return json({
+        name: "demoapp-support-eu",
+        plane_name: "demoapp-support-eu",
+        state: "running",
+        desired_state: desiredState,
+        desired_state_v2: { version: 2, plane_name: "demoapp-support-eu", plane_mode: "llm", office: { enabled: Boolean(office) } },
+      });
+    }
+    if (path === "/api/v1/planes/demoapp-support-eu/interaction/status") {
+      return json({ plane_name: "demoapp-support-eu", plane_state: "running", ready: true, served_model_name: "Qwen4 · llama.cpp" });
+    }
+    if (office && path === "/api/v1/planes/demoapp-support-eu/office") return json(office);
+    if (office && path === "/api/v1/planes/demoapp-support-eu/office/log") return json({ log: [] });
+    if (office && path === "/api/v1/planes/demoapp-support-eu/office/events") {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return json({ events: [], last_seq: 10 });
+    }
+    return route.fallback();
+  });
+}
+
+async function shot(page, testInfo, name, part = ".plane-detail-page") {
+  if (!reviewDir) return;
+  await page.locator(part).first().evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.screenshot({ path: `${reviewDir}/${name}-${testInfo.project.name}.png` });
+}
+
+const isPhone = (testInfo) => testInfo.project.name.startsWith("phone-");
+
+test("the plane page shows the building section and its rooms are the tabs", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
+  await mockBuilding(page, largeOffice());
+  await page.goto("/planes/demoapp-support-eu");
+  const building = page.getByRole("group", { name: "Building of demoapp-support-eu" });
+  await expect(building).toBeVisible();
+  await expect(building).toContainText("640 agents · 18 offices · 16 drawn · 2 collapsed");
+  await expect(building).toContainText("ANALYSIS · OFFICE 1");
+  await expect(building).toContainText("2 MORE OFFICES · 1 FLOOR");
+  await expect(building).toContainText("3 papers wait for you");
+  await expect(page.locator(".pb-person")).not.toHaveCount(0);
+  await expect(page.getByRole("tab")).toHaveCount(4);
+  // The engine room is the Status tab and is open at the start.
+  await expect(page.getByRole("tab", { name: /^Status/ })).toHaveAttribute("aria-selected", "true");
+  await expect(building).toContainText("inf…lica-2");
+  await shot(page, testInfo, "building-status");
+
+  // The reception is the Interaction tab. Firefox cannot scroll to an SVG group for a click: click its frame.
+  await page.getByRole("tab", { name: /^Interaction/ }).locator(".pb-room-frame").click();
+  await expect(page.locator("section.interaction-panel")).toBeVisible();
+  // The knowledge floor is the Knowledge tab; the keyboard selects it.
+  await page.getByRole("tab", { name: /^Knowledge/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: /^Knowledge/ })).toHaveAttribute("aria-selected", "true");
+  // A role office opens the Office tab.
+  await page.locator(".pb-room[data-tab='office'] .pb-room-frame").first().click();
+  await expect(page.getByRole("tab", { name: /^Office/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("img", { name: /Agent office building/ })).toBeVisible();
+  await shot(page, testInfo, "building-office", ".pb-section");
+});
+
+// Two free agents go to their desks and one agent goes to the task board.
+function movedOffice(office) {
+  const moved = JSON.parse(JSON.stringify(office));
+  const resting = moved.agents.filter((agent) => agent.room === "rest").slice(0, 2);
+  const seated = moved.agents.filter((agent) => agent.room === "infer" && agent.role === "analysis").slice(0, 1);
+  for (const agent of resting) Object.assign(agent, { state: "working", room: "infer" });
+  for (const agent of seated) agent.room = "task-board";
+  return { moved, ids: [...resting, ...seated].map((agent) => agent.id) };
+}
+
+async function mockMove(page) {
+  const first = largeOffice();
+  const { moved, ids } = movedOffice(first);
+  let reads = 0;
+  await mockBuilding(page, first);
+  await page.route("**/api/v1/planes/demoapp-support-eu/office", (route) => {
+    reads += 1;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(reads === 1 ? first : moved) });
+  });
+  return ids;
+}
+
+test("agents walk between the desks, the rest room and the task board", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
+  const ids = await mockMove(page);
+  await page.goto("/planes/demoapp-support-eu");
+  await expect(page.getByRole("group", { name: "Building of demoapp-support-eu" })).toContainText("640 agents");
+  // The next read (after 5 seconds) moves three agents: they walk.
+  const walkers = page.locator(".pb-walker");
+  await expect(walkers).toHaveCount(3, { timeout: 8_000 });
+  for (const id of ids) await expect(page.locator(`.pb-walker[data-agent="${id}"]`)).toHaveCount(1);
+  await shot(page, testInfo, "building-walk", ".pb-section");
+  await expect(walkers).toHaveCount(0, { timeout: 8_000 });
+  // At the end the two agents sit at their desks.
+  for (const id of ids.slice(0, 2)) {
+    await expect(page.locator("svg.pb-building title").filter({ hasText: new RegExp(`^${id} · `) })).toHaveText(`${id} · ${id.split("-")[0]} · working`);
+  }
+});
+
+test("with reduced motion the agents go to the new place at once", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const ids = await mockMove(page);
+  await page.goto("/planes/demoapp-support-eu");
+  const desk = page.locator("svg.pb-building title").filter({ hasText: new RegExp(`^${ids[0]} · `) });
+  await expect(desk).toHaveText(new RegExp(`^${ids[0]} · .* · working$`), { timeout: 8_000 });
+  await expect(page.locator(".pb-walker")).toHaveCount(0);
+});
+
+test("a link opens a room of the building", async ({ page }) => {
+  await mockBuilding(page, largeOffice());
+  await page.goto("/planes/demoapp-support-eu?tab=interaction");
+  await expect(page.getByRole("tab", { name: /^Interaction/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("section.interaction-panel")).toBeVisible();
+});
+
+test("a plane without an office has the engine room, the reception and the knowledge floor", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
+  await mockBuilding(page, null);
+  await page.goto("/planes/demoapp-support-eu");
+  const building = page.getByRole("group", { name: "Building of demoapp-support-eu" });
+  await expect(building).toContainText("no office");
+  await expect(page.getByRole("tab")).toHaveCount(3);
+  await expect(page.getByRole("tab", { name: /Office/ })).toHaveCount(0);
+  await shot(page, testInfo, "building-no-office", ".pb-section");
+});
+
+test("a phone shows the rooms as a tab strip", async ({ page }, testInfo) => {
+  test.skip(!isPhone(testInfo), "only a phone has the tab strip");
+  await mockBuilding(page, largeOffice());
+  await page.goto("/planes/demoapp-support-eu");
+  await expect(page.locator(".tab-strip").getByRole("tab")).toHaveCount(4);
+  await expect(page.locator(".pb-building")).toHaveCount(0);
+  await shot(page, testInfo, "building-phone", ".tab-strip");
+});
+
+test("the building section has no serious WCAG A/AA violations", async ({ page }) => {
+  await mockBuilding(page, largeOffice());
+  await page.addInitScript(axe.source);
+  await page.goto("/planes/demoapp-support-eu");
+  await expect(page.getByRole("tab", { name: /^Status/ })).toBeVisible();
+  const violations = await page.evaluate(async () => {
+    const result = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } });
+    return result.violations
+      .filter(({ impact }) => impact === "serious" || impact === "critical")
+      .map(({ id, nodes }) => ({ id, targets: nodes.slice(0, 5).map(({ target }) => target.join(" ")) }));
+  });
+  expect(violations).toEqual([]);
+});

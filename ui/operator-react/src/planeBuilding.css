@@ -1,0 +1,58 @@
+/* Building section of a plane (campus stage 3): the same flat side view as
+   the campus. Rooms that are tabs get a frame for the selection and focus. */
+.pb-section { display: grid; gap: 6px; margin: 4px 0 12px; }
+.pb-building { display: block; width: 100%; height: auto; }
+.pb-sky { fill: #d7e3ea; }
+.pb-ground { fill: #b9c2b0; }
+.pb-roof { fill: var(--plate); }
+.pb-roof-name { fill: var(--plate-text); font-family: var(--font-head); font-size: 18px; text-transform: uppercase; }
+.pb-roof-meta { fill: var(--plate-text-dim); font-family: var(--font-mono); font-size: 13px; }
+.pb-slab { stroke: #1d201c; stroke-width: 2; }
+.pb-floor-number { fill: var(--text); font-family: var(--font-mono); font-size: 14px; font-weight: 700; text-anchor: middle; }
+.pb-room-frame { fill: #f4f6f0; stroke: #1d201c; stroke-width: 1.5; }
+.pb-room { cursor: pointer; outline: none; }
+.pb-room:hover .pb-room-frame { fill: #e7ebe2; }
+.pb-room.is-selected .pb-room-frame { fill: #fff6dc; }
+.pb-room.is-tab.is-selected .pb-room-frame { stroke: var(--lamp-amber); stroke-width: 4; }
+.pb-room.is-tab:focus-visible .pb-room-frame { stroke: var(--blue); stroke-width: 5; }
+.pb-room-title { fill: var(--text); font-family: var(--font-mono); font-size: 12px; font-weight: 700; }
+.pb-room-meta { fill: var(--text-dim); font-family: var(--font-mono); font-size: 11px; }
+.pb-partition { stroke: #1d201c; stroke-width: 1.5; }
+.pb-desk { fill: #8a6a43; }
+.pb-person.is-failed .pb-head, .pb-person.is-failed .pb-torso { opacity: .55; }
+.pb-lamp { fill: var(--lamp-off); stroke: #000; stroke-width: .6; }
+.pb-lamp.is-working { fill: var(--lamp-amber); }
+.pb-lamp.is-waiting { fill: #fff; stroke: #7a5200; stroke-width: 1.2; }
+.pb-lamp.is-failed { fill: var(--lamp-red); }
+.pb-lamp.is-ready { fill: #3fbf6a; }
+.pb-board { fill: #6f4e2d; }
+.pb-card { fill: var(--paper); stroke: #7a5200; stroke-width: 1; }
+.pb-card-name { fill: var(--text-dim); font-family: var(--font-mono); font-size: 11px; text-anchor: middle; }
+.pb-card-count { fill: var(--text); font-family: var(--font-mono); font-size: 16px; font-weight: 700; text-anchor: middle; }
+.pb-sofa { fill: #8a6a43; }
+.pb-book { fill: #2f5d7c; }
+.pb-book.is-1 { fill: #8c3b2f; }
+.pb-book.is-2 { fill: #c4943c; }
+.pb-book.is-3 { fill: #3f6b46; }
+.pb-book.is-4 { fill: #6b4a7c; }
+.pb-bar { opacity: .85; }
+.pb-machine { fill: var(--plate); }
+.pb-machine-text, .pb-rack-text { fill: var(--plate-text); font-family: var(--font-mono); font-size: 11px; }
+.pb-rack-text { font-size: 10px; text-anchor: middle; }
+.pb-rack-text.is-dim { fill: var(--plate-text-dim); }
+.pb-rack { fill: var(--plate); }
+.pb-counter, .pb-mailbox { fill: #8a6a43; }
+.pb-paper { fill: var(--paper); stroke: #7a5200; stroke-width: 1.5; }
+.pb-badge-ball { fill: var(--lamp-amber); stroke: #1a1200; stroke-width: 1.5; }
+.pb-badge-number { fill: #1a1200; font-family: var(--font-mono); font-size: 12px; font-weight: 700; text-anchor: middle; }
+.pb-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; color: var(--text-dim); font-size: .8rem; }
+.pb-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.pb-legend i { display: inline-block; width: 10px; height: 10px; border: 1px solid #1d201c; border-radius: 50%; }
+.pb-legend i.is-orchestrator { background: var(--plate); }
+.pb-legend i.is-lamp-working { background: var(--lamp-amber); }
+.pb-legend i.is-lamp-waiting { background: #fff; border-color: #7a5200; }
+.pb-legend i.is-lamp-failed { background: var(--lamp-red); }
+.pb-shaft { fill: #e9ece4; stroke: #1d201c; stroke-width: 1.5; }
+.pb-stairs { fill: none; stroke: #6d6a5f; stroke-width: 2; }
+.pb-frame { position: relative; }
+.pb-walker-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; will-change: transform; }
