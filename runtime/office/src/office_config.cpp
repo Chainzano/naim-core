@@ -26,6 +26,31 @@ int LimitValue(const json& limits, const char* name, int fallback) {
                                                                      : fallback;
 }
 
+// The `allow` list of an `office.policies` entry.
+std::vector<OfficeConfig::AllowRule> AllowRules(const json& policy) {
+  std::vector<OfficeConfig::AllowRule> result;
+  for (const auto& rule : policy.value("allow", json::array())) {
+    if (!rule.is_object()) {
+      continue;
+    }
+    OfficeConfig::AllowRule parsed{rule.value("tool", std::string()), {}};
+    const auto arguments = rule.value("arguments", json::object());
+    for (const auto& [key, values] : arguments.items()) {
+      parsed.arguments[key] = StringList(values);
+    }
+    result.push_back(std::move(parsed));
+  }
+  return result;
+}
+
+json AllowRulesJson(const std::vector<OfficeConfig::AllowRule>& rules) {
+  json result = json::array();
+  for (const auto& rule : rules) {
+    result.push_back({{"tool", rule.tool}, {"arguments", rule.arguments}});
+  }
+  return result;
+}
+
 }  // namespace
 
 OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::string>& modules) {
@@ -55,7 +80,8 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
     }
     config.tools[name] = Tool{name, tool.value("effect", std::string("dangerous")),
                               tool.value("description", std::string()),
-                              tool.value("parameters", json::object())};
+                              tool.value("parameters", json::object()),
+                              tool.value("risk", std::string("high"))};
   }
   for (const auto& role : section.value("roles", json::array())) {
     if (role.is_object()) {
@@ -66,19 +92,9 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
                                   LimitValue(role, "agents", 0)});
     }
   }
-  const auto external =
-      section.value("policies", json::object()).value("external", json::object());
-  for (const auto& rule : external.value("allow", json::array())) {
-    if (!rule.is_object()) {
-      continue;
-    }
-    ExternalRule parsed{rule.value("tool", std::string()), {}};
-    const auto arguments = rule.value("arguments", json::object());
-    for (const auto& [key, values] : arguments.items()) {
-      parsed.arguments[key] = StringList(values);
-    }
-    config.external_rules.push_back(std::move(parsed));
-  }
+  const auto policies = section.value("policies", json::object());
+  config.external_rules = AllowRules(policies.value("external", json::object()));
+  config.dangerous_rules = AllowRules(policies.value("dangerous", json::object()));
   for (const auto& room : section.value("rooms", json::array())) {
     if (room.is_object()) {
       config.rooms.push_back(
@@ -127,17 +143,19 @@ std::string OfficeConfig::RoomOfTool(const std::string& tool) const {
   return "task-board";
 }
 
+std::string OfficeConfig::RiskOfTool(const std::string& tool) const {
+  const auto found = tools.find(tool);
+  return found != tools.end() && found->second.risk == "normal" ? "normal" : "high";
+}
+
 json OfficeConfig::ToJson() const {
   json tool_items = json::object();
   for (const auto& [name, tool] : tools) {
     tool_items[name] = {{"effect", tool.effect},
                         {"description", tool.description},
                         {"parameters", tool.parameters},
+                        {"risk", tool.risk},
                         {"room", RoomOfTool(name)}};
-  }
-  json rules = json::array();
-  for (const auto& rule : external_rules) {
-    rules.push_back({{"tool", rule.tool}, {"arguments", rule.arguments}});
   }
   json room_items = json::array();
   for (const auto& room : rooms) {
@@ -156,7 +174,9 @@ json OfficeConfig::ToJson() const {
             {"max_rounds", limits.max_rounds},
             {"max_output_tokens", limits.max_output_tokens}}},
           {"tools", tool_items},
-          {"policies", {{"external", {{"allow", rules}}}}},
+          {"policies",
+           {{"external", {{"allow", AllowRulesJson(external_rules)}}},
+            {"dangerous", {{"allow", AllowRulesJson(dangerous_rules)}}}}},
           {"rooms", room_items},
           {"modules", modules}};
 }

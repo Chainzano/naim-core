@@ -487,7 +487,7 @@ void OfficeServer::WriteRuntimeStatus(const std::string& phase, bool ready) {
   status.gateway_ready = false;
   status.launch_ready = ready;
   if (ready) {
-    status.office = store_.Summary();
+    status.office = store_.Summary(&config_.office);
   }
   SaveRuntimeStatusJson(status, config_.status_path.string());
 }

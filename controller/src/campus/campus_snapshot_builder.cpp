@@ -41,6 +41,7 @@ CampusSnapshot CampusSnapshotBuilder::Build(const std::string& db_path,
     if (summary.office.has_value()) {
       AddOffice(&district.office, *summary.office);
       AddOffice(&site.office, *summary.office);
+      AddInbox(plane.name, summary.district, *summary.office, &snapshot);
     }
     for (const auto& pool : summary.plants) {
       ++plants[pool].planes;
@@ -300,6 +301,34 @@ void CampusSnapshotBuilder::WriteOffice(const CampusOfficeCounts& counts, json* 
   (*value)["pending_approvals"] = counts.pending_approvals;
   (*value)["open_questions"] = counts.open_questions;
   (*value)["needs"] = counts.pending_approvals + counts.open_questions;
+}
+
+void CampusSnapshotBuilder::AddInbox(const std::string& plane, const std::string& district,
+                                     const naim::OfficeRuntimeSummary& office,
+                                     CampusSnapshot* snapshot) {
+  if (office.pending_approvals + office.open_questions <= 0) {
+    return;
+  }
+  for (const auto& item : office.inbox) {
+    auto arguments = json::parse(item.arguments_json, nullptr, false);
+    snapshot->inbox.push_back(json{{"plane", plane},
+                                   {"district", district},
+                                   {"kind", item.kind},
+                                   {"id", item.id},
+                                   {"approval_kind", item.approval_kind},
+                                   {"tool", item.tool},
+                                   {"risk", item.risk},
+                                   {"arguments", arguments.is_object() ? arguments : json::object()},
+                                   {"text", item.text},
+                                   {"goal_id", item.goal_id},
+                                   {"goal", item.goal},
+                                   {"created_at", item.created_at}});
+  }
+  snapshot->inbox_planes.push_back(json{{"plane", plane},
+                                        {"district", district},
+                                        {"pending_approvals", office.pending_approvals},
+                                        {"open_questions", office.open_questions},
+                                        {"shown", office.inbox.size()}});
 }
 
 json CampusSnapshotBuilder::OfficeJson(const naim::OfficeRuntimeSummary& office) {

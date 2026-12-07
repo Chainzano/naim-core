@@ -7,6 +7,30 @@
 
 namespace naim {
 
+// A permit or a question of an office that waits for the operator.
+struct OfficeInboxItem {
+  // approval or question.
+  std::string kind;
+  // The approval id, or the goal id of a question.
+  std::string id;
+  // action or role for an approval; empty for a question.
+  std::string approval_kind;
+  std::string tool;
+  // high or normal for an approval; empty for a question.
+  std::string risk;
+  // The JSON object text of the action arguments.
+  std::string arguments_json = "{}";
+  // The approval summary or the question.
+  std::string text;
+  std::string goal_id;
+  // The start of the goal text.
+  std::string goal;
+  std::int64_t created_at = 0;
+};
+
+// The office sends at most this number of the oldest inbox items.
+inline constexpr int kOfficeInboxLimit = 20;
+
 // The short state of a plane office. The office writes it into its runtime
 // status file; hostd reports it to the controller with the instance status.
 struct OfficeRuntimeSummary {
@@ -18,6 +42,9 @@ struct OfficeRuntimeSummary {
   int pending_approvals = 0;
   int open_questions = 0;
   int active_goals = 0;
+  // The oldest pending approvals and open questions, at most
+  // kOfficeInboxLimit of them.
+  std::vector<OfficeInboxItem> inbox;
 };
 
 struct RuntimeProcessStatus {

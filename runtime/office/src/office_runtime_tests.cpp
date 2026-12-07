@@ -15,6 +15,7 @@
 #include "interaction/provided_context_policy.h"
 #include "office/office_config.h"
 #include "office/office_controller_model.h"
+#include "office/office_orchestrator.h"
 #include "office/office_policy.h"
 #include "office/office_server.h"
 #include "office/office_store.h"
@@ -58,15 +59,20 @@ OfficeConfig TestConfig() {
            {"tools",
             {{"web_search", {{"effect", "read"}, {"description", "search"}}},
              {"device_action", {{"effect", "external"}, {"description", "switch a device"}}},
-             {"file_delete", {{"effect", "dangerous"}, {"description", "delete a file"}}}}},
+             {"file_delete", {{"effect", "dangerous"}, {"description", "delete a file"}}},
+             {"service_restart",
+              {{"effect", "dangerous"}, {"description", "restart a service"}, {"risk", "normal"}}}}},
            {"policies",
             {{"external",
               {{"allow", json::array({{{"tool", "device_action"},
-                                       {"arguments", {{"device", {"kitchen_light"}}}}}})}}}}},
+                                       {"arguments", {{"device", {"kitchen_light"}}}}}})}}},
+             {"dangerous",
+              {{"allow", json::array({{{"tool", "file_delete"},
+                                       {"arguments", {{"path", {"/tmp/cache"}}}}}})}}}}},
            {"roles",
             json::array({{{"name", "operator"},
                           {"prompt", "You control devices."},
-                          {"tools", {"device_action", "file_delete"}}}})},
+                          {"tools", {"device_action", "file_delete", "service_restart"}}}})},
            {"rooms", json::array({{{"name", "Hands"}, {"tools", {"device_action"}}}})}},
       {"infer", "skills"});
 }
@@ -509,6 +515,79 @@ json Call(naim::office::OfficeServer& server, const std::string& method, const s
 // Stage 3: the orchestrator plans, agents work in parallel, an external
 // action runs through the application, a question goes to the user, and the
 // orchestrator merges the results.
+// The orchestrator forwards each dangerous action.
+class ForwardModel final : public naim::office::OfficeModel {
+ public:
+  OfficeModelReply Complete(const json&, const std::string&, int) override {
+    const json answer{{"decision", "forward"}, {"reason", "the task needs it"}};
+    return OfficeModelReply{answer, answer.dump(), 10};
+  }
+};
+
+// Stage 4 of the campus: a rule of the plane policy signs a dangerous
+// action; the other approvals and the questions go into the inbox of the
+// runtime summary with the risk of their tool.
+void DangerousRulesAndInbox() {
+  const auto path = TempDb("dangerous");
+  const auto config = TestConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  const auto goal_id = store.CreateGoal("Clean the host", "test").at("id").get<std::string>();
+  store.AddTasks(goal_id, json::array({{{"key", "clean"}, {"title", "Clean"}, {"goal", "clean"},
+                                        {"role", "operator"}}}));
+  const auto lease = store.LeaseNextTask(4, 30);
+  Expect(lease.has_value(), "the operator task was not leased");
+  const auto agent = lease->agent.at("id").get<std::string>();
+  const auto ruled = store.CreateAction(lease->task, agent, "file_delete", "dangerous",
+                                        {{"path", "/tmp/cache"}}, "checking", "", "");
+  const auto other = store.CreateAction(lease->task, agent, "file_delete", "dangerous",
+                                        {{"path", "/etc"}}, "checking", "", "");
+  const auto normal = store.CreateAction(lease->task, agent, "service_restart", "dangerous",
+                                         {{"service", "web"}}, "checking", "", "");
+  ForwardModel model;
+  naim::office::OfficeOrchestrator orchestrator(store, model, config, "office-test");
+  for (int step = 0; step < 3; ++step) {
+    const auto job = store.NextOrchestratorJob();
+    Expect(job.has_value() && job->at("kind") == "check", "a dangerous action was not checked");
+    orchestrator.Run(*job);
+  }
+  const auto state_of = [&](const json& action) {
+    for (const auto& item : store.Actions("", 100)) {
+      if (item.at("id") == action.at("id")) return item;
+    }
+    throw std::runtime_error("office_runtime_tests: no action");
+  };
+  const auto signed_by_rule = state_of(ruled);
+  Expect(signed_by_rule.at("state") == "approved" &&
+             signed_by_rule.at("policy").get<std::string>().find("dangerous.allow[0]") !=
+                 std::string::npos,
+         "the dangerous rule did not sign the matching action");
+  Expect(state_of(other).at("state") == "awaiting_user",
+         "an action outside the rule did not wait for the user");
+  Expect(store.Approvals(true).size() == 2, "the office did not make two approvals");
+
+  store.AskUser(goal_id, lease->task.at("id").get<std::string>(), "Which folder is safe?");
+  const auto summary = store.Summary(&config);
+  Expect(summary.pending_approvals == 2 && summary.open_questions == 1 &&
+             summary.inbox.size() == 3,
+         "the summary inbox does not hold the approvals and the question");
+  const auto& first = summary.inbox.at(0);
+  Expect(first.kind == "approval" && first.approval_kind == "action" &&
+             first.tool == "file_delete" && first.risk == "high" &&
+             json::parse(first.arguments_json).at("path") == "/etc",
+         "the high-risk approval lost its tool, risk or arguments");
+  Expect(summary.inbox.at(1).tool == "service_restart" && summary.inbox.at(1).risk == "normal",
+         "the normal-risk approval has the wrong risk");
+  Expect(summary.inbox.at(2).kind == "question" &&
+             summary.inbox.at(2).text == "Which folder is safe?" &&
+             summary.inbox.at(2).id == goal_id && summary.inbox.at(2).goal == "Clean the host",
+         "the open question is not in the inbox");
+  Expect(store.Summary().inbox.at(1).risk == "high",
+         "an approval without the office config did not get high risk");
+  (void)normal;
+  std::filesystem::remove(path);
+}
+
 void FullCycle() {
   const auto path = TempDb("cycle");
   naim::office::OfficeRuntimeConfig config;
@@ -620,6 +699,7 @@ int office_runtime_tests() {
   FixedRoleAgents();
   MessagesAndLoops();
   EffectRules();
+  DangerousRulesAndInbox();
   FullCycle();
   std::cout << "Office runtime: leases, restart, application tasks, mailboxes, loop detection, "
                "effect rules and the orchestrator cycle passed\n";

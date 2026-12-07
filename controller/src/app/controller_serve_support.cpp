@@ -1,4 +1,7 @@
 #include "app/controller_serve_support.h"
+#include "campus/campus_http_service.h"
+#include "campus/campus_plane_office_client.h"
+#include "campus/campus_rollout_service.h"
 #include "notifications/email_service.h"
 #include "training/training_controller_http.h"
 #include <thread>
@@ -81,6 +84,25 @@ int ServeControllerHttp(
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   });
+  // Rollouts of the campus order desk: the next wave of each rollout that is
+  // due goes to the offices of its planes.
+  std::jthread campus_rollout_worker([db_path](std::stop_token stop) {
+    const CampusPlaneOfficeClient offices(db_path);
+    while (!stop.stop_requested()) {
+      try {
+        CampusRolloutService rollouts(db_path, offices);
+        while (!stop.stop_requested() &&
+               rollouts.Pump(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count())) {
+        }
+      } catch (const std::exception& error) {
+        std::cerr << "Campus rollout worker: " << error.what() << "\n";
+      }
+      for (int step = 0; step < 10 && !stop.stop_requested(); ++step)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
   // Background skill creation jobs: a model loop per job through the plane
   // interaction path.
   SkillAuthoringWorker skill_authoring_worker(
@@ -116,6 +138,7 @@ int ServeControllerHttp(
   post_auth_handlers.push_back(
       std::make_unique<SkillsFactoryHttpRouteHandler>(skills_factory_http_service));
   post_auth_handlers.push_back(std::make_unique<ReadModelHttpRouteHandler>(read_model_http_service));
+  post_auth_handlers.push_back(std::make_unique<CampusHttpService>());
   post_auth_handlers.push_back(std::make_unique<SchedulerHttpRouteHandler>(scheduler_http_service));
   post_auth_handlers.push_back(
       std::make_unique<MaglevDeviceHttpRouteHandler>(maglev_device_http_service));

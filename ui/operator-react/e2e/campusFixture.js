@@ -118,3 +118,41 @@ export function buildCampus() {
     removed: { districts: [], plants: [], planes: [] },
   };
 }
+
+const RULE_PATHS = ["/var/cache/models", "/var/tmp/old-runs", "/srv/exports"];
+const QUESTIONS = ["Which data source must I use?", "May I restart the ingest queue?"];
+
+// The inbox of the campus (GET /api/v1/campus/inbox) for the planes of the
+// fixture: permits of a normal tool, of a high-risk tool and of new roles, and
+// questions with two texts.
+export function buildInbox(campus, district = "") {
+  const items = [];
+  const planes = [];
+  let count = 0;
+  for (const plane of campus.planes) {
+    if (!plane.office || !(plane.needs > 0) || (district && plane.district !== district)) continue;
+    for (let index = 0; index < plane.office.pending_approvals; index += 1, count += 1) {
+      const role = count % 23 === 0;
+      const normal = !role && count % 3 === 0;
+      const tool = role ? "" : normal ? "service_restart" : "file_delete";
+      const args = role ? {} : normal ? { service: "web" } : { path: RULE_PATHS[Math.floor(count / 3) % RULE_PATHS.length] };
+      items.push({
+        plane: plane.name, district: plane.district, kind: "approval", id: `approval-${index + 1}`,
+        approval_kind: role ? "role" : "action", tool, risk: normal ? "normal" : "high", arguments: args,
+        text: role ? "The orchestrator proposes the role auditor." : `agent-${index + 1} wants to run ${tool} ${JSON.stringify(args)}`,
+        goal_id: "goal-1", goal: "", created_at: 1000 + count,
+      });
+    }
+    for (let index = 0; index < plane.office.open_questions; index += 1, count += 1) {
+      items.push({
+        plane: plane.name, district: plane.district, kind: "question", id: `goal-${index + 1}`, approval_kind: "", tool: "",
+        risk: "", arguments: {}, text: QUESTIONS[count % 2], goal_id: `goal-${index + 1}`, goal: "Check the reports of the night", created_at: 1000 + count,
+      });
+    }
+    planes.push({
+      plane: plane.name, district: plane.district, pending_approvals: plane.office.pending_approvals,
+      open_questions: plane.office.open_questions, shown: plane.office.pending_approvals + plane.office.open_questions,
+    });
+  }
+  return { contract: "naim-campus-inbox/1", items, planes };
+}

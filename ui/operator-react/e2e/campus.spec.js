@@ -1,7 +1,7 @@
 import axe from "axe-core";
 import { expect, test } from "@playwright/test";
 import { installApiFixtures } from "./apiFixtures.js";
-import { buildCampus } from "./campusFixture.js";
+import { buildCampus, buildInbox } from "./campusFixture.js";
 
 // Screens of the campus for the design review, when CAMPUS_REVIEW_DIR is set.
 const reviewDir = process.env.CAMPUS_REVIEW_DIR || "";
@@ -25,6 +25,9 @@ async function installCampus(page, requests, answer = () => campus) {
   await installApiFixtures(page);
   await page.route("**/api/v1/campus**", (route) => {
     const url = new URL(route.request().url());
+    const json = (payload) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (url.pathname === "/api/v1/campus/inbox") return json(buildInbox(campus, url.searchParams.get("district") || ""));
+    if (url.pathname === "/api/v1/campus/rollouts") return json({ rollouts: [] });
     requests.push(url.search);
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer(url, requests.length)) });
   });

@@ -98,7 +98,17 @@ void ValidRuntimeStatusFilesStillLoad() {
 }
 
 void OfficeSummarySurvivesTheCodecs() {
-  const naim::OfficeRuntimeSummary summary{7, 3, 1, 2, 1, 4, 2, 5};
+  naim::OfficeRuntimeSummary summary{7, 3, 1, 2, 1, 4, 2, 5};
+  naim::OfficeInboxItem permit;
+  permit.kind = "approval";
+  permit.id = "approval-3";
+  permit.approval_kind = "action";
+  permit.tool = "restart_service";
+  permit.risk = "normal";
+  permit.arguments_json = R"({"service":"web"})";
+  permit.text = "agent-1 wants to run restart_service";
+  permit.created_at = 42;
+  summary.inbox.push_back(permit);
   naim::RuntimeStatus status;
   status.ready = true;
   status.office = summary;
@@ -106,6 +116,11 @@ void OfficeSummarySurvivesTheCodecs() {
   Expect(loaded.office.has_value() && loaded.office->agents == 7 &&
              loaded.office->pending_approvals == 4 && loaded.office->active_goals == 5,
          "the runtime status lost the office summary");
+  Expect(loaded.office->inbox.size() == 1 && loaded.office->inbox.front().tool == "restart_service" &&
+             loaded.office->inbox.front().risk == "normal" &&
+             loaded.office->inbox.front().arguments_json == R"({"service":"web"})" &&
+             loaded.office->inbox.front().created_at == 42,
+         "the runtime status lost the office inbox");
   Expect(!naim::DeserializeRuntimeStatusJson(
               naim::SerializeRuntimeStatusJson(naim::RuntimeStatus{}))
               .office.has_value(),

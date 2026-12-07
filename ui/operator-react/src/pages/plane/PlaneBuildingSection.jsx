@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../app/api.js";
 import { ORCHESTRATOR_COLOR, officeApiPath, pointAlong, roleColor, roleColors, routeLength } from "../../office.js";
+import { workOrderDiff } from "../../campusActions.js";
 import {
   DESKS_IN_ROW,
+  DESKS_PER_OFFICE,
   MAX_BARS,
   MAX_SHOWN,
   ROOF_HEIGHT,
@@ -18,6 +20,7 @@ import {
   stairFlights,
   taskCounts,
 } from "../../planeBuilding.js";
+import { WorkOrderPanel, useWorkOrder } from "./PlaneBlueprint.jsx";
 import "../../planeBuilding.css";
 
 // The rooms of a plane (campus stage 3): the plane page shows the section of
@@ -306,37 +309,55 @@ function ZonePeople({ ids, places, agentsById, colors, idle = false }) {
 // An office: a desk for each agent. The person sits at the desk while the
 // agent calls the model; an empty desk means the agent is in another room.
 // An office is drawn again only when its people change (`seatedKey`), not on
-// each arrival in another room.
-const Office = memo(function Office({ office, box, seated, colors }) {
+// each arrival in another room. In the blueprint the last office of a role
+// shows the new agents of the work order as outlines (`ghosts`) and the
+// agents that leave (`leaving`, the last desks) as dashed desks.
+const Office = memo(function Office({ office, box, seated, colors, ghosts = 0, leaving = 0 }) {
   const step = (box.width - 20) / DESKS_IN_ROW;
   const { x, width } = box;
   const { y } = box.floor;
+  const at = (index) => ({ px: x + 10 + (index % DESKS_IN_ROW) * step + step / 2, py: y + 32 + Math.floor(index / DESKS_IN_ROW) * 26 });
+  const shownGhosts = Math.min(ghosts, DESKS_PER_OFFICE - office.agents.length);
+  const plan = [ghosts ? `+${ghosts} new` : "", leaving ? `−${leaving} leave` : ""].filter(Boolean).join(" · ");
   return (
     <>
       <RoomLabel
         x={x}
         y={y}
         title={`${office.role.toUpperCase()} · OFFICE ${office.number}`}
-        end={{ x: x + width - 8, text: `${office.agents.length} agents · ${office.working} work · ${office.waiting} wait${office.failed ? ` · ${office.failed} failed` : ""}` }}
+        end={{ x: x + width - 8, text: `${office.agents.length} agents · ${office.working} work · ${office.waiting} wait${office.failed ? ` · ${office.failed} failed` : ""}${plan ? ` · ${plan}` : ""}` }}
       />
       {office.agents.map((agent, index) => {
-        const px = x + 10 + (index % DESKS_IN_ROW) * step + step / 2;
-        const py = y + 32 + Math.floor(index / DESKS_IN_ROW) * 26;
+        const { px, py } = at(index);
         const atDesk = seated.has(agent.id);
         const tone = agentTone(agent.state);
+        const leaves = index >= office.agents.length - leaving;
         return (
           <g key={agent.id}>
             <rect className="pb-desk" x={px - step / 2 + 2} y={py + 14} width={step - 4} height="4" />
             {atDesk ? <Person x={px} y={py} color={roleColor(colors, office.role, agent.state)} tone={tone} /> : null}
             {atDesk && tone !== "idle" ? <circle className={`pb-lamp is-${tone}`} cx={px + step / 2 - 4} cy={py - 2} r="2.2" /> : null}
-            <title>{`${agent.id} · ${agent.role || "other"} · ${agent.state || "idle"}${atDesk ? "" : " · away from the desk"}`}</title>
+            {leaves ? <rect className="pb-leaving" x={px - step / 2 + 1} y={py - 6} width={step - 2} height="25" /> : null}
+            <title>{`${agent.id} · ${agent.role || "other"} · ${agent.state || "idle"}${atDesk ? "" : " · away from the desk"}${leaves ? " · leaves by the work order" : ""}`}</title>
+          </g>
+        );
+      })}
+      {Array.from({ length: shownGhosts }, (_, offset) => {
+        const { px, py } = at(office.agents.length + offset);
+        return (
+          <g key={`ghost-${offset}`} className="pb-ghost">
+            <rect x={px - step / 2 + 2} y={py + 14} width={step - 4} height="4" />
+            <circle cx={px} cy={py} r="3.4" />
+            <rect x={px - 3.6} y={py + 4} width="7.2" height="9" rx="1.5" />
+            <title>{`new ${office.role} agent by the work order`}</title>
           </g>
         );
       })}
     </>
   );
 }, (previous, next) =>
-  previous.office === next.office && previous.box === next.box && previous.colors === next.colors && previous.seatedKey === next.seatedKey);
+  previous.office === next.office && previous.box === next.box && previous.colors === next.colors && previous.seatedKey === next.seatedKey &&
+  previous.ghosts === next.ghosts && previous.leaving === next.leaving);
 
 const Books = memo(function Books({ x, y, width }) {
   const books = [];
@@ -364,6 +385,16 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   const tasks = taskCounts(office?.tasks || []);
   const mail = mailCount(office);
   const { floors, offices, hidden, showOffice, inner, boardLeft, restLeft, receptionRight } = layout;
+  // The blueprint: the work order of the office and what it changes.
+  const [blueprint, setBlueprint] = useState(false);
+  const officeRoles = useMemo(() => office?.roles || [], [office?.roles]);
+  const workOrder = useWorkOrder(planeName, officeRoles, blueprint && showOffice);
+  const diff = useMemo(() => (blueprint && workOrder.order ? workOrderDiff(agents, workOrder.order) : {}), [blueprint, workOrder.order, agents]);
+  const lastOffice = useMemo(() => {
+    const last = {};
+    for (const item of offices) last[item.role] = item.key;
+    return last;
+  }, [offices]);
 
   // The people of each zone in place order; the people who walk now are on the walker layer.
   const zones = { rest: [], board: [], knowledge: [], reception: [], hands: [] };
@@ -442,9 +473,11 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
       return floor.pair.map((item) => {
         const box = layout.boxes.get(item.key);
         const seated = new Set(item.agents.filter((agent) => places[agent.id]?.zone === "desk" && !walking.has(agent.id)).map((agent) => agent.id));
+        const change = lastOffice[item.role] === item.key ? diff[item.role] : null;
         return (
           <OfficeRoom key={item.key} x={box.x} y={fy} width={box.width} height={h} selected={officeSelected}>
-            <Office office={item} box={box} seated={seated} seatedKey={[...seated].join(",")} colors={colors} />
+            <Office office={item} box={box} seated={seated} seatedKey={[...seated].join(",")} colors={colors}
+              ghosts={change?.added || 0} leaving={Math.min(change?.removed || 0, item.agents.length)} />
           </OfficeRoom>
         );
       });
@@ -540,8 +573,16 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   const engine = floors[floors.length - 1];
   return (
     <div className="pb-section">
+      {showOffice ? (
+        <div className="pb-toolbar">
+          <button type="button" className={`ghost-button pb-blueprint-button ${blueprint ? "is-active" : ""}`} aria-pressed={blueprint} onClick={() => setBlueprint(!blueprint)}>
+            Blueprint · work order
+          </button>
+          {blueprint ? <span className="pb-toolbar-note">Blueprint mode: the building shows the work order before you sign it.</span> : null}
+        </div>
+      ) : null}
       <div className="pb-frame">
-        <svg className="pb-building" viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
+        <svg className={`pb-building${blueprint ? " is-blueprint" : ""}`} viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
           <rect className="pb-sky" width={VIEW_WIDTH} height={layout.height} />
           <rect className="pb-roof" x={SHAFT_LEFT - 8} y="8" width={ROOMS_RIGHT - SHAFT_LEFT + 16} height={ROOF_HEIGHT - 8} />
           <text className="pb-roof-name" x={SHAFT_LEFT + 8} y="32">{planeName}</text>
@@ -566,6 +607,9 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
           <WalkerLayer walks={walks} agentsById={agentsById} colors={colors} onArrive={arrive} />
         </svg>
       </div>
+      {blueprint && showOffice ? (
+        <WorkOrderPanel planeName={planeName} officeRoles={officeRoles} workOrder={workOrder} diff={diff} onClose={() => setBlueprint(false)} />
+      ) : null}
       {showOffice ? (
         <p className="pb-legend">
           {Object.entries(colors).map(([role, color]) => (

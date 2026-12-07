@@ -47,10 +47,14 @@ class OfficeConfig final {
     std::string effect;
     std::string description;
     nlohmann::json parameters = nlohmann::json::object();
+    // high or normal. The operator can sign the approvals of a normal tool
+    // as a group; an approval of a high tool needs a rule or its own signature.
+    std::string risk = "high";
   };
-  // An `office.policies.external.allow` entry. An action of `tool` is
-  // permitted when each listed argument has one of the listed values.
-  struct ExternalRule {
+  // An `office.policies.external.allow` or `office.policies.dangerous.allow`
+  // entry. An action of `tool` matches when each listed argument has one of
+  // the listed values.
+  struct AllowRule {
     std::string tool;
     std::map<std::string, std::vector<std::string>> arguments;
   };
@@ -69,6 +73,9 @@ class OfficeConfig final {
   // The room of a tool: the `office.rooms` room that lists it, else the task
   // board.
   std::string RoomOfTool(const std::string& tool) const;
+  // The risk of the approval of a tool: the `risk` of the tool, high for an
+  // unknown tool.
+  std::string RiskOfTool(const std::string& tool) const;
   // Settings for the office API and the prompts.
   nlohmann::json ToJson() const;
 
@@ -76,7 +83,10 @@ class OfficeConfig final {
   Limits limits;
   std::vector<Role> roles;
   std::map<std::string, Tool> tools;
-  std::vector<ExternalRule> external_rules;
+  std::vector<AllowRule> external_rules;
+  // A dangerous action that the orchestrator gives to the user and that
+  // matches one of these rules is approved without the user.
+  std::vector<AllowRule> dangerous_rules;
   std::vector<Room> rooms;
   std::vector<std::string> modules;
 };

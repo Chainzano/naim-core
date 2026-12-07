@@ -15,7 +15,41 @@ namespace {
 
 using nlohmann::json;
 
+json ToJson(const OfficeInboxItem& item) {
+  auto arguments = json::parse(item.arguments_json, nullptr, false);
+  if (!arguments.is_object()) {
+    arguments = json::object();
+  }
+  return json{{"kind", item.kind},       {"id", item.id},
+              {"approval_kind", item.approval_kind},
+              {"tool", item.tool},       {"risk", item.risk},
+              {"arguments", arguments},  {"text", item.text},
+              {"goal_id", item.goal_id}, {"goal", item.goal},
+              {"created_at", item.created_at}};
+}
+
+OfficeInboxItem OfficeInboxItemFromJson(const json& value) {
+  OfficeInboxItem item;
+  item.kind = value.value("kind", std::string{});
+  item.id = value.value("id", std::string{});
+  item.approval_kind = value.value("approval_kind", std::string{});
+  item.tool = value.value("tool", std::string{});
+  item.risk = value.value("risk", std::string{});
+  if (value.contains("arguments") && value.at("arguments").is_object()) {
+    item.arguments_json = value.at("arguments").dump();
+  }
+  item.text = value.value("text", std::string{});
+  item.goal_id = value.value("goal_id", std::string{});
+  item.goal = value.value("goal", std::string{});
+  item.created_at = value.value("created_at", std::int64_t{0});
+  return item;
+}
+
 json ToJson(const OfficeRuntimeSummary& office) {
+  json inbox = json::array();
+  for (const auto& item : office.inbox) {
+    inbox.push_back(ToJson(item));
+  }
   return json{
       {"agents", office.agents},
       {"working", office.working},
@@ -25,6 +59,7 @@ json ToJson(const OfficeRuntimeSummary& office) {
       {"pending_approvals", office.pending_approvals},
       {"open_questions", office.open_questions},
       {"active_goals", office.active_goals},
+      {"inbox", inbox},
   };
 }
 
@@ -47,6 +82,13 @@ std::optional<OfficeRuntimeSummary> OfficeRuntimeSummaryFromJson(const json& val
   summary.pending_approvals = office.value("pending_approvals", 0);
   summary.open_questions = office.value("open_questions", 0);
   summary.active_goals = office.value("active_goals", 0);
+  if (office.contains("inbox") && office.at("inbox").is_array()) {
+    for (const auto& item : office.at("inbox")) {
+      if (item.is_object() && summary.inbox.size() < static_cast<std::size_t>(kOfficeInboxLimit)) {
+        summary.inbox.push_back(OfficeInboxItemFromJson(item));
+      }
+    }
+  }
   return summary;
 }
 
