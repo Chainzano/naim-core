@@ -16,6 +16,7 @@ import { publicPath } from "./publicPath.js";
 
 // Pages outside the first view load on demand.
 const AccessPage = lazy(() => import("./pages/AccessPage.jsx").then((module) => ({ default: module.AccessPage })));
+const CampusPage = lazy(() => import("./pages/CampusPage.jsx").then((module) => ({ default: module.CampusPage })));
 const AddModelPage = lazy(() => import("./pages/AddModelPage.jsx").then((module) => ({ default: module.AddModelPage })));
 const KnowledgePage = lazy(() => import("./pages/KnowledgePage.jsx").then((module) => ({ default: module.KnowledgePage })));
 const NodesPage = lazy(() => import("./pages/NodesPage.jsx").then((module) => ({ default: module.NodesPage })));
@@ -130,6 +131,7 @@ function NavigationRail() {
       Icon={ActionIcon}
       items={[
         { key: "overview", label: "Overview", meta: "Fleet summary and telemetry" },
+        { key: "campus", label: "Campus", meta: "Districts, plants and offices" },
         { key: "planes", label: "Planes", meta: planesNavMeta, badgeClass: planeClass, badge: badge(planeClass, planesNavLabel) },
         { key: "models", label: "Models", meta: modelsNavMeta, badgeClass: modelsNavClass, badge: badge(modelsNavClass, modelsNavLabel) },
         { key: "training", label: "Training", meta: "Workflows, runs and results", badgeClass: trainingClass, badge: badge(trainingClass, `${activeTrainingJobCount} active`) },
@@ -177,6 +179,8 @@ function OperatorRoutes() {
   return (
     <Routes>
       <Route path="/" element={<OverviewPage />} />
+      <Route path="/campus" element={<CampusPage />} />
+      <Route path="/campus/districts/:district" element={<CampusPage />} />
       <Route path="/planes" element={<PlanesPage />} />
       <Route path="/planes/new" element={<PlaneEditorPage />} />
       <Route path="/planes/:planeName" element={<PlaneDetailPage />} />

@@ -39,6 +39,12 @@ export async function installApiFixtures(page) {
     }
     if (path.endsWith("/knowledge-vault/search")) return json({ results: [] });
     if (path.endsWith("/host-observations")) return json({ observations: [] });
+    if (path.endsWith("/campus")) {
+      return json({
+        contract: "naim-campus/1", epoch: "empty", revision: 1, full: true, totals: {},
+        districts: [], plants: [], planes: [], removed: { districts: [], plants: [], planes: [] },
+      });
+    }
     if (path.endsWith("/model-library") || path.endsWith("/model-library/jobs")) {
       return json({ items: [], roots: [], nodes: [], jobs: [] });
     }

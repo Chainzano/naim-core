@@ -1,6 +1,7 @@
 // URL paths of the operator pages. The router basename holds the public base path.
 export const PAGE_PATHS = {
   overview: "/",
+  campus: "/campus",
   planes: "/planes",
   models: "/models",
   training: "/training",

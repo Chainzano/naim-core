@@ -5,6 +5,7 @@ import { installApiFixtures } from "./apiFixtures.js";
 // [URL path, screenshot name, page heading]
 const views = [
   ["/", "overview", "Fleet overview"],
+  ["/campus", "campus", "Plain view"],
   ["/planes", "planes", "Plane registry"],
   ["/planes/new", "plane-editor", "New plane"],
   ["/models", "models", "Model Library"],
@@ -245,12 +246,12 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expectTopAligned(expand);
-  await expect(nav.getByRole("link")).toHaveCount(9);
+  await expect(nav.getByRole("link")).toHaveCount(10);
   expect((await nav.boundingBox()).width).toBeLessThanOrEqual(56);
   await expect(nav.getByRole("link", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
   await capture("collapsed-keyboard");
   if (testInfo.project.name.startsWith("phone-")) await page.setViewportSize({ width:320, height:780 });
-  for (const label of ["Overview", "Planes", "Models", "Training", "Nodes", "Knowledge", "Skills", "Access", "Settings"]) {
+  for (const label of ["Overview", "Campus", "Planes", "Models", "Training", "Nodes", "Knowledge", "Skills", "Access", "Settings"]) {
     await nav.getByRole("link", { name: label, exact: true }).click();
     await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
     const overflowAudit = await page.evaluate(() => ({
