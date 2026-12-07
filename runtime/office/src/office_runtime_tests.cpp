@@ -15,6 +15,7 @@
 #include "interaction/provided_context_policy.h"
 #include "office/office_config.h"
 #include "office/office_controller_model.h"
+#include "office/office_database.h"
 #include "office/office_orchestrator.h"
 #include "office/office_policy.h"
 #include "office/office_server.h"
@@ -25,6 +26,7 @@ namespace {
 
 using nlohmann::json;
 using naim::office::OfficeConfig;
+using naim::office::OfficeDatabase;
 using naim::office::OfficeModelReply;
 using naim::office::OfficeStore;
 
@@ -312,6 +314,22 @@ void AppTasksAndPriority() {
     const auto owner = store.Task(kept)->at("owner").get<std::string>();
     Expect(store.Agent(owner)->at("state") == "working", "the restart stopped the agent");
     Expect(!store.WaitAppTask("task-missing", 0).has_value(), "a missing task was found");
+    // The board counts the open tasks and the tasks done in the last 24 hours.
+    const auto counts = store.TaskCounts();
+    Expect(counts.at("todo") == 0 && counts.at("doing") == 1 && counts.at("done") == 1,
+           "the task counts are wrong: " + counts.dump());
+  }
+  {
+    // A task done 25 hours ago is not in the count of the board.
+    OfficeDatabase db(path);
+    db.Exec("UPDATE tasks SET updated_at = updated_at - ? WHERE state = 'done'",
+            {std::int64_t{25LL * 60 * 60 * 1000}});
+  }
+  {
+    OfficeStore store(path);
+    const auto counts = store.TaskCounts();
+    Expect(counts.at("done") == 0 && counts.at("doing") == 1,
+           "the board counts a task done more than 24 hours ago: " + counts.dump());
   }
   std::filesystem::remove(path);
 }
@@ -685,6 +703,8 @@ void FullCycle() {
          "the scheduler did not lease the application task");
   const auto lease_id = leased.at("lease_id").get<std::string>();
   const auto busy = Call(server, "GET", "/v1/office");
+  const auto counts_before = busy.at("task_counts");
+  Expect(counts_before.at("doing").get<int>() >= 1, "the task counts do not count the leased task");
   Expect(busy.at("active_workers") == 1, "the application task does not take a worker place");
   const auto shown = std::find_if(busy.at("tasks").begin(), busy.at("tasks").end(),
                                   [&](const json& task) { return task.at("id") == app_task.at("id"); });
@@ -697,6 +717,11 @@ void FullCycle() {
   const auto finished = Call(server, "POST", task_path + "/finish",
                              {{"lease_id", lease_id}, {"ok", true}, {"reason", "written"}});
   Expect(finished.at("state") == "done", "the finished application task is not done");
+  // The done task leaves the task list of the state, but the board counts it.
+  const auto counts_after = Call(server, "GET", "/v1/office").at("task_counts");
+  Expect(counts_after.at("done").get<int>() == counts_before.at("done").get<int>() + 1 &&
+             counts_after.at("doing").get<int>() == counts_before.at("doing").get<int>() - 1,
+         "the task counts do not count the done task");
   Call(server, "POST", task_path + "/cancel", json::object(), 409);
   Call(server, "GET", "/v1/office/tasks/task-missing", nullptr, 404);
   // A task of a goal is not an application task.

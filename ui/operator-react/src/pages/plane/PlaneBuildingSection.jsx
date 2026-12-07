@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchJson } from "../../app/api.js";
-import { ORCHESTRATOR_COLOR, officeApiPath, pointAlong, roleColor, roleColors, routeLength } from "../../office.js";
+import { ORCHESTRATOR_COLOR, pointAlong, roleColor, roleColors, routeLength } from "../../office.js";
 import { workOrderDiff } from "../../campusActions.js";
 import { Bookshelf, Desk, FileCabinet, Person, RestRoomFurniture, SeatedBody, ServerRack, toolMachine } from "../../components/OfficeArt.jsx";
 import {
@@ -39,7 +38,6 @@ import "../../planeBuilding.css";
 // machines of the tools and at the bookshelves, and walk between them when
 // the office moves them to another room.
 
-const REFRESH_MS = 5000;
 const NARROW_QUERY = "(max-width: 640px)";
 const MAX_RACKS = 8;
 // Walks: speed in view units per second, the time limits of one walk, and
@@ -52,6 +50,9 @@ const MAX_WALKERS = 48;
 const ARRIVAL_FLUSH_MS = 250;
 // The receptionist of the Interaction room.
 const RECEPTION_COLOR = "#5f6b73";
+// WebKit paints all of a drawing again in each frame that has motion in it.
+// The people move only when the building draws at most this many of them.
+const LIVELY_PEOPLE = 24;
 
 const TABS = {
   status: ["Status", "Plane, nodes, rollout, events"],
@@ -64,7 +65,8 @@ function prefersReducedMotion() {
   return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 }
 
-function useNarrowScreen() {
+// A phone shows the tab strip and the Office tab draws the office.
+export function useNarrowScreen() {
   const query = () => typeof window !== "undefined" && Boolean(window.matchMedia?.(NARROW_QUERY).matches);
   const [narrow, setNarrow] = useState(query);
   useEffect(() => {
@@ -75,37 +77,6 @@ function useNarrowScreen() {
     return () => media.removeEventListener("change", update);
   }, []);
   return narrow;
-}
-
-// The office state for the section: asked every 5 seconds, not in a hidden tab.
-function usePlaneOffice(planeName, enabled) {
-  const [state, setState] = useState({ office: null, failed: false });
-  useEffect(() => {
-    if (!enabled) {
-      setState({ office: null, failed: false });
-      return undefined;
-    }
-    let stopped = false;
-    let timer = 0;
-    const load = async () => {
-      if (document.visibilityState !== "hidden") {
-        try {
-          const office = await fetchJson(officeApiPath(planeName));
-          if (!stopped) setState({ office, failed: false });
-        } catch {
-          // The section shows "office unavailable"; the Office room shows the error text.
-          if (!stopped) setState((current) => ({ ...current, failed: true }));
-        }
-      }
-      if (!stopped) timer = window.setTimeout(load, REFRESH_MS);
-    };
-    load();
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-    };
-  }, [planeName, enabled]);
-  return state;
 }
 
 // The walks of the people. A person whose place goes to another zone (desk,
@@ -423,7 +394,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   const [walks, arrive] = useWalks(layout, places);
   const walking = useMemo(() => new Set(Object.keys(walks)), [walks]);
   const colors = useMemo(() => roleColors(office?.roles || []), [office?.roles]);
-  const tasks = taskCounts(office?.tasks || []);
+  const tasks = taskCounts(office?.tasks || [], office?.task_counts);
   const mail = mailCount(office);
   const { floors, offices, hidden, showOffice, inner, boardLeft, restLeft, receptionRight, machines, hiddenMachines } = layout;
   // The blueprint: the work order of the office and what it changes.
@@ -440,13 +411,16 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   // The people of each zone in place order; the people who walk now are on the walker layer.
   const zones = { rest: [], board: [], knowledge: [], reception: [], hands: [] };
   const counts = { rest: 0, board: 0, knowledge: 0, reception: 0, hands: 0, desk: 0 };
+  let shownPeople = 0;
   for (const [id, place] of Object.entries(places)) {
     counts[place.zone] += 1;
+    if (place.shown !== false) shownPeople += 1;
     if (place.zone !== "desk" && place.shown && !walking.has(id)) zones[place.zone].push(id);
   }
 
   const officeSelected = selectedTab === "office";
   const drawn = layout.boxes.size;
+  const lively = shownPeople <= LIVELY_PEOPLE;
   const roofMeta = showOffice
     ? `${agents.length} agents · ${offices.length} offices · ${drawn} drawn${hidden.length ? ` · ${hidden.length} collapsed` : ""}`
     : officeEnabled && officeFailed ? "office unavailable" : officeEnabled ? "loading the office…" : "no office";
@@ -486,7 +460,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
           <line className="pb-partition" x1={a} y1={fy} x2={a} y2={fy + h} />
           <RoomLabel x={a} y={fy} title="TASK BOARD" end={counts.board ? { x: b - 8, text: `${counts.board} at the board` } : null} />
           <rect className="pb-board" x={a + 12} y={fy + 22} width={b - a - 24} height="44" rx="2" />
-          {[["To do", tasks.todo], ["Doing", tasks.doing], ["Done", tasks.done]].map(([name, count], index) => {
+          {[["To do", tasks.todo], ["Doing", tasks.doing], ["Done 24h", tasks.done]].map(([name, count], index) => {
             const cw = (b - a - 40) / 3;
             const cx = a + 20 + index * (cw + 4);
             return (
@@ -652,7 +626,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
         </div>
       ) : null}
       <div className="pb-frame">
-        <svg className={`pb-building art-scene${blueprint ? " is-blueprint" : ""}${officeSelected ? " is-still" : ""}`} viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
+        <svg className={`pb-building art-scene${blueprint ? " is-blueprint" : ""}${lively ? " is-lively" : ""}`} viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
           <rect className="pb-sky" width={VIEW_WIDTH} height={layout.height} />
           <rect className="pb-roof" x={SHAFT_LEFT - 8} y="8" width={ROOMS_RIGHT - SHAFT_LEFT + 16} height={ROOF_HEIGHT - 8} />
           <text className="pb-roof-name" x={SHAFT_LEFT + 8} y="32">{planeName}</text>
@@ -716,9 +690,8 @@ function TabStrip({ tabs, selectedTab, onSelectTab }) {
   );
 }
 
-export function PlaneRooms({ planeName, llmPlane, officeEnabled, selectedTab, onSelectTab, instances, modelName, runtimeReady, interactionReady }) {
-  const narrow = useNarrowScreen();
-  const { office, failed } = usePlaneOffice(planeName, officeEnabled && !narrow);
+// `office` and `officeFailed` come from the office stream of the plane page.
+export function PlaneRooms({ planeName, narrow, office, officeFailed, llmPlane, officeEnabled, selectedTab, onSelectTab, instances, modelName, runtimeReady, interactionReady }) {
   if (narrow) {
     const tabs = ["status", ...(llmPlane ? ["interaction", "knowledge"] : []), ...(officeEnabled ? ["office"] : [])];
     return <TabStrip tabs={tabs} selectedTab={selectedTab} onSelectTab={onSelectTab} />;
@@ -727,7 +700,7 @@ export function PlaneRooms({ planeName, llmPlane, officeEnabled, selectedTab, on
     <PlaneBuildingSection
       planeName={planeName}
       office={office}
-      officeFailed={failed}
+      officeFailed={officeFailed}
       llmPlane={llmPlane}
       officeEnabled={officeEnabled}
       selectedTab={selectedTab}

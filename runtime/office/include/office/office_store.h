@@ -117,6 +117,11 @@ class OfficeStore final {
   // The application tasks that are ready or leased.
   nlohmann::json AppTasks();
   int LeasedAppTasks();
+  // The counts of the task board: open tasks (`todo`: ready or waiting,
+  // `doing`: leased) and the tasks done in the last 24 hours (`done`). The
+  // office state lists only the tasks of open goals, so the board cannot count
+  // the done tasks from that list.
+  nlohmann::json TaskCounts();
 
   nlohmann::json Agents();
   std::optional<nlohmann::json> Agent(const std::string& id);

@@ -10,6 +10,12 @@
   min-width: 0;
 }
 
+/* Without the floor plan (the building section is the drawing) the key board
+   takes the full width. */
+.office-plan-row.is-keys-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* The wide building must not widen the page: it scrolls in its own box. */
 .office-building-scroll {
   contain: inline-size;

@@ -485,6 +485,7 @@ json OfficeServer::State() {
           {"rooms", Rooms(agents, orchestrator)},
           {"goals", goals},
           {"tasks", tasks},
+          {"task_counts", store_.TaskCounts()},
           {"approvals", store_.Approvals(true)},
           {"active_workers", scheduler_.ActiveWorkers()},
           {"last_seq", store_.LastSeq()}};

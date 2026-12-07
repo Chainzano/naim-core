@@ -58,6 +58,9 @@ function largeOffice() {
       { id: "approval-1", kind: "action", goal_id: "goal-1", state: "pending", summary: "action-001 wants to send a mail" },
       { id: "approval-2", kind: "action", goal_id: "goal-1", state: "pending", summary: "action-002 wants to close a ticket" },
     ],
+    // The list has only the tasks of open goals; the counts also count the
+    // tasks of closed goals.
+    task_counts: { todo: 397, doing: 424, done: 4180 },
     active_workers: 400,
     last_seq: 10,
   };
@@ -167,6 +170,11 @@ test("the plane page shows the building section and its rooms are the tabs", asy
   await expect(page.locator(".pb-machine").first()).toHaveAttribute("data-tool", "cluster_read");
   await expect(page.locator(".pb-machine").last()).toHaveAttribute("data-tool", "file_delete");
   await expect(building).toContainText("+1 tools");
+  // The board shows the task counts of the office: done in the last 24 hours.
+  await expect(building).toContainText("Done 24h");
+  await expect(building).toContainText("4180");
+  // A large office: only the machines move.
+  await expect(page.locator(".pb-building")).not.toHaveClass(/is-lively/);
   // No desk, machine, person or label crosses a wall of its room.
   expect(await wallCrossings(page)).toEqual([]);
   await expect(page.getByRole("tab")).toHaveCount(4);
@@ -186,10 +194,13 @@ test("the plane page shows the building section and its rooms are the tabs", asy
   // A role office opens the Office tab. People sit in the middle of the room: click its free corner.
   await page.locator(".pb-room[data-tab='office'] .pb-room-frame").first().click({ position: { x: 6, y: 40 } });
   await expect(page.getByRole("tab", { name: /^Office/ })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("img", { name: /Agent office building/ })).toBeVisible();
+  // The building is the drawing of the office: the Office tab under it has the
+  // panels of the office and no second building.
+  await expect(page.getByRole("heading", { name: /Office alarms/ })).toBeVisible();
+  await expect(page.getByRole("img", { name: /Agent office building/ })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /Key board/ })).toBeVisible();
   await shot(page, testInfo, "building-office", ".pb-section");
-  await shot(page, testInfo, "office-tab", ".office-building");
-  await shot(page, testInfo, "office-tab-lower", ".office-building", "end");
+  await shot(page, testInfo, "office-tab", ".office-tab");
 });
 
 // Two free agents go to their desks and one agent goes to the task board.
@@ -206,10 +217,19 @@ async function mockMove(page) {
   const first = largeOffice();
   const { moved, ids } = movedOffice(first);
   let reads = 0;
+  let told = false;
   await mockBuilding(page, first);
   await page.route("**/api/v1/planes/demoapp-support-eu/office", (route) => {
     reads += 1;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(reads === 1 ? first : moved) });
+  });
+  // After the first read the office tells that an agent changed: the building
+  // reads the state again.
+  await page.route("**/api/v1/planes/demoapp-support-eu/office/events**", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const events = !told && reads >= 1 ? [{ seq: 11, kind: "agent", payload: { id: ids[0] } }] : [];
+    told = told || events.length > 0;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ events, last_seq: told ? 11 : 10 }) });
   });
   return ids;
 }
@@ -220,7 +240,7 @@ test("agents walk between the desks, the rest room and the task board", async ({
   const ids = await mockMove(page);
   await page.goto("/planes/demoapp-support-eu");
   await expect(page.getByRole("group", { name: "Building of demoapp-support-eu" })).toContainText("640 agents");
-  // The next read (after 5 seconds) moves three agents: they walk.
+  // An office event makes the building read the state again: three agents move, and they walk.
   const walkers = page.locator(".pb-walker");
   await expect(walkers).toHaveCount(3, { timeout: 8_000 });
   for (const id of ids) await expect(page.locator(`.pb-walker[data-agent="${id}"]`)).toHaveCount(1);
@@ -230,6 +250,45 @@ test("agents walk between the desks, the rest room and the task board", async ({
   for (const id of ids.slice(0, 2)) {
     await expect(page.locator("svg.pb-building title").filter({ hasText: new RegExp(`^${id} · `) })).toHaveText(`${id} · ${id.split("-")[0]} · working`);
   }
+});
+
+// A small office like SampleApp: 4 agents, and each goal of one task closes with
+// its task, so the state lists no task.
+function fabriOffice() {
+  const office = largeOffice();
+  office.agents = [
+    { id: "agent-1", role: "action", state: "idle", room: "agent:agent-1", task_id: null, tokens: 10 },
+    { id: "agent-2", role: "analysis", state: "working", room: "infer", task_id: "t-1", tokens: 10 },
+    { id: "agent-3", role: "analysis", state: "idle", room: "agent:agent-3", task_id: null, tokens: 10 },
+    { id: "agent-6", role: "audit", state: "idle", room: "agent:agent-6", task_id: null, tokens: 10 },
+  ];
+  office.roles = [{ name: "analysis", priority: 0 }, { name: "audit", priority: 5 }, { name: "action", priority: 10 }];
+  office.tasks = [];
+  office.task_counts = { todo: 0, doing: 1, done: 310 };
+  office.approvals = [];
+  office.goals = [];
+  office.active_workers = 1;
+  return office;
+}
+
+test("a small office moves its people, counts the done tasks, and the Rest room opens the Office tab without a second building", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
+  await mockBuilding(page, fabriOffice());
+  await page.goto("/planes/demoapp-support-eu");
+  const building = page.getByRole("group", { name: "Building of demoapp-support-eu" });
+  await expect(building).toContainText("4 agents · 3 offices");
+  await expect(building).toContainText("Done 24h");
+  await expect(building).toContainText("310");
+  await expect(page.locator(".pb-building")).toHaveClass(/is-lively/);
+  await shot(page, testInfo, "building-small");
+  // The Rest room is a part of the Office room.
+  await page.locator(".pb-room[data-tab='office'] .pb-room-frame").first().click({ position: { x: 6, y: 40 } });
+  await expect(page.getByRole("tab", { name: /^Office/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: /Office alarms/ })).toBeVisible();
+  await expect(page.locator(".office-building")).toHaveCount(0);
+  await expect(page.locator(".pb-building")).toHaveCount(1);
+  await shot(page, testInfo, "building-small-office", ".office-tab");
 });
 
 test("with reduced motion the agents go to the new place at once", async ({ page }, testInfo) => {

@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS tasks(
   history_json TEXT NOT NULL DEFAULT '[]', changed_seq INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS tasks_goal ON tasks(goal_id);
-CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state);
+DROP INDEX IF EXISTS tasks_state;
+CREATE INDEX IF NOT EXISTS tasks_state_updated ON tasks(state, updated_at);
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, goal_id TEXT NOT NULL, task_id TEXT NOT NULL,
   sender TEXT NOT NULL, recipient TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
@@ -935,6 +936,20 @@ int OfficeStore::LeasedAppTasks() {
   const auto row =
       db_.QueryOne("SELECT COUNT(*) AS n FROM tasks WHERE kind = 'app' AND state = 'leased'");
   return row ? row->at("n").get<int>() : 0;
+}
+
+json OfficeStore::TaskCounts() {
+  constexpr std::int64_t kDoneWindowMs = 24LL * 60 * 60 * 1000;
+  std::lock_guard lock(mutex_);
+  const auto row = db_.QueryOne(
+      "SELECT (SELECT COUNT(*) FROM tasks WHERE state IN ('ready', 'waiting')) AS todo, "
+      "(SELECT COUNT(*) FROM tasks WHERE state = 'leased') AS doing, "
+      "(SELECT COUNT(*) FROM tasks WHERE state = 'done' AND updated_at >= ?) AS done",
+      {I(NowMs() - kDoneWindowMs)});
+  if (!row) {
+    return json{{"todo", 0}, {"doing", 0}, {"done", 0}};
+  }
+  return json{{"todo", row->at("todo")}, {"doing", row->at("doing")}, {"done", row->at("done")}};
 }
 
 std::optional<json> OfficeStore::AgentLocked(const std::string& id) {
