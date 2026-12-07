@@ -154,8 +154,11 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   const [runDetails, setRunDetails] = useState(null);
   const runPanel = useRef(null);
   const revealRun = useCallback(() => {
-    runPanel.current?.focus({ preventScroll: true });
-    runPanel.current?.scrollIntoView({ block: "start" });
+    const panel = runPanel.current;
+    // The reveal runs one frame after the run loads. Keep the focus if the operator already moved it into the run.
+    if (!panel || panel.contains(document.activeElement)) return;
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
   }, []);
   useEffect(() => {
     if (view !== "history" || !runDetails || runDetails.graph) return;
