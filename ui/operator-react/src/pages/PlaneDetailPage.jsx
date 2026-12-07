@@ -7,7 +7,8 @@ import { useOperator } from "../app/OperatorContext.jsx";
 import { pagePath } from "../app/routes.js";
 import { alertSeverityClass, browsingIndicatorCompact, browsingTraceCompact, compactSkillList, eventSeverityClass, instanceRole, interactionReasonMessage, runtimeIndicatorClass } from "../app/planeView.js";
 import { EmptyState, SummaryCard, statusDot } from "../components/common.jsx";
-import { PlaneRooms } from "./plane/PlaneBuildingSection.jsx";
+import { PlaneRooms, useNarrowScreen } from "./plane/PlaneBuildingSection.jsx";
+import { useOfficeStream } from "../app/useOfficeStream.js";
 import { PlaneKnowledgeTab } from "./plane/PlaneKnowledgeTab.jsx";
 import { PlaneOfficeTab } from "./plane/PlaneOfficeTab.jsx";
 
@@ -94,6 +95,10 @@ export function PlaneDetailPage() {
       (requestedTab === "office" && officeEnabled);
     if (available) setSelectedTab(requestedTab);
   }, [requestedTab, llmPlane, officeEnabled, setSelectedTab]);
+  // One office stream for the building section and the Office tab. A phone
+  // has no building section: it reads the office only for the Office tab.
+  const narrow = useNarrowScreen();
+  const office = useOfficeStream(selectedPlane || "", Boolean(selectedPlane) && officeEnabled && (!narrow || selectedTab === "office"));
   if (!selectedPlane || !planeRecord) {
     return (
       <section className="panel page-panel" aria-labelledby="plane-detail-title">
@@ -189,6 +194,9 @@ export function PlaneDetailPage() {
 
         <PlaneRooms
           planeName={selectedPlane}
+          narrow={narrow}
+          office={office.state}
+          officeFailed={Boolean(office.error)}
           llmPlane={llmPlane}
           officeEnabled={officeEnabled}
           selectedTab={selectedTab}
@@ -661,7 +669,7 @@ export function PlaneDetailPage() {
         ) : selectedTab === "knowledge" ? (
           <PlaneKnowledgeTab />
         ) : selectedTab === "office" ? (
-          <PlaneOfficeTab key={selectedPlane} planeName={selectedPlane} />
+          <PlaneOfficeTab key={selectedPlane} planeName={selectedPlane} stream={office} floorPlan={narrow} />
         ) : (
           <div className="dashboard-plane-detail-scroll">
             <div

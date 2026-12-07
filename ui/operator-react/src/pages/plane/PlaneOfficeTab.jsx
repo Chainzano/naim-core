@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../app/api.js";
 import { EmptyState } from "../../components/common.jsx";
 import {
@@ -12,9 +12,7 @@ import {
   TASK_BOARD_ROOM_ID,
   buildOfficeLayout,
   describeEvent,
-  eventsChangeState,
   isAgentRoom,
-  mergeLog,
   officeAlarms,
   officeApiPath,
   officeKeys,
@@ -44,11 +42,6 @@ import "../../office.css";
 // The Markdown renderer loads only when a goal has an answer.
 const GoalResult = lazy(() => import("./GoalResult.jsx"));
 
-const EVENT_WAIT_MS = 20000;
-const RETRY_MS = 5000;
-// The controller does not hold the event request of an office on a remote
-// node, so an empty answer can come at once. Then the next poll waits.
-const QUICK_POLL_PAUSE_MS = 2000;
 const WALK_SPEED = 140;
 const ACTIVE_GOAL_STATES = new Set(["planning", "running", "merging", "needs_input"]);
 const WORKING_STATES = new Set(["working", "merging", "planning"]);
@@ -377,10 +370,51 @@ function logKindClass(tone) {
   return "logbook-kind";
 }
 
-export function PlaneOfficeTab({ planeName }) {
-  const [state, setState] = useState(null);
-  const [error, setError] = useState("");
-  const [log, setLog] = useState([]);
+// The floor plan of the office: the people walk between the rooms. The plane
+// page shows it only when it does not draw the building section (a phone).
+function OfficeFloorPlan({ planeName, layout, positions, agents, orchestrator, tasks, colors }) {
+  const places = useWalkers(layout, positions);
+  return (
+    <section className="shield-section office-plan" aria-labelledby="office-plan-title">
+      <h3 className="shield-title" id="office-plan-title">
+        Floor plan <small>A figure is an agent. A lit door lamp: somebody is in the room. At a desk: the agent works with the model.</small>
+      </h3>
+      {/* On a narrow screen the building keeps a readable size and scrolls sideways. */}
+      <div className="office-building-scroll" tabIndex={0} role="region" aria-label="Office building, scrolls sideways">
+        <OfficeBuilding
+          planeName={planeName}
+          layout={layout}
+          places={places}
+          agents={agents}
+          orchestrator={orchestrator}
+          tasks={tasks}
+          colors={colors}
+        />
+      </div>
+      <ul className="office-legend">
+        <li>
+          <span className="office-legend-swatch" style={{ background: ORCHESTRATOR_COLOR }} aria-hidden="true" /> orchestrator
+        </li>
+        {Object.entries(colors).map(([role, color]) => (
+          <li key={role}>
+            <span className="office-legend-swatch" style={{ background: color }} aria-hidden="true" /> {role}
+          </li>
+        ))}
+        <li>Lamp over the head: lit = works, dashed = waits, none = free. ✕ = stopped. → = walks.</li>
+      </ul>
+    </section>
+  );
+}
+
+// The Office tab. `stream` is the office stream of the plane page
+// (useOfficeStream). With `floorPlan` the tab draws the office; without it the
+// building section over the tab is the drawing of the office.
+export function PlaneOfficeTab({ planeName, stream, floorPlan }) {
+  const { state, log, error: streamError, refresh } = stream;
+  // The error of the last refused request, with the office event number of
+  // that time. A new office event hides it: the office state changed since.
+  const [actionError, setActionError] = useState({ text: "", seq: null });
+  const error = (actionError.seq === (state?.last_seq ?? null) ? actionError.text : "") || streamError;
   const [goalText, setGoalText] = useState("");
   const [answers, setAnswers] = useState({});
   const [busy, setBusy] = useState("");
@@ -402,67 +436,16 @@ export function PlaneOfficeTab({ planeName }) {
     () => placePeople(layout, state?.agents || [], state?.orchestrator || {}),
     [layout, state?.agents, state?.orchestrator],
   );
-  const places = useWalkers(layout, positions);
-
-  const refresh = useCallback(async () => {
-    const next = await fetchJson(officeApiPath(planeName));
-    setState(next);
-    return next;
-  }, [planeName]);
-
-  useEffect(() => {
-    let stopped = false;
-    const controller = new AbortController();
-    const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
-    (async () => {
-      let after = null;
-      while (!stopped) {
-        try {
-          if (after === null) {
-            const first = await refresh();
-            const history = await fetchJson(officeApiPath(planeName, "log?limit=100"), { signal: controller.signal });
-            setLog(mergeLog([], history.log || []));
-            after = first.last_seq || 0;
-            setError("");
-          }
-          const asked = Date.now();
-          const batch = await fetchJson(
-            officeApiPath(planeName, `events?after=${after}&wait_ms=${EVENT_WAIT_MS}`),
-            { signal: controller.signal },
-          );
-          if (stopped) return;
-          const events = batch.events || [];
-          after = batch.last_seq ?? after;
-          setError("");
-          if (events.length === 0) {
-            if (Date.now() - asked < QUICK_POLL_PAUSE_MS) await wait(QUICK_POLL_PAUSE_MS);
-            continue;
-          }
-          setLog((current) => mergeLog(current, events));
-          if (eventsChangeState(events)) await refresh();
-        } catch (failure) {
-          if (stopped || failure?.name === "AbortError") return;
-          setError(failure?.message || "The office does not answer.");
-          after = null;
-          await wait(RETRY_MS);
-        }
-      }
-    })();
-    return () => {
-      stopped = true;
-      controller.abort();
-    };
-  }, [planeName, refresh]);
 
   const post = async (key, suffix, body) => {
     setBusy(key);
     try {
       await fetchJson(officeApiPath(planeName, suffix), { method: "POST", body: JSON.stringify(body) });
-      setError("");
+      setActionError({ text: "", seq: null });
       await refresh();
       return true;
     } catch (failure) {
-      setError(failure?.message || "The office refused the request.");
+      setActionError({ text: failure?.message || "The office refused the request.", seq: state?.last_seq ?? null });
       return false;
     } finally {
       setBusy("");
@@ -541,35 +524,18 @@ export function PlaneOfficeTab({ planeName }) {
         </section>
       ))}
 
-      <div className="office-plan-row">
-        <section className="shield-section office-plan" aria-labelledby="office-plan-title">
-          <h3 className="shield-title" id="office-plan-title">
-            Floor plan <small>A figure is an agent. A lit door lamp: somebody is in the room. At a desk: the agent works with the model.</small>
-          </h3>
-          {/* On a narrow screen the building keeps a readable size and scrolls sideways. */}
-          <div className="office-building-scroll" tabIndex={0} role="region" aria-label="Office building, scrolls sideways">
-            <OfficeBuilding
-              planeName={planeName}
-              layout={layout}
-              places={places}
-              agents={agents}
-              orchestrator={state.orchestrator}
-              tasks={Array.isArray(state.tasks) ? state.tasks : []}
-              colors={colors}
-            />
-          </div>
-          <ul className="office-legend">
-            <li>
-              <span className="office-legend-swatch" style={{ background: ORCHESTRATOR_COLOR }} aria-hidden="true" /> orchestrator
-            </li>
-            {Object.entries(colors).map(([role, color]) => (
-              <li key={role}>
-                <span className="office-legend-swatch" style={{ background: color }} aria-hidden="true" /> {role}
-              </li>
-            ))}
-            <li>Lamp over the head: lit = works, dashed = waits, none = free. ✕ = stopped. → = walks.</li>
-          </ul>
-        </section>
+      <div className={`office-plan-row${floorPlan ? "" : " is-keys-only"}`}>
+        {floorPlan ? (
+          <OfficeFloorPlan
+            planeName={planeName}
+            layout={layout}
+            positions={positions}
+            agents={agents}
+            orchestrator={state.orchestrator}
+            tasks={Array.isArray(state.tasks) ? state.tasks : []}
+            colors={colors}
+          />
+        ) : null}
         <KeyBoard
           keys={officeKeys(layout, agents, positions, priorities)}
           turns={applicationTurns(state.tasks, priorities)}

@@ -30,13 +30,12 @@
 .pb-work-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* WebKit paints all of a drawing again in each frame that has motion in it.
    The motion of many small people in many rooms makes the frames slow. Thus
-   only the machines of the overview move, and the Office tab shows the people
-   at work. When the Office tab is open, the overview does not move. */
+   in a large office only the machines move; the people of a small office
+   (is-lively) move too. */
 .pb-building { display: block; width: 100%; height: auto; will-change: transform; }
-.pb-building .art-person,
-.pb-building .art-person *,
-.pb-building .office-led,
-.pb-building.is-still * { animation: none !important; }
+.pb-building:not(.is-lively) .art-person,
+.pb-building:not(.is-lively) .art-person *,
+.pb-building:not(.is-lively) .office-led { animation: none !important; }
 .pb-sky { fill: #d7e3ea; }
 .pb-ground { fill: #b9c2b0; }
 .pb-roof { fill: var(--plate); }

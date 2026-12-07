@@ -84,6 +84,12 @@ const officeLog = [
   { seq: 40, kind: "approval", payload: { id: "approval-1", kind: "action", state: "pending", summary: "agent-2 wants to run file_delete" } },
 ];
 
+// The Office tab draws the office only when the plane page has no building
+// section: on a screen of 640 px or less. These tests check that drawing.
+test.beforeEach(async ({ page }, testInfo) => {
+  if (!testInfo.project.name.startsWith("phone-")) await page.setViewportSize({ width: 600, height: 1000 });
+});
+
 async function mockOffice(page, posts) {
   await installApiFixtures(page);
   let eventCalls = 0;

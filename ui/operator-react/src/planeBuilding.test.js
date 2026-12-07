@@ -60,6 +60,8 @@ describe("plane building", () => {
   it("counts the task board columns and the mail", () => {
     const tasks = ["ready", "queued", "leased", "running", "done", "failed", "cancelled"].map((state) => ({ state }));
     expect(taskCounts(tasks)).toEqual({ todo: 2, doing: 2, done: 1 });
+    // The counts of the office also count the tasks of closed goals.
+    expect(taskCounts([], { todo: 3, doing: "1", done: 310 })).toEqual({ todo: 3, doing: 1, done: 310 });
     const office = {
       approvals: [{ state: "pending" }, { state: "approved" }, {}],
       goals: [{ state: "needs_input" }, { state: "running" }],

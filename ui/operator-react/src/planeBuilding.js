@@ -111,8 +111,13 @@ export function workFloors(offices = [], max = MAX_OFFICES) {
   return { floors, hidden: offices.slice(max) };
 }
 
-// The columns of the task board.
-export function taskCounts(tasks = []) {
+// The columns of the task board. The office state lists only the tasks of
+// open goals; its `task_counts` (todo, doing, done in the last 24 hours) also
+// count the tasks of closed goals. Without them the board counts the list.
+export function taskCounts(tasks = [], officeCounts = null) {
+  if (officeCounts && typeof officeCounts === "object") {
+    return { todo: Number(officeCounts.todo) || 0, doing: Number(officeCounts.doing) || 0, done: Number(officeCounts.done) || 0 };
+  }
   const counts = { todo: 0, doing: 0, done: 0 };
   for (const task of tasks) {
     const state = task?.state;
