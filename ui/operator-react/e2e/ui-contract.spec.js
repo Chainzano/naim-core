@@ -5,7 +5,8 @@ import { installApiFixtures } from "./apiFixtures.js";
 // [URL path, screenshot name, page heading]
 const views = [
   ["/", "overview", "Fleet overview"],
-  ["/campus", "campus", "Plain view"],
+  ["/campus", "campus", "Avenues"],
+  ["/campus?view=plain", "campus-plain", "Plain view"],
   ["/planes", "planes", "Plane registry"],
   ["/planes/new", "plane-editor", "New plane"],
   ["/models", "models", "Model Library"],

@@ -1,33 +1,19 @@
 import { Link } from "react-router";
-import { campusPagePath, compactCount, statusRank, statusTone, worstStatus } from "../../campus.js";
+import { compactCount, statusTone, worstStatus } from "../../campus.js";
+import { plantTone, sortDistricts, sortPlants } from "../../campusCity.js";
 import { statusDot } from "../../components/common.jsx";
 
-function plantTone(plant) {
-  if (Number(plant.offline_nodes) > 0) return "is-critical";
-  if (Number(plant.hot_nodes) > 0) return "is-warning";
-  return Number(plant.node_count) > 0 ? "is-healthy" : "is-booting";
-}
-
 // Districts and plants of the site. The worst district comes first.
-export function CampusRail({ districts, plants, district, totals, selection, onSelect }) {
-  const sortedDistricts = [...districts].sort(
-    (left, right) =>
-      statusRank(worstStatus(left.statuses)) - statusRank(worstStatus(right.statuses)) ||
-      left.name.localeCompare(right.name),
-  );
+export function CampusRail({ districts, plants, district, totals, selection, hrefFor, onSelect }) {
+  const sortedDistricts = sortDistricts(districts);
   const shownPlants = district ? plants.filter((plant) => (plant.districts || []).includes(district)) : plants;
-  const sortedPlants = [...shownPlants].sort(
-    (left, right) =>
-      (Number(right.offline_nodes) || 0) - (Number(left.offline_nodes) || 0) ||
-      (Number(right.hot_nodes) || 0) - (Number(left.hot_nodes) || 0) ||
-      left.name.localeCompare(right.name),
-  );
+  const sortedPlants = sortPlants(shownPlants);
   return (
     <aside className="campus-rail panel" aria-label="Districts and plants">
       <div className="section-label">Districts</div>
       <ul className="campus-rail-list">
         <li>
-          <Link to={campusPagePath()} className={`campus-rail-item ${district ? "" : "is-active"}`} aria-current={district ? undefined : "page"}>
+          <Link to={hrefFor("")} className={`campus-rail-item ${district ? "" : "is-active"}`} aria-current={district ? undefined : "page"}>
             <span className="campus-rail-name">All districts</span>
             <span className="campus-rail-count">{totals.planes || 0}</span>
           </Link>
@@ -35,7 +21,7 @@ export function CampusRail({ districts, plants, district, totals, selection, onS
         {sortedDistricts.map((item) => (
           <li key={item.name}>
             <Link
-              to={campusPagePath(item.name)}
+              to={hrefFor(item.name)}
               className={`campus-rail-item ${district === item.name ? "is-active" : ""}`}
               aria-current={district === item.name ? "page" : undefined}
             >
