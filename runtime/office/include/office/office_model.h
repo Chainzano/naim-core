@@ -15,12 +15,17 @@ struct OfficeModelReply {
 };
 
 // The plane model for office turns. `request_class` is orchestrator or
-// background. Errors of the transport throw.
+// background. `response_format` is the structured output of the turn: a JSON
+// object (JsonObject()) or a json_schema format. Errors of the transport throw.
 class OfficeModel {
  public:
   virtual ~OfficeModel() = default;
   virtual OfficeModelReply Complete(const nlohmann::json& messages,
-                                    const std::string& request_class, int max_tokens) = 0;
+                                    const std::string& request_class, int max_tokens,
+                                    const nlohmann::json& response_format) = 0;
+
+  // The format of a turn that answers with any JSON object.
+  static nlohmann::json JsonObject() { return {{"type", "json_object"}}; }
 };
 
 }  // namespace naim::office

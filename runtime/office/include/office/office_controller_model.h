@@ -23,11 +23,12 @@ class OfficeControllerModel final : public OfficeModel {
   explicit OfficeControllerModel(Settings settings);
 
   OfficeModelReply Complete(const nlohmann::json& messages, const std::string& request_class,
-                            int max_tokens) override;
+                            int max_tokens, const nlohmann::json& response_format) override;
 
   // The chat request of the office. The office gives all context itself, so
   // the request is provided-only: no stored conversation and no web lookup.
-  static nlohmann::json BuildPayload(const nlohmann::json& messages, int max_tokens);
+  static nlohmann::json BuildPayload(const nlohmann::json& messages, int max_tokens,
+                                     const nlohmann::json& response_format);
 
   // The JSON object in a model answer: plain JSON, a fenced block, or the
   // first object in the text.

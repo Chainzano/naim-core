@@ -404,16 +404,22 @@ void EffectRules() {
   // the stored conversation and the web lookup.
   naim::controller::ProvidedContextPolicy().Validate(
       naim::office::OfficeControllerModel::BuildPayload(
-          json::array({{{"role", "user"}, {"content", "x"}}}), 64));
+          json::array({{{"role", "user"}, {"content", "x"}}}), 64,
+          naim::office::OfficeModel::JsonObject()));
 }
 
 // A scripted plane model for the full office cycle.
 class ScriptedModel final : public naim::office::OfficeModel {
  public:
-  OfficeModelReply Complete(const json& messages, const std::string& request_class,
-                            int) override {
+  OfficeModelReply Complete(const json& messages, const std::string& request_class, int,
+                            const json& response_format) override {
     const auto system = messages.at(0).at("content").get<std::string>();
     const auto user = messages.at(1).at("content").get<std::string>();
+    if (request_class == "orchestrator" && response_format.value("type", "") == "json_schema" &&
+        response_format.at("json_schema").at("schema").value("required", json()) ==
+            json::array({"cause"})) {
+      ++schema_formats_;
+    }
     if (request_class == "orchestrator") {
       return Reply(Orchestrator(user));
     }
@@ -435,6 +441,7 @@ class ScriptedModel final : public naim::office::OfficeModel {
   int peak() const { return peak_.load(); }
   int plans() const { return plans_.load(); }
   int schema_merges() const { return schema_merges_.load(); }
+  int schema_formats() const { return schema_formats_.load(); }
 
  private:
   static OfficeModelReply Reply(const json& object) {
@@ -458,9 +465,9 @@ class ScriptedModel final : public naim::office::OfficeModel {
     }
     if (user.starts_with("All tasks of the goal ended") &&
         user.find("result_schema") != std::string::npos) {
-      // The first result does not match the schema; the second one does.
-      return ++schema_merges_ == 1 ? json{{"status", "done"}, {"result", {{"cause", 5}}}}
-                                   : json{{"status", "done"}, {"result", {{"cause", "disk"}}}};
+      // The answer is the result. The first one does not match the schema (a
+      // model that does not keep the format); the second one does.
+      return ++schema_merges_ == 1 ? json{{"cause", 5}} : json{{"cause", "disk"}};
     }
     if (user.starts_with("All tasks of the goal ended")) {
       return {{"status", "done"}, {"result", "Light is on. Facts collected. Review passed."}};
@@ -497,6 +504,7 @@ class ScriptedModel final : public naim::office::OfficeModel {
   std::atomic<int> peak_{0};
   std::atomic<int> plans_{0};
   std::atomic<int> schema_merges_{0};
+  std::atomic<int> schema_formats_{0};
 };
 
 constexpr const char* kTestToken = "office-test-token";
@@ -535,7 +543,7 @@ json Call(naim::office::OfficeServer& server, const std::string& method, const s
 // The orchestrator forwards each dangerous action.
 class ForwardModel final : public naim::office::OfficeModel {
  public:
-  OfficeModelReply Complete(const json&, const std::string&, int) override {
+  OfficeModelReply Complete(const json&, const std::string&, int, const json&) override {
     const json answer{{"decision", "forward"}, {"reason", "the task needs it"}};
     return OfficeModelReply{answer, answer.dump(), 10};
   }
@@ -760,6 +768,8 @@ void GoalTasksAndResultSchema() {
          "the goal result does not match the schema: " + done.dump());
   Expect(done.at("failures") == 1 && scripted->schema_merges() == 2,
          "the result that did not match the schema was not merged again");
+  Expect(scripted->schema_formats() == 2,
+         "the merge turns did not ask for the result schema as structured output");
   Expect(scripted->plans() == 0, "the orchestrator planned a goal with given tasks");
 
   // The only task gives a result in the schema: the goal ends without a merge
@@ -778,6 +788,22 @@ void GoalTasksAndResultSchema() {
   Expect(json::parse(direct_done.at("result").get<std::string>()) == json{{"cause", "network"}} &&
              direct_done.at("failures") == 0 && scripted->schema_merges() == 2,
          "the task result in the schema did not become the goal result: " + direct_done.dump());
+
+  // A task without a result fails the goal; no merge turn makes up a result.
+  const auto lost = post({{"text", "Classify the power incident"},
+                          {"result_schema", schema},
+                          {"tasks", json::array({{{"key", "lost"},
+                                                  {"title", "Unknown work"},
+                                                  {"goal", "Classify the incident"},
+                                                  {"role", "researcher"}}})}},
+                         201);
+  const auto lost_path = "/v1/office/goals/" + lost.at("id").get<std::string>();
+  WaitFor([&] { return Call(server, "GET", lost_path).at("state") == "failed"; },
+          "the goal with a failed task did not fail");
+  const auto lost_failed = Call(server, "GET", lost_path);
+  Expect(lost_failed.at("result").get<std::string>().starts_with("Tasks without a result: lost") &&
+             scripted->schema_merges() == 2 && scripted->schema_formats() == 2,
+         "the goal with a failed task got a merge turn: " + lost_failed.dump());
   server.scheduler().Stop();
   std::filesystem::remove(path);
 }

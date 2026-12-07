@@ -59,7 +59,8 @@ json OfficeControllerModel::ExtractObject(const std::string& text) {
   return !parsed.is_discarded() && parsed.is_object() ? parsed : json(nullptr);
 }
 
-json OfficeControllerModel::BuildPayload(const json& messages, int max_tokens) {
+json OfficeControllerModel::BuildPayload(const json& messages, int max_tokens,
+                                         const json& response_format) {
   return {{"context_mode", "provided_only"},
           {"store", false},
           {"web_lookup_disabled", true},
@@ -67,13 +68,13 @@ json OfficeControllerModel::BuildPayload(const json& messages, int max_tokens) {
           {"max_tokens", max_tokens},
           {"temperature", 0.2},
           {"stream", false},
-          {"response_format", {{"type", "json_object"}}}};
+          {"response_format", response_format}};
 }
 
 OfficeModelReply OfficeControllerModel::Complete(const json& messages,
                                                  const std::string& request_class,
-                                                 int max_tokens) {
-  const auto payload = BuildPayload(messages, max_tokens);
+                                                 int max_tokens, const json& response_format) {
+  const auto payload = BuildPayload(messages, max_tokens, response_format);
   const auto target = ParseControllerEndpointTarget(settings_.controller_url);
   const std::string path =
       "/api/v1/planes/" + settings_.plane_name + "/interaction/chat/completions";
