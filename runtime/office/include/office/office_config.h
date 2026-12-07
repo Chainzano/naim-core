@@ -62,6 +62,16 @@ class OfficeConfig final {
     std::string name;
     std::vector<std::string> tools;
   };
+  // An `office.agents` entry: the free text of the operator about one agent
+  // (name, character, manner of speech, look). The model of the plane
+  // interprets it into the agent profile. Without `role` the entry is a
+  // universal agent: it takes the tasks of every role that has no fixed
+  // agents. With `role` the profile goes to the next agent of that role.
+  struct AgentEntry {
+    std::string role;
+    std::string text;
+  };
+  static constexpr const char* kUniversalRole = "universal";
 
   // `modules` are the NAIM modules of the plane (infer, knowledge, skills,
   // webgateway, voice, interaction); each gets a room.
@@ -88,6 +98,7 @@ class OfficeConfig final {
   // matches one of these rules is approved without the user.
   std::vector<AllowRule> dangerous_rules;
   std::vector<Room> rooms;
+  std::vector<AgentEntry> agents;
   std::vector<std::string> modules;
 };
 

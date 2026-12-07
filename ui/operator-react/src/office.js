@@ -342,12 +342,19 @@ export function roleColor(colors, role, state) {
   return colors[role] || OTHER_ROLE_COLOR;
 }
 
+// The name from the agent profile (`office.agents`), or an empty text while
+// the office model has not made the profile.
+export function agentName(agent) {
+  return agent?.profile_state === "ready" && typeof agent?.profile?.name === "string" ? agent.profile.name : "";
+}
+
 export function officeKeys(layout, agents = [], positions = {}, priorities = {}) {
   return agents.map((agent) => {
     const roomId = positions[agent.id]?.room;
     const home = roomId === REST_ROOM_ID;
     return {
       id: agent.id,
+      name: agentName(agent),
       role: agent.role,
       priority: priorities[agent.role] ?? LOWEST_ROLE_PRIORITY,
       state: agent.state,

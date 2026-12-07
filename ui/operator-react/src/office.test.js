@@ -10,6 +10,7 @@ import {
   officeApiPath,
   applicationTurns,
   officeKeys,
+  agentName,
   officeRoute,
   rolePriorities,
   roleColor,
@@ -180,6 +181,12 @@ describe("office view model", () => {
     expect(keys.map((key) => [key.id, key.home, key.where])).toEqual([["agent-1", true, "Rest room"], ["agent-2", false, "Hands"], ["agent-3", false, "Work office 1"]]);
     const priorities = rolePriorities([{ name: "researcher", priority: 0 }, { name: "writer" }]);
     expect(officeKeys(layout, agents, placePeople(layout, agents, {}), priorities).map((key) => key.priority)).toEqual([0, 100, 100]);
+  });
+
+  it("names an agent only by a ready profile", () => {
+    expect(agentName({ profile_state: "ready", profile: { name: "Mia" } })).toBe("Mia");
+    expect(agentName({ profile_state: "pending", profile: null, profile_text: "Mia" })).toBe("");
+    expect(agentName({ id: "agent-1" })).toBe("");
   });
 
   it("gives the roles of the office their own colors", () => {

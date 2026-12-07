@@ -24,7 +24,7 @@ class OfficeAgentRunner final {
   static constexpr int kMaxActionsPerTurn = 5;
 
  private:
-  nlohmann::json BuildMessages(const nlohmann::json& task, const std::string& agent_id,
+  nlohmann::json BuildMessages(const nlohmann::json& task, const nlohmann::json& agent,
                                const nlohmann::json& role, const nlohmann::json& goal,
                                const nlohmann::json& mailbox,
                                const nlohmann::json& actions) const;

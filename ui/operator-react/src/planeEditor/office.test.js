@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildDesiredStateV2FromForm } from "./desiredState.js";
 import { buildNewPlaneFormState, buildPlaneFormStateFromDesiredStateV2 } from "./formState.js";
-import { newOfficeRole } from "./office.js";
+import { newOfficeAgent, newOfficeRole } from "./office.js";
 import { validatePlaneV2Form } from "./validation.js";
 
 function officePlane() {
@@ -70,6 +70,56 @@ describe("plane editor office", () => {
     // A plane without a stored office gets none when the switch is off again.
     form.officeEnabled = false;
     expect(buildDesiredStateV2FromForm(form).office).toBeUndefined();
+  });
+
+  it("keeps the agents in free text, universal and of a role", () => {
+    const desiredState = officePlane();
+    desiredState.office = {
+      enabled: true,
+      limits: { max_agents: 4, max_active_workers: 2 },
+      roles: [{ name: "audit", prompt: "You check.", priority: 5, agents: 1 }],
+      agents: [{ text: "Mia: cheerful, likes cats." }, { role: "audit", text: "Short and exact." }],
+    };
+    const form = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(form.officeAgents).toEqual([
+      { role: "", text: "Mia: cheerful, likes cats." },
+      { role: "audit", text: "Short and exact." },
+    ]);
+    expect(validatePlaneV2Form(form).errors.filter((item) => item.startsWith("Office"))).toEqual([]);
+    expect(buildDesiredStateV2FromForm(form).office).toEqual(desiredState.office);
+
+    form.officeAgents = [];
+    expect(buildDesiredStateV2FromForm(form).office.agents).toBeUndefined();
+  });
+
+  it("refuses wrong agents", () => {
+    const form = buildPlaneFormStateFromDesiredStateV2(officePlane());
+    form.officeEnabled = true;
+    form.officeMaxAgents = "3";
+    form.officeMaxActiveWorkers = "1";
+    form.officeRoles = [
+      { ...newOfficeRole(), name: "audit", agents: "1", prompt: "You check." },
+      { ...newOfficeRole(), name: "writer", prompt: "You write." },
+      { ...newOfficeRole(), name: "universal", prompt: "Any work." },
+    ];
+    expect(validatePlaneV2Form(form).errors).toContain("Office role universal: the name is kept for the universal agents.");
+    form.officeRoles.pop();
+    form.officeAgents = [
+      { ...newOfficeAgent(), text: "" },
+      { ...newOfficeAgent(), text: "x".repeat(2001) },
+      { role: "writer", text: "A writer." },
+      { role: "audit", text: "First auditor." },
+      { role: "audit", text: "Second auditor." },
+      { ...newOfficeAgent(), text: "Third universal." },
+    ];
+    const errors = validatePlaneV2Form(form).errors.filter((item) => item.startsWith("Office agent"));
+    expect(errors).toEqual([
+      "Office agent #1: the description is required.",
+      "Office agent #2: the description must be at most 2000 characters.",
+      "Office agent #3: the role writer must have a fixed number of agents.",
+      "Office agents: the role audit has more descriptions than agents.",
+      "Office agents: the universal agents and the agents of the roles must not exceed office max agents.",
+    ]);
   });
 
   it("refuses wrong office values", () => {

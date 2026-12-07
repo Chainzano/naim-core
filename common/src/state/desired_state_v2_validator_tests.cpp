@@ -280,8 +280,11 @@ int desired_state_v2_validator_tests() {
         {"roles", json::array({{{"name", "operator"},
                                 {"prompt", "You run device actions."},
                                 {"tools", {"device_action"}},
-                                {"priority", 0}}})},
-        {"rooms", json::array({{{"name", "Hands"}, {"tools", {"device_action"}}}})}};
+                                {"priority", 0},
+                                {"agents", 1}}})},
+        {"rooms", json::array({{{"name", "Hands"}, {"tools", {"device_action"}}}})},
+        {"agents", json::array({{{"text", "Mia: cheerful, short sentences, likes cats."}},
+                                {{"role", "operator"}, {"text", "Strict: lists and checks."}}})}};
     auto with_office = llama_state;
     with_office["office"] = office;
     const auto state = RenderValid(with_office, "office");
@@ -383,6 +386,28 @@ int desired_state_v2_validator_tests() {
     });
     expect_invalid_office("office-unknown-policy",
                           [](json& o) { o["policies"]["internal"] = json::object(); });
+    expect_invalid_office("office-agent-empty-text",
+                          [](json& o) { o["agents"][0]["text"] = ""; });
+    expect_invalid_office("office-agent-long-text",
+                          [](json& o) { o["agents"][0]["text"] = std::string(2001, 'a'); });
+    expect_invalid_office("office-agent-unknown-field",
+                          [](json& o) { o["agents"][0]["look"] = "red"; });
+    expect_invalid_office("office-agent-role-without-agents",
+                          [](json& o) { o["roles"][0].erase("agents"); });
+    expect_invalid_office("office-agent-unknown-role",
+                          [](json& o) { o["agents"][1]["role"] = "nobody"; });
+    expect_invalid_office("office-agent-role-over-agents", [](json& o) {
+      o["agents"].push_back({{"role", "operator"}, {"text", "Second operator."}});
+    });
+    expect_invalid_office("office-agents-over-max-agents", [](json& o) {
+      o["limits"]["max_agents"] = 2;
+      o["limits"]["max_active_workers"] = 2;
+      o["agents"].push_back({{"text", "Third agent."}});
+    });
+    expect_invalid_office("office-role-universal-reserved",
+                          [](json& o) { o["roles"][0]["name"] = "universal"; });
+    expect_invalid_office("office-agents-not-array",
+                          [](json& o) { o["agents"] = "ten agents"; });
     auto compute = with_office;
     compute["plane_mode"] = "compute";
     compute.erase("model");

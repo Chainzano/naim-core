@@ -13,6 +13,8 @@
 #include <thread>
 
 #include "interaction/provided_context_policy.h"
+#include "office/office_agent_profiler.h"
+#include "office/office_agent_runner.h"
 #include "office/office_config.h"
 #include "office/office_controller_model.h"
 #include "office/office_database.h"
@@ -235,6 +237,206 @@ void FixedRoleAgents() {
   }
   store.ReconcileAgents();
   Expect(count_role("analysis") == 1, "the free extra agent was not removed");
+  std::filesystem::remove(path);
+}
+
+// A plane model that answers the profile turn and records the agent prompts.
+class ProfileModel final : public naim::office::OfficeModel {
+ public:
+  OfficeModelReply Complete(const json& messages, const std::string& request_class, int,
+                            const json& response_format) override {
+    const auto system = messages.at(0).at("content").get<std::string>();
+    const auto user = messages.at(1).at("content").get<std::string>();
+    if (response_format.value("type", "") == "json_schema" &&
+        response_format.at("json_schema").at("name") == "office_agent_profile") {
+      profile_class = request_class;
+      profile_user = user;
+      const json profile{{"name", "Mia"},
+                         {"summary", "A cheerful analyst."},
+                         {"personality", "Cheerful and exact."},
+                         {"speech_style", "Use short sentences."},
+                         {"emoji_style", "Cats and stars."},
+                         {"interests", {"cats", "charts"}},
+                         {"appearance",
+                          {{"description", "Red hair, green coat."},
+                           {"hair_color", "#CC3322"},
+                           {"eye_color", "green"},
+                           {"skin_tone", "#F2D3BD"},
+                           {"outfit_color", "#2E7D32"},
+                           {"accent_color", "#FFD54F"},
+                           {"hair_length", "long"},
+                           {"accessories", {"scarf"}}}}};
+      return OfficeModelReply{profile, profile.dump(), 50};
+    }
+    agent_system = system;
+    const json done{{"status", "done"}, {"result", "ok"}};
+    return OfficeModelReply{done, done.dump(), 10};
+  }
+
+  std::string profile_class;
+  std::string profile_user;
+  std::string agent_system;
+};
+
+// Universal agents and the profiles of `office.agents`: a fixed pool that
+// takes the tasks of each role without fixed agents, no agents on demand,
+// profiles that follow their text, and the persona in the agent prompt.
+void UniversalAgentsAndProfiles() {
+  const auto path = TempDb("universal");
+  const auto make = [](const json& agents) {
+    return OfficeConfig::FromJson(
+        json{{"limits", {{"max_agents", 6}}},
+             {"roles", json::array({{{"name", "audit"}, {"prompt", "You check."},
+                                     {"agents", 1}},
+                                    {{"name", "analysis"}, {"prompt", "You classify."}}})},
+             {"agents", agents}},
+        {"infer"});
+  };
+  const json entries = json::array({{{"text", "Mia: cheerful, short sentences."}},
+                                    {{"role", "audit"}, {"text", "Strict auditor, lists."}},
+                                    {{"text", "Leo: calm."}},
+                                    {{"text", "Ada: curious."}}});
+  auto config = make(entries);
+  Expect(config.agents.size() == 4 && config.agents[1].role == "audit" &&
+             config.ToJson().at("agents").size() == 4,
+         "the office config did not read office.agents");
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.SyncProfiles(config.agents);
+  store.ReconcileAgents();
+  const auto agents_of = [&](const std::string& home) {
+    std::vector<json> result;
+    for (const auto& agent : store.Agents()) {
+      if (agent.at("home_role") == home) {
+        result.push_back(agent);
+      }
+    }
+    return result;
+  };
+  auto universal = agents_of("universal");
+  auto audit = agents_of("audit");
+  Expect(store.Agents().size() == 4 && universal.size() == 3 && audit.size() == 1,
+         "the office did not start three universal agents and one audit agent");
+  Expect(universal[0].at("slot") == 0 && universal[1].at("slot") == 2 &&
+             universal[2].at("slot") == 3 && audit[0].at("slot") == 1 &&
+             universal[0].at("role") == "universal" &&
+             universal[0].at("profile_state") == "pending" &&
+             universal[0].at("profile_text") == "Mia: cheerful, short sentences.",
+         "the agents did not get the slots of their entries");
+  store.ReconcileAgents();
+  Expect(store.Agents().size() == 4, "a second reconcile changed the agents");
+
+  // Universal agents take the tasks of roles without fixed agents. With
+  // universal agents, no agent starts on demand: the fourth task waits.
+  std::vector<naim::office::OfficeLease> leases;
+  for (int i = 0; i < 3; ++i) {
+    store.CreateAppTask("analysis", "Classify", "maglev");
+  }
+  const auto waiting = store.CreateAppTask("researcher", "Read", "maglev");
+  while (auto lease = store.LeaseNextTask(6, 30)) {
+    leases.push_back(*lease);
+  }
+  Expect(leases.size() == 3 && store.Agents().size() == 4 &&
+             store.Task(waiting.at("id").get<std::string>())->at("state") == "ready",
+         "the universal agents did not take the tasks, or an agent started on demand");
+  for (const auto& lease : leases) {
+    Expect(lease.agent.at("home_role") == "universal", "a task did not go to a universal agent");
+    store.FinishAppTask(lease.task.at("id").get<std::string>(), lease.lease_id, true, "ok");
+  }
+  store.ReconcileAgents();
+  for (const auto& agent : agents_of("universal")) {
+    Expect(agent.at("role") == "universal", "a free universal agent kept the role of its task");
+  }
+  auto leased = store.LeaseNextTask(6, 30);
+  Expect(leased && leased->agent.at("home_role") == "universal", "the waiting task did not go");
+  store.FinishAppTask(leased->task.at("id").get<std::string>(), leased->lease_id, true, "ok");
+
+  // Profiles: a profile of an old text is not written; a changed text waits
+  // for the model again, the other profiles stay; failures end after the limit.
+  store.SetProfile(2, "Leo: calm.", json{{"name", "Leo"}});
+  store.SetProfile(0, "an old text", json{{"name", "Old"}});
+  auto changed = entries;
+  changed[0]["text"] = "Mia: cheerful, likes cats.";
+  store.SyncProfiles(make(changed).agents);
+  store.ReconcileAgents();
+  universal = agents_of("universal");
+  Expect(universal[0].at("profile_state") == "pending" &&
+             universal[0].at("profile_text") == "Mia: cheerful, likes cats." &&
+             universal[1].at("profile_state") == "ready" &&
+             universal[1].at("profile").at("name") == "Leo",
+         "the profiles did not follow their texts");
+  auto job = store.NextProfileJob();
+  Expect(job && job->at("slot") == 0 && job->at("role") == "", "the next profile job is wrong");
+  for (int i = 0; i < naim::office::OfficeAgentProfiler::kMaxAttempts; ++i) {
+    store.FailProfile(0, "Mia: cheerful, likes cats.", "no JSON",
+                      naim::office::OfficeAgentProfiler::kMaxAttempts, 0);
+  }
+  Expect(agents_of("universal")[0].at("profile_state") == "failed",
+         "the profile did not fail after the attempts");
+
+  // The profiler: the request, the profile and its normalization.
+  ProfileModel model;
+  naim::office::OfficeAgentProfiler profiler(model);
+  const auto profile = profiler.Interpret("", "Mia: cheerful, likes cats.", 1);
+  Expect(model.profile_class == "background" &&
+             model.profile_user.find("A universal agent") != std::string::npos &&
+             model.profile_user.find("likes cats") != std::string::npos,
+         "the profile turn is wrong: " + model.profile_user);
+  Expect(profile.at("name") == "Mia" && profile.at("appearance").at("hair_color") == "#CC3322" &&
+             profile.at("appearance").at("eye_color") == "#3A6FD8" &&
+             profile.at("appearance").at("hair_length") == "long",
+         "the profile was not normalized: " + profile.dump());
+  bool refused = false;
+  try {
+    naim::office::OfficeAgentProfiler::Normalize(json{{"name", " "}}, 0);
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Expect(refused, "a profile without a name was accepted");
+  const auto bare = naim::office::OfficeAgentProfiler::Normalize(json{{"name", "Bo"}}, 0);
+  Expect(bare.at("appearance").at("outfit_color") == "#E4572E" &&
+             bare.at("appearance").at("hair_length") == "medium" &&
+             bare.at("interests").empty(),
+         "a short profile did not get the defaults: " + bare.dump());
+  Expect(naim::office::OfficeAgentProfiler::Persona(json{{"profile_state", "failed"},
+                                                         {"profile_text", "Speak in rhymes."}})
+                 .find("The operator describes you so: Speak in rhymes.") != std::string::npos &&
+             naim::office::OfficeAgentProfiler::Persona(json::object()).empty(),
+         "the persona of an agent without a profile is wrong");
+
+  // The worker prompt has the name and the manner of speech of its agent.
+  store.SetProfile(0, "Mia: cheerful, likes cats.", profile);
+  store.CreateGoal("Find facts", "maglev", nullptr,
+                   json::array({{{"key", "facts"}, {"title", "Facts"}, {"goal", "Find facts"},
+                                 {"role", "researcher"}}}));
+  store.RefreshTasks();
+  const auto lease = store.LeaseNextTask(6, 30);
+  Expect(lease && lease->agent.at("slot") == 0, "the goal task did not go to the first agent");
+  const naim::office::OfficePolicy policy(config);
+  naim::office::OfficeAgentRunner runner(store, model, config, policy);
+  runner.Run(*lease);
+  Expect(model.agent_system.find("Your name: Mia.") != std::string::npos &&
+             model.agent_system.find("Use short sentences.") != std::string::npos &&
+             model.agent_system.find(" Leo (role universal") != std::string::npos,
+         "the worker prompt has no persona: " + model.agent_system);
+
+  // Fewer entries: the free universal agents of removed entries go, and the
+  // audit agent loses its profile.
+  store.SyncProfiles(make(json::array({{{"text", "Mia: cheerful, likes cats."}}})).agents);
+  store.ReconcileAgents();
+  Expect(agents_of("universal").size() == 1 && agents_of("audit").size() == 1 &&
+             agents_of("audit")[0].at("slot").is_null(),
+         "the office did not follow the removed entries");
+
+  // A role without fixed agents now: its former agent is an agent on demand,
+  // and with universal agents it goes.
+  store.SyncRoles(OfficeConfig::FromJson(
+                      json{{"roles", json::array({{{"name", "audit"}, {"prompt", "You check."}}})}},
+                      {"infer"})
+                      .CatalogRoles());
+  store.ReconcileAgents();
+  Expect(agents_of("audit").empty() && store.Agents().size() == 1,
+         "the former agent of a fixed role stayed: " + store.Agents().dump());
   std::filesystem::remove(path);
 }
 
@@ -839,12 +1041,14 @@ int office_runtime_tests() {
   LeasesAndRestart();
   AppTasksAndPriority();
   FixedRoleAgents();
+  UniversalAgentsAndProfiles();
   MessagesAndLoops();
   EffectRules();
   DangerousRulesAndInbox();
   FullCycle();
   GoalTasksAndResultSchema();
-  std::cout << "Office runtime: leases, restart, application tasks, mailboxes, loop detection, "
-               "effect rules, the orchestrator cycle, given goal tasks and result schemas passed\n";
+  std::cout << "Office runtime: leases, restart, application tasks, universal agents and "
+               "profiles, mailboxes, loop detection, effect rules, the orchestrator cycle, given "
+               "goal tasks and result schemas passed\n";
   return 0;
 }

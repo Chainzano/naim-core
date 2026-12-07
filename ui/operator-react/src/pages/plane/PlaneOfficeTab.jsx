@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../app/api.js";
 import { EmptyState } from "../../components/common.jsx";
 import {
+  agentName,
   BUILDING_LEFT,
   BUILDING_RIGHT,
   FLOOR_HEIGHT,
@@ -217,7 +218,7 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks
       <desc id="office-building-desc">
         {`Building section with stairs on the left. Orchestrator in ${roomName(orchestrator?.room || "orchestrator")}. `}
         {`Task board: ${boardCards.length} task cards. `}
-        {agents.map((agent) => `${agent.id} (${agent.role}, ${agent.state}) in ${roomName(agent.room)}`).join(". ")}
+        {agents.map((agent) => `${agentName(agent) || agent.id} (${agent.role}, ${agent.state}) in ${roomName(agent.room)}`).join(". ")}
       </desc>
       <path className="office-roof" d={`M ${BUILDING_LEFT - 10} ${ROOF_HEIGHT} L ${(BUILDING_LEFT + BUILDING_RIGHT) / 2} 8 L ${BUILDING_RIGHT + 10} ${ROOF_HEIGHT} Z`} />
       <text className="office-roof-label" x={(BUILDING_LEFT + BUILDING_RIGHT) / 2} y={ROOF_HEIGHT - 10}>
@@ -282,7 +283,7 @@ function OfficeBuilding({ planeName, layout, places, agents, orchestrator, tasks
             color={roleColor(colors, agent.role, agent.state)}
             label={agentLabel(agent.id)}
             state={agent.state}
-            title={`${agent.id} · ${agent.role} · ${agent.state}`}
+            title={`${agentName(agent) ? `${agentName(agent)} · ` : ""}${agent.id} · ${agent.role} · ${agent.state}`}
             delay={index * 1.3}
           />
         ) : null,
@@ -322,7 +323,7 @@ function KeyBoard({ keys, turns, colors }) {
               <span className="office-key-hook" aria-hidden="true" />
               <span className="office-key-cord" aria-hidden="true" />
               <span className="office-key-tag" style={{ background: roleColor(colors, key.role, key.state) }}>
-                <strong>{agentLabel(key.id)}</strong>
+                <strong>{key.name || agentLabel(key.id)}</strong>
                 <span>{key.where}</span>
                 <small>{`${key.role} · P${key.priority} · ${key.state} · ${key.tokens} tok`}</small>
               </span>

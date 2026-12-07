@@ -100,6 +100,7 @@ export const FIELD_INFO = {
   officeMaxAgents: "The office starts at most this number of agents (1 to 32).",
   officeMaxActiveWorkers: "At most this number of agents work at the same time (1 to 16). An application task also takes one place.",
   officeRolePriority: "0 is the most important role. A free agent takes the ready task of the role with the lowest number first; equal numbers go by age.",
+  officeAgents: "Describe each agent in free text: name, character, manner of speech, emoji, look. The office model makes the agent profile from the text when the office starts; the clients of the plane show the agent with it. A text without a role is a universal agent that takes the tasks of each role without fixed agents. A text with a role goes to the next agent of that role. The text changes only the manner and the look, not the tools or the rules.",
   officeRoleAgents: "A fixed number of agents of the role. The office keeps exactly this number, removes free extra agents and gives the tasks of the role only to them. For SampleApp, use the number of Head workers of the role. Empty: the office starts agents when tasks wait.",
   maglevServiceEnabled: "Enable the Maglev discovery helper app. It publishes model and capability hints but does not own Maglev auth, mesh, KV, Skills, prompts, or relay traffic.",
   securedConnectionEnabled: "Require HTTPS/TLS plus SSH key authentication for users explicitly selected from User Storage.",

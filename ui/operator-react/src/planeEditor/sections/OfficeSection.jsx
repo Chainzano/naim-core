@@ -1,11 +1,11 @@
 import { FIELD_INFO } from "../constants.js";
 import { FieldHint, InfoLabel, SectionHeader, updatePlaneDialogForm } from "../controls.jsx";
-import { OFFICE_MAX_ROLES, newOfficeRole } from "../office.js";
+import { OFFICE_AGENT_TEXT_LIMIT, OFFICE_MAX_AGENT_ENTRIES, OFFICE_MAX_ROLES, newOfficeAgent, newOfficeRole } from "../office.js";
 import { usePlaneForm } from "../PlaneFormContext.jsx";
 
-// The agent office of an LLM plane: the switch, the agent limits and the
-// roles with their priority. Priority 0 is the most important role: the task
-// board gives its ready tasks to agents first.
+// The agent office of an LLM plane: the switch, the agent limits, the roles
+// with their priority, and the agents in free text. Priority 0 is the most
+// important role: the task board gives its ready tasks to agents first.
 export function OfficeSection() {
   const { bindCheck, bindNumber, fieldError, form, setDialog } = usePlaneForm();
   if (form.planeMode !== "llm") {
@@ -14,6 +14,9 @@ export function OfficeSection() {
   const roles = Array.isArray(form.officeRoles) ? form.officeRoles : [];
   const limitError = fieldError("Office max agents", "Office active workers");
   const roleError = fieldError("Office role", "Office roles");
+  const agents = Array.isArray(form.officeAgents) ? form.officeAgents : [];
+  const agentError = fieldError("Office agent", "Office agents");
+  const fixedRoles = roles.filter((role) => String(role.agents ?? "").trim() && String(role.name || "").trim());
 
   function setRoles(update) {
     updatePlaneDialogForm(setDialog, (current) => ({
@@ -24,6 +27,17 @@ export function OfficeSection() {
   function updateRole(index, field, value) {
     setRoles((current) =>
       current.map((role, position) => (position === index ? { ...role, [field]: value } : role)),
+    );
+  }
+  function setAgents(update) {
+    updatePlaneDialogForm(setDialog, (current) => ({
+      ...current,
+      officeAgents: update(Array.isArray(current.officeAgents) ? current.officeAgents : []),
+    }));
+  }
+  function updateAgent(index, field, value) {
+    setAgents((current) =>
+      current.map((agent, position) => (position === index ? { ...agent, [field]: value } : agent)),
     );
   }
 
@@ -136,6 +150,64 @@ export function OfficeSection() {
             </button>
           </div>
           <FieldHint message={roleError} severity="error" />
+          <div className="plane-office-agents-heading">
+            <InfoLabel info={FIELD_INFO.officeAgents}>Agents</InfoLabel>
+            <span className="plane-form-section-copy">
+              {agents.filter((agent) => !String(agent.role || "").trim()).length} universal
+            </span>
+          </div>
+          {agents.map((agent, index) => (
+            <div key={`office-agent-${index}`} className="plane-form-section plane-office-agent">
+              <div className="plane-form-grid plane-form-grid-extra-app-heading">
+                <label className="field-label">
+                  <span>Role</span>
+                  <select
+                    className="text-input"
+                    value={agent.role || ""}
+                    onChange={(event) => updateAgent(index, "role", event.target.value)}
+                  >
+                    <option value="">Universal</option>
+                    {fixedRoles.map((role) => (
+                      <option key={role.name} value={role.name}>
+                        {role.name}
+                      </option>
+                    ))}
+                    {agent.role && !fixedRoles.some((role) => role.name === agent.role) ? (
+                      <option value={agent.role}>{agent.role}</option>
+                    ) : null}
+                  </select>
+                </label>
+                <button
+                  className="ghost-button"
+                  type="button"
+                  onClick={() => setAgents((current) => current.filter((_, position) => position !== index))}
+                >
+                  Remove
+                </button>
+              </div>
+              <label className="field-label">
+                <span>Description</span>
+                <textarea
+                  className="editor-textarea plane-form-textarea"
+                  maxLength={OFFICE_AGENT_TEXT_LIMIT}
+                  placeholder="Mia: cheerful, short sentences, likes cats and charts, red hair, green coat."
+                  value={agent.text}
+                  onChange={(event) => updateAgent(index, "text", event.target.value)}
+                />
+              </label>
+            </div>
+          ))}
+          <div className="plane-form-section-actions">
+            <button
+              className="ghost-button"
+              type="button"
+              disabled={agents.length >= OFFICE_MAX_AGENT_ENTRIES}
+              onClick={() => setAgents((current) => [...current, newOfficeAgent()])}
+            >
+              Add agent
+            </button>
+          </div>
+          <FieldHint message={agentError} severity="error" />
         </>
       ) : null}
     </>
