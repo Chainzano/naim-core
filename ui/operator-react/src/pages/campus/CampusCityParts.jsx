@@ -2,30 +2,9 @@ import { memo } from "react";
 import { buildingHeight, buildingMark } from "../../campusCity.js";
 import { workingShare } from "../../campus.js";
 
-// Shared parts of the campus city: the defs of the wall patterns, one
-// building of a skyline, a cooling tower and the lamps of a district.
-
-// Patterns of the walls; the CSS fills refer to them by id.
-export function CityDefs() {
-  return (
-    <svg className="campus-defs" aria-hidden="true" focusable="false">
-      <defs>
-        <pattern id="campus-w-off" width="4" height="5" patternUnits="userSpaceOnUse">
-          <rect width="4" height="5" className="campus-wall" />
-          <rect x="1" y="1.2" width="2" height="2.4" className="campus-window" />
-        </pattern>
-        <pattern id="campus-w-on" width="4" height="5" patternUnits="userSpaceOnUse">
-          <rect width="4" height="5" className="campus-wall" />
-          <rect x="1" y="1.2" width="2" height="2.4" className="campus-window is-lit" />
-        </pattern>
-        <pattern id="campus-hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-          <rect width="4" height="4" className="campus-wall is-shade" />
-          <line x1="0" y1="0" x2="0" y2="4" className="campus-hatch-line" />
-        </pattern>
-      </defs>
-    </svg>
-  );
-}
+// Shared parts of the campus city: one building of a skyline, a cooling
+// tower and the lamps of a district. Skyline buildings use solid fills: SVG
+// pattern fills on thousands of rects made WebKit take seconds to paint.
 
 // One building of a skyline. Height = agents (log), lit part = working share,
 // roof marker = alarm or slow, paper = needs the operator.

@@ -1,7 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_LABELS, compactCount, workingShare } from "../../campus.js";
 import { CampusAvenues } from "./CampusAvenues.jsx";
-import { CityDefs } from "./CampusCityParts.jsx";
 import { CampusDistrictStreet } from "./CampusDistrictStreet.jsx";
 
 // Below this width the site shows district cards and a district shows the list.
@@ -168,7 +167,6 @@ export function CampusScene({
           onPointerLeave={() => setHover(null)}
           onClick={onClick}
         >
-          <CityDefs />
           <h3 id="campus-city-title" className="campus-city-title">{district ? `Street of ${district}` : "Avenues"}</h3>
           {city}
           {compact ? null : <Legend district={Boolean(district)} />}
