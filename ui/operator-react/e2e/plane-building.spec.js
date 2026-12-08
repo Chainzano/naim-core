@@ -283,6 +283,12 @@ test("a small office moves its people, counts the done tasks, and the Rest room 
   await expect(building).toContainText("UNIVERSAL · OFFICE 1");
   await expect(building).not.toContainText(/(ACTION|ANALYSIS) · OFFICE/);
   await expect(page.locator("svg.pb-building title").filter({ hasText: /^agent-7 · / })).toHaveText("agent-7 · action · working");
+  // An agent at its desk has the colour of the role of its task, not the
+  // colour of the universal office.
+  const headFill = (id) =>
+    page.locator("svg.pb-building g").filter({ has: page.locator("title", { hasText: new RegExp(`^${id} · `) }) }).last().locator(".office-head").first().getAttribute("fill");
+  const [action, analysis, free] = await Promise.all([headFill("agent-7"), headFill("agent-8"), headFill("agent-9")]);
+  expect(new Set([action, analysis, free]).size).toBe(3);
   await expect(building).toContainText("Done 24h");
   await expect(building).toContainText("310");
   await expect(page.locator(".pb-building")).toHaveClass(/is-lively/);

@@ -441,19 +441,77 @@
   background: #f5dcd8;
 }
 
+/* The whole card is one button: it opens the goal. */
+.office-card-button {
+  display: flex;
+  flex: 1;
+  align-items: stretch;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.office-card-button:hover .office-card-title {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.office-card-button:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* The punch time of the card: hours and minutes over the day. */
 .office-card-band {
   display: flex;
+  flex-direction: column;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   width: 72px;
   padding: 4px;
   background: var(--blue);
   color: #fff;
   font-family: var(--font-mono);
-  font-size: .8rem;
-  overflow-wrap: anywhere;
   text-align: center;
+}
+
+.office-card-band time {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+
+.office-card-band small {
+  font-size: .72rem;
+  text-transform: uppercase;
+}
+
+.office-card-title {
+  overflow-wrap: anywhere;
+}
+
+.office-card-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-dim);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.office-card-summary.is-writing,
+.office-goal-summary.is-writing {
+  font-style: italic;
 }
 
 .office-card.is-done .office-card-band {
@@ -477,9 +535,88 @@
   padding: 8px 10px;
 }
 
-.office-card-body .ghost-button {
-  justify-self: start;
-  width: auto;
+/* The goal popup: the full time card. The selector has the modal card class
+   too, so it wins over the modal card rules of styles.css. */
+.modal-card.office-goal-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  background: var(--paper);
+  color: var(--text);
+}
+
+.office-goal-dialog::backdrop {
+  background: rgba(20, 22, 20, 0.72);
+}
+
+.office-goal-dialog-body {
+  display: grid;
+  gap: 10px;
+  padding: 20px 20px 8px;
+}
+
+.office-goal-dialog h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.office-goal-dialog h3 {
+  margin: 6px 0 0;
+  font-family: var(--font-head);
+  font-size: .85rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.office-goal-summary,
+.office-goal-question {
+  margin: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.office-goal-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: .88rem;
+}
+
+.office-goal-facts dt {
+  color: var(--text-dim);
+}
+
+.office-goal-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.office-goal-facts dd.is-code {
+  font-family: var(--font-mono);
+}
+
+.office-goal-text {
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #00000010;
+  font-family: var(--font-mono);
+  font-size: .82rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.office-goal-dialog-actions {
+  position: sticky;
+  bottom: 0;
+  justify-content: flex-end;
+  padding: 12px 20px 16px;
+  background: var(--paper);
+  box-shadow: 0 -1px 0 var(--paper-edge);
 }
 
 .office-item-head {
@@ -620,9 +757,12 @@
   color: var(--text-dim);
 }
 
+/* The shared log scrolls inside the logbook page. It draws its own ruled
+   lines and moves them with the text, so each row stays on its line. */
 .office-log {
   max-height: 420px;
   overflow-y: auto;
+  background: var(--paper) var(--logbook-rule) 0 0 / 100% 28px local;
 }
 
 /* The key board goes under the plan until the plan has its full width. */

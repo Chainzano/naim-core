@@ -35,12 +35,42 @@ const officeState = {
     { id: "agent-4", role: "writer", state: "idle", room: "agent:agent-4", task_id: null, tokens: 2300 },
   ],
   goals: [
-    { id: "goal-1", state: "running", text: "Prepare the evening scene and report the open defects of the release." },
-    { id: "goal-2", state: "needs_input", text: "Order new filters for the air cleaner.", question: "Which shop do you use for filters?" },
+    {
+      id: "goal-1",
+      state: "running",
+      origin: "operator",
+      text: "Prepare the evening scene and report the open defects of the release.",
+      card_state: "ready",
+      card_title: "Evening scene and release defects",
+      card_summary: "Set the evening light scene and list the defects that are still open in the release.",
+      created_at: Date.UTC(2026, 11, 8, 17, 42),
+      updated_at: Date.UTC(2026, 11, 8, 17, 44),
+      task_count: 3,
+      done_count: 1,
+      rounds: 1,
+      tokens: 5120,
+    },
+    {
+      id: "goal-2",
+      state: "needs_input",
+      origin: "sampleapp",
+      text: "SampleApp sampleapp.streaming-risk-assessment (analysis-7)",
+      question: "Which shop do you use for filters?",
+      card_state: "pending",
+      created_at: Date.UTC(2026, 11, 8, 17, 40),
+    },
     {
       id: "goal-3",
       state: "done",
+      origin: "operator",
       text: "Collect the weather for tomorrow.",
+      card_state: "ready",
+      card_title: "Weather for tomorrow",
+      card_summary: "Find the forecast for tomorrow and say if rain is likely.",
+      created_at: Date.UTC(2026, 11, 8, 9, 15),
+      updated_at: Date.UTC(2026, 11, 8, 9, 16),
+      task_count: 1,
+      done_count: 1,
       result: [
         "## Weather for tomorrow",
         "",
@@ -170,8 +200,52 @@ test("the plane office shows the building, goals, approvals and the shared log",
   ]);
   await expect(page.getByRole("list", { name: "Office annunciator" }).locator(".annunciator-window.is-red")).toHaveCount(1);
   await expect(page.getByText("Orchestrator check: The files are older")).toBeVisible();
-  // The answer of a goal is Markdown: a heading, bold text, a table and a list.
-  const answer = page.locator(".office-card.is-done .office-result");
+  // A time card shows the punch time, the title and the short summary of the
+  // office. The card of a new goal tells that the summary is not ready yet.
+  const cards = page.locator(".office-card");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.first().locator(".office-card-title")).toHaveText("Evening scene and release defects");
+  await expect(cards.first().locator(".office-card-band time")).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(cards.first().locator(".office-card-summary")).toHaveText(/Set the evening light scene/);
+  await expect(cards.nth(1).locator(".office-card-summary.is-writing")).toBeVisible();
+  await expect(page.locator(".office-cards")).not.toContainText("goal-1");
+  await expect(page.locator(".office-cards .office-result")).toHaveCount(0);
+  // The rows of the logbook stand on the ruled lines: 28px rows from the top
+  // padding, and the ruled line (20px under the top of a row) is at the
+  // baseline of the text or just under it. An empty inline block ends at the
+  // baseline. The old lines were 7px above the baseline, through the letters.
+  const rows = await page.locator(".office-logbook").evaluate((book) => {
+    const top = book.getBoundingClientRect().top;
+    return [book.querySelector(".logbook-title"), ...book.querySelectorAll(".office-log li")].map((row) => {
+      const probe = document.createElement("span");
+      probe.style.cssText = "display:inline-block;width:0;height:0";
+      row.prepend(probe);
+      const rowTop = row.getBoundingClientRect().top - top;
+      const baseline = probe.getBoundingClientRect().bottom - top;
+      probe.remove();
+      return { grid: Math.round(rowTop - 14) % 28, line: Math.round(rowTop + 20 - baseline) };
+    });
+  });
+  for (const row of rows) {
+    expect(row.grid).toBe(0);
+    expect(row.line).toBeGreaterThanOrEqual(0);
+    expect(row.line).toBeLessThanOrEqual(3);
+  }
+  if (reviewDir) {
+    await page.locator(".office-cards").screenshot({ path: `${reviewDir}/office-goal-cards-${testInfo.project.name}.png` });
+    await page.locator(".office-logbook").screenshot({ path: `${reviewDir}/office-logbook-${testInfo.project.name}.png` });
+  }
+
+  // A click on a card opens the full goal. The answer of a goal is Markdown:
+  // a heading, bold text, a table and a list.
+  await cards.nth(2).getByRole("button").click();
+  const dialog = page.getByRole("dialog", { name: "Weather for tomorrow" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("goal-3");
+  await expect(dialog).toContainText("Collect the weather for tomorrow.");
+  await expect(dialog).toContainText("1 of 1");
+  await expect(dialog.getByRole("button", { name: "Cancel goal" })).toHaveCount(0);
+  const answer = dialog.locator(".office-result");
   await expect(answer.getByRole("heading", { name: "Weather for tomorrow" })).toBeVisible();
   await expect(answer.locator("strong", { hasText: "Light rain" })).toBeVisible();
   await expect(answer.getByRole("columnheader", { name: "Temperature" })).toBeVisible();
@@ -180,8 +254,21 @@ test("the plane office shows the building, goals, approvals and the shared log",
   await expect(answer).not.toContainText("**");
   await expect(answer).not.toContainText("|---");
   if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/office-goal-dialog-${testInfo.project.name}.png` });
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // The popup of an open goal has the Cancel button.
+  await cards.first().getByRole("button").click();
+  const running = page.getByRole("dialog", { name: "Evening scene and release defects" });
+  await expect(running).toContainText("5,120");
+  await running.getByRole("button", { name: "Cancel goal" }).click();
+  await expect.poll(() => posts.find((item) => item.path.endsWith("/goals/goal-1/cancel"))?.body).toEqual({});
+  await running.getByRole("button", { name: "Close" }).click();
+  await expect(running).toHaveCount(0);
+  if (reviewDir) {
     await page.screenshot({ path: `${reviewDir}/office-${testInfo.project.name}.png`, fullPage: true });
-    await page.locator(".office-cards").screenshot({ path: `${reviewDir}/office-goal-answer-${testInfo.project.name}.png` });
   }
 
   await page.getByLabel("Goal", { exact: true }).fill("Check the doors and report which are open.");

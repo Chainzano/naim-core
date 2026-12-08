@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOfficeLayout,
+  cardTime,
   describeEvent,
+  goalCard,
   eventsChangeState,
   HANDS_ROOM_ID,
   KNOWLEDGE_ROOM_ID,
@@ -246,5 +248,37 @@ describe("office view model", () => {
         approvals: [{ state: "pending" }, { state: "approved" }],
       }),
     ).toEqual({ agents: 2, activeWorkers: 1, runningGoals: 2, waitingApprovals: 1 });
+  });
+
+  it("makes the time card of a goal", () => {
+    // The office wrote the card.
+    expect(
+      goalCard({ id: "goal-1", text: "SampleApp sampleapp.event-pattern.admission (analysis-1)", card_state: "ready", card_title: "Check the new event pattern", card_summary: "Decide if the pattern goes to the library." }),
+    ).toEqual({ title: "Check the new event pattern", summary: "Decide if the pattern goes to the library.", writing: false });
+    // The office still writes the card: the first line of the text, no summary yet.
+    expect(goalCard({ id: "goal-2", text: "SampleApp sampleapp.streaming-risk-assessment (analysis-2)\nmore", card_state: "pending" })).toEqual({
+      title: "SampleApp sampleapp.streaming-risk-assessment (analysis-2)",
+      summary: "",
+      writing: true,
+    });
+    // A goal of an older office or a failed card: the text is the summary.
+    const old = goalCard({ id: "goal-3", text: "Collect the weather\nfor  tomorrow.", card_state: "" });
+    expect(old).toEqual({ title: "Collect the weather", summary: "Collect the weather for tomorrow.", writing: false });
+    expect(goalCard({ id: "goal-4", text: "Short goal", card_state: "failed" })).toEqual({ title: "Short goal", summary: "", writing: false });
+    expect(goalCard({ id: "goal-5", text: "" }).title).toBe("goal-5");
+    const long = goalCard({ id: "goal-6", text: "x".repeat(500) });
+    expect(long.title).toHaveLength(80);
+    expect(long.summary).toHaveLength(200);
+  });
+
+  it("formats the punch time of a card", () => {
+    const ms = Date.UTC(2026, 11, 8, 14, 5, 9);
+    const time = cardTime(ms);
+    expect(time.time).toMatch(/^\d{2}:\d{2}$/);
+    expect(time.day).toMatch(/^\d{2} \w{3}$/);
+    expect(time.iso).toBe("2026-12-08T14:05:09.000Z");
+    expect(time.full).toContain("2026");
+    expect(cardTime(0)).toEqual({ time: "--:--", day: "", full: "", iso: "" });
+    expect(cardTime(undefined).time).toBe("--:--");
   });
 });

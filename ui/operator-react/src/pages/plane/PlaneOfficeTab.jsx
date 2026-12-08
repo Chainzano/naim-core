@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson } from "../../app/api.js";
 import { EmptyState } from "../../components/common.jsx";
 import {
@@ -38,13 +38,10 @@ import {
   SeatedBody,
   StandingBody,
 } from "../../components/OfficeArt.jsx";
+import OfficeGoalRack from "./OfficeGoalRack.jsx";
 import "../../office.css";
 
-// The Markdown renderer loads only when a goal has an answer.
-const GoalResult = lazy(() => import("./GoalResult.jsx"));
-
 const WALK_SPEED = 140;
-const ACTIVE_GOAL_STATES = new Set(["planning", "running", "merging", "needs_input"]);
 const WORKING_STATES = new Set(["working", "merging", "planning"]);
 
 function prefersReducedMotion() {
@@ -589,27 +586,11 @@ export function PlaneOfficeTab({ planeName, stream, floorPlan }) {
         {(state.goals || []).length === 0 ? (
           <p className="office-empty">No goals yet.</p>
         ) : (
-          <ul className="office-cards">
-            {state.goals.map((goal) => (
-              <li key={goal.id} className={`office-card is-${goal.state}`}>
-                <span className="office-card-band">{goal.id}</span>
-                <div className="office-card-body">
-                  <div className="office-item-head">
-                    <strong>{goal.text}</strong>
-                    <span className={`office-tag is-${goal.state}`}>{goal.state}</span>
-                  </div>
-                  {goal.result ? (
-                    <Suspense fallback={<p className="office-result is-plain">{goal.result}</p>}>
-                      <GoalResult text={goal.result} />
-                    </Suspense>
-                  ) : null}
-                  {ACTIVE_GOAL_STATES.has(goal.state) ? (
-                    <button className="ghost-button compact-button" type="button" disabled={busy !== ""} onClick={() => post(`cancel-${goal.id}`, `goals/${goal.id}/cancel`, {})}>Cancel goal</button>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
+          <OfficeGoalRack
+            goals={state.goals}
+            busy={busy}
+            onCancel={(goal) => post(`cancel-${goal.id}`, `goals/${goal.id}/cancel`, {})}
+          />
         )}
       </section>
 

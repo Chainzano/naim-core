@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS events(
   // the `office.agents` entry of the agent.
   AddColumnIfMissing("agents", "home_role", "TEXT NOT NULL DEFAULT ''");
   AddColumnIfMissing("agents", "slot", "INTEGER");
+  // The card of a goal for the operator: `card_state` is empty for a goal of
+  // an older office (no card), else pending, ready or failed.
+  AddColumnIfMissing("goals", "card_state", "TEXT NOT NULL DEFAULT ''");
+  AddColumnIfMissing("goals", "card_title", "TEXT NOT NULL DEFAULT ''");
+  AddColumnIfMissing("goals", "card_summary", "TEXT NOT NULL DEFAULT ''");
+  AddColumnIfMissing("goals", "card_attempts", "INTEGER NOT NULL DEFAULT 0");
+  AddColumnIfMissing("goals", "card_next_at", "INTEGER NOT NULL DEFAULT 0");
+  db_.ExecScript("CREATE INDEX IF NOT EXISTS goals_card ON goals(card_state, created_at)");
 }
 
 void OfficeStore::AddColumnIfMissing(const std::string& table, const std::string& column,
@@ -263,6 +271,60 @@ void OfficeStore::FailProfile(int slot, const std::string& text, const std::stri
              {state, Clip(error, 400), I(attempts), I(NowMs() + retry_ms * attempts), I(NowMs()),
               I(slot)});
     AppendEventLocked("profile", {{"slot", slot}, {"state", state}});
+  });
+}
+
+std::optional<json> OfficeStore::NextCardJob(std::int64_t max_age_ms) {
+  std::lock_guard lock(mutex_);
+  const auto now = NowMs();
+  const auto expired =
+      db_.Exec("UPDATE goals SET card_state = 'failed' WHERE card_state = 'pending' AND "
+               "created_at < ?",
+               {I(now - max_age_ms)});
+  if (expired > 0) {
+    AppendEventLocked("card", {{"state", "expired"}, {"count", expired}});
+  }
+  // The newest goal first: after a pause the new goals of the list get their
+  // cards before the old ones.
+  const auto goal = db_.QueryOne(
+      "SELECT id, text FROM goals WHERE card_state = 'pending' AND card_next_at <= ? "
+      "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      {I(now)});
+  if (!goal) {
+    return std::nullopt;
+  }
+  json job{{"id", goal->at("id")}, {"text", goal->at("text")}, {"tasks", json::array()}};
+  for (const auto& task :
+       db_.Query("SELECT title, goal FROM tasks WHERE goal_id = ? ORDER BY created_at, id LIMIT 3",
+                 {goal->at("id").get<std::string>()})) {
+    job["tasks"].push_back({{"title", task.at("title")}, {"goal", task.at("goal")}});
+  }
+  return job;
+}
+
+void OfficeStore::SetCard(const std::string& goal_id, const json& card) {
+  Transaction([&] {
+    const auto changed = db_.Exec(
+        "UPDATE goals SET card_state = 'ready', card_title = ?, card_summary = ? WHERE id = ?",
+        {card.value("title", std::string()), card.value("summary", std::string()), goal_id});
+    if (changed > 0) {
+      AppendEventLocked("card", {{"id", goal_id}, {"state", "ready"}});
+    }
+  });
+}
+
+void OfficeStore::FailCard(const std::string& goal_id, const std::string& error,
+                           int max_attempts, std::int64_t retry_ms) {
+  Transaction([&] {
+    const auto row = db_.QueryOne("SELECT card_attempts FROM goals WHERE id = ?", {goal_id});
+    if (!row) {
+      return;
+    }
+    const auto attempts = row->at("card_attempts").get<int>() + 1;
+    const std::string state = attempts >= max_attempts ? "failed" : "pending";
+    db_.Exec("UPDATE goals SET card_state = ?, card_attempts = ?, card_next_at = ? WHERE id = ?",
+             {state, I(attempts), I(NowMs() + retry_ms * attempts), goal_id});
+    AppendEventLocked("card", {{"id", goal_id}, {"state", state}, {"error", Clip(error, 200)}});
   });
 }
 
@@ -439,7 +501,7 @@ json OfficeStore::CreateGoal(const std::string& text, const std::string& origin,
     const auto now = NowMs();
     const std::string state = tasks.empty() ? "planning" : "running";
     db_.Exec("INSERT INTO goals(id, text, origin, state, result_schema_json, created_at, "
-             "updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+             "updated_at, card_state) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending')",
              {goal_id, text, origin, state,
               result_schema.is_null() ? V(nullptr) : V(result_schema.dump()), I(now), I(now)});
     AppendEventLocked("goal", {{"id", goal_id},

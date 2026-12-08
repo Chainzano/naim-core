@@ -13,6 +13,7 @@
 #include "office/office_agent_profiler.h"
 #include "office/office_agent_runner.h"
 #include "office/office_config.h"
+#include "office/office_goal_card.h"
 #include "office/office_model.h"
 #include "office/office_orchestrator.h"
 #include "office/office_policy.h"
@@ -21,9 +22,10 @@
 namespace naim::office {
 
 // Runs the office: one orchestrator job at a time, at most
-// `limits.max_active_workers` worker agents at the same time, and one
-// interpretation of an `office.agents` text at a time. It returns
-// expired leases to the board and moves waiting tasks to ready.
+// `limits.max_active_workers` worker agents at the same time, one
+// interpretation of an `office.agents` text at a time, and one goal card at a
+// time. It returns expired leases to the board and moves waiting tasks to
+// ready.
 class OfficeScheduler final {
  public:
   OfficeScheduler(OfficeStore& store, OfficeModel& model, const OfficeConfig& config,
@@ -54,6 +56,7 @@ class OfficeScheduler final {
   void Launch(std::function<void()> work);
   void JoinFinished();
   void InterpretProfile(const nlohmann::json& job);
+  void WriteCard(const nlohmann::json& job);
 
   OfficeStore& store_;
   const OfficeConfig& config_;
@@ -61,6 +64,7 @@ class OfficeScheduler final {
   OfficeOrchestrator orchestrator_;
   OfficeAgentRunner runner_;
   OfficeAgentProfiler profiler_;
+  OfficeGoalCard card_writer_;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stop_ = false;
@@ -70,6 +74,7 @@ class OfficeScheduler final {
   std::atomic<int> active_workers_{0};
   std::atomic<bool> orchestrator_busy_{false};
   std::atomic<bool> profile_busy_{false};
+  std::atomic<bool> card_busy_{false};
   std::chrono::steady_clock::time_point last_reap_{};
 };
 
