@@ -336,7 +336,7 @@ const Office = memo(function Office({ office, box, seated, atDesks, colors, ghos
             </Scaled>
             {agent ? (
               <ScenePerson id={agent.id} place={{ x: seat.x, y: seat.y, pose: "sit", activity: "desk" }} agent={agent}
-                color={roleColor(colors, office.role, agent.state)} delay={slot * 0.7} />
+                color={roleColor(colors, agent.role, agent.state)} delay={slot * 0.7} />
             ) : null}
             {slot >= DRAWN_DESKS - leavingSlots ? <rect className="pb-leaving" x={seat.x - 12} y={seat.y - 42} width="54" height="44" /> : null}
           </g>

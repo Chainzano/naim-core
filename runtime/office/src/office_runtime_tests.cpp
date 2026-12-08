@@ -19,6 +19,7 @@
 #include "office/office_config.h"
 #include "office/office_controller_model.h"
 #include "office/office_database.h"
+#include "office/office_goal_card.h"
 #include "office/office_orchestrator.h"
 #include "office/office_policy.h"
 #include "office/office_server.h"
@@ -90,6 +91,12 @@ std::string TaskId(OfficeStore& store, const std::string& goal_id, const std::st
     }
   }
   throw std::runtime_error("office_runtime_tests: no task " + key);
+}
+
+// The office asks the model for the card of a goal.
+bool IsCardTurn(const json& response_format) {
+  return response_format.value("type", "") == "json_schema" &&
+         response_format.at("json_schema").value("name", "") == "office_goal_card";
 }
 
 std::string TaskState(OfficeStore& store, const std::string& task_id) {
@@ -667,6 +674,10 @@ class ScriptedModel final : public naim::office::OfficeModel {
                             const json& response_format) override {
     const auto system = messages.at(0).at("content").get<std::string>();
     const auto user = messages.at(1).at("content").get<std::string>();
+    if (IsCardTurn(response_format)) {
+      ++cards_;
+      return Reply({{"title", "Card"}, {"summary", "A goal of the test."}});
+    }
     if (request_class == "orchestrator" && response_format.value("type", "") == "json_schema" &&
         response_format.at("json_schema").at("schema").value("required", json()) ==
             json::array({"cause"})) {
@@ -694,6 +705,7 @@ class ScriptedModel final : public naim::office::OfficeModel {
   int plans() const { return plans_.load(); }
   int schema_merges() const { return schema_merges_.load(); }
   int schema_formats() const { return schema_formats_.load(); }
+  int cards() const { return cards_.load(); }
 
  private:
   static OfficeModelReply Reply(const json& object) {
@@ -757,6 +769,7 @@ class ScriptedModel final : public naim::office::OfficeModel {
   std::atomic<int> plans_{0};
   std::atomic<int> schema_merges_{0};
   std::atomic<int> schema_formats_{0};
+  std::atomic<int> cards_{0};
 };
 
 constexpr const char* kTestToken = "office-test-token";
@@ -1030,6 +1043,10 @@ void GoalTasksAndResultSchema() {
   Expect(scripted->schema_formats() == 2,
          "the merge turns did not ask for the result schema as structured output");
   Expect(scripted->plans() == 0, "the orchestrator planned a goal with given tasks");
+  WaitFor([&] { return Call(server, "GET", goal_path).at("card_state") == "ready"; },
+          "the goal did not get its card");
+  Expect(Call(server, "GET", goal_path).at("card_title") == "Card" && scripted->cards() >= 1,
+         "the card of the goal is not in the goal");
 
   // The only task gives a result in the schema: the goal ends without a merge
   // turn of the orchestrator.
@@ -1067,6 +1084,98 @@ void GoalTasksAndResultSchema() {
   std::filesystem::remove(path);
 }
 
+// A plane model that answers the card turn and records it.
+class CardModel final : public naim::office::OfficeModel {
+ public:
+  OfficeModelReply Complete(const json& messages, const std::string& request_class, int,
+                            const json& response_format) override {
+    card_class = request_class;
+    card_user = messages.at(1).at("content").get<std::string>();
+    card_turn = IsCardTurn(response_format);
+    const json card{{"title", "  Check the disk\nof node-1 "},
+                    {"summary", "Find why the disk of node-1 fills up."}};
+    return OfficeModelReply{card, card.dump(), 20};
+  }
+
+  std::string card_class;
+  std::string card_user;
+  bool card_turn = false;
+};
+
+// The card of a goal: each new goal gets a card job, the newest goal first.
+// The model reads the data of a task without the instructions before it.
+// A failed card gets new attempts until the limit.
+void GoalCards() {
+  using naim::office::OfficeGoalCard;
+  const auto path = TempDb("cards");
+  const auto config = TestConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  const auto old_id = store.CreateGoal("Write the weekly report", "operator").at("id");
+  const json task{{"key", "check"},
+                  {"title", "sampleapp.disk-check"},
+                  {"goal", "You are the classifier. Follow these rules.\n"
+                           "{\"node\":\"node-1\",\"disk_used\":\"91%\"}"},
+                  {"role", "researcher"}};
+  const auto goal_id =
+      store.CreateGoal("SampleApp sampleapp.disk-check (analysis-1)", "sampleapp", nullptr, json::array({task}))
+          .at("id");
+  Expect(store.Goal(goal_id.get<std::string>())->at("card_state") == "pending",
+         "a new goal did not wait for its card");
+
+  auto job = store.NextCardJob(OfficeGoalCard::kMaxAgeMs);
+  Expect(job && job->at("id") == goal_id && job->at("tasks").size() == 1,
+         "the newest goal did not get the first card job");
+  CardModel model;
+  const auto card = OfficeGoalCard(model).Write(*job);
+  Expect(model.card_class == "background" && model.card_turn &&
+             model.card_user.find("SampleApp sampleapp.disk-check") != std::string::npos &&
+             model.card_user.find("\"node\":\"node-1\"") != std::string::npos &&
+             model.card_user.find("You are the classifier") == std::string::npos,
+         "the card turn is wrong: " + model.card_user);
+  Expect(card.at("title") == "Check the disk of node-1" &&
+             card.at("summary") == "Find why the disk of node-1 fills up.",
+         "the card was not normalized: " + card.dump());
+  store.SetCard(goal_id.get<std::string>(), card);
+  const auto ready = store.Goal(goal_id.get<std::string>());
+  Expect(ready->at("card_state") == "ready" && ready->at("card_title") == card.at("title") &&
+             ready->at("card_summary") == card.at("summary"),
+         "the card is not in the goal: " + ready->dump());
+
+  // The old goal is next. A failure waits for the retry time; after the
+  // attempts the card is failed and gets no job.
+  job = store.NextCardJob(OfficeGoalCard::kMaxAgeMs);
+  Expect(job && job->at("id") == old_id, "the old goal did not get its card job");
+  store.FailCard(old_id.get<std::string>(), "no JSON", OfficeGoalCard::kMaxAttempts, 60000);
+  Expect(!store.NextCardJob(OfficeGoalCard::kMaxAgeMs), "a failed card got a job before its retry time");
+  for (int i = 1; i < OfficeGoalCard::kMaxAttempts; ++i) {
+    store.FailCard(old_id.get<std::string>(), "no JSON", OfficeGoalCard::kMaxAttempts, 0);
+  }
+  Expect(store.Goal(old_id.get<std::string>())->at("card_state") == "failed" &&
+             !store.NextCardJob(OfficeGoalCard::kMaxAgeMs),
+         "the card did not fail after the attempts");
+
+  // A card that waits too long gets no job: the view shows the goal text.
+  const auto late_id = store.CreateGoal("Check the backup", "operator").at("id");
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  Expect(!store.NextCardJob(1) &&
+             store.Goal(late_id.get<std::string>())->at("card_state") == "failed",
+         "an old card was not failed");
+
+  bool refused = false;
+  try {
+    OfficeGoalCard::Normalize(json{{"title", " \n "}, {"summary", "x"}});
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Expect(refused, "a card without a title was accepted");
+  const auto long_text = std::string(OfficeGoalCard::kMaxInputChars * 2, 'x');
+  Expect(OfficeGoalCard::Input(json{{"text", long_text}}).size() <=
+             OfficeGoalCard::kMaxInputChars + 3,
+         "the card input was not clipped");
+  std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int office_runtime_tests() {
@@ -1079,8 +1188,9 @@ int office_runtime_tests() {
   DangerousRulesAndInbox();
   FullCycle();
   GoalTasksAndResultSchema();
+  GoalCards();
   std::cout << "Office runtime: leases, restart, application tasks, universal agents and "
-               "profiles, mailboxes, loop detection, effect rules, the orchestrator cycle, given "
-               "goal tasks and result schemas passed\n";
+               "profiles, goal cards, mailboxes, loop detection, effect rules, the orchestrator "
+               "cycle, given goal tasks and result schemas passed\n";
   return 0;
 }

@@ -426,11 +426,14 @@ a.annunciator-window {
 }
 
 /* Paper forms: the logbook and the permit or switching order. */
+/* Each row of the logbook is 28px high and its text stands on the ruled line
+   at the bottom of the row, as in a ruled notebook. --logbook-rule is one
+   row: the line is 20px under the top of the row, at the baseline. */
 .logbook {
+  --logbook-rule: linear-gradient(transparent 0 20px, var(--paper-line) 20px 21px, transparent 21px);
   min-width: 0;
   padding: 14px 18px 14px 64px;
-  background-color: var(--paper);
-  background-image: repeating-linear-gradient(var(--paper) 0 27px, var(--paper-line) 27px 28px);
+  background: var(--paper) var(--logbook-rule) 0 14px / 100% 28px;
   box-shadow: inset 0 0 0 1px var(--paper-edge), inset 52px 0 0 -50px var(--paper-margin);
   color: var(--text);
 }

@@ -397,6 +397,39 @@ function clip(text, size = 160) {
   return value.length > size ? `${value.slice(0, size - 1)}…` : value;
 }
 
+const CARD_TITLE_CHARS = 80;
+const CARD_TEXT_CHARS = 200;
+const CARD_TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const CARD_DAY = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short" });
+const CARD_FULL = new Intl.DateTimeFormat("en-GB", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+// The time card of a goal. The office writes a title and a short summary of
+// each new goal (`card_title`, `card_summary`). Until then, and for a goal of
+// an older office, the card shows the first line of the goal text.
+export function goalCard(goal) {
+  const text = String(goal?.text ?? "").trim();
+  const title = String(goal?.card_title ?? "").trim() || clip(text.split("\n", 1)[0] || goal?.id || "Goal", CARD_TITLE_CHARS);
+  const written = String(goal?.card_summary ?? "").trim();
+  const writing = !written && goal?.card_state === "pending";
+  const summary = written || (writing || text === title ? "" : clip(text.replace(/\s+/g, " "), CARD_TEXT_CHARS));
+  return { title, summary, writing };
+}
+
+// The punch time of a card: hours and minutes, the day, and the full time.
+export function cardTime(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return { time: "--:--", day: "", full: "", iso: "" };
+  const date = new Date(value);
+  return { time: CARD_TIME.format(date), day: CARD_DAY.format(date), full: CARD_FULL.format(date), iso: date.toISOString() };
+}
+
 // A short line for the shared log. `tone` selects the color of the entry.
 export function describeEvent(event) {
   const payload = event.payload || {};

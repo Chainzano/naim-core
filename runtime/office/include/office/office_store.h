@@ -66,6 +66,16 @@ class OfficeStore final {
   // is failed; the agent then uses the raw text.
   void FailProfile(int slot, const std::string& text, const std::string& error,
                    int max_attempts, std::int64_t retry_ms);
+  // The newest goal whose card waits for the model: id, text and its first
+  // tasks (title, goal). A goal gets a card job when it comes in. A card that
+  // waits longer than `max_age_ms` is failed first.
+  std::optional<nlohmann::json> NextCardJob(std::int64_t max_age_ms);
+  // Writes the card (title, summary) of the goal.
+  void SetCard(const std::string& goal_id, const nlohmann::json& card);
+  // The model could not write the card. After `max_attempts` the card is
+  // failed; the views then show the goal text.
+  void FailCard(const std::string& goal_id, const std::string& error, int max_attempts,
+                std::int64_t retry_ms);
   // Returns leased tasks to the board and sets working agents idle.
   void RecoverAfterRestart();
 

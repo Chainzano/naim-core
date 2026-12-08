@@ -20,7 +20,8 @@ OfficeScheduler::OfficeScheduler(OfficeStore& store, OfficeModel& model,
       policy_(config),
       orchestrator_(store, model, config, plane_name),
       runner_(store, model, config, policy_),
-      profiler_(model) {}
+      profiler_(model),
+      card_writer_(model) {}
 
 OfficeScheduler::~OfficeScheduler() { Stop(); }
 
@@ -127,6 +128,16 @@ void OfficeScheduler::InterpretProfile(const nlohmann::json& job) {
   }
 }
 
+void OfficeScheduler::WriteCard(const nlohmann::json& job) {
+  const auto goal_id = job.at("id").get<std::string>();
+  try {
+    store_.SetCard(goal_id, card_writer_.Write(job));
+  } catch (const std::exception& error) {
+    std::cerr << "[naim-office] card of " << goal_id << " failed: " << error.what() << "\n";
+    store_.FailCard(goal_id, error.what(), OfficeGoalCard::kMaxAttempts, OfficeGoalCard::kRetryMs);
+  }
+}
+
 void OfficeScheduler::Tick() {
   JoinFinished();
   const auto now = std::chrono::steady_clock::now();
@@ -149,6 +160,20 @@ void OfficeScheduler::Tick() {
           throw;
         }
         profile_busy_ = false;
+      });
+    }
+  }
+  if (!card_busy_.load()) {
+    if (auto job = store_.NextCardJob(OfficeGoalCard::kMaxAgeMs)) {
+      card_busy_ = true;
+      Launch([this, job = std::move(*job)] {
+        try {
+          WriteCard(job);
+        } catch (...) {
+          card_busy_ = false;
+          throw;
+        }
+        card_busy_ = false;
       });
     }
   }
