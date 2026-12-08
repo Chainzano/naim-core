@@ -59,6 +59,28 @@ class MaglevServiceServerTests(unittest.TestCase):
         self.assertEqual(module.MAX_DISCOVERY_NODES, 1024)
         self.assertEqual(module.MAX_ADVERTISEMENT_BYTES, 64 * 1024)
 
+    def test_office_chat_interval_comes_from_the_plane(self):
+        module = load_server()
+        cases = {
+            "": None,
+            "0": 0,
+            "600": 600,
+            "86400": 86400,
+            "86401": None,
+            "-1": None,
+            "five": None,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value), mock.patch.dict(
+                os.environ,
+                {"MAGLEV_SERVICE_OFFICE_CHAT_INTERVAL_SECONDS": value},
+                clear=True,
+            ):
+                self.assertEqual(
+                    module.discovery_payload()["office"]["chatIntervalSeconds"],
+                    expected,
+                )
+
     def test_server_rejects_connection_above_limit(self):
         module = load_server(
             {
