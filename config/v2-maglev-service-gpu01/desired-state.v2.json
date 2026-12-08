@@ -12,6 +12,7 @@
       "MAGLEV_SERVICE_MODE": "discovery-helper",
       "MAGLEV_SERVICE_MODEL_BASE_URL": "http://infer-maglev-service:18294/v1",
       "MAGLEV_SERVICE_MODEL_FAMILY": "qwen3.8-uncensored",
+      "MAGLEV_SERVICE_OFFICE_CHAT_INTERVAL_SECONDS": "300",
       "MAGLEV_SERVICE_PLANE_NAME": "maglev-service",
       "MAGLEV_SERVICE_REASONING_PARSER": "",
       "MAGLEV_SERVICE_RUNTIME_PROFILE": "llama.cpp",

@@ -135,6 +135,24 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._request_slots.release()
 
 
+MAX_OFFICE_CHAT_INTERVAL_SECONDS = 86400
+
+
+def office_chat_interval_seconds():
+    """Time between two emoji chats of the office agents, or None when the
+    plane does not set it (the Maglev setting then applies). 0 stops them."""
+    value = env("MAGLEV_SERVICE_OFFICE_CHAT_INTERVAL_SECONDS").strip()
+    if not value:
+        return None
+    try:
+        seconds = int(value)
+    except ValueError:
+        return None
+    if seconds < 0 or seconds > MAX_OFFICE_CHAT_INTERVAL_SECONDS:
+        return None
+    return seconds
+
+
 def discovery_payload():
     base_url = env("MAGLEV_SERVICE_PUBLIC_BASE_URL")
     return {
@@ -161,6 +179,9 @@ def discovery_payload():
         "capabilities": {
             "voiceListenerUrl": env("NAIM_VOICE_LISTENER_BASE"),
             "voiceMakerUrl": env("NAIM_VOICE_MAKER_BASE"),
+        },
+        "office": {
+            "chatIntervalSeconds": office_chat_interval_seconds(),
         },
         "discovery": {
             "announceUrl": join_url(base_url, "/v1/discovery/announce"),
