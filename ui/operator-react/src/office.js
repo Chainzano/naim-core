@@ -430,6 +430,94 @@ export function cardTime(ms) {
   return { time: CARD_TIME.format(date), day: CARD_DAY.format(date), full: CARD_FULL.format(date), iso: date.toISOString() };
 }
 
+// The result of a goal with a result schema is JSON (for example the analysis
+// of SampleApp). The popup shows it as fields; any other result is Markdown.
+export function parseGoalResult(text) {
+  const source = String(text ?? "").trim();
+  const fenced = source.match(/^```(?:json)?[ \t]*\n([\s\S]*?)\n```$/i);
+  const body = fenced ? fenced[1].trim() : source;
+  if (!/^[[{]/.test(body)) return null;
+  try {
+    const value = JSON.parse(body);
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const RESULT_WORDS = { id: "ID", ids: "IDs", ttl: "TTL", url: "URL", api: "API", gpu: "GPU", cpu: "CPU", llm: "LLM", vram: "VRAM" };
+const RESULT_UNITS = { ms: 1, millis: 1, seconds: 1000, secs: 1000, sec: 1000, minutes: 60000, hours: 3600000 };
+const RESULT_SHARE = /(^|_)(confidence|probability|score|share|ratio)$/;
+const RESULT_TEXT_CHARS = 120;
+const RESULT_ORDER = { value: 0, text: 1, list: 2, ids: 2, group: 3, groups: 3 };
+
+function resultWords(key) {
+  return String(key)
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+}
+
+function resultLabel(words) {
+  const text = words.map((word) => RESULT_WORDS[word] || word).join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// A time span: "45 s", "1 h 30 min", "2 days".
+export function formatSpan(ms) {
+  const value = Math.round(Number(ms));
+  if (!Number.isFinite(value) || value < 0) return String(ms);
+  if (value < 1000) return `${value} ms`;
+  const seconds = Math.round(value / 1000);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  const days = Math.floor(hours / 24);
+  const dayText = `${days} ${days === 1 ? "day" : "days"}`;
+  return hours % 24 ? `${dayText} ${hours % 24} h` : dayText;
+}
+
+function scalarText(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "number") return value.toLocaleString("en-GB");
+  return String(value);
+}
+
+function isRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+// The fields of a JSON result for the popup, in this order: short values,
+// long texts, lists, then nested groups. A time in a key with a unit
+// (`_seconds`, `_ms`) is a span; a confidence or score from 0 to 1 is a percent.
+export function resultFields(record) {
+  if (!isRecord(record)) return [];
+  const fields = Object.entries(record).map(([key, value], index) => {
+    const words = resultWords(key);
+    const unit = RESULT_UNITS[words.at(-1)];
+    if (typeof value === "number" && unit && words.length > 1) {
+      return { key, index, kind: "value", label: resultLabel(words.slice(0, -1)), text: formatSpan(value * unit) };
+    }
+    const label = resultLabel(words);
+    if (typeof value === "number" && RESULT_SHARE.test(words.join("_")) && value >= 0 && value <= 1) {
+      return { key, index, kind: "value", label, text: `${Math.round(value * 100)}%` };
+    }
+    if (Array.isArray(value)) {
+      if (value.some(isRecord)) return { key, index, kind: "groups", label, items: value };
+      return { key, index, kind: words.at(-1) === "ids" ? "ids" : "list", label, items: value.map(scalarText) };
+    }
+    if (isRecord(value)) return { key, index, kind: "group", label, value };
+    const text = scalarText(value);
+    const long = typeof value === "string" && (text.length > RESULT_TEXT_CHARS || text.includes("\n"));
+    return { key, index, kind: long ? "text" : "value", label, text };
+  });
+  return fields.sort((a, b) => RESULT_ORDER[a.kind] - RESULT_ORDER[b.kind] || a.index - b.index);
+}
+
 // A short line for the shared log. `tone` selects the color of the entry.
 export function describeEvent(event) {
   const payload = event.payload || {};

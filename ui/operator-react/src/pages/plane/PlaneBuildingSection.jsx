@@ -383,8 +383,57 @@ const KnowledgeShelves = memo(function KnowledgeShelves({ level }) {
   );
 });
 
+// The size of the drawing. "fit" shows the whole building on the screen; a
+// number is the share of the column width. The choice stays in the browser.
+export const BUILDING_SIZES = ["fit", 0.4, 0.6, 0.8, 1];
+const BUILDING_SIZE_KEY = "naim.building.size";
+// In fit mode this height of the screen stays free for the header of the page.
+const FIT_MARGIN = 120;
+
+function readBuildingSize() {
+  try {
+    const value = window.localStorage.getItem(BUILDING_SIZE_KEY);
+    if (value === "fit") return "fit";
+    const share = Number(value);
+    return value && BUILDING_SIZES.includes(share) ? share : 1;
+  } catch {
+    return 1;
+  }
+}
+
+// The CSS width of the drawing for a size. In fit mode the height of the
+// drawing is the screen height less FIT_MARGIN, at most the column width.
+export function buildingFrameWidth(size, viewWidth, viewHeight) {
+  if (size === "fit") {
+    const ratio = viewHeight > 0 ? viewWidth / viewHeight : 1;
+    return `min(100%, calc((var(--vh) * 100 - ${FIT_MARGIN}px) * ${ratio.toFixed(4)}))`;
+  }
+  return `${Math.round(size * 100)}%`;
+}
+
+function BuildingSizeControl({ size, onSize }) {
+  return (
+    <div className="pb-size" role="group" aria-label="Size of the building">
+      {BUILDING_SIZES.map((value) => (
+        <button key={value} type="button" aria-pressed={size === value} onClick={() => onSize(value)}>
+          {value === "fit" ? "Fit screen" : `${Math.round(value * 100)}%`}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane, officeEnabled, selectedTab, onSelectTab, instances, modelName, runtimeReady, interactionReady }) {
   const layout = useMemo(() => buildingLayout({ office, llmPlane, officeEnabled }), [office, llmPlane, officeEnabled]);
+  const [size, setSize] = useState(readBuildingSize);
+  const chooseSize = (value) => {
+    setSize(value);
+    try {
+      window.localStorage.setItem(BUILDING_SIZE_KEY, String(value));
+    } catch {
+      // A browser without storage keeps the choice for this page only.
+    }
+  };
   const agents = useMemo(() => office?.agents || [], [office]);
   const agentsById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
   const places = useMemo(() => {
@@ -617,15 +666,16 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   const engine = floors[floors.length - 1];
   return (
     <div className="pb-section">
-      {showOffice ? (
-        <div className="pb-toolbar">
+      <div className="pb-toolbar">
+        {showOffice ? (
           <button type="button" className={`ghost-button pb-blueprint-button ${blueprint ? "is-active" : ""}`} aria-pressed={blueprint} onClick={() => setBlueprint(!blueprint)}>
             Blueprint · work order
           </button>
-          {blueprint ? <span className="pb-toolbar-note">Blueprint mode: the building shows the work order before you sign it.</span> : null}
-        </div>
-      ) : null}
-      <div className="pb-frame">
+        ) : null}
+        {blueprint && showOffice ? <span className="pb-toolbar-note">Blueprint mode: the building shows the work order before you sign it.</span> : null}
+        <BuildingSizeControl size={size} onSize={chooseSize} />
+      </div>
+      <div className="pb-frame" style={{ width: buildingFrameWidth(size, VIEW_WIDTH, layout.height) }}>
         <svg className={`pb-building art-scene${blueprint ? " is-blueprint" : ""}${lively ? " is-lively" : ""}`} viewBox={`0 0 ${VIEW_WIDTH} ${layout.height}`} role="group" aria-label={`Building of ${planeName}`} onClick={onClick}>
           <rect className="pb-sky" width={VIEW_WIDTH} height={layout.height} />
           <rect className="pb-roof" x={SHAFT_LEFT - 8} y="8" width={ROOMS_RIGHT - SHAFT_LEFT + 16} height={ROOF_HEIGHT - 8} />

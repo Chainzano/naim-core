@@ -85,6 +85,30 @@ const officeState = {
         "- Source: `weather-module`",
       ].join("\n"),
     },
+    {
+      id: "goal-4",
+      state: "done",
+      origin: "sampleapp",
+      text: "SampleApp sampleapp.event-pattern.admission (analysis-12)",
+      card_state: "ready",
+      card_title: "Admission analysis of node events",
+      card_summary: "Decide whether the node inventory events go into the signal pipeline.",
+      created_at: Date.UTC(2026, 11, 8, 8, 5),
+      updated_at: Date.UTC(2026, 11, 8, 8, 6),
+      task_count: 1,
+      done_count: 1,
+      // A goal with a result schema answers with JSON.
+      result: JSON.stringify({
+        aggregate_interval_seconds: 3600,
+        confidence: 0.92,
+        contradicting_event_ids: [],
+        disposition: "aggregate",
+        policy_ttl_seconds: 86400,
+        reason: "Node inventory MODIFIED events for sampleapp-worker nodes are routine cluster housekeeping. 14932 events over 10 days at stable INFO severity with no operational degradation.",
+        signal_role: "routine",
+        supporting_event_ids: ["evt-eeeae31e622ffb80133029c2", "evt-9172bf5840229ba6de2a90b3"],
+      }),
+    },
   ],
   tasks: [
     { id: "task-1", kind: "app", role: "researcher", title: "Classify the request", origin: "sampleapp", state: "leased", owner: "agent-1", created_at: 1 },
@@ -203,7 +227,7 @@ test("the plane office shows the building, goals, approvals and the shared log",
   // A time card shows the punch time, the title and the short summary of the
   // office. The card of a new goal tells that the summary is not ready yet.
   const cards = page.locator(".office-card");
-  await expect(cards).toHaveCount(3);
+  await expect(cards).toHaveCount(4);
   await expect(cards.first().locator(".office-card-title")).toHaveText("Evening scene and release defects");
   await expect(cards.first().locator(".office-card-band time")).toHaveText(/^\d{2}:\d{2}$/);
   await expect(cards.first().locator(".office-card-summary")).toHaveText(/Set the evening light scene/);
@@ -258,6 +282,29 @@ test("the plane office shows the building, goals, approvals and the shared log",
   }
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+
+  // A JSON answer (a goal with a result schema) shows named fields, not JSON.
+  await cards.nth(3).getByRole("button").click();
+  const analysis = page.getByRole("dialog", { name: "Admission analysis of node events" });
+  const fields = analysis.locator(".office-result");
+  const facts = fields.locator(".office-result-facts");
+  await expect(facts.locator("dt")).toHaveText(["Aggregate interval", "Confidence", "Disposition", "Policy TTL", "Signal role"]);
+  await expect(facts.locator("dd")).toHaveText(["1 h", "92%", "aggregate", "1 day", "routine"]);
+  await expect(fields.getByRole("heading", { name: "Reason" })).toBeVisible();
+  await expect(fields.locator(".office-result-text")).toContainText("routine cluster housekeeping");
+  await expect(fields.locator(".office-result-ids code")).toHaveCount(2);
+  await expect(fields.locator(".office-result-none")).toHaveText("none");
+  const json = fields.locator(".office-result-json pre");
+  await expect(json).toBeHidden();
+  expect(await fields.evaluate((node) => node.innerText)).not.toContain('"confidence"');
+  await fields.getByText("Show JSON").click();
+  await expect(json).toContainText('"confidence": 0.92');
+  await fields.getByText("Show JSON").click();
+  if (reviewDir) {
+    await page.screenshot({ path: `${reviewDir}/office-goal-json-dialog-${testInfo.project.name}.png` });
+  }
+  await page.keyboard.press("Escape");
+  await expect(analysis).toHaveCount(0);
 
   // The popup of an open goal has the Cancel button.
   await cards.first().getByRole("button").click();

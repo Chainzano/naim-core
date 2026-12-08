@@ -3,6 +3,9 @@ import {
   buildOfficeLayout,
   cardTime,
   describeEvent,
+  formatSpan,
+  parseGoalResult,
+  resultFields,
   goalCard,
   eventsChangeState,
   HANDS_ROOM_ID,
@@ -280,5 +283,63 @@ describe("office view model", () => {
     expect(time.full).toContain("2026");
     expect(cardTime(0)).toEqual({ time: "--:--", day: "", full: "", iso: "" });
     expect(cardTime(undefined).time).toBe("--:--");
+  });
+});
+
+describe("goal result", () => {
+  const analysis = {
+    aggregate_interval_seconds: 3600,
+    confidence: 0.92,
+    contradicting_event_ids: [],
+    disposition: "aggregate",
+    policy_ttl_seconds: 86400,
+    reason: "Node inventory MODIFIED events for sampleapp-worker nodes are routine cluster housekeeping over ten days, with no operational degradation.",
+    signal_role: "routine",
+    supporting_event_ids: ["evt-1", "evt-2"],
+  };
+
+  it("parses a JSON object or a fenced JSON block, and nothing else", () => {
+    expect(parseGoalResult(JSON.stringify(analysis))).toEqual(analysis);
+    expect(parseGoalResult("```json\n{\"a\": 1}\n```")).toEqual({ a: 1 });
+    expect(parseGoalResult(" [1, 2] ")).toEqual([1, 2]);
+    expect(parseGoalResult("## Answer\n\nAll good.")).toBeNull();
+    expect(parseGoalResult("{not json")).toBeNull();
+    expect(parseGoalResult("42")).toBeNull();
+    expect(parseGoalResult("")).toBeNull();
+  });
+
+  it("names and formats the fields of an analysis", () => {
+    const fields = resultFields(analysis);
+    expect(fields.map((field) => [field.kind, field.label, field.text ?? field.items])).toEqual([
+      ["value", "Aggregate interval", "1 h"],
+      ["value", "Confidence", "92%"],
+      ["value", "Disposition", "aggregate"],
+      ["value", "Policy TTL", "1 day"],
+      ["value", "Signal role", "routine"],
+      ["text", "Reason", analysis.reason],
+      ["ids", "Contradicting event IDs", []],
+      ["ids", "Supporting event IDs", ["evt-1", "evt-2"]],
+    ]);
+  });
+
+  it("keeps nested records, lists and plain values", () => {
+    const fields = resultFields({ ok: true, count: 12000, note: null, steps: [{ name: "a" }], tags: ["x"], owner: { name: "sampleapp" }, latencyMs: 1500 });
+    expect(fields.map((field) => [field.kind, field.label])).toEqual([
+      ["value", "Ok"], ["value", "Count"], ["value", "Note"], ["value", "Latency"],
+      ["list", "Tags"], ["groups", "Steps"], ["group", "Owner"],
+    ]);
+    expect(fields.find((field) => field.key === "ok").text).toBe("yes");
+    expect(fields.find((field) => field.key === "count").text).toBe("12,000");
+    expect(fields.find((field) => field.key === "note").text).toBe("—");
+    expect(fields.find((field) => field.key === "latencyMs").text).toBe("2 s");
+    expect(resultFields([1, 2])).toEqual([]);
+  });
+
+  it("writes time spans", () => {
+    expect(formatSpan(450)).toBe("450 ms");
+    expect(formatSpan(45000)).toBe("45 s");
+    expect(formatSpan(5400000)).toBe("1 h 30 min");
+    expect(formatSpan(2 * 86400000)).toBe("2 days");
+    expect(formatSpan(90000000)).toBe("1 day 1 h");
   });
 });
