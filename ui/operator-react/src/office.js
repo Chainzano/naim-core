@@ -314,6 +314,13 @@ export function officeAlarms(state, log = []) {
 // key off the hook has a tag with the room where the agent is.
 export const LOWEST_ROLE_PRIORITY = 100;
 
+// The office of an agent: its home role. A universal agent takes the role of
+// its task while it works, but it stays in the universal office, so the
+// offices do not change with each task.
+export function agentOffice(agent) {
+  return agent?.home_role || agent?.role || "other";
+}
+
 // The priority of each role of the office. 0 is the most important role.
 export function rolePriorities(roles = []) {
   return Object.fromEntries(roles.map((role) => [role.name, role.priority ?? LOWEST_ROLE_PRIORITY]));

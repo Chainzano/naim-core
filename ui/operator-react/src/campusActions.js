@@ -1,6 +1,8 @@
 // Bulk actions of the campus: the inbox groups, the rules of the plane
 // policy, the rollout waves of the order desk and the work order of a plane.
 
+import { agentOffice } from "./office.js";
+
 export const INBOX_PATH = "/api/v1/campus/inbox";
 export const ROLLOUTS_PATH = "/api/v1/campus/rollouts";
 
@@ -154,8 +156,13 @@ export function workOrderPatch(desiredOffice = {}, officeRoles = [], order) {
 // What the work order changes in the building: new agents (outlines) and
 // agents that leave (dashed), for each role with a fixed target.
 export function workOrderDiff(agents = [], order) {
+  // An agent counts in its home role: a universal agent at work on a task of
+  // a role is not an agent of that role.
   const now = new Map();
-  for (const agent of agents) now.set(agent.role || "other", (now.get(agent.role || "other") || 0) + 1);
+  for (const agent of agents) {
+    const role = agentOffice(agent);
+    now.set(role, (now.get(role) || 0) + 1);
+  }
   const diff = {};
   for (const [role, target] of Object.entries(order?.agents || {})) {
     if (target <= 0) continue;

@@ -19,6 +19,7 @@ import {
   taskCounts,
   workFloors,
 } from "./planeBuilding.js";
+import { agentOffice } from "./office.js";
 
 const agent = (id, role, state = "working") => ({ id, role, state });
 
@@ -46,6 +47,21 @@ describe("plane building", () => {
     expect(offices[0].idle + offices[0].working).toBe(40);
     expect(offices[2]).toMatchObject({ waiting: 1, working: 0 });
     expect(offices[4]).toMatchObject({ failed: 1 });
+  });
+
+  it("keeps a universal agent in the universal office while it works on a task of a role", () => {
+    const universal = (id, role, state) => ({ ...agent(id, role, state), home_role: "universal" });
+    const roles = [{ name: "analysis", priority: 0 }, { name: "action", priority: 10 }];
+    const before = [universal("agent-7", "universal", "idle"), universal("agent-8", "universal", "idle"), agent("agent-1", "analysis")];
+    const after = [universal("agent-7", "action", "working"), universal("agent-8", "analysis", "working"), agent("agent-1", "analysis")];
+    for (const agents of [before, after]) {
+      const offices = buildingOffices(agents, roles);
+      expect(offices.map((office) => office.key)).toEqual(["analysis-1", "universal-1"]);
+      expect(offices[1].agents.map((item) => item.id)).toEqual(["agent-7", "agent-8"]);
+    }
+    expect(buildingOffices(after, roles)[1]).toMatchObject({ working: 2, idle: 0 });
+    // An agent without a home role (an older office) stays in the office of its role.
+    expect([agentOffice({ role: "audit" }), agentOffice({ home_role: "", role: "audit" }), agentOffice({})]).toEqual(["audit", "audit", "other"]);
   });
 
   it("puts two offices on a floor and hides the offices after the limit", () => {
