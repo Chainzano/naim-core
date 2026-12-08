@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -351,6 +352,23 @@ void UniversalAgentsAndProfiles() {
   Expect(leased && leased->agent.at("home_role") == "universal", "the waiting task did not go");
   store.FinishAppTask(leased->task.at("id").get<std::string>(), leased->lease_id, true, "ok");
 
+  // One task at a time: the universal agent that is free for the longest
+  // time takes the next task, also before a reconcile, so the work goes round
+  // and no universal agent stays without work.
+  std::set<std::string> takers;
+  std::vector<int> turn;  // The slots of the takers in their order.
+  for (int i = 0; i < 3; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    store.CreateAppTask("analysis", "Classify", "maglev");
+    const auto next = store.LeaseNextTask(6, 30);
+    Expect(next && next->agent.at("home_role") == "universal", "the next task did not go");
+    takers.insert(next->agent.at("id").get<std::string>());
+    turn.push_back(next->agent.at("slot").get<int>());
+    store.FinishAppTask(next->task.at("id").get<std::string>(), next->lease_id, true, "ok");
+  }
+  Expect(takers.size() == 3, "the same universal agents took the tasks one after another (" +
+                                 std::to_string(takers.size()) + " of 3 agents)");
+
   // Profiles: a profile of an old text is not written; a changed text waits
   // for the model again, the other profiles stay; failures end after the limit.
   store.SetProfile(2, "Leo: calm.", json{{"name", "Leo"}});
@@ -404,6 +422,19 @@ void UniversalAgentsAndProfiles() {
              naim::office::OfficeAgentProfiler::Persona(json::object()).empty(),
          "the persona of an agent without a profile is wrong");
 
+  // The work goes round in the order of `turn`: the agents before Mia take
+  // one task each, so that Mia is then free for the longest time.
+  for (const auto slot : turn) {
+    if (slot == 0) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    store.CreateAppTask("analysis", "Classify", "maglev");
+    const auto next = store.LeaseNextTask(6, 30);
+    Expect(next && next->agent.at("slot") == slot, "the work did not go round");
+    store.FinishAppTask(next->task.at("id").get<std::string>(), next->lease_id, true, "ok");
+  }
+  store.ReconcileAgents();
   // The worker prompt has the name and the manner of speech of its agent.
   store.SetProfile(0, "Mia: cheerful, likes cats.", profile);
   store.CreateGoal("Find facts", "maglev", nullptr,
@@ -411,7 +442,8 @@ void UniversalAgentsAndProfiles() {
                                  {"role", "researcher"}}}));
   store.RefreshTasks();
   const auto lease = store.LeaseNextTask(6, 30);
-  Expect(lease && lease->agent.at("slot") == 0, "the goal task did not go to the first agent");
+  Expect(lease && lease->agent.at("slot") == 0,
+         "the goal task did not go to the agent that is free for the longest time");
   const naim::office::OfficePolicy policy(config);
   naim::office::OfficeAgentRunner runner(store, model, config, policy);
   runner.Run(*lease);

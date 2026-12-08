@@ -809,11 +809,15 @@ std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_
             "(? = 0 AND role NOT IN (SELECT name FROM roles WHERE agents > 0)))",
             {task.at("owner").get<std::string>(), role, I(fixed ? 1 : 0)});
       }
+      // A free agent of the role: the agent that is free for the longest time
+      // goes first, so the work goes round. A universal agent keeps the role
+      // of its last task until the next reconcile; it is not an agent of that
+      // role here, but one of the free universal agents below.
       if (!agent) {
         agent = db_.QueryOne(
-            "SELECT * FROM agents WHERE role = ? AND state IN ('idle', 'stopped') "
-            "ORDER BY created_at LIMIT 1",
-            {role});
+            "SELECT * FROM agents WHERE role = ? AND home_role != ? AND "
+            "state IN ('idle', 'stopped') ORDER BY heartbeat_at, created_at, id LIMIT 1",
+            {role, std::string(OfficeConfig::kUniversalRole)});
       }
       if (fixed) {
         if (!agent) {
@@ -832,7 +836,8 @@ std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_
         // of a role with a fixed number of agents keep their role.
         agent = db_.QueryOne(
             "SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND role NOT IN "
-            "(SELECT name FROM roles WHERE agents > 0) ORDER BY created_at LIMIT 1");
+            "(SELECT name FROM roles WHERE agents > 0) "
+            "ORDER BY heartbeat_at, created_at, id LIMIT 1");
       }
       if (!agent) {
         // No agent for this task. A task of a role with its own agents can
