@@ -17,6 +17,7 @@ import TrainingArtifactResults, { workflowOutputsWithResults } from "./TrainingA
 import TrainingModelReport from "./TrainingModelReport.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
+import { uiZoom } from "./uiScale.js";
 import { workflowBlockKind, workflowBlockKinds, workflowConnectionType, workflowDataTypes, workflowOutputs, workflowPortType, workflowTypeColor } from "./trainingWorkflowTypes.js";
 import { WorkflowFieldType, WorkflowLegend, WorkflowStatus, WorkflowType } from "./WorkflowTypes.jsx";
 
@@ -61,6 +62,22 @@ function readRunView(runId) {
   } catch { return { positions: {} }; }
 }
 
+// Fixed position of a help popup under its trigger, in CSS pixels of the zoomed UI.
+function helpPopupStyle(trigger) {
+  const zoom = uiZoom();
+  const screenWidth = window.innerWidth / zoom;
+  const screenHeight = window.innerHeight / zoom;
+  const anchor = trigger?.getBoundingClientRect();
+  const right = anchor ? anchor.right / zoom : 306;
+  const bottom = anchor ? anchor.bottom / zoom : 0;
+  return {
+    position: "fixed",
+    width: Math.min(290, screenWidth - 32),
+    left: Math.max(16, Math.min(screenWidth - 306, right - 290)),
+    top: Math.max(16, Math.min(screenHeight - 330, bottom + 8)),
+  };
+}
+
 export function FieldHelp({ label, children }) {
   const id = useId(); const [open, setOpen] = useState(false); const trigger = useRef(null); const box = useRef(null);
   useEffect(() => {
@@ -72,7 +89,7 @@ export function FieldHelp({ label, children }) {
     return () => { document.removeEventListener("keydown", close); document.removeEventListener("pointerdown", outside); };
   }, [open]);
   return <span className="wf-help"><button ref={trigger} className="wf-help-trigger" type="button" aria-label={`Explain ${label}`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>?</button>
-    {open && createPortal(<span ref={box} id={id} style={{ position: "fixed", width: Math.min(290, window.innerWidth - 32), left: Math.max(16, Math.min(window.innerWidth - 306, (trigger.current?.getBoundingClientRect().right || 306) - 290)), top: Math.max(16, Math.min(window.innerHeight - 330, (trigger.current?.getBoundingClientRect().bottom || 0) + 8)) }} className="wf-help-popup" role="dialog" aria-label={`${label} explanation`} tabIndex={-1}>
+    {open && createPortal(<span ref={box} id={id} style={helpPopupStyle(trigger.current)} className="wf-help-popup" role="dialog" aria-label={`${label} explanation`} tabIndex={-1}>
       <strong>{label}</strong><span>{children}</span><button type="button" className="ghost-button" onClick={() => { setOpen(false); trigger.current?.focus(); }}>Close explanation</button>
     </span>, trigger.current?.closest("dialog") || document.body)}</span>;
 }

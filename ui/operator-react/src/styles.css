@@ -90,6 +90,15 @@ body,
   margin: 0;
 }
 
+/* Viewport units of the zoomed UI (see uiScale.js). Under zoom on the root
+   element, 1vh is 1vh × zoom on the screen; these units are not. */
+:root {
+  --ui-zoom: 1;
+  --vh: calc(1vh / var(--ui-zoom));
+  --dvh: calc(1dvh / var(--ui-zoom));
+  --vw: calc(1vw / var(--ui-zoom));
+}
+
 body {
   color: var(--text);
   font-family: var(--font-body);
@@ -114,10 +123,15 @@ a:any-link:focus-visible {
 .app-shell {
   position: relative;
   isolation: isolate;
-  min-height: 100vh;
+  /* The page fills the screen: the main grid takes the height under the header. */
+  display: flex;
+  flex-direction: column;
+  min-height: calc(var(--vh) * 100);
   padding: 24px;
-  max-width: 1920px;
-  margin-inline: auto;
+}
+
+.app-shell > .main-grid {
+  flex: 1 0 auto;
 }
 
 .starfield {
@@ -502,7 +516,7 @@ a:any-link:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100vh;
+  min-height: calc(var(--vh) * 100);
 }
 
 .auth-layout {
@@ -567,7 +581,7 @@ a:any-link:focus-visible {
 .models-page-panel {
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 240px);
+  min-height: calc(var(--vh) * 100 - 240px);
   min-width: 0;
 }
 
@@ -600,7 +614,7 @@ a:any-link:focus-visible {
   gap: 16px;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: min(70dvh, 60rem);
+  max-height: min(calc(var(--dvh) * 70), 60rem);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -622,7 +636,7 @@ a:any-link:focus-visible {
 
 .model-library-jobs {
   flex: 1 1 auto;
-  min-height: clamp(320px, 52vh, 880px);
+  min-height: clamp(320px, calc(var(--vh) * 52), 880px);
   max-height: none;
   overflow: auto;
   overscroll-behavior: contain;
@@ -1432,7 +1446,7 @@ a:any-link:focus-visible {
   left: 50%;
   bottom: calc(100% + 10px);
   transform: translateX(-50%);
-  width: min(18rem, calc(100vw - 48px));
+  width: min(18rem, calc(var(--vw) * 100 - 48px));
   padding: 10px 12px;
   border-radius: var(--radius-md);
   border: 1px solid rgba(31, 78, 140, 0.24);
@@ -2489,9 +2503,9 @@ a:any-link:focus-visible {
 }
 
 .modal-card {
-  width: min(1100px, calc(100vw - 48px));
-  max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 48px);
+  width: min(1100px, calc(var(--vw) * 100 - 48px));
+  max-width: calc(var(--vw) * 100 - 48px);
+  max-height: calc(var(--vh) * 100 - 48px);
   min-width: 0;
   overflow: auto;
   border-radius: var(--radius-xl);
@@ -2509,7 +2523,7 @@ a:any-link:focus-visible {
 }
 
 .knowledge-modal-card {
-  width: min(1320px, calc(100vw - 48px));
+  width: min(1320px, calc(var(--vw) * 100 - 48px));
   display: grid;
   gap: 14px;
 }
@@ -2562,7 +2576,7 @@ a:any-link:focus-visible {
 .knowledge-vault-page-panel {
   display: grid;
   gap: 16px;
-  min-height: calc(100vh - 240px);
+  min-height: calc(var(--vh) * 100 - 240px);
 }
 
 .knowledge-vault-overview-grid {
@@ -2590,7 +2604,7 @@ a:any-link:focus-visible {
 .knowledge-vault-graph-panel {
   position: relative;
   width: 100%;
-  height: clamp(340px, 46vh, 520px);
+  height: clamp(340px, calc(var(--vh) * 46), 520px);
   min-height: 0;
   border: 1px solid rgba(31, 78, 140, 0.16);
   border-radius: var(--radius-md);
@@ -2609,13 +2623,13 @@ a:any-link:focus-visible {
 }
 
 .plane-knowledge-grid .knowledge-vault-graph-panel {
-  height: clamp(340px, 44vh, 460px);
+  height: clamp(340px, calc(var(--vh) * 44), 460px);
 }
 
 .plane-editor-modal {
-  width: min(1480px, calc(100vw - 48px));
-  height: min(920px, calc(100vh - 48px));
-  max-height: calc(100vh - 48px);
+  width: min(1480px, calc(var(--vw) * 100 - 48px));
+  height: min(920px, calc(var(--vh) * 100 - 48px));
+  max-height: calc(var(--vh) * 100 - 48px);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2665,7 +2679,7 @@ a:any-link:focus-visible {
 
 .plane-generated-json-section .editor-textarea {
   min-height: 220px;
-  max-height: min(420px, 42vh);
+  max-height: min(420px, calc(var(--vh) * 42));
   overflow: auto;
   white-space: pre;
 }
@@ -2705,32 +2719,32 @@ a:any-link:focus-visible {
 }
 
 .plane-detail-modal {
-  width: min(1320px, calc(100vw - 48px));
+  width: min(1320px, calc(var(--vw) * 100 - 48px));
   display: grid;
   gap: 18px;
 }
 
 .telemetry-chart-modal {
-  width: min(980px, calc(100vw - 48px));
+  width: min(980px, calc(var(--vw) * 100 - 48px));
   display: grid;
   gap: 18px;
 }
 
 .quantization-modal {
-  width: min(720px, calc(100vw - 48px));
-  max-width: calc(100vw - 48px);
+  width: min(720px, calc(var(--vw) * 100 - 48px));
+  max-width: calc(var(--vw) * 100 - 48px);
   display: grid;
   gap: 16px;
 }
 
 .node-overview-modal {
-  width: min(980px, calc(100vw - 48px));
+  width: min(980px, calc(var(--vw) * 100 - 48px));
   display: grid;
   gap: 16px;
 }
 
 .telemetry-chart-shell {
-  height: min(420px, 56vh);
+  height: min(420px, calc(var(--vh) * 56));
   border-radius: var(--radius-lg);
   border: 1px solid rgba(31, 78, 140, 0.18);
   background: rgba(217, 223, 211, 0.56);
@@ -2738,7 +2752,7 @@ a:any-link:focus-visible {
 }
 
 .dashboard-plane-detail-scroll {
-  max-height: calc(100vh - 210px);
+  max-height: calc(var(--vh) * 100 - 210px);
   overflow: auto;
   padding-right: 4px;
 }
@@ -2800,7 +2814,7 @@ a:any-link:focus-visible {
   }
 
   .model-library-list {
-    min-height: clamp(280px, 48vh, 620px);
+    min-height: clamp(280px, calc(var(--vh) * 48), 620px);
   }
 
   .models-catalog-meta {
@@ -2814,11 +2828,11 @@ a:any-link:focus-visible {
   }
 
   .plane-detail-modal {
-    width: min(100%, calc(100vw - 24px));
+    width: min(100%, calc(var(--vw) * 100 - 24px));
   }
 
   .dashboard-plane-detail-scroll {
-    max-height: calc(100vh - 170px);
+    max-height: calc(var(--vh) * 100 - 170px);
   }
 
   .interaction-divider {
@@ -2869,14 +2883,14 @@ a:any-link:focus-visible {
 
   .modal-card {
     width: 100%;
-    max-width: calc(100vw - 28px);
-    max-height: calc(100vh - 28px);
+    max-width: calc(var(--vw) * 100 - 28px);
+    max-height: calc(var(--vh) * 100 - 28px);
     padding: 16px;
   }
 
   .plane-editor-modal {
-    height: calc(100vh - 28px);
-    max-height: calc(100vh - 28px);
+    height: calc(var(--vh) * 100 - 28px);
+    max-height: calc(var(--vh) * 100 - 28px);
   }
 
   .plane-editor-modal > .toolbar:last-child {
@@ -2903,7 +2917,7 @@ a:any-link:focus-visible {
   }
 
   .model-library-list {
-    min-height: clamp(240px, 44vh, 520px);
+    min-height: clamp(240px, calc(var(--vh) * 44), 520px);
   }
 
   .tab-strip {
@@ -3029,7 +3043,7 @@ a:any-link:focus-visible {
 .navigation-toggle { display:grid; place-items:center; width:44px; min-width:44px; height:44px; padding:10px; border-radius: var(--radius-md); border:1px solid var(--panel-border); background:var(--bg-1); color:var(--text-dim); cursor:pointer; }
 .navigation-toggle:hover { background:var(--bg-2); color:var(--text); }
 .navigation-toggle svg { width:22px; height:22px; }
-.side-menu { align-self:start; align-content:start; position:sticky; top:24px; grid-template-rows:auto minmax(0,1fr); max-height:calc(100dvh - 48px); }
+.side-menu { align-self:start; align-content:start; position:sticky; top:24px; grid-template-rows:auto minmax(0,1fr); max-height:calc(var(--dvh) * 100 - 48px); }
 .side-menu-list { min-height:0; overflow:auto; scrollbar-gutter:stable; }
 .side-menu-item { gap:10px; }
 .side-menu-copy { flex:1; }
@@ -3047,7 +3061,7 @@ a:any-link:focus-visible {
 .is-navigation-collapsed .side-menu-item { min-height:44px; padding:10px; justify-content:center; border-radius: var(--radius-md); }
 @media(max-width:640px) {
   .main-grid.is-navigation-collapsed { grid-template-columns:64px minmax(0,1fr); gap:10px; }
-  .is-navigation-collapsed .side-menu { top:14px; padding:10px 9px; max-height:calc(100dvh - 28px); }
+  .is-navigation-collapsed .side-menu { top:14px; padding:10px 9px; max-height:calc(var(--dvh) * 100 - 28px); }
 }
 @media(max-width:1200px) {
   .main-grid:not(.is-navigation-collapsed) .side-menu { position:static; max-height:none; }
@@ -3136,7 +3150,11 @@ button:disabled { cursor:default; }
 .model-library-facts dd { margin:0; color:var(--text); font-size:.85rem; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 
 /* Route pages: page column, section tabs, notices and dialogs. */
-.page-column, .page-stack { display:grid; gap:16px; min-width:0; align-content:start; }
+.page-stack { display:grid; gap:16px; min-width:0; align-content:start; }
+/* The page fills the column down to the bottom of the screen. */
+.page-column { display:flex; flex-direction:column; gap:16px; min-width:0; }
+.page-column > * { min-width:0; }
+.page-column > :last-child { flex-grow:1; align-content:start; }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
 a.side-menu-item { text-decoration:none; }
 .notice-banner { display:flex; align-items:center; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
@@ -3146,7 +3164,7 @@ a.side-menu-item { text-decoration:none; }
 .tab-link:hover { color:var(--text); }
 .tab-link.active, .tab-link[aria-current="page"] { color:var(--text); border-block-end-color:var(--blue); }
 .tab-link:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
-.feedback-dialog { width:min(520px, calc(100vw - 32px)); max-width:none; color:var(--text); }
+.feedback-dialog { width:min(520px, calc(var(--vw) * 100 - 32px)); max-width:none; color:var(--text); }
 .feedback-dialog::backdrop { background:rgba(20, 22, 20, 0.72); }
 .feedback-dialog form { display:grid; gap:14px; }
 .feedback-dialog h2 { margin:0; font-size:1.2rem; }

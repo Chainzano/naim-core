@@ -10,6 +10,9 @@ import "@fontsource/pt-sans-narrow/700.css";
 import "@fontsource/pt-mono/400.css";
 import "./styles.css";
 import "./shield.css";
+import { startUiZoom } from "./uiScale.js";
+
+startUiZoom(window);
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>

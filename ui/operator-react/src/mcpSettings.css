@@ -36,7 +36,7 @@
 .mcp-secret code { overflow-wrap: anywhere; user-select: all; }
 .mcp-audit { padding: 0; list-style: none; }
 .mcp-audit li { display: flex; flex-wrap: wrap; gap: 1rem; padding-block: .75rem; }
-.mcp-confirm { max-inline-size: min(34rem, calc(100vw - 2rem)); box-sizing: border-box; padding: 1.75rem; color: var(--text); background: var(--panel-strong); border: 1px solid var(--border); border-radius: 3px; box-shadow: 0 20px 60px #0008; }
+.mcp-confirm { max-inline-size: min(34rem, calc(var(--vw) * 100 - 2rem)); box-sizing: border-box; padding: 1.75rem; color: var(--text); background: var(--panel-strong); border: 1px solid var(--border); border-radius: 3px; box-shadow: 0 20px 60px #0008; }
 .mcp-confirm::backdrop { background: #0009; }
 .mcp-confirm .toolbar { margin-block-start: 1.5rem; justify-content: end; }
 .mcp-settings button:focus-visible, .mcp-settings a:focus-visible, .mcp-settings input:focus-visible, .mcp-settings summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }

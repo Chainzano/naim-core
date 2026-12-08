@@ -1,6 +1,12 @@
 /* Campus view: the control board look of the operator UI. Plates are
    black with light text, lamps are amber or red, causes are on paper. */
-.campus-page { display: grid; gap: 12px; min-width: 0; }
+/* The page fills the screen height: the body of the campus takes the free
+   height, and in the city view the scene and the inspector reach the order desk. */
+.campus-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.campus-page > .campus-body { flex: 1 0 auto; }
+.campus-body.is-city > .campus-scene { display: flex; flex-direction: column; align-self: stretch; }
+.campus-body.is-city > .campus-scene > .campus-city { flex: 1 0 auto; align-content: start; }
+.campus-body.is-city > .campus-inspector { align-self: stretch; }
 
 .campus-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; background: var(--plate); color: var(--plate-text); border-radius: var(--radius-lg); }
 .campus-crumbs ol { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: .85rem; }
@@ -22,7 +28,7 @@
 .campus-body { display: grid; grid-template-columns: 220px minmax(0, 1fr) 340px; gap: 12px; align-items: start; min-width: 0; }
 .campus-loading { padding: 16px; }
 
-.campus-rail { position: sticky; top: 16px; display: grid; gap: 6px; max-height: calc(100dvh - 120px); padding: 10px; overflow: auto; }
+.campus-rail { position: sticky; top: 16px; display: grid; gap: 6px; max-height: calc(var(--dvh) * 100 - 120px); padding: 10px; overflow: auto; }
 .campus-rail-list { display: grid; gap: 2px; margin: 0 0 8px; padding: 0; list-style: none; }
 .campus-rail-item, .campus-rail-item:any-link, .campus-rail-item:any-link:hover { color: var(--text); }
 .campus-rail-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
@@ -44,7 +50,7 @@
 .campus-order button[aria-pressed="true"] { background: var(--plate); color: var(--plate-text); }
 .campus-order button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 
-.campus-rows { position: relative; height: clamp(320px, calc(100dvh - 400px), 900px); overflow: auto; border-radius: var(--radius-md); background: var(--panel-surface); }
+.campus-rows { position: relative; height: clamp(320px, calc(var(--dvh) * 100 - 400px), 900px); overflow: auto; border-radius: var(--radius-md); background: var(--panel-surface); }
 .campus-rows ul { position: relative; margin: 0; padding: 0; list-style: none; }
 .campus-rows li { position: absolute; top: 0; right: 0; left: 0; }
 .campus-row { display: grid; grid-template-columns: minmax(120px, 2fr) minmax(80px, 1.2fr) 92px 52px minmax(56px, 1fr) 52px minmax(70px, 1fr); align-items: center; gap: 8px; width: 100%; height: 100%; overflow: hidden; padding: 0 8px; border: 0; border-bottom: 1px solid var(--grid); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
@@ -70,7 +76,7 @@
 .campus-meter > span { display: block; height: 100%; background: var(--lamp-amber); }
 .campus-empty { margin: 0; padding: 24px; color: var(--text-dim); }
 
-.campus-inspector { position: sticky; top: 16px; display: grid; gap: 10px; align-content: start; min-width: 0; max-height: calc(100dvh - 120px); padding: 12px; overflow: auto; }
+.campus-inspector { position: sticky; top: 16px; display: grid; gap: 10px; align-content: start; min-width: 0; max-height: calc(var(--dvh) * 100 - 120px); padding: 12px; overflow: auto; }
 .campus-inspector-back { justify-self: start; }
 .campus-plate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--plate); color: var(--plate-text); }
 .campus-plate .section-label { width: 100%; color: var(--plate-text-dim); }
@@ -343,7 +349,7 @@
   .campus-rail-name { flex: none; }
 }
 @media (max-width: 860px) {
-  .campus-body, .campus-body.is-city { grid-template-columns: minmax(0, 1fr); }
+  .campus-body, .campus-body.is-city { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .campus-avenue { grid-template-columns: 150px auto minmax(0, 1fr); }
   .campus-inspector { position: relative; max-height: none; }
   .campus-crumbs, .campus-title { flex-basis: 100%; }

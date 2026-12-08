@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { reportUnauthorized } from "./app/api.js";
 import { publicPath } from "./publicPath.js";
+import { uiZoom } from "./uiScale.js";
 import {
   categoryKey,
   categoryIndex,
@@ -250,7 +251,8 @@ export function KnowledgeGraph({
       setGpuError("3D rendering is unavailable. Use the record list below.");
       return undefined;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Under the UI zoom the canvas is magnified on the screen: draw it with the zoom.
+    renderer.setPixelRatio(Math.min((window.devicePixelRatio || 1) * uiZoom(), 2));
     renderer.domElement.setAttribute(
       "aria-label",
       "Knowledge graph. Use the controls and record list to select and explore nodes.",
