@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_LABELS, compactCount, workingShare } from "../../campus.js";
 import { CampusAvenues } from "./CampusAvenues.jsx";
 import { CampusDistrictStreet } from "./CampusDistrictStreet.jsx";
+import { uiZoom } from "../../uiScale.js";
 
 // Below this width the site shows district cards and a district shows the list.
 const COMPACT_WIDTH = 640;
@@ -124,8 +125,10 @@ export function CampusScene({
       if (hover) setHover(null);
       return;
     }
+    // The pointer and the box are in screen pixels; the card is placed in CSS pixels.
     const box = cityRef.current.getBoundingClientRect();
-    setHover({ name: element.dataset.plane, x: event.clientX - box.left, y: event.clientY - box.top });
+    const zoom = uiZoom();
+    setHover({ name: element.dataset.plane, x: (event.clientX - box.left) / zoom, y: (event.clientY - box.top) / zoom });
   };
   const onClick = (event) => {
     const element = planeAt(event.target);

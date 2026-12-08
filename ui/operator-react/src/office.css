@@ -538,9 +538,9 @@
 /* The goal popup: the full time card. The selector has the modal card class
    too, so it wins over the modal card rules of styles.css. */
 .modal-card.office-goal-dialog {
-  width: min(720px, calc(100vw - 32px));
+  width: min(720px, calc(var(--vw) * 100 - 32px));
   max-width: none;
-  max-height: calc(100vh - 32px);
+  max-height: calc(var(--vh) * 100 - 32px);
   padding: 0;
   background: var(--paper);
   color: var(--text);

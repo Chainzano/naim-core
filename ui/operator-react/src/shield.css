@@ -10,11 +10,10 @@ body {
   display: none;
 }
 
+/* The board fills the whole window, so no dark field shows around it. */
 .app-shell {
-  margin-block: 16px;
-  border-radius: 6px;
   background: var(--bg-0);
-  box-shadow: inset 0 0 0 3px var(--enamel-edge), 0 20px 40px #0007;
+  box-shadow: inset 0 0 0 3px var(--enamel-edge);
 }
 
 .panel::before {
