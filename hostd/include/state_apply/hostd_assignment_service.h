@@ -211,6 +211,9 @@ class HostdAssignmentService {
   }
 
   static constexpr std::size_t RuntimeProxyDrainLimit() { return 32; }
+  // Runtime proxy requests that one worker runs at the same time. Each slot
+  // has its own controller session, so a slow request does not stop others.
+  static constexpr std::size_t RuntimeProxyWorkerLimit() { return 8; }
   static constexpr std::size_t TrainingLaunchLimit() { return 2; }
 
   static bool ShouldDrainAfterAssignment(

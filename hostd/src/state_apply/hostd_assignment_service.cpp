@@ -260,6 +260,7 @@ void HostdAssignmentService::ApplyNextAssignment(
   // A model download has its own slot. It can take hours, so plane updates
   // and other work continue in this loop while it runs.
   std::atomic<int> download_assignment{0};
+  std::array<std::atomic<int>, RuntimeProxyWorkerLimit()> proxy_assignments{};
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
     std::mutex mutex;
@@ -279,6 +280,10 @@ void HostdAssignmentService::ApplyNextAssignment(
         if (const int id = download_assignment.load(); id > 0)
           progress_backend->UpdateHostAssignmentProgress(
               id, nlohmann::json{{"lease_only", true}});
+        for (const auto &assignment : proxy_assignments)
+          if (const int id = assignment.load(); id > 0)
+            progress_backend->UpdateHostAssignmentProgress(
+                id, nlohmann::json{{"lease_only", true}});
         support_.RenewModelTrainingJobLeases(node_name, progress_backend.get());
         support_.ObserveModelTrainingJobProgress(node_name,
                                                  progress_backend.get());
@@ -289,6 +294,12 @@ void HostdAssignmentService::ApplyNextAssignment(
   // Active publication must retain its claim even if a control request fails.
   std::array<std::future<void>, task_count> training_tasks;
   std::future<void> download_task;
+  // Runtime proxy requests run in parallel slots. The client of a slot serves
+  // one request at a time and stays for the next request of the slot. The
+  // tasks join before their clients are destroyed.
+  std::array<std::unique_ptr<HostdBackend>, RuntimeProxyWorkerLimit()>
+      proxy_clients;
+  std::array<std::future<void>, RuntimeProxyWorkerLimit()> proxy_tasks;
   bool assignment_failed = false;
   const auto collect_task = [&](std::future<void> &task) {
     try {
@@ -303,6 +314,25 @@ void HostdAssignmentService::ApplyNextAssignment(
     return download_task.valid() &&
            download_task.wait_for(std::chrono::seconds(0)) !=
                std::future_status::ready;
+  };
+  // Collect the finished proxy requests and return a free slot, or the slot
+  // count when all slots are busy.
+  const auto free_proxy_slot = [&] {
+    std::size_t free_slot = proxy_tasks.size();
+    for (std::size_t index = 0; index < proxy_tasks.size(); ++index) {
+      auto &task = proxy_tasks[index];
+      if (task.valid() && task.wait_for(std::chrono::seconds(0)) ==
+                              std::future_status::ready)
+        collect_task(task);
+      if (!task.valid() && free_slot == proxy_tasks.size())
+        free_slot = index;
+    }
+    return free_slot;
+  };
+  const auto wait_for_proxy_requests = [&] {
+    for (auto &task : proxy_tasks)
+      if (task.valid())
+        collect_task(task);
   };
   // Independent client sessions keep long polling and file publication from
   // blocking progress reports and lease renewal for this same worker.
@@ -361,6 +391,16 @@ void HostdAssignmentService::ApplyNextAssignment(
     }
     if (download_task.valid() && !downloading())
       collect_task(download_task);
+    const std::size_t proxy_slot = free_proxy_slot();
+    if (proxy_slot == proxy_tasks.size()) {
+      // Claim new work only when a request slot is free.
+      for (auto &task : proxy_tasks)
+        if (task.valid()) {
+          task.wait_for(std::chrono::milliseconds(50));
+          break;
+        }
+      continue;
+    }
     std::optional<naim::HostAssignment> assignment;
     try {
       assignment = backend->ClaimNextHostAssignment(
@@ -451,7 +491,32 @@ void HostdAssignmentService::ApplyNextAssignment(
       ++drain_count;
       continue;
     }
+    if (assignment->assignment_type == "runtime-http-proxy") {
+      auto &client = proxy_clients[proxy_slot];
+      if (!client)
+        client = create_backend();
+      proxy_assignments[proxy_slot].store(assignment->id);
+      proxy_tasks[proxy_slot] = std::async(
+          std::launch::async,
+          [&, proxy_slot, claimed = *assignment]() {
+            try {
+              ApplyClaimedAssignment(
+                  proxy_clients[proxy_slot], claimed, db_path, controller_url,
+                  host_private_key_path, hostd_compose_file, node_name,
+                  storage_root, runtime_root, state_root, compose_mode);
+            } catch (...) {
+              proxy_assignments[proxy_slot].store(0);
+              throw;
+            }
+            proxy_assignments[proxy_slot].store(0);
+          });
+      ++drain_count;
+      continue;
+    }
     active_assignment.store(assignment->id);
+    // A request and an update of its plane never overlap: the claimed
+    // requests end before this assignment starts.
+    wait_for_proxy_requests();
     try {
       // Serve other planes during a long update. The thread stops before the
       // next assignment, so a request and an update of its plane never overlap.
@@ -502,6 +567,7 @@ void HostdAssignmentService::ApplyNextAssignment(
       break;
     }
   }
+  wait_for_proxy_requests();
   for (auto &task : training_tasks)
     if (task.valid())
       collect_task(task);
