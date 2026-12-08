@@ -322,7 +322,11 @@ most 8 MiB, response timeout 60 s). On the proxy route the controller does not s
 hostd drops any `Authorization` header of the request and adds the token of the `skill-runner`
 instance from its locally applied plane state, so the token is not written into the assignment. It
 throws `PlaneSkillRunnerUnavailable` when the plane has no runner, the runner does not answer, the
-token is refused, or the cgroups are not ready.
+token is refused, or the cgroups are not ready. A call sends one runner request for each run, and a
+run ends at each context operation, so a call with several operations sends several proxy requests
+in sequence. Hostd runs up to `RuntimeProxyWorkerLimit()` (8) proxy requests of its node at the same
+time, each with its own controller session, so these requests do not wait behind slow requests of
+other runtimes. An update of a plane starts only after the claimed proxy requests end.
 
 ### Client executors
 

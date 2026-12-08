@@ -380,6 +380,15 @@ public:
                                HostdBackend *,
                                const std::optional<int> &id) const override {
     const auto name = payload.at("name").get<std::string>();
+    if (name == "slow") {
+      // A slow request ends only after a later request of the same worker.
+      std::unique_lock lock(mutex);
+      if (!changed.wait_for(lock, std::chrono::seconds(10), [&] {
+            return std::find(requests.begin(), requests.end(), "fast") !=
+                   requests.end();
+          }))
+        throw std::runtime_error("A slow request stopped the next requests.");
+    }
     if (name == "long") {
       // Make the claim old. The lease renewal must change its time.
       const auto execute = [&](const char *sql) {
@@ -670,6 +679,56 @@ int hostd_assignment_service_tests() {
     Check(download_store.LoadHostAssignment(id)->status ==
               naim::HostAssignmentStatus::Applied,
           "A model download blocked other work or lost its result.");
+  // Runtime requests run in parallel slots: a slow request does not stop the
+  // next requests, a request in a slot keeps its lease, and an update starts
+  // only after the claimed requests end.
+  const auto parallel_database = (root / "parallel.sqlite").string();
+  naim::ControllerStore parallel_store(parallel_database);
+  parallel_store.Initialize();
+  const auto add_parallel = [&](const std::string &plane,
+                                const std::string &type, const Json &payload) {
+    naim::HostAssignment assignment;
+    assignment.node_name = "fixture";
+    assignment.plane_name = plane;
+    assignment.assignment_type = type;
+    assignment.max_attempts = 1;
+    assignment.desired_state_json = payload.dump();
+    return parallel_store.EnsureHostAssignment(assignment);
+  };
+  const std::vector<int> parallel_ids = {
+      add_parallel("runtime-http-proxy:office:plane:slow", "runtime-http-proxy",
+                   {{"name", "slow"}}),
+      add_parallel("runtime-http-proxy:skill-runner:plane:long",
+                   "runtime-http-proxy", {{"name", "long"}}),
+      add_parallel("runtime-http-proxy:skill-runner:plane:fast",
+                   "runtime-http-proxy", {{"name", "fast"}}),
+      add_parallel("knowledge-vault:kv", "knowledge-vault-apply",
+                   Json::object())};
+  LocalFactory parallel_factory(parallel_database);
+  Support parallel_support;
+  parallel_support.database = parallel_database;
+  HostdObservationService parallel_observations(parallel_factory,
+                                                 parallel_support);
+  HostdAssignmentService parallel_service(parallel_factory, parallel_support,
+                                          parallel_observations);
+  parallel_service.ApplyNextAssignment(
+      parallel_database, std::nullopt, std::nullopt, std::nullopt,
+      std::nullopt, std::nullopt, std::nullopt, "fixture", root.string(),
+      std::nullopt, root.string(), ComposeMode::Skip);
+  for (const int id : parallel_ids)
+    Check(parallel_store.LoadHostAssignment(id)->status ==
+              naim::HostAssignmentStatus::Applied,
+          "A runtime request or the update lost its result.");
+  const auto &order = parallel_support.requests;
+  const auto position = [&](const std::string &name) {
+    return std::find(order.begin(), order.end(), name) - order.begin();
+  };
+  Check(order.size() == 4 && position("fast") < position("slow") &&
+            position("slow") < position("second update") &&
+            position("long") < position("second update"),
+        "A slow request held the others, or the update overlapped them.");
+  Check(parallel_support.lease_renewed,
+        "A runtime request in a parallel slot lost its lease.");
   std::filesystem::remove_all(root);
   return 0;
 }
