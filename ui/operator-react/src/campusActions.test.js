@@ -112,4 +112,10 @@ describe("work order", () => {
       researcher: { now: 0, target: 2, added: 2, removed: 0 },
     });
   });
+  it("does not count a universal agent at work in the role of its task", () => {
+    const agents = [{ role: "operator", home_role: "operator" }, { role: "operator", home_role: "universal" }];
+    expect(workOrderDiff(agents, { agents: { operator: 1 } })).toEqual({
+      operator: { now: 1, target: 1, added: 0, removed: 0 },
+    });
+  });
 });

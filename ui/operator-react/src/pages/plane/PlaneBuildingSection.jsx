@@ -422,7 +422,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
   const drawn = layout.boxes.size;
   const lively = shownPeople <= LIVELY_PEOPLE;
   const roofMeta = showOffice
-    ? `${agents.length} agents · ${offices.length} offices · ${drawn} drawn${hidden.length ? ` · ${hidden.length} collapsed` : ""}`
+    ? `${agents.length} agents · ${plural(offices.length, "office", "offices")} · ${drawn} drawn${hidden.length ? ` · ${hidden.length} collapsed` : ""}`
     : officeEnabled && officeFailed ? "office unavailable" : officeEnabled ? "loading the office…" : "no office";
   const people = { places, agentsById, colors };
 
@@ -447,7 +447,7 @@ export function PlaneBuildingSection({ planeName, office, officeFailed, llmPlane
       const orchestrator = office.orchestrator?.state || "idle";
       return (
         <RoomTab tab="office" selected={officeSelected} onSelect={onSelectTab} x={ROOMS_LEFT} y={fy} width={inner} height={h}
-          label={`Office: management, task board, rest room and ${offices.length} offices`}>
+          label={`Office: management, task board, rest room and ${plural(offices.length, "office", "offices")}`}>
           <RoomLabel x={ROOMS_LEFT} y={fy} title="MANAGEMENT" meta={`orchestrator · ${orchestrator}`} />
           <Scaled x={ROOMS_LEFT + 40} y={level}>
             <Desk x={0} level={0} lit={agentTone(orchestrator) === "working"} />

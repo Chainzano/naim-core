@@ -18,6 +18,7 @@ import {
   REST_SPOTS,
   TASK_BOARD_ROOM_ID,
   WORK_ROOM_ID,
+  agentOffice,
   rolePriorities,
 } from "./office.js";
 
@@ -80,13 +81,13 @@ function countTones(agents) {
 
 const byId = (left, right) => String(left.id).localeCompare(String(right.id));
 
-// The offices: the agents of one role in groups of DESKS_PER_OFFICE, the
+// The offices: the agents of one home role in groups of DESKS_PER_OFFICE, the
 // roles in priority order, then by name.
 export function buildingOffices(agents = [], roles = []) {
   const priorities = rolePriorities(roles);
   const byRole = new Map();
   for (const agent of agents) {
-    const role = agent.role || "other";
+    const role = agentOffice(agent);
     if (!byRole.has(role)) byRole.set(role, []);
     byRole.get(role).push(agent);
   }

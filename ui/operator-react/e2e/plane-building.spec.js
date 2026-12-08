@@ -252,15 +252,16 @@ test("agents walk between the desks, the rest room and the task board", async ({
   }
 });
 
-// A small office like SampleApp: 4 agents, and each goal of one task closes with
-// its task, so the state lists no task.
+// A small office like SampleApp: 4 universal agents, and each goal of one task
+// closes with its task, so the state lists no task. A universal agent has the
+// role of its task while it works.
 function fabriOffice() {
   const office = largeOffice();
   office.agents = [
-    { id: "agent-1", role: "action", state: "idle", room: "agent:agent-1", task_id: null, tokens: 10 },
-    { id: "agent-2", role: "analysis", state: "working", room: "infer", task_id: "t-1", tokens: 10 },
-    { id: "agent-3", role: "analysis", state: "idle", room: "agent:agent-3", task_id: null, tokens: 10 },
-    { id: "agent-6", role: "audit", state: "idle", room: "agent:agent-6", task_id: null, tokens: 10 },
+    { id: "agent-7", role: "action", home_role: "universal", state: "working", room: "infer", task_id: "t-2", tokens: 10 },
+    { id: "agent-8", role: "analysis", home_role: "universal", state: "working", room: "infer", task_id: "t-1", tokens: 10 },
+    { id: "agent-9", role: "universal", home_role: "universal", state: "idle", room: "agent:agent-9", task_id: null, tokens: 10 },
+    { id: "agent-10", role: "universal", home_role: "universal", state: "idle", room: "agent:agent-10", task_id: null, tokens: 10 },
   ];
   office.roles = [{ name: "analysis", priority: 0 }, { name: "audit", priority: 5 }, { name: "action", priority: 10 }];
   office.tasks = [];
@@ -277,7 +278,11 @@ test("a small office moves its people, counts the done tasks, and the Rest room 
   await mockBuilding(page, fabriOffice());
   await page.goto("/planes/demoapp-support-eu");
   const building = page.getByRole("group", { name: "Building of demoapp-support-eu" });
-  await expect(building).toContainText("4 agents · 3 offices");
+  // The agents that work on a task stay in the one universal office.
+  await expect(building).toContainText("4 agents · 1 office ·");
+  await expect(building).toContainText("UNIVERSAL · OFFICE 1");
+  await expect(building).not.toContainText(/(ACTION|ANALYSIS) · OFFICE/);
+  await expect(page.locator("svg.pb-building title").filter({ hasText: /^agent-7 · / })).toHaveText("agent-7 · action · working");
   await expect(building).toContainText("Done 24h");
   await expect(building).toContainText("310");
   await expect(page.locator(".pb-building")).toHaveClass(/is-lively/);
