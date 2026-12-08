@@ -751,6 +751,89 @@
   background: #00000014;
 }
 
+/* A JSON answer as named fields: short values in a grid, then texts and lists. */
+.office-result-record {
+  display: grid;
+  gap: 10px;
+}
+
+.office-result-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+}
+
+.office-result-facts dt {
+  color: var(--text-dim);
+}
+
+.office-result-facts dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.office-result-field {
+  display: grid;
+  gap: 4px;
+}
+
+.office-result .office-result-field h4 {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: .85rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.office-result .office-result-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.office-result .office-result-none {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.office-result .office-result-ids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.office-result .office-result-items {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.office-result .office-result-items > li > .office-result-record {
+  padding: 6px 0 6px 10px;
+  border-left: 2px solid var(--line-off);
+}
+
+.office-result-json {
+  margin-top: 10px;
+}
+
+.office-result-json summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: .85rem;
+}
+
+.office-result-json pre {
+  max-height: 240px;
+  margin: 6px 0 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: .8rem;
+}
+
 .office-muted,
 .office-empty {
   margin: 0;

@@ -331,6 +331,46 @@ test("a plane without an office has the engine room, the reception and the knowl
   await shot(page, testInfo, "building-no-office", ".pb-section");
 });
 
+test("the size buttons make the building smaller and fit it on a wide screen", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("desktop-"), "a wide screen only");
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await mockBuilding(page, largeOffice());
+  await page.goto("/planes/demoapp-support-eu");
+  const sizes = page.getByRole("group", { name: "Size of the building" });
+  const drawing = page.locator(".pb-building");
+  // Wait for the office: the building gets its floors from it.
+  await expect(page.getByRole("group", { name: "Building of demoapp-support-eu" })).toContainText("640 agents");
+  await expect(sizes.getByRole("button", { name: "100%" })).toHaveAttribute("aria-pressed", "true");
+  await sizes.getByRole("button", { name: "60%" }).click();
+  await expect(sizes.getByRole("button", { name: "60%" })).toHaveAttribute("aria-pressed", "true");
+  const smaller = await drawing.boundingBox();
+  await sizes.getByRole("button", { name: "100%" }).click();
+  await expect(sizes.getByRole("button", { name: "100%" })).toHaveAttribute("aria-pressed", "true");
+  const full = await drawing.boundingBox();
+  // At full size the large office is higher than the screen.
+  expect(full.height).toBeGreaterThan(1440);
+  await shot(page, testInfo, "building-full", ".pb-section");
+  expect(smaller.width / full.width).toBeCloseTo(0.6, 1);
+  // The smaller drawing is in the center of the column.
+  const column = await page.locator(".pb-section").boundingBox();
+  expect(Math.abs((smaller.x - column.x) - (column.x + column.width - smaller.x - smaller.width))).toBeLessThan(4);
+
+  await sizes.getByRole("button", { name: "Fit screen" }).click();
+  await expect(sizes.getByRole("button", { name: "Fit screen" })).toHaveAttribute("aria-pressed", "true");
+  const fit = await drawing.boundingBox();
+  // The whole building goes on the screen: its height is the screen height less the page header.
+  expect(fit.height).toBeLessThan(1440);
+  expect(fit.height).toBeGreaterThan(1440 * 0.7);
+  // The walking people stay on the drawing.
+  const walkers = await page.locator(".pb-walker-layer").boundingBox();
+  expect(Math.abs(walkers.width - fit.width)).toBeLessThan(2);
+  await shot(page, testInfo, "building-fit", ".pb-section");
+
+  // The browser keeps the choice.
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Size of the building" }).getByRole("button", { name: "Fit screen" })).toHaveAttribute("aria-pressed", "true");
+});
+
 test("a phone shows the rooms as a tab strip", async ({ page }, testInfo) => {
   test.skip(!isPhone(testInfo), "only a phone has the tab strip");
   await mockBuilding(page, largeOffice());

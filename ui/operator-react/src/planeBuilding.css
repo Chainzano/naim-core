@@ -6,6 +6,12 @@
 .pb-blueprint-button.is-active,
 .pb-blueprint-button.is-active:hover:not(:disabled) { border-color: #2a5d9f; background: #2a5d9f; color: #fff; }
 .pb-toolbar-note { color: var(--text-dim); font-size: .85rem; }
+/* The size buttons of the drawing. The drawing is centered when it is narrower than the column. */
+.pb-size { display: inline-flex; overflow: hidden; margin-left: auto; border: 1px solid var(--control-border); border-radius: var(--radius-md); }
+.pb-size button { min-height: 32px; padding: 3px 10px; border: 0; background: var(--panel-surface); color: var(--text); font: inherit; font-size: .85rem; cursor: pointer; }
+.pb-size button + button { border-left: 1px solid var(--control-border); }
+.pb-size button[aria-pressed="true"] { background: var(--plate); color: var(--plate-text); }
+.pb-size button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .pb-building.is-blueprint .pb-sky { fill: #e6eef7; }
 .pb-building.is-blueprint .pb-room-frame { fill: #f2f6fb; stroke: #2a5d9f; }
 .pb-building.is-blueprint .pb-slab, .pb-building.is-blueprint .pb-partition { stroke: #2a5d9f; }
@@ -74,7 +80,7 @@
 .pb-legend i.is-lamp-failed { background: var(--lamp-red); }
 .pb-shaft { fill: #e9ece4; stroke: #1d201c; stroke-width: 1.5; }
 .pb-stairs { fill: none; stroke: #6d6a5f; stroke-width: 2; }
-.pb-frame { position: relative; }
+.pb-frame { position: relative; max-width: 100%; margin-inline: auto; }
 .pb-walker-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; will-change: transform; }
 .pb-mailbox { fill: #8a6a43; }
 .pb-mailbox-slot { stroke: #3a2a18; stroke-width: 2; }

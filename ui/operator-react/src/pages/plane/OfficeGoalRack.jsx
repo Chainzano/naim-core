@@ -116,7 +116,7 @@ function GoalDialog({ goal, busy, onCancel, onClose }) {
         {goal.result ? (
           <>
             <h3>Result</h3>
-            <Suspense fallback={<p className="office-result is-plain">{goal.result}</p>}>
+            <Suspense fallback={<p className="office-muted" role="status">Loading the result…</p>}>
               <GoalResult text={goal.result} />
             </Suspense>
           </>
