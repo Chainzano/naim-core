@@ -102,6 +102,8 @@ class OfficeStore final {
                const std::string& question);
   bool AnswerGoal(const std::string& goal_id, const std::string& text);
   bool CancelGoal(const std::string& id);
+  // Cancels the open goals older than `max_age_ms`. Returns their number.
+  int CancelOldGoals(std::int64_t max_age_ms);
   // Adds tokens. Returns false and fails the goal when the budget is spent.
   bool AddGoalTokens(const std::string& goal_id, std::int64_t tokens, std::int64_t budget);
 
@@ -220,6 +222,7 @@ class OfficeStore final {
   void SetAgentLocked(const std::string& id, const std::string& state,
                       const std::optional<std::string>& task_id, const std::string& room);
   void FailGoalLocked(const std::string& id, const std::string& reason);
+  bool CancelGoalLocked(const std::string& id);
   std::string NextIdLocked(const std::string& prefix);
   // A new free agent of `role`, with its event.
   nlohmann::json CreateAgentLocked(const std::string& role, const std::string& home_role,

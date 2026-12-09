@@ -345,6 +345,8 @@ int desired_state_v2_validator_tests() {
     };
     expect_invalid_office("office-unknown-field", [](json& o) { o["extra"] = 1; });
     expect_invalid_office("office-limit-range", [](json& o) { o["limits"]["max_agents"] = 0; });
+    expect_invalid_office("office-goal-age-negative",
+                          [](json& o) { o["limits"]["goal_max_age_seconds"] = -1; });
     expect_invalid_office("office-workers-over-agents",
                           [](json& o) { o["limits"]["max_active_workers"] = 7; });
     expect_invalid_office("office-unknown-limit", [](json& o) { o["limits"]["speed"] = 1; });

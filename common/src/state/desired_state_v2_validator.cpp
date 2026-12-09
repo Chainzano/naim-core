@@ -1880,6 +1880,7 @@ void DesiredStateV2Validator::ValidateOffice() const {
         {"max_turns", {1, 64}},            {"max_messages_per_task", {1, 500}},
         {"loop_message_limit", {2, 100}},  {"max_tasks_per_goal", {1, 32}},
         {"max_rounds", {1, 8}},            {"max_output_tokens", {64, 32768}},
+        {"goal_max_age_seconds", {0, 2592000}},
     };
     const auto& limits = office.at("limits");
     if (!limits.is_object()) fail("limits must be an object");

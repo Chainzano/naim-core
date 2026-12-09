@@ -664,34 +664,51 @@ bool OfficeStore::AnswerGoal(const std::string& goal_id, const std::string& text
 }
 
 bool OfficeStore::CancelGoal(const std::string& id) {
+  return Transaction([&] { return CancelGoalLocked(id); });
+}
+
+int OfficeStore::CancelOldGoals(std::int64_t max_age_ms) {
   return Transaction([&] {
-    const auto goal = db_.QueryOne("SELECT state FROM goals WHERE id = ?", {id});
-    if (!goal || kTerminalGoalStates.contains(goal->at("state").get<std::string>())) {
-      return false;
+    int count = 0;
+    for (const auto& goal :
+         db_.Query("SELECT id FROM goals WHERE created_at < ? AND state NOT IN "
+                   "('done', 'failed', 'cancelled')",
+                   {I(NowMs() - max_age_ms)})) {
+      if (CancelGoalLocked(goal.at("id").get<std::string>())) {
+        ++count;
+      }
     }
-    db_.Exec("UPDATE goals SET state = 'cancelled', updated_at = ? WHERE id = ?",
-             {I(NowMs()), id});
-    for (const auto& task : db_.Query("SELECT * FROM tasks WHERE goal_id = ?", {id})) {
-      if (!kTerminalTaskStates.contains(task.at("state").get<std::string>())) {
-        SetTaskStateLocked(task, "cancelled", "The goal was cancelled.");
-        if (task.at("owner").is_string()) {
-          const auto owner = task.at("owner").get<std::string>();
-          const auto agent = AgentLocked(owner);
-          if (agent && agent->at("task_id") == task.at("id")) {
-            SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
-          }
+    return count;
+  });
+}
+
+bool OfficeStore::CancelGoalLocked(const std::string& id) {
+  const auto goal = db_.QueryOne("SELECT state FROM goals WHERE id = ?", {id});
+  if (!goal || kTerminalGoalStates.contains(goal->at("state").get<std::string>())) {
+    return false;
+  }
+  db_.Exec("UPDATE goals SET state = 'cancelled', updated_at = ? WHERE id = ?",
+           {I(NowMs()), id});
+  for (const auto& task : db_.Query("SELECT * FROM tasks WHERE goal_id = ?", {id})) {
+    if (!kTerminalTaskStates.contains(task.at("state").get<std::string>())) {
+      SetTaskStateLocked(task, "cancelled", "The goal was cancelled.");
+      if (task.at("owner").is_string()) {
+        const auto owner = task.at("owner").get<std::string>();
+        const auto agent = AgentLocked(owner);
+        if (agent && agent->at("task_id") == task.at("id")) {
+          SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
         }
       }
     }
-    db_.Exec("UPDATE actions SET state = 'cancelled', updated_at = ? WHERE goal_id = ? AND "
-             "state IN ('approved', 'checking', 'awaiting_user')",
-             {I(NowMs()), id});
-    db_.Exec("UPDATE approvals SET state = 'cancelled', decided_at = ? WHERE goal_id = ? AND "
-             "state = 'pending'",
-             {I(NowMs()), id});
-    AppendEventLocked("goal", {{"id", id}, {"state", "cancelled"}});
-    return true;
-  });
+  }
+  db_.Exec("UPDATE actions SET state = 'cancelled', updated_at = ? WHERE goal_id = ? AND "
+           "state IN ('approved', 'checking', 'awaiting_user')",
+           {I(NowMs()), id});
+  db_.Exec("UPDATE approvals SET state = 'cancelled', decided_at = ? WHERE goal_id = ? AND "
+           "state = 'pending'",
+           {I(NowMs()), id});
+  AppendEventLocked("goal", {{"id", id}, {"state", "cancelled"}});
+  return true;
 }
 
 bool OfficeStore::AddGoalTokens(const std::string& goal_id, std::int64_t tokens,
@@ -981,14 +998,11 @@ bool OfficeStore::FinishLease(const std::string& task_id, const std::string& lea
       return false;
     }
     SetTaskStateLocked(*task, state, result);
+    // A task that waits for a tool action or an answer does not keep its
+    // agent: the agent takes the next task. The task keeps its owner, so the
+    // same agent continues it when it is free.
     const auto owner = task->at("owner").get<std::string>();
-    if (state == "waiting_action" || state == "waiting_answer") {
-      const auto agent = AgentLocked(owner);
-      SetAgentLocked(owner, "waiting", task_id,
-                     agent ? agent->at("room").get<std::string>() : std::string("task-board"));
-    } else {
-      SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
-    }
+    SetAgentLocked(owner, "idle", std::nullopt, "agent:" + owner);
     return true;
   });
 }

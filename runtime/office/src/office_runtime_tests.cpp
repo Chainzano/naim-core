@@ -618,6 +618,54 @@ void GoalListIndexes() {
   std::filesystem::remove(path);
 }
 
+// A task that waits for a tool action frees its agent, and the office cancels
+// the open goals that are older than the age limit.
+void ToolWaitAndOldGoals() {
+  const auto path = TempDb("tool-wait");
+  const auto config = TestConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.RecoverAfterRestart();
+  const auto add_goal = [&](const std::string& text) {
+    const auto goal_id = store.CreateGoal(text, "test").at("id").get<std::string>();
+    store.AddTasks(goal_id, json::array({{{"key", "a"}, {"title", "A"}, {"goal", "do a"},
+                                          {"role", "researcher"}}}));
+    return goal_id;
+  };
+  const auto first_goal = add_goal("First goal");
+  const auto first = TaskId(store, first_goal, "a");
+  auto lease = store.LeaseNextTask(1, 30);
+  Expect(lease && lease->task.at("id") == first, "the first task was not leased");
+  const auto agent_id = lease->agent.at("id").get<std::string>();
+  // An approved tool action that the application did not run yet.
+  store.CreateAction(lease->task, agent_id, "signal_history", "read", {{"id", "e-1"}},
+                     "approved", "", "automatic read");
+  Expect(store.FinishLease(first, lease->lease_id, "waiting_action", ""),
+         "the task did not go to waiting_action");
+  const auto agent = store.Agent(agent_id);
+  Expect(agent->at("state") == "idle" && agent->at("task_id").is_null(),
+         "a task that waits for a tool kept its agent: " + agent->dump());
+  Expect(store.Task(first)->at("owner") == agent_id, "the waiting task lost its owner");
+
+  // The only agent takes the next task while the first task waits.
+  const auto second_goal = add_goal("Second goal");
+  const auto second = TaskId(store, second_goal, "a");
+  lease = store.LeaseNextTask(1, 30);
+  Expect(lease && lease->task.at("id") == second && lease->agent.at("id") == agent_id,
+         "the agent did not take the next task while the first task waited");
+
+  Expect(store.CancelOldGoals(60000) == 0, "a new goal was cancelled as old");
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  Expect(store.CancelOldGoals(1) == 2, "the old goals were not cancelled");
+  Expect(store.Goal(first_goal)->at("state") == "cancelled" &&
+             TaskState(store, first) == "cancelled" && TaskState(store, second) == "cancelled",
+         "the tasks of the old goals are still open");
+  Expect(store.Agent(agent_id)->at("state") == "idle",
+         "the agent of a cancelled goal did not become free");
+  Expect(store.CancelOldGoals(1) == 0, "a cancelled goal was cancelled again");
+  std::filesystem::remove(path);
+}
+
 // Stage 2: mailboxes, the shared log, and loop detection.
 void MessagesAndLoops() {
   const auto path = TempDb("messages");
@@ -1225,6 +1273,7 @@ int office_runtime_tests() {
   LeasesAndRestart();
   AppTasksAndPriority();
   GoalListIndexes();
+  ToolWaitAndOldGoals();
   FixedRoleAgents();
   UniversalAgentsAndProfiles();
   MessagesAndLoops();
