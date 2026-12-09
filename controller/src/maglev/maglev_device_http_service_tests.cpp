@@ -82,6 +82,7 @@ int maglev_device_http_service_tests() {
       "",
       "",
       "",
+      0,
   });
   const std::string plane_token = "test-plane-session-token";
   store.InsertAuthSession(naim::AuthSessionRecord{
@@ -94,6 +95,7 @@ int maglev_device_http_service_tests() {
       "",
       "",
       "",
+      0,
   });
   const std::string secured_token = "test-secured-session-token";
   store.UpsertSecuredConnectionUser(naim::SecuredConnectionUserRecord{

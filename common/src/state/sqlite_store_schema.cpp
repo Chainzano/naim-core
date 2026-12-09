@@ -16,6 +16,9 @@ void EnsurePasskeyOnlyUserSchema(sqlite3* db) {
   EnsureColumn(db, "users", "disabled", "disabled INTEGER NOT NULL DEFAULT 0");
   EnsureColumn(db, "registration_invites", "target_user_id",
                "target_user_id INTEGER NOT NULL DEFAULT 0");
+  // A browser session that a login link opened keeps the id of the link.
+  EnsureColumn(db, "auth_sessions", "login_link_id",
+               "login_link_id INTEGER NOT NULL DEFAULT 0");
 }
 
 }  // namespace

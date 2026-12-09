@@ -8,6 +8,9 @@ import { statusDot } from "./components/common.jsx";
 import { TelemetryChartDialog } from "./components/TelemetryChartDialog.jsx";
 import OperatorNavigation from "./OperatorNavigation.jsx";
 import { AuthShell } from "./pages/AuthShell.jsx";
+import { LoginLinkPage } from "./pages/LoginLinkPage.jsx";
+import { LoginLinkBanner } from "./components/LoginLinkBanner.jsx";
+import { LOGIN_LINK_PATH } from "./app/loginLinks.js";
 import { ModelsPage } from "./pages/ModelsPage.jsx";
 import { OverviewPage } from "./pages/OverviewPage.jsx";
 import { PlaneDetailPage } from "./pages/PlaneDetailPage.jsx";
@@ -215,6 +218,10 @@ function OperatorShell() {
     clearNotice();
   }, [pathname, clearNotice]);
 
+  // A login link signs in before the usual sign-in page.
+  if (pathname === LOGIN_LINK_PATH) {
+    return <LoginLinkPage />;
+  }
   if (authState.loading) {
     return <LoadingShell />;
   }
@@ -229,6 +236,7 @@ function OperatorShell() {
       <main className={`main-grid ${navigationCollapsed ? "is-navigation-collapsed" : ""}`}>
         <NavigationRail />
         <div className="page-column">
+          <LoginLinkBanner />
           <NoticeBanner />
           <PageErrorBoundary pathname={pathname}>
             <Suspense fallback={<div className="panel page-panel" role="status">Loading page…</div>}>

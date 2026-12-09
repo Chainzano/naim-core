@@ -124,6 +124,9 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                   "/api/v1/auth/installation-grants/<id>/ack",
                   "/api/v1/auth/installation-grants/<id>[DELETE]",
                   "/api/v1/auth/installation-grants/audit",
+                  "/api/v1/auth/login-links",
+                  "/api/v1/auth/login-links/<id>[DELETE]",
+                  "/api/v1/auth/login-links/redeem",
               });
   AppendRoutes(routes, {
                            "/api/v1/state",

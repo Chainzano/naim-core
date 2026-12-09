@@ -558,6 +558,7 @@ std::string AuthSupportService::CreateControllerSession(
       "",
       now,
       "",
+      0,
   });
   store.UpdateUserLastLoginAt(user_id, now);
   return token;
@@ -710,6 +711,10 @@ void AuthSupportService::ErasePendingSshChallenge(
     const std::string &challenge_id) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   pending_ssh_challenges_.erase(challenge_id);
+}
+
+LoginLinkRedeemLimiter &AuthSupportService::LoginLinkLimiter() const {
+  return login_link_limiter_;
 }
 
 void AuthSupportService::CleanupExpiredPendingAuthFlows() const {

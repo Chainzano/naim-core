@@ -12,6 +12,7 @@ int interaction_public_response_tests();
 int interaction_completion_policy_support_tests();
 int auth_http_service_tests();
 int access_model_tests();
+int login_link_http_service_tests();
 int webauthn_service_tests();
 int interaction_browsing_service_tests();
 int bundle_cli_service_tests();
@@ -237,6 +238,7 @@ int main(int argc, char** argv) {
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
         {"access_model_tests", access_model_tests},
+        {"login_link_http_service_tests", login_link_http_service_tests},
         {"bounded_http_socket_tests", bounded_http_socket_tests},
         {"task_delegation_http_tests", task_delegation_http_tests},
         {"webauthn_service_tests", webauthn_service_tests},
@@ -432,6 +434,7 @@ int main(int argc, char** argv) {
     web_ui_service_tests();
     auth_http_service_tests();
     access_model_tests();
+    login_link_http_service_tests();
     webauthn_service_tests();
     interaction_browsing_service_tests();
     bundle_cli_service_tests();

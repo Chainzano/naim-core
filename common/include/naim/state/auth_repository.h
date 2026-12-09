@@ -77,6 +77,21 @@ public:
   int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
   bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
+  LoginLinkRecord InsertLoginLink(const LoginLinkRecord &link);
+  // The links of the user that are not revoked and not expired, newest first.
+  std::vector<LoginLinkRecord> LoadLoginLinksForUser(int user_id) const;
+  std::optional<LoginLinkRecord> LoadLoginLinkById(int link_id) const;
+  // Counts one use of an active link that has uses left. Returns the link
+  // after the use, or nothing when the link is unknown, revoked, expired or
+  // used up.
+  std::optional<LoginLinkRecord> UseLoginLink(const std::string &token_hash,
+                                              const std::string &used_at,
+                                              const std::string &used_ip);
+  // Revokes a link of the user and the sessions that the link opened.
+  // Returns the number of revoked sessions, or nothing when the user has no
+  // such link that is not revoked.
+  std::optional<int> RevokeLoginLink(int user_id, int link_id,
+                                     const std::string &revoked_at);
   void InsertServiceAccount(const ServiceAccountRecord &account);
   void UpsertServiceAccount(const ServiceAccountRecord &account);
   std::vector<ServiceAccountRecord>
@@ -154,6 +169,7 @@ private:
   ReadRegistrationInvite(sqlite3_stmt *statement);
   static UserSshKeyRecord ReadUserSshKey(sqlite3_stmt *statement);
   static AuthSessionRecord ReadAuthSession(sqlite3_stmt *statement);
+  static LoginLinkRecord ReadLoginLink(sqlite3_stmt *statement);
   static ServiceAccountRecord ReadServiceAccount(sqlite3_stmt *statement);
   static InstallationGrantRecord
   ReadInstallationGrant(sqlite3_stmt *statement);

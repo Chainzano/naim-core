@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "auth/auth_pending_flows.h"
+#include "auth/login_link_redeem_limiter.h"
 #include "http/controller_http_types.h"
 
 #include "naim/state/models.h"
@@ -90,6 +91,9 @@ public:
 
   void CleanupExpiredPendingAuthFlows() const;
 
+  // Counts the failed login link attempts of each address.
+  LoginLinkRedeemLimiter &LoginLinkLimiter() const;
+
   // Every plane API call needs a credential: a browser session, an access key
   // with plane:access (bound to this plane or unbound), or a plane-bound
   // service, SSH or secured-connection session.
@@ -103,4 +107,8 @@ private:
   mutable std::map<std::string, PendingWebAuthnFlow> pending_webauthn_flows_;
   mutable std::mutex pending_ssh_mutex_;
   mutable std::map<std::string, PendingSshChallenge> pending_ssh_challenges_;
+  mutable LoginLinkRedeemLimiter login_link_limiter_{
+      naim::controller::kLoginLinkMaxFailedAttempts,
+      std::chrono::seconds(naim::controller::kLoginLinkFailureWindowSeconds),
+      naim::controller::kLoginLinkMaxTrackedAddresses};
 };

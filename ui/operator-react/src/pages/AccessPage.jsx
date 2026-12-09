@@ -3,6 +3,7 @@ import { formatTimestamp } from "../app/format.js";
 import { useOperator } from "../app/OperatorContext.jsx";
 import { EmptyState } from "../components/common.jsx";
 import McpSettings from "../McpSettings.jsx";
+import { LoginLinksSection } from "./access/LoginLinksSection.jsx";
 import { UserAdminSection } from "./access/UserAdminSection.jsx";
 import { UserStorageSection } from "./access/UserStorageSection.jsx";
 
@@ -19,6 +20,8 @@ function ProfileSection() {
     sshKeyForm,
     sshKeys,
   } = useOperator();
+  // A login link session can read the SSH keys but cannot change them.
+  const linkSession = Boolean(authState.loginLink);
   return (
     <section className="panel page-panel" id="access-profile" aria-labelledby="access-profile-title">
       <div className="panel-header">
@@ -50,7 +53,9 @@ function ProfileSection() {
         <section className="subpanel">
           <div className="subpanel-header">
             <h3>Identity</h3>
-            <span className="subpanel-meta">Controller-owned WebAuthn session</span>
+            <span className="subpanel-meta">
+              {linkSession ? "Login link session" : "Controller-owned WebAuthn session"}
+            </span>
           </div>
           <div className="list-card">
             <div className="metric-grid compact-metric-grid">
@@ -92,10 +97,13 @@ function ProfileSection() {
               <button
                 className="ghost-button"
                 type="submit"
-                disabled={accessBusy !== "" || !sshKeyForm.publicKey.trim()}
+                disabled={accessBusy !== "" || linkSession || !sshKeyForm.publicKey.trim()}
               >
                 Add SSH key
               </button>
+              {linkSession ? (
+                <span className="list-detail">A login link session cannot change SSH keys.</span>
+              ) : null}
             </div>
           </form>
           <div className="list-column">
@@ -116,7 +124,7 @@ function ProfileSection() {
                     <button
                       className="ghost-button compact-button danger-button"
                       type="button"
-                      disabled={accessBusy !== ""}
+                      disabled={accessBusy !== "" || linkSession}
                       onClick={() => handleDeleteSshKey(key.id)}
                     >
                       Remove
@@ -140,23 +148,41 @@ function AccessKeysSection() {
   );
 }
 
+// A login link session cannot manage credentials, keys or users, so the sections
+// that only manage them stay hidden in such a session.
+const notLinkSession = (_user, auth) => !auth?.loginLink;
+
 // Sections of the Access page in display order. Add a section here to extend the
-// page. `visible` gets the signed-in user and hides a section that the user cannot use.
+// page. `visible` gets the signed-in user and the auth state, and hides a section
+// that the user cannot use.
 export const ACCESS_SECTIONS = [
   { id: "access-profile", label: "Profile", Component: ProfileSection },
-  { id: "access-keys", label: "Access keys", Component: AccessKeysSection },
+  {
+    id: "access-login-links",
+    label: "Login links",
+    Component: LoginLinksSection,
+    visible: notLinkSession,
+  },
+  { id: "access-keys", label: "Access keys", Component: AccessKeysSection, visible: notLinkSession },
   {
     id: "access-users",
     label: "Users",
     Component: UserAdminSection,
-    visible: (user) => user?.role === "admin",
+    visible: (user, auth) => user?.role === "admin" && notLinkSession(user, auth),
   },
-  { id: "access-secured-users", label: "Secured Connection users", Component: UserStorageSection },
+  {
+    id: "access-secured-users",
+    label: "Secured Connection users",
+    Component: UserStorageSection,
+    visible: notLinkSession,
+  },
 ];
 
 export function AccessPage() {
   const { authState } = useOperator();
-  const sections = ACCESS_SECTIONS.filter((section) => !section.visible || section.visible(authState.user));
+  const sections = ACCESS_SECTIONS.filter(
+    (section) => !section.visible || section.visible(authState.user, authState),
+  );
   return (
     <div className="page-stack">
       <nav className="page-tabs" aria-label="Access sections">
