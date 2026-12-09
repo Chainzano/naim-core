@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS goals(
   result TEXT, question TEXT, question_task TEXT, tokens INTEGER NOT NULL DEFAULT 0,
   rounds INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS goals_created ON goals(created_at);
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
   goal TEXT NOT NULL, acceptance TEXT NOT NULL, role TEXT NOT NULL,
@@ -76,7 +77,10 @@ CREATE TABLE IF NOT EXISTS tasks(
   lease_until INTEGER, turns INTEGER NOT NULL DEFAULT 0, result TEXT,
   history_json TEXT NOT NULL DEFAULT '[]', changed_seq INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS tasks_goal ON tasks(goal_id);
+-- The goal list counts the done tasks of each goal. With an index on goal_id
+-- only, SQLite read all done tasks of the office for each goal.
+DROP INDEX IF EXISTS tasks_goal;
+CREATE INDEX IF NOT EXISTS tasks_goal_state ON tasks(goal_id, state);
 DROP INDEX IF EXISTS tasks_state;
 CREATE INDEX IF NOT EXISTS tasks_state_updated ON tasks(state, updated_at);
 CREATE TABLE IF NOT EXISTS messages(
