@@ -575,6 +575,49 @@ void AppTasksAndPriority() {
   std::filesystem::remove(path);
 }
 
+std::string QueryPlan(OfficeDatabase& db, const std::string& sql) {
+  std::string plan;
+  for (const auto& row : db.Query("EXPLAIN QUERY PLAN " + sql, {std::string("goal-x")})) {
+    plan += row.at("detail").get<std::string>() + "; ";
+  }
+  return plan;
+}
+
+// The goal list counts the done tasks of each goal. An office of an older
+// release has only an index on tasks(goal_id): SQLite then used the state
+// index and read all done tasks of the office for each goal (34 s for 8,500
+// goals). The store replaces the index when it opens the database.
+void GoalListIndexes() {
+  const auto path = TempDb("goal-index");
+  { OfficeStore store(path); }
+  {
+    OfficeDatabase db(path);
+    db.ExecScript(
+        "DROP INDEX IF EXISTS tasks_goal_state; DROP INDEX IF EXISTS goals_created; "
+        "CREATE INDEX IF NOT EXISTS tasks_goal ON tasks(goal_id);");
+  }
+  {
+    OfficeStore store(path);
+    store.CreateGoal("Index goal", "test");
+    Expect(store.Goals(20).size() == 1, "the goal list is wrong after the migration");
+  }
+  OfficeDatabase db(path);
+  Expect(!db.QueryOne("SELECT name FROM sqlite_master WHERE name = 'tasks_goal'"),
+         "the old task index is still there");
+  const auto done = QueryPlan(
+      db, "SELECT COUNT(*) FROM tasks t WHERE t.goal_id = ? AND t.state = 'done'");
+  Expect(done.find("tasks_goal_state") != std::string::npos,
+         "the done count of a goal does not use tasks(goal_id, state): " + done);
+  const auto all = QueryPlan(db, "SELECT COUNT(*) FROM tasks t WHERE t.goal_id = ?");
+  Expect(all.find("tasks_goal_state") != std::string::npos,
+         "the task count of a goal does not use tasks(goal_id, state): " + all);
+  const auto latest =
+      QueryPlan(db, "SELECT id FROM goals WHERE id != ? ORDER BY created_at DESC LIMIT 20");
+  Expect(latest.find("goals_created") != std::string::npos,
+         "the latest goals do not use goals(created_at): " + latest);
+  std::filesystem::remove(path);
+}
+
 // Stage 2: mailboxes, the shared log, and loop detection.
 void MessagesAndLoops() {
   const auto path = TempDb("messages");
@@ -1181,6 +1224,7 @@ void GoalCards() {
 int office_runtime_tests() {
   LeasesAndRestart();
   AppTasksAndPriority();
+  GoalListIndexes();
   FixedRoleAgents();
   UniversalAgentsAndProfiles();
   MessagesAndLoops();
