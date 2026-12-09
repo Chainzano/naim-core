@@ -9,6 +9,7 @@
 
 #include "naim/state/sqlite_store.h"
 #include "plane/plane_mutation_service.h"
+#include "skills/plane_skill_runner_client.h"
 #include "skills/skill_runner_client.h"
 
 namespace naim::controller {
@@ -41,6 +42,9 @@ class SkillsFactoryService final {
       const std::string& db_path,
       const std::string& plane_name,
       const std::string& fallback_artifacts_root)>;
+  // The review runner of a plane (PlaneSkillRunnerCall).
+  using PlaneSkillRunnerFn = std::function<SkillRunnerCall(const std::string& db_path,
+                                                           const std::string& plane)>;
 
   // A conflict with other skills, for example a deletion of a skill that
   // another skill extends. The HTTP API answers 409.
@@ -59,7 +63,8 @@ class SkillsFactoryService final {
   SkillsFactoryService(
       PlaneMutationService plane_mutation_service,
       ResolveArtifactsRootFn resolve_artifacts_root,
-      SkillRunnerCall skill_runner = SkillRunnerFromEnvironment());
+      SkillRunnerCall skill_runner = SkillRunnerFromEnvironment(),
+      PlaneSkillRunnerFn plane_skill_runner = PlaneSkillRunnerCall);
 
   nlohmann::json BuildListPayload(const std::string& db_path) const;
   nlohmann::json BuildSkillPayload(const std::string& db_path,
@@ -84,9 +89,12 @@ class SkillsFactoryService final {
                                      int version) const;
   // Checks and tests a draft version. Passed: the version becomes the
   // current version and the child skills move to it. Failed: rejected.
+  // With "plane" in `payload` the skill runner of that plane reviews the
+  // version; without it the runner of the controller process does.
   nlohmann::json ApproveVersion(const std::string& db_path,
                                 const std::string& skill_id,
-                                int version) const;
+                                int version,
+                                const nlohmann::json& payload = nlohmann::json::object()) const;
   // Revokes an approved version. The skill goes back to its last other
   // approved version, and its child skills follow.
   nlohmann::json RevokeVersion(const std::string& db_path,
@@ -113,24 +121,27 @@ class SkillsFactoryService final {
   nlohmann::json BuildSkillSummary(naim::ControllerStore& store,
                                    const naim::SkillsFactorySkillRecord& skill,
                                    const std::vector<naim::DesiredState>& desired_states) const;
-  // Reviews a draft version and saves the result. Returns the saved version.
-  // `revoked` is set inside the cascade of a revocation: then the children
-  // of this skill are blocked when they cannot move.
+  // Reviews a draft version with `runner` and saves the result. Returns the
+  // saved version. `revoked` is set inside the cascade of a revocation: then
+  // the children of this skill are blocked when they cannot move.
   naim::SkillVersionRecord Review(naim::ControllerStore& store,
                                   naim::SkillVersionRecord version,
+                                  const SkillRunnerCall& runner,
                                   bool revoked = false) const;
   // Moves the skills whose current version extends {parent_id, from_version},
   // and the blocked skills whose parent version of `parent_id` is no longer
-  // approved, to the parent version `to_version` (0: none). `revoked` blocks
-  // them when the move fails.
+  // approved, to the parent version `to_version` (0: none). `runner`
+  // reviews the moved versions. `revoked` blocks them when the move fails.
   void MoveChildren(naim::ControllerStore& store, const std::string& parent_id,
-                    int from_version, int to_version, bool revoked) const;
+                    int from_version, int to_version, const SkillRunnerCall& runner,
+                    bool revoked) const;
   // Sends /v1/sync to the skills runtime of each running plane with skills.
   void SyncPlanes(naim::ControllerStore& store) const;
 
   PlaneMutationService plane_mutation_service_;
   ResolveArtifactsRootFn resolve_artifacts_root_;
   SkillRunnerCall skill_runner_;
+  PlaneSkillRunnerFn plane_skill_runner_;
 };
 
 }  // namespace naim::controller

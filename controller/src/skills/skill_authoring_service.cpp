@@ -452,7 +452,7 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
   report("checks");
   const auto review = factory(scope.db_path, "POST",
                               skill_path + "/versions/" + std::to_string(version) + "/approve",
-                              json(nullptr));
+                              json{{"plane", plane}});
   if (review.status_code == 503) {
     // A runner fault is not a failed draft.
     --attempts;

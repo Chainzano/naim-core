@@ -1,5 +1,6 @@
 #include "skills/plane_skill_runner_client.h"
 
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -8,8 +9,22 @@
 
 namespace naim::controller {
 
+namespace {
+
+// Package tests run in the sandbox for up to 30 seconds. The rest covers
+// the start of the sandbox and the transfer of the packages.
+constexpr int kReviewTimeoutMs = 90000;
+
+}  // namespace
+
 PlaneSkillRunResponse RunPlaneSkill(const std::string& db_path, const std::string& plane,
                                     const nlohmann::json& request, int timeout_ms) {
+  return CallPlaneSkillRunner(db_path, plane, "/v1/run", request, timeout_ms);
+}
+
+PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std::string& plane,
+                                           const std::string& path,
+                                           const nlohmann::json& request, int timeout_ms) {
   std::optional<std::string> token;
   std::optional<ControllerEndpointTarget> target;
   {
@@ -38,7 +53,7 @@ PlaneSkillRunResponse RunPlaneSkill(const std::string& db_path, const std::strin
   HttpResponse response;
   try {
     response = PlaneSkillsTargetResolver::SendPlaneLocalRequest(
-        db_path, plane, *target, "POST", "/v1/run", request.dump(), headers, timeout_ms,
+        db_path, plane, *target, "POST", path, request.dump(), headers, timeout_ms,
         "skill-runner");
   } catch (const std::exception& error) {
     throw PlaneSkillRunnerUnavailable(std::string("the skill runner did not answer: ") +
@@ -58,6 +73,28 @@ PlaneSkillRunResponse RunPlaneSkill(const std::string& db_path, const std::strin
                                       body.value("error", std::string("unauthorized")));
   }
   return {response.status_code, std::move(body)};
+}
+
+SkillRunnerCall PlaneSkillRunnerCall(const std::string& db_path, const std::string& plane) {
+  return [db_path, plane](const std::string& action, const nlohmann::json& request) {
+    if (action != "check" && action != "test") {
+      throw std::invalid_argument("unknown skill runner action " + action);
+    }
+    PlaneSkillRunResponse response;
+    try {
+      response = CallPlaneSkillRunner(db_path, plane, "/v1/" + action, request,
+                                      kReviewTimeoutMs);
+    } catch (const PlaneSkillRunnerUnavailable& error) {
+      throw SkillRunnerUnavailable(error.what());
+    }
+    if (response.status_code != 200) {
+      throw SkillRunnerUnavailable("the skill runner of plane '" + plane +
+                                   "' failed with HTTP " +
+                                   std::to_string(response.status_code) + ": " +
+                                   response.body.dump().substr(0, 300));
+    }
+    return std::move(response.body);
+  };
 }
 
 }  // namespace naim::controller

@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "skills/skill_runner_client.h"
+
 namespace naim::controller {
 
 // The plane has no skill-runner instance, the runner does not answer, or its
@@ -29,5 +31,16 @@ struct PlaneSkillRunResponse {
 // instance or the runner is not ready.
 PlaneSkillRunResponse RunPlaneSkill(const std::string& db_path, const std::string& plane,
                                     const nlohmann::json& request, int timeout_ms);
+
+// Sends `request` to POST `path` (/v1/run, /v1/check or /v1/test) of the
+// skill-runner service of `plane` on the same route as RunPlaneSkill.
+PlaneSkillRunResponse CallPlaneSkillRunner(const std::string& db_path, const std::string& plane,
+                                           const std::string& path,
+                                           const nlohmann::json& request, int timeout_ms);
+
+// The SkillsFactory review runner of `plane`: the actions "check" and "test"
+// go to the skill runner of the plane. Throws SkillRunnerUnavailable when
+// the plane has no runner, the runner is not ready or it does not answer 200.
+SkillRunnerCall PlaneSkillRunnerCall(const std::string& db_path, const std::string& plane);
 
 }  // namespace naim::controller

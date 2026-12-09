@@ -92,7 +92,8 @@ struct FakeRunner {
   std::vector<std::pair<std::string, json>> requests;
 };
 
-SkillsFactoryService MakeService(const std::shared_ptr<FakeRunner>& runner) {
+SkillsFactoryService MakeService(const std::shared_ptr<FakeRunner>& runner,
+                                 std::vector<std::string>* review_planes = nullptr) {
   return SkillsFactoryService(
       MakeMutationService(),
       [](const std::string&, const std::string&, const std::string& fallback) {
@@ -119,6 +120,15 @@ SkillsFactoryService MakeService(const std::shared_ptr<FakeRunner>& runner) {
                 request.at("chain").back().at("skillId").get<std::string>());
         return json{{"passed", passed}, {"total", 2}, {"failed", passed ? 0 : 1},
                     {"skipped", 0}, {"report", "test report"}};
+      },
+      [runner, review_planes](const std::string&, const std::string& plane) {
+        if (review_planes != nullptr) review_planes->push_back(plane);
+        return [runner, plane](const std::string& action, const json&) {
+          runner->requests.emplace_back(plane + ":" + action, json::object());
+          return action == "check" ? json{{"passed", true}, {"problems", json::array()}}
+                                   : json{{"passed", true}, {"total", 1}, {"failed", 0},
+                                          {"skipped", 0}, {"report", "plane report"}};
+        };
       });
 }
 
@@ -605,6 +615,39 @@ void TestPlaneDetachAndGroups() {
 
 }  // namespace
 
+// A plane in the approve body: the skill runner of that plane reviews the
+// version. Without it the runner of the controller process reviews.
+void TestPlaneReviewRunner() {
+  Fixture fixture("skills-factory-plane-review");
+  auto runner = std::make_shared<FakeRunner>();
+  std::vector<std::string> review_planes;
+  const auto service = MakeService(runner, &review_planes);
+  CreateSkill(service, fixture.db_path, "plane-made");
+  service.CreateVersion(fixture.db_path, "plane-made", ProgramVersion("MadeSkill", {"read"}));
+  ExpectThrows<std::invalid_argument>(
+      [&] { service.ApproveVersion(fixture.db_path, "plane-made", 1, json{{"plane", 7}}); },
+      "the plane must be a string");
+  ExpectThrows<std::invalid_argument>(
+      [&] { service.ApproveVersion(fixture.db_path, "plane-made", 1, json::array()); },
+      "the approve body must be an object");
+  const auto approved =
+      service.ApproveVersion(fixture.db_path, "plane-made", 1, json{{"plane", "alpha"}});
+  Expect(approved.at("review").at("status") == "approved" &&
+             approved.at("tests").at("report") == "plane report",
+         "the runner of the plane approves the version");
+  Expect(review_planes == std::vector<std::string>{"alpha"} && runner->requests.size() == 2 &&
+             runner->requests[0].first == "alpha:check" &&
+             runner->requests[1].first == "alpha:test",
+         "the plane runner gets the check and the test, the process runner nothing");
+  runner->requests.clear();
+  service.CreateVersion(fixture.db_path, "plane-made", ProgramVersion("MadeSkill", {"read"}));
+  service.ApproveVersion(fixture.db_path, "plane-made", 2);
+  Expect(review_planes.size() == 1 && runner->requests.size() == 2 &&
+             runner->requests[0].first == "check",
+         "an operator approval without a plane uses the runner of the process");
+  std::cout << "ok: skills-factory-plane-review" << '\n';
+}
+
 int skills_factory_service_tests() {
   TestBuiltInSkills();
   TestInstructionsVersions();
@@ -614,5 +657,6 @@ int skills_factory_service_tests() {
   TestGrandchildrenAndChainRules();
   TestReviewOrderAndLimits();
   TestPlaneDetachAndGroups();
+  TestPlaneReviewRunner();
   return 0;
 }

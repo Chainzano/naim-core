@@ -19,7 +19,9 @@ namespace {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
+using naim::controller::PlaneSkillRunnerCall;
 using naim::controller::PlaneSkillRunnerUnavailable;
+using naim::controller::SkillRunnerUnavailable;
 using naim::controller::RunPlaneSkill;
 
 void Expect(bool condition, const std::string& message) {
@@ -224,6 +226,45 @@ int plane_skill_runner_client_tests() {
     Expect(assignments.front().desired_state_json.find(token) == std::string::npos,
            "the plane runtime token must not be in the hostd proxy assignment");
     std::cout << "ok: skill-runner-hostd-proxy" << '\n';
+  }
+  {
+    const auto db_path = MakeTempDbPath();
+    OneRequestServer server(StoreRunnerPlane(db_path, "local-hostd"), 200,
+                            R"({"passed":true,"problems":[]})");
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto token = store.LoadOrCreatePlaneRuntimeToken("alpha");
+    const json check = {{"chain", json::array()}, {"inputSchema", json::object()}};
+    const auto body = PlaneSkillRunnerCall(db_path, "alpha")("check", check);
+    Expect(body.value("passed", false), "the review answer must reach SkillsFactory");
+    const auto& sent = server.request();
+    Expect(sent.starts_with("POST /v1/check HTTP/1.1\r\n"),
+           "the review runner must call /v1/check of the plane runner");
+    Expect(sent.find("Authorization: Bearer " + token + "\r\n") != std::string::npos,
+           "the review runner must send the plane runtime token");
+    std::cout << "ok: skill-runner-plane-review" << '\n';
+  }
+  {
+    const auto db_path = MakeTempDbPath();
+    OneRequestServer server(StoreRunnerPlane(db_path, "local-hostd"), 503, R"({"error":"busy"})");
+    naim::ControllerStore(db_path).LoadOrCreatePlaneRuntimeToken("alpha");
+    bool unavailable = false;
+    try {
+      PlaneSkillRunnerCall(db_path, "alpha")("test", json{{"chain", json::array()}});
+    } catch (const SkillRunnerUnavailable& error) {
+      unavailable = std::string(error.what()).find("HTTP 503") != std::string::npos;
+    }
+    Expect(unavailable, "a busy plane runner must keep the draft (runner unavailable)");
+    const auto missing = MakeTempDbPath();
+    naim::ControllerStore(missing).Initialize();
+    unavailable = false;
+    try {
+      PlaneSkillRunnerCall(missing, "alpha")("check", json{{"chain", json::array()}});
+    } catch (const SkillRunnerUnavailable&) {
+      unavailable = true;
+    }
+    Expect(unavailable, "a plane without a runner must keep the draft (runner unavailable)");
+    std::cout << "ok: skill-runner-plane-review-unavailable" << '\n';
   }
   return 0;
 }

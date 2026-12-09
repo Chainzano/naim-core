@@ -284,11 +284,12 @@ void TestSkillRunnerPolicyUsesTheAppliedToken() {
     return HostdRuntimeHttpProxy::IsAllowedProxyPath(
         HostdRuntimeProxyPolicy::SkillRunner, method, path);
   };
-  Expect(allowed("GET", "/v1/health") && allowed("POST", "/v1/run"),
-         "skill-runner policy must allow health and run");
-  Expect(!allowed("POST", "/v1/check") && !allowed("POST", "/v1/test") &&
-             !allowed("GET", "/v1/run") && !allowed("POST", "/v1/health"),
-         "skill-runner policy must allow only health and run");
+  Expect(allowed("GET", "/v1/health") && allowed("POST", "/v1/run") &&
+             allowed("POST", "/v1/check") && allowed("POST", "/v1/test"),
+         "skill-runner policy must allow health, run and the review calls");
+  Expect(!allowed("GET", "/v1/run") && !allowed("GET", "/v1/check") &&
+             !allowed("POST", "/v1/health") && !allowed("POST", "/v1/sync"),
+         "skill-runner policy must allow only health, run, check and test");
   bool rejected = false;
   try {
     HostdRuntimeHttpProxy().Send("127.0.0.1", 1, "POST", "/v1/run",
