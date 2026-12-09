@@ -172,8 +172,12 @@ test("the order desk sends a goal to a district in waves and controls the rollou
   await desk.getByLabel("Goal text").fill("Answer the open questions.");
   calls.length = 0;
   await desk.getByRole("button", { name: `Give goal to ${needs.length}` }).click();
+  // Wait for the request: the click returns before the browser sends it.
+  const rollout = () => calls.find(([path]) => path === "/api/v1/campus/rollouts");
+  await expect.poll(rollout).toBeTruthy();
   // The desk keeps the order of the filter result; the set of planes is what counts.
-  expect({ ...calls[0][1], planes: [...calls[0][1].planes].sort() }).toEqual({ text: "Answer the open questions.", planes: [...needs].sort(), wave_percent: 25 });
+  const [, sent] = rollout();
+  expect({ ...sent, planes: [...sent.planes].sort() }).toEqual({ text: "Answer the open questions.", planes: [...needs].sort(), wave_percent: 25 });
   await shot(page, testInfo, "bulk-filter-desk", ".campus-order-desk");
   expect(await seriousViolations(page)).toEqual([]);
 });
