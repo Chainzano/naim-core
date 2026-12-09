@@ -131,16 +131,95 @@ inline const std::vector<std::string> kPlaneSkills{"kv-count", "pdf-words", "web
                                             "ui-skill", "writer",    "notes",   "rogue",
                                             "garbage",  "mixed",     "busy-skill"};
 
+// The seeded store roots of World, one for each variant of `programs` and
+// `authoring`. Each World copies a seeded root: the seed runs 33
+// SkillsFactory operations, and each operation opens the RocksDB store of
+// the skills. With a new seed for each World, plane_tools_service_tests took
+// 104 s of its 120 s CTest limit on the ARM64 release runner.
+struct SeededWorldRoots {
+  ~SeededWorldRoots() {
+    for (const auto& [variant, root] : roots) {
+      std::error_code error;
+      fs::remove_all(root, error);
+    }
+  }
+  std::mutex mutex;
+  std::map<std::pair<bool, bool>, fs::path> roots;
+};
+
 // A plane with approved program skills and fake backends. With `authoring`
 // the stored plane lets the model create skills and the backends reach a
 // local SkillsFactory and the plane catalog.
 struct World {
   explicit World(const std::string& name, bool programs = true, bool authoring = false) {
-    const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
-    root = fs::temp_directory_path() / ("plane-tools-" + name + "-" + std::to_string(suffix));
-    fs::create_directories(root);
+    root = UniqueRoot(name);
+    fs::copy(SeededRoot(programs, authoring), root, fs::copy_options::recursive);
     db_path = (root / "controller.sqlite").string();
-    naim::ControllerStore store(db_path);
+    resolution.db_path = db_path;
+    resolution.desired_state = PlaneState(programs, authoring);
+    if (!resolution.desired_state.interaction) {
+      resolution.desired_state.interaction = naim::InteractionSettings{};
+    }
+    resolution.status_payload = {{"plane_name", "tools-plane"},
+                                 {"served_model_name", "qwen"},
+                                 {"active_model_id", "qwen"}};
+    resolution.target = ControllerEndpointTarget{};
+    resolution.target->raw = "http://127.0.0.1:8080";
+    resolution.target->host = "127.0.0.1";
+    resolution.target->port = 8080;
+    SetBackends(authoring);
+  }
+
+  static fs::path UniqueRoot(const std::string& name) {
+    const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    return fs::temp_directory_path() / ("plane-tools-" + name + "-" + std::to_string(suffix));
+  }
+
+  // The plane as the store keeps it in generation 1.
+  static naim::DesiredState StoredPlaneState() {
+    json value{
+        {"version", 2},
+        {"plane_name", "tools-plane"},
+        {"plane_mode", "llm"},
+        {"model",
+         {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+          {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+          {"served_model_name", "qwen"}}},
+        {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
+        {"infer", {{"replicas", 1}}},
+        {"skills", {{"enabled", true}, {"factory_skill_ids", kPlaneSkills}}},
+        {"app", {{"enabled", false}}},
+    };
+    naim::DesiredStateV2Validator::ValidateOrThrow(value);
+    return naim::DesiredStateV2Renderer::Render(value);
+  }
+
+  static naim::DesiredState PlaneState(bool programs, bool authoring) {
+    auto state = StoredPlaneState();
+    state.skills->programs_enabled = programs;
+    state.skills->model_authoring_enabled = authoring;
+    return state;
+  }
+
+  // Seeds the root of the variant once in a process and returns it.
+  static fs::path SeededRoot(bool programs, bool authoring) {
+    static SeededWorldRoots seeded;
+    std::lock_guard guard(seeded.mutex);
+    auto& seeded_root = seeded.roots[{programs, authoring}];
+    if (seeded_root.empty()) {
+      const auto seed_root = UniqueRoot("seed");
+      Seed(seed_root, programs, authoring);
+      seeded_root = seed_root;
+    }
+    return seeded_root;
+  }
+
+  // The approved skills, the plane and its skill bindings. All stores close
+  // before the return, so a copy of the root is a complete store.
+  static void Seed(const fs::path& seed_root, bool programs, bool authoring) {
+    fs::create_directories(seed_root);
+    const auto seed_db = (seed_root / "controller.sqlite").string();
+    naim::ControllerStore store(seed_db);
     store.Initialize();
     const auto factory = MakeFactory();
     // Each skill: its effects and its ctx groups.
@@ -156,37 +235,20 @@ struct World {
                       {"mixed", {"read"}, {"files", "knowledge"}},
                       {"busy-skill", {"read"}, {}}};
     for (const auto& [id, effects, groups] : programs_list) {
-      factory.CreateSkill(db_path, json{{"id", id}, {"name", id + " name"}});
-      factory.CreateVersion(db_path, id,
+      factory.CreateSkill(seed_db, json{{"id", id}, {"name", id + " name"}});
+      factory.CreateVersion(seed_db, id,
                             ProgramVersion("Skill", effects,
                                            id == "busy-skill" ? json{{"timeout_ms", 1500}}
                                                               : json::object(),
                                            groups));
-      factory.ApproveVersion(db_path, id, 1);
+      factory.ApproveVersion(seed_db, id, 1);
     }
-    factory.CreateSkill(db_path, json{{"id", "notes"}, {"name", "notes"}});
-    factory.CreateVersion(db_path, "notes", json{{"kind", "instructions"}, {"usage", "Notes."}});
-    factory.ApproveVersion(db_path, "notes", 1);
+    factory.CreateSkill(seed_db, json{{"id", "notes"}, {"name", "notes"}});
+    factory.CreateVersion(seed_db, "notes", json{{"kind", "instructions"}, {"usage", "Notes."}});
+    factory.ApproveVersion(seed_db, "notes", 1);
 
-    json value{
-        {"version", 2},
-        {"plane_name", "tools-plane"},
-        {"plane_mode", "llm"},
-        {"model",
-         {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-          {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
-          {"served_model_name", "qwen"}}},
-        {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
-        {"infer", {{"replicas", 1}}},
-        {"skills", {{"enabled", true}, {"factory_skill_ids", kPlaneSkills}}},
-        {"app", {{"enabled", false}}},
-    };
-    naim::DesiredStateV2Validator::ValidateOrThrow(value);
-    auto state = naim::DesiredStateV2Renderer::Render(value);
-    store.ReplaceDesiredState(state, 1);
-    state.skills->programs_enabled = programs;
-    state.skills->model_authoring_enabled = authoring;
-    if (authoring) store.ReplaceDesiredState(state, 2);
+    store.ReplaceDesiredState(StoredPlaneState(), 1);
+    if (authoring) store.ReplaceDesiredState(PlaneState(programs, authoring), 2);
     for (const auto& [id, effects] :
          std::vector<std::pair<std::string, std::vector<std::string>>>{
              {"web-get", {"network", "read"}}, {"ui-skill", {"device"}}}) {
@@ -194,19 +256,11 @@ struct World {
       binding.allowed_effects = effects;
       store.UpsertPlaneSkillBinding(binding);
     }
-    resolution.db_path = db_path;
-    resolution.desired_state = state;
-    if (!resolution.desired_state.interaction) {
-      resolution.desired_state.interaction = naim::InteractionSettings{};
-    }
-    resolution.status_payload = {{"plane_name", "tools-plane"},
-                                 {"served_model_name", "qwen"},
-                                 {"active_model_id", "qwen"}};
-    resolution.target = ControllerEndpointTarget{};
-    resolution.target->raw = "http://127.0.0.1:8080";
-    resolution.target->host = "127.0.0.1";
-    resolution.target->port = 8080;
+  }
 
+  // The fake skill runner and ctx backends; with `authoring` also the
+  // SkillsFactory and the plane catalog of the World root.
+  void SetBackends(bool authoring) {
     backends.run = [this](const std::string&, const std::string& plane, const json& request,
                           int timeout_ms) { return Run(plane, request, timeout_ms); };
     backends.ctx = [this](const PlaneToolsScope& scope, const std::string& op, const json& args,
