@@ -25,6 +25,10 @@ class OfficeConfig final {
     // A reasoning model uses part of it before the JSON answer.
     int max_output_tokens = 4096;
     int max_message_chars = 4000;
+    // The office cancels an open goal older than this. 0: no limit. A
+    // client that stops waiting for its goals sets it, so that the agents
+    // do not work on goals that nobody reads.
+    int goal_max_age_seconds = 0;
   };
   // 0 is the most important role. A role without a priority has the lowest.
   static constexpr int kLowestRolePriority = 100;

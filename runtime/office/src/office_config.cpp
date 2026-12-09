@@ -71,6 +71,8 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
   l.max_tasks_per_goal = LimitValue(limits, "max_tasks_per_goal", l.max_tasks_per_goal);
   l.max_rounds = LimitValue(limits, "max_rounds", l.max_rounds);
   l.max_output_tokens = LimitValue(limits, "max_output_tokens", l.max_output_tokens);
+  l.goal_max_age_seconds =
+      LimitValue(limits, "goal_max_age_seconds", l.goal_max_age_seconds);
 
   // items() refers to its object, so the object must outlive the loop.
   const auto tools = section.value("tools", json::object());
@@ -182,7 +184,8 @@ json OfficeConfig::ToJson() const {
             {"loop_message_limit", limits.loop_message_limit},
             {"max_tasks_per_goal", limits.max_tasks_per_goal},
             {"max_rounds", limits.max_rounds},
-            {"max_output_tokens", limits.max_output_tokens}}},
+            {"max_output_tokens", limits.max_output_tokens},
+            {"goal_max_age_seconds", limits.goal_max_age_seconds}}},
           {"tools", tool_items},
           {"policies",
            {{"external", {{"allow", AllowRulesJson(external_rules)}}},

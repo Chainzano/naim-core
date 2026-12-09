@@ -146,6 +146,9 @@ void OfficeScheduler::Tick() {
     store_.ReapExpiredLeases();
     store_.ExpireActions(std::chrono::duration_cast<std::chrono::milliseconds>(kActionTimeout)
                              .count());
+    if (config_.limits.goal_max_age_seconds > 0) {
+      store_.CancelOldGoals(config_.limits.goal_max_age_seconds * 1000LL);
+    }
   }
   store_.RefreshTasks();
   store_.ReconcileAgents();
