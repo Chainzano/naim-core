@@ -171,7 +171,7 @@ std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequestLocal(
     if (parts.size() == 4 && (parts[3] == "approve" || parts[3] == "revoke")) {
       if (method != "POST") return not_allowed();
       return ok(parts[3] == "approve"
-                    ? service_.ApproveVersion(db_path, skill_id, version)
+                    ? service_.ApproveVersion(db_path, skill_id, version, body())
                     : service_.RevokeVersion(db_path, skill_id, version, body()));
     }
     return not_found();

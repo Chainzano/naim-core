@@ -120,7 +120,10 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
   Passed: approved and current. Failed: rejected with the problems or the test report. A runner
   fault keeps the draft (503). The checks are `syntax`, `imports`, `calls`, `attributes`,
   `determinism`, `hierarchy`, `ctx_groups`, `package`, `schemas` and `tests`.
-- The skill runner address and token come from `NAIM_SKILL_RUNNER_URL` and
+- A draft that a plane model writes (`skill_draft`, `skill_create_background`) is reviewed by
+  the skill runner of that plane: the approve body `{"plane": "<plane>"}` sends `/v1/check` and
+  `/v1/test` on the route of `/v1/run`, with the plane runtime token. A version that an operator
+  approves without a plane uses the runner of `NAIM_SKILL_RUNNER_URL` and
   `NAIM_SKILL_RUNNER_TOKEN` of the controller process.
 - Model block: a plane runner run that breaks its contract (`journal_mismatch`,
   `undeclared_effect`, `undeclared_group`, `output_schema`, `result_shape`, protocol, or a class

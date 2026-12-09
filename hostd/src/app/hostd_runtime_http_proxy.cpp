@@ -375,7 +375,8 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
   if (policy == HostdRuntimeProxyPolicy::SkillRunner) {
     // hostd adds the Authorization header itself (WithPlaneRuntimeToken).
     return (method == "GET" && route == "/v1/health") ||
-           (method == "POST" && route == "/v1/run");
+           (method == "POST" &&
+            (route == "/v1/run" || route == "/v1/check" || route == "/v1/test"));
   }
   if (policy == HostdRuntimeProxyPolicy::Office) {
     // hostd adds the Authorization header itself (WithPlaneRuntimeToken).

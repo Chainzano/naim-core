@@ -277,10 +277,12 @@ class ScopeExit final {
 
 SkillsFactoryService::SkillsFactoryService(PlaneMutationService plane_mutation_service,
                                            ResolveArtifactsRootFn resolve_artifacts_root,
-                                           SkillRunnerCall skill_runner)
+                                           SkillRunnerCall skill_runner,
+                                           PlaneSkillRunnerFn plane_skill_runner)
     : plane_mutation_service_(std::move(plane_mutation_service)),
       resolve_artifacts_root_(std::move(resolve_artifacts_root)),
-      skill_runner_(std::move(skill_runner)) {}
+      skill_runner_(std::move(skill_runner)),
+      plane_skill_runner_(std::move(plane_skill_runner)) {}
 
 std::string SkillsFactoryService::GenerateSkillId() {
   static std::atomic<unsigned long long> counter{0};
@@ -551,6 +553,7 @@ json SkillsFactoryService::BuildPackagePayload(const std::string& db_path,
 // process changes the records while the skill runner works.
 naim::SkillVersionRecord SkillsFactoryService::Review(naim::ControllerStore& store,
                                                       naim::SkillVersionRecord version,
+                                                      const SkillRunnerCall& runner,
                                                       bool revoked) const {
   auto skill = RequireSkill(store, version.skill_id);
   const int previous = skill.current_version;
@@ -560,7 +563,7 @@ naim::SkillVersionRecord SkillsFactoryService::Review(naim::ControllerStore& sto
   } else {
     RequireChainRules(store, version);
     const auto chain = BuildSkillRunnerChain(store, version);
-    const auto check = skill_runner_(
+    const auto check = runner(
         "check", json{{"chain", chain},
                       {"inputSchema", ParseJsonText(version.input_schema_json, json::object())},
                       {"outputSchema", ParseJsonText(version.output_schema_json, json::object())}});
@@ -571,7 +574,7 @@ naim::SkillVersionRecord SkillsFactoryService::Review(naim::ControllerStore& sto
       version.review_reason = "static checks failed";
     } else {
       version.review_checks = kProgramChecks;
-      auto report = skill_runner_(
+      auto report = runner(
           "test", json{{"chain", chain},
                        {"limits", ParseJsonText(version.limits_json, json::object())}});
       if (report.contains("report") && report.at("report").is_string()) {
@@ -596,14 +599,15 @@ naim::SkillVersionRecord SkillsFactoryService::Review(naim::ControllerStore& sto
   skill.updated_at = Now();
   store.SaveSkillsFactorySkill(skill, {version});
   if (passed) {
-    MoveChildren(store, skill.id, previous, version.version, revoked);
+    MoveChildren(store, skill.id, previous, version.version, runner, revoked);
   }
   return version;
 }
 
 void SkillsFactoryService::MoveChildren(naim::ControllerStore& store,
                                         const std::string& parent_id, int from_version,
-                                        int to_version, bool revoked) const {
+                                        int to_version, const SkillRunnerCall& runner,
+                                        bool revoked) const {
   for (const auto& listed : store.LoadSkillsFactorySkills()) {
     // Read again: an earlier move in this loop can change this skill.
     auto child = store.LoadSkillsFactorySkill(listed.id);
@@ -636,7 +640,7 @@ void SkillsFactoryService::MoveChildren(naim::ControllerStore& store,
       next.reviewed_at.clear();
       store.SaveSkillsFactorySkill(*child, {next});
       try {
-        moved = Review(store, next, revoked).review_status == "approved";
+        moved = Review(store, next, runner, revoked).review_status == "approved";
       } catch (const std::exception& error) {
         // The draft must not wait for a review that nobody starts.
         next.review_status = "rejected";
@@ -652,13 +656,22 @@ void SkillsFactoryService::MoveChildren(naim::ControllerStore& store,
       blocked.updated_at = Now();
       store.SaveSkillsFactorySkill(blocked);
       // The children of a blocked skill cannot run either.
-      MoveChildren(store, blocked.id, blocked.current_version, 0, true);
+      MoveChildren(store, blocked.id, blocked.current_version, 0, runner, true);
     }
   }
 }
 
 json SkillsFactoryService::ApproveVersion(const std::string& db_path, const std::string& skill_id,
-                                          int version) const {
+                                          int version, const json& payload) const {
+  if (!payload.is_object()) throw std::invalid_argument("the request body must be an object");
+  if (payload.contains("plane") && (!payload.at("plane").is_string() ||
+                                    payload.at("plane").get_ref<const std::string&>().empty())) {
+    throw std::invalid_argument("plane must be a non-empty string");
+  }
+  // A plane reviews the drafts of its model with its own skill runner.
+  const auto runner = payload.contains("plane")
+                          ? plane_skill_runner_(db_path, payload.at("plane").get<std::string>())
+                          : skill_runner_;
   std::lock_guard write_lock(SkillsFactoryWriteMutex());
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -673,7 +686,7 @@ json SkillsFactoryService::ApproveVersion(const std::string& db_path, const std:
   }
   // The planes read their catalog again even when a cascade step fails.
   const ScopeExit sync([&] { SyncPlanes(store); });
-  return SkillVersionJson(Review(store, record));
+  return SkillVersionJson(Review(store, record, runner));
 }
 
 void SkillsFactoryService::SyncPlanes(naim::ControllerStore& store) const {
@@ -721,7 +734,7 @@ json SkillsFactoryService::RevokeVersion(const std::string& db_path, const std::
   const ScopeExit sync([&] { SyncPlanes(store); });
   // Child skills on the revoked version move to the version that now runs.
   // They are blocked when there is none or when their tests fail.
-  MoveChildren(store, skill_id, version, skill.current_version, true);
+  MoveChildren(store, skill_id, version, skill.current_version, skill_runner_, true);
   return SkillVersionJson(record);
 }
 

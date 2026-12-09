@@ -176,6 +176,8 @@ void TestAuthoringDraft() {
   }
   Expect(stages == std::vector<std::string>{"checks", "tests", "approved"},
          "creation progress: checks, tests, approved");
+  Expect(world.review_planes == std::vector<std::string>{"tools-plane"},
+         "the skill runner of the plane reviews the draft of its model");
   results = PlaneRound(loop, json::array({Call("r1", "skill_run",
                                               {{"skillId", "made-report"},
                                                {"arguments", json::object()}})}));

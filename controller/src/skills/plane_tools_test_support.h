@@ -102,7 +102,9 @@ inline PlaneMutationService MakeMutationService() {
   return PlaneMutationService(std::move(deps));
 }
 
-inline SkillsFactoryService MakeFactory(SkillRunnerCall runner = nullptr) {
+// `review_planes` gets the plane of each review with the runner of a plane.
+inline SkillsFactoryService MakeFactory(SkillRunnerCall runner = nullptr,
+                                        std::vector<std::string>* review_planes = nullptr) {
   if (!runner) {
     runner = [](const std::string& action, const json&) {
       return action == "check" ? json{{"passed", true}, {"problems", json::array()}}
@@ -110,10 +112,14 @@ inline SkillsFactoryService MakeFactory(SkillRunnerCall runner = nullptr) {
                                       {"skipped", 0}, {"report", "ok"}};
     };
   }
+  auto plane_runner = [runner, review_planes](const std::string&, const std::string& plane) {
+    if (review_planes != nullptr) review_planes->push_back(plane);
+    return runner;
+  };
   return SkillsFactoryService(
       MakeMutationService(),
       [](const std::string&, const std::string&, const std::string& fallback) { return fallback; },
-      std::move(runner));
+      runner, std::move(plane_runner));
 }
 
 inline const ControllerRequestSupport& RequestSupport() {
@@ -370,9 +376,12 @@ struct World {
   // The test run of a review reports this violation when it is set.
   std::string test_violation;
   std::vector<std::tuple<std::string, std::string, json>> factory_requests;
+  // The planes whose skill runner reviewed a draft of the model.
+  std::vector<std::string> review_planes;
   SkillsFactoryHttpService authoring_factory{
       RequestSupport(),
-      MakeFactory([this](const std::string& action, const json& body) { return Review(action, body); })};
+      MakeFactory([this](const std::string& action, const json& body) { return Review(action, body); },
+                  &review_planes)};
 };
 
 inline json Call(const std::string& id, const std::string& name, const json& arguments) {
