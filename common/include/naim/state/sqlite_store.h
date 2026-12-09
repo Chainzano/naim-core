@@ -308,6 +308,24 @@ struct AuthSessionRecord {
   std::string revoked_at;
   std::string last_used_at;
   std::string principal_id;
+  // The login link that opened this browser session, or 0.
+  int login_link_id = 0;
+};
+
+// A link that signs a person in to the account of its creator. The store
+// keeps only the SHA-256 hash of the token.
+struct LoginLinkRecord {
+  int id = 0;
+  int user_id = 0;
+  std::string token_hash;
+  std::string label;
+  std::string expires_at;
+  int max_uses = 1;
+  int use_count = 0;
+  std::string created_at;
+  std::string last_used_at;
+  std::string last_used_ip;
+  std::string revoked_at;
 };
 
 struct ServiceAccountRecord {
@@ -823,6 +841,21 @@ public:
   int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
   bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
+  LoginLinkRecord InsertLoginLink(const LoginLinkRecord &link);
+  // The links of the user that are not revoked and not expired, newest first.
+  std::vector<LoginLinkRecord> LoadLoginLinksForUser(int user_id) const;
+  std::optional<LoginLinkRecord> LoadLoginLinkById(int link_id) const;
+  // Counts one use of an active link that has uses left. Returns the link
+  // after the use, or nothing when the link is unknown, revoked, expired or
+  // used up.
+  std::optional<LoginLinkRecord> UseLoginLink(const std::string &token_hash,
+                                              const std::string &used_at,
+                                              const std::string &used_ip);
+  // Revokes a link of the user and the sessions that the link opened.
+  // Returns the number of revoked sessions, or nothing when the user has no
+  // such link that is not revoked.
+  std::optional<int> RevokeLoginLink(int user_id, int link_id,
+                                     const std::string &revoked_at);
   void InsertServiceAccount(const ServiceAccountRecord &account);
   void UpsertServiceAccount(const ServiceAccountRecord &account);
   std::vector<ServiceAccountRecord>

@@ -213,6 +213,24 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS login_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    max_uses INTEGER NOT NULL DEFAULT 1,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TEXT NOT NULL DEFAULT '',
+    last_used_ip TEXT NOT NULL DEFAULT '',
+    revoked_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_links_user
+    ON login_links(user_id, revoked_at, expires_at);
+
 CREATE TABLE IF NOT EXISTS installation_grants (
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
@@ -1481,6 +1499,34 @@ bool ControllerStore::TouchAuthSession(const std::string &token_hash,
                                        const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_))
       .TouchAuthSession(token_hash, last_used_at);
+}
+
+LoginLinkRecord ControllerStore::InsertLoginLink(const LoginLinkRecord &link) {
+  return AuthRepository(AsSqlite(db_)).InsertLoginLink(link);
+}
+
+std::vector<LoginLinkRecord>
+ControllerStore::LoadLoginLinksForUser(int user_id) const {
+  return AuthRepository(AsSqlite(db_)).LoadLoginLinksForUser(user_id);
+}
+
+std::optional<LoginLinkRecord>
+ControllerStore::LoadLoginLinkById(int link_id) const {
+  return AuthRepository(AsSqlite(db_)).LoadLoginLinkById(link_id);
+}
+
+std::optional<LoginLinkRecord>
+ControllerStore::UseLoginLink(const std::string &token_hash,
+                              const std::string &used_at,
+                              const std::string &used_ip) {
+  return AuthRepository(AsSqlite(db_))
+      .UseLoginLink(token_hash, used_at, used_ip);
+}
+
+std::optional<int> ControllerStore::RevokeLoginLink(
+    int user_id, int link_id, const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RevokeLoginLink(user_id, link_id, revoked_at);
 }
 
 void ControllerStore::InsertServiceAccount(

@@ -109,6 +109,10 @@ std::string AuthHttpSupport::ResolveRequestRemoteAddress(
   return auth_support_.ResolveRequestRemoteAddress(request);
 }
 
+LoginLinkRedeemLimiter& AuthHttpSupport::LoginLinkLimiter() const {
+  return auth_support_.LoginLinkLimiter();
+}
+
 std::string AuthHttpSupport::CreateControllerSession(
     naim::ControllerStore& store,
     int user_id,

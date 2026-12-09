@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "app/controller_time_support.h"
+#include "auth/login_link_http_service.h"
 #include "auth/registration_invites.h"
 #include "auth/service_account_scopes.h"
 #include "auth/user_admin_http_service.h"
@@ -239,6 +240,17 @@ AuthHttpService::AuthHttpService(AuthHttpSupport support)
 std::optional<HttpResponse>
 AuthHttpService::HandleRequest(const std::string &db_path,
                                const HttpRequest &request) const {
+  const bool user_storage_route =
+      request.path == "/api/v1/user-storage" ||
+      StartsWithPathPrefix(request.path, "/api/v1/user-storage/");
+  if (!user_storage_route &&
+      !StartsWithPathPrefix(request.path, "/api/v1/auth/")) {
+    return std::nullopt;
+  }
+  if (auto restricted =
+          LoginLinkHttpService(support_).RestrictLinkSession(db_path, request)) {
+    return restricted;
+  }
   if (request.path == "/api/v1/user-storage") {
     return HandleUserStorage(db_path, request);
   }
@@ -252,6 +264,10 @@ AuthHttpService::HandleRequest(const std::string &db_path,
   }
   if (!StartsWithPathPrefix(request.path, "/api/v1/auth/")) {
     return std::nullopt;
+  }
+  if (auto response =
+          LoginLinkHttpService(support_).HandleRequest(db_path, request)) {
+    return response;
   }
   if (request.path == "/api/v1/auth/state") {
     return HandleState(db_path, request);
@@ -730,6 +746,10 @@ HttpResponse AuthHttpService::HandleState(const std::string &db_path,
             {"user", session.has_value()
                          ? support_.build_user_payload(session->first)
                          : json(nullptr)},
+            {"login_link", session.has_value()
+                               ? LoginLinkHttpService::SessionPayload(
+                                     session->first, session->second)
+                               : json(nullptr)},
             {"rp_id", support_.resolve_webauthn_rp_id(request)},
             {"origin", support_.resolve_webauthn_origin(request)},
         },

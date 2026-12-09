@@ -133,6 +133,7 @@ export function useOperatorState() {
     authenticated: false,
     setupRequired: false,
     user: null,
+    loginLink: null,
   });
   const [authMode, setAuthMode] = useState(initialInviteToken ? "register" : "login");
   const [authBusy, setAuthBusy] = useState(false);
@@ -358,6 +359,7 @@ export function useOperatorState() {
       loading: false,
       authenticated: false,
       user: null,
+      loginLink: null,
     }));
     setSshKeys([]);
     setAuthError("");
@@ -387,6 +389,8 @@ export function useOperatorState() {
       authenticated: payload.authenticated === true,
       setupRequired: payload.setup_required === true,
       user: payload.user || null,
+      // Set when a login link opened the session: { link_id, owner, expires_at }.
+      loginLink: payload.login_link || null,
     };
     setAuthState(nextState);
     setAuthMode(

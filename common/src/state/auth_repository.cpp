@@ -419,14 +419,15 @@ void AuthRepository::InsertAuthSession(const AuthSessionRecord &session) {
   Statement statement(
       db_,
       "INSERT INTO auth_sessions(token_hash, user_id, session_kind, plane_name, "
-      "expires_at, last_used_at) "
-      "VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
+      "expires_at, last_used_at, login_link_id) "
+      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);");
   statement.BindText(1, session.token_hash);
   statement.BindInt(2, session.user_id);
   statement.BindText(3, session.session_kind);
   statement.BindText(4, session.plane_name);
   statement.BindText(5, session.expires_at);
   statement.BindText(6, session.last_used_at);
+  statement.BindInt(7, session.login_link_id);
   statement.StepDone();
 }
 
@@ -436,7 +437,7 @@ std::optional<AuthSessionRecord> AuthRepository::LoadActiveAuthSession(
     const std::optional<std::string> &plane_name) const {
   std::string sql = "SELECT token_hash, user_id, session_kind, plane_name, "
                     "expires_at, created_at, "
-                    "revoked_at, last_used_at "
+                    "revoked_at, last_used_at, login_link_id "
                     "FROM auth_sessions WHERE token_hash = ?1 AND revoked_at = '' "
                     "AND expires_at >= CURRENT_TIMESTAMP";
   if (session_kind.has_value()) {
@@ -466,7 +467,7 @@ std::vector<AuthSessionRecord>
 AuthRepository::LoadActiveAuthSessionsForUser(int user_id) const {
   Statement statement(db_, "SELECT token_hash, user_id, session_kind, "
                            "plane_name, expires_at, created_at, revoked_at, "
-                           "last_used_at FROM auth_sessions "
+                           "last_used_at, login_link_id FROM auth_sessions "
                            "WHERE user_id = ?1 AND revoked_at = '' "
                            "AND expires_at >= CURRENT_TIMESTAMP "
                            "ORDER BY created_at DESC, token_hash ASC;");
@@ -506,6 +507,107 @@ bool AuthRepository::TouchAuthSession(const std::string &token_hash,
   statement.BindText(2, last_used_at);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
+}
+
+namespace {
+
+constexpr const char *kLoginLinkColumns =
+    "SELECT id, user_id, token_hash, label, expires_at, max_uses, use_count, "
+    "created_at, last_used_at, last_used_ip, revoked_at FROM login_links ";
+
+}  // namespace
+
+LoginLinkRecord AuthRepository::InsertLoginLink(const LoginLinkRecord &link) {
+  Statement statement(db_, "INSERT INTO login_links(user_id, token_hash, "
+                           "label, expires_at, max_uses) "
+                           "VALUES (?1, ?2, ?3, ?4, ?5);");
+  statement.BindInt(1, link.user_id);
+  statement.BindText(2, link.token_hash);
+  statement.BindText(3, link.label);
+  statement.BindText(4, link.expires_at);
+  statement.BindInt(5, link.max_uses);
+  statement.StepDone();
+  return *LoadLoginLinkById(static_cast<int>(sqlite3_last_insert_rowid(db_)));
+}
+
+std::vector<LoginLinkRecord>
+AuthRepository::LoadLoginLinksForUser(int user_id) const {
+  Statement statement(db_, std::string(kLoginLinkColumns) +
+                               "WHERE user_id = ?1 AND revoked_at = '' "
+                               "AND expires_at >= CURRENT_TIMESTAMP "
+                               "ORDER BY created_at DESC, id DESC;");
+  statement.BindInt(1, user_id);
+  std::vector<LoginLinkRecord> links;
+  while (statement.StepRow()) {
+    links.push_back(ReadLoginLink(statement.raw()));
+  }
+  return links;
+}
+
+std::optional<LoginLinkRecord>
+AuthRepository::LoadLoginLinkById(int link_id) const {
+  Statement statement(db_, std::string(kLoginLinkColumns) + "WHERE id = ?1;");
+  statement.BindInt(1, link_id);
+  if (!statement.StepRow()) {
+    return std::nullopt;
+  }
+  return ReadLoginLink(statement.raw());
+}
+
+std::optional<LoginLinkRecord>
+AuthRepository::UseLoginLink(const std::string &token_hash,
+                             const std::string &used_at,
+                             const std::string &used_ip) {
+  // One statement checks and counts the use, so two parallel requests cannot
+  // both take the last use.
+  Statement update(db_, "UPDATE login_links SET use_count = use_count + 1, "
+                        "last_used_at = ?2, last_used_ip = ?3 "
+                        "WHERE token_hash = ?1 AND revoked_at = '' "
+                        "AND expires_at >= CURRENT_TIMESTAMP "
+                        "AND use_count < max_uses;");
+  update.BindText(1, token_hash);
+  update.BindText(2, used_at);
+  update.BindText(3, used_ip);
+  update.StepDone();
+  if (sqlite3_changes(db_) == 0) {
+    return std::nullopt;
+  }
+  Statement select(db_,
+                   std::string(kLoginLinkColumns) + "WHERE token_hash = ?1;");
+  select.BindText(1, token_hash);
+  if (!select.StepRow()) {
+    return std::nullopt;
+  }
+  return ReadLoginLink(select.raw());
+}
+
+std::optional<int>
+AuthRepository::RevokeLoginLink(int user_id, int link_id,
+                                const std::string &revoked_at) {
+  Exec(db_, "BEGIN IMMEDIATE;");
+  try {
+    Statement link(db_, "UPDATE login_links SET revoked_at = ?3 "
+                        "WHERE id = ?1 AND user_id = ?2 AND revoked_at = '';");
+    link.BindInt(1, link_id);
+    link.BindInt(2, user_id);
+    link.BindText(3, revoked_at);
+    link.StepDone();
+    if (sqlite3_changes(db_) == 0) {
+      Exec(db_, "ROLLBACK;");
+      return std::nullopt;
+    }
+    Statement sessions(db_, "UPDATE auth_sessions SET revoked_at = ?2 "
+                            "WHERE login_link_id = ?1 AND revoked_at = '';");
+    sessions.BindInt(1, link_id);
+    sessions.BindText(2, revoked_at);
+    sessions.StepDone();
+    const int revoked = sqlite3_changes(db_);
+    Exec(db_, "COMMIT;");
+    return revoked;
+  } catch (...) {
+    Exec(db_, "ROLLBACK;");
+    throw;
+  }
 }
 
 void AuthRepository::InsertServiceAccount(const ServiceAccountRecord &account) {
@@ -1093,6 +1195,23 @@ AuthSessionRecord AuthRepository::ReadAuthSession(sqlite3_stmt *statement) {
       ToColumnText(statement, 6),
       ToColumnText(statement, 7),
       "",
+      sqlite3_column_int(statement, 8),
+  };
+}
+
+LoginLinkRecord AuthRepository::ReadLoginLink(sqlite3_stmt *statement) {
+  return LoginLinkRecord{
+      sqlite3_column_int(statement, 0),
+      sqlite3_column_int(statement, 1),
+      ToColumnText(statement, 2),
+      ToColumnText(statement, 3),
+      ToColumnText(statement, 4),
+      sqlite3_column_int(statement, 5),
+      sqlite3_column_int(statement, 6),
+      ToColumnText(statement, 7),
+      ToColumnText(statement, 8),
+      ToColumnText(statement, 9),
+      ToColumnText(statement, 10),
   };
 }
 

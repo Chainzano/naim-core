@@ -598,6 +598,9 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
     const auto session = auth.AuthenticateControllerUserSession(store, request);
     if (!session || session->second.session_kind != "web")
       return Reply(401, {{"code", "personal_browser_session_required"}});
+    // A login link session cannot issue, change or revoke access keys.
+    if (session->second.login_link_id > 0 && request.method != "GET")
+      return Reply(403, {{"code", "login_link_session_restricted"}});
     if (!PersonalWrite(request, auth))
       return Reply(403, {{"code", "same_origin_json_required"}});
     const int owner = session->first.id;
