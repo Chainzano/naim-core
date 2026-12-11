@@ -18,6 +18,7 @@
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/state_json.h"
 #include "naim/state/state_json_runtime_codecs.h"
+#include "naim/state/state_json_settings_codecs.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
@@ -2486,7 +2487,112 @@ int desired_state_v2_validator_tests() {
               service_it->volumes.end(),
               [](const naim::ComposeVolume& volume) { return volume.target == "/naim/shared"; }),
           "llm-with-browsing: browsing service should mount shared disk by default");
+      Expect(std::none_of(browse_plan_it->services.begin(), browse_plan_it->services.end(),
+                          [](const naim::ComposeService& service) {
+                            return service.name.starts_with("outbound-broker");
+                          }) &&
+                 !state.browsing->outbound_broker.enabled &&
+                 !naim::StateJsonSettingsCodecs::ToJson(*state.browsing).contains("outbound_broker"),
+             "llm-with-browsing: the outbound broker must stay off by default");
       std::cout << "ok: llm-with-browsing" << '\n';
+    }
+
+    {
+      json with_broker{
+          {"version", 2},
+          {"plane_name", "egress"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+               {"served_model_name", "qwen-egress"},
+           }},
+          {"runtime", {{"engine", "llama.cpp"}, {"workers", 1}}},
+          {"infer", {{"replicas", 1}}},
+          {"webgateway", {{"enabled", true}, {"outbound_broker", {{"enabled", true}}}}},
+          {"placement", {{"execution_node", "infer-hostd"}}},
+          {"app", {{"enabled", false}}},
+      };
+      const auto state = RenderValid(with_broker, "outbound-broker");
+      Expect(state.browsing->outbound_broker.enabled &&
+                 state.browsing->outbound_broker.image == "naim/outbound-broker:dev",
+             "outbound-broker: settings mismatch");
+      const auto plans = naim::BuildNodeComposePlans(state);
+      const auto broker = std::find_if(
+          plans.front().services.begin(), plans.front().services.end(),
+          [](const naim::ComposeService& item) { return item.name == "outbound-broker-egress"; });
+      Expect(broker != plans.front().services.end(),
+             "outbound-broker: service missing from compose plan");
+      Expect(broker->image == "naim/outbound-broker:dev" &&
+                 broker->command ==
+                     "--listen 0.0.0.0 --port 18160 --issuers /naim/egress/issuers/issuers.json"
+                     " --state-root /naim/egress/state" &&
+                 broker->memory_limit_mb == 1024,
+             "outbound-broker: image, command or memory limit mismatch");
+      Expect(broker->network_aliases == std::vector<std::string>{"outbound-broker"} &&
+                 broker->published_ports.empty() && broker->extra_hosts.empty() &&
+                 broker->environment.empty(),
+             "outbound-broker: the broker needs only its alias, no ports and no controller host");
+      Expect(broker->user == "18160:18160" && broker->read_only_root &&
+                 broker->tmpfs == std::vector<std::string>{"/tmp:rw,nosuid,nodev"} &&
+                 broker->cap_drop == std::vector<std::string>{"ALL"} &&
+                 broker->security_opts ==
+                     std::vector<std::string>{"no-new-privileges:true",
+                                              "apparmor=naim-container-runtime"} &&
+                 !broker->privileged && !broker->program_sandbox,
+             "outbound-broker: hardening mismatch");
+      Expect(broker->volumes.size() == 2 &&
+                 broker->volumes[0].source == "/var/lib/naim/egress/issuers/egress" &&
+                 broker->volumes[0].target == "/naim/egress/issuers" &&
+                 broker->volumes[0].read_only &&
+                 broker->volumes[1].source == "/var/lib/naim/egress/state/egress" &&
+                 broker->volumes[1].target == "/naim/egress/state" &&
+                 !broker->volumes[1].read_only,
+             "outbound-broker: the broker mounts only its issuers (read-only) and its state");
+      Expect(broker->healthcheck.find("http://127.0.0.1:18160/health") != std::string::npos,
+             "outbound-broker: healthcheck mismatch");
+      const auto yaml = naim::RenderComposeYaml(plans.front());
+      const auto block = yaml.find("  outbound-broker-egress:\n");
+      Expect(block != std::string::npos &&
+                 yaml.find("          - outbound-broker\n", block) != std::string::npos &&
+                 yaml.find("    read_only: true\n", block) != std::string::npos,
+             "outbound-broker: compose YAML must give the plane mesh alias");
+
+      const auto restored = naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(state));
+      Expect(restored.browsing.has_value() && restored.browsing->outbound_broker.enabled,
+             "outbound-broker: state JSON must keep the broker");
+      const auto projected = naim::DesiredStateV2Projector::Project(state);
+      Expect(projected.at("webgateway").at("outbound_broker") == json({{"enabled", true}}),
+             "outbound-broker: projector must keep webgateway.outbound_broker");
+
+      with_broker["webgateway"]["outbound_broker"] = {{"enabled", true},
+                                                      {"image", "example/broker:test"}};
+      const auto custom = RenderValid(with_broker, "outbound-broker-image");
+      const auto custom_plans = naim::BuildNodeComposePlans(custom);
+      Expect(std::any_of(custom_plans.front().services.begin(),
+                         custom_plans.front().services.end(),
+                         [](const naim::ComposeService& item) {
+                           return item.image == "example/broker:test";
+                         }) &&
+                 naim::DesiredStateV2Projector::Project(custom)
+                         .at("webgateway")
+                         .at("outbound_broker")
+                         .at("image") == "example/broker:test",
+             "outbound-broker: custom image mismatch");
+
+      for (const auto& [name, broker_json] :
+           std::vector<std::pair<std::string, json>>{
+               {"outbound-broker-not-object", json(true)},
+               {"outbound-broker-enabled-string", json({{"enabled", "yes"}})},
+               {"outbound-broker-empty-image", json({{"enabled", true}, {"image", ""}})},
+               {"outbound-broker-port", json({{"enabled", true}, {"port", 18161}})},
+           }) {
+        auto invalid = with_broker;
+        invalid["webgateway"]["outbound_broker"] = broker_json;
+        ExpectInvalid(invalid, name);
+      }
+      std::cout << "ok: outbound-broker" << '\n';
     }
 
     {

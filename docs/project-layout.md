@@ -19,6 +19,7 @@ naim-node/
 │   ├── knowledge/          naim-knowledged — knowledge base (RocksDB)
 │   ├── skills/             naim-skillsd — skills factory
 │   ├── skill-runner/       naim_skill_runner — program skill executor (Python, bubblewrap)
+│   ├── egress/             outbound broker — signed public web reads of the webgateway (Python)
 │   ├── interaction/        naim-interactiond — interaction service
 │   ├── office/             naim-officed — plane agent office
 │   ├── infer/              naim-inferctl — llama.cpp inference

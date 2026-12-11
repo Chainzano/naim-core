@@ -367,6 +367,11 @@ void DesiredStateV2Renderer::RenderIdentity() {
       }
       browsing_settings.policy = std::move(policy);
     }
+    if (browsing_json_.contains("outbound_broker") &&
+        browsing_json_.at("outbound_broker").is_object()) {
+      browsing_settings.outbound_broker = StateJsonSettingsCodecs::OutboundBrokerSettingsFromJson(
+          browsing_json_.at("outbound_broker"));
+    }
     state_.browsing = std::move(browsing_settings);
   }
   if (knowledge_json_.value("enabled", false)) {

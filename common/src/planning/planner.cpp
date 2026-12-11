@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/planning/outbound_broker_compose_service.h"
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/worker_group_topology.h"
@@ -658,6 +659,9 @@ std::vector<NodeComposePlan> BuildNodeComposePlans(const DesiredState& state) {
       }
     }
     AppendPlaneLinkServices(plan, state);
+    if (auto broker = OutboundBrokerComposeService(state).BuildForNode(node.name)) {
+      plan.services.push_back(std::move(*broker));
+    }
 
     for (const auto& instance : node_instances) {
       if (instance.role != InstanceRole::Infer && instance.role != InstanceRole::Worker) continue;
