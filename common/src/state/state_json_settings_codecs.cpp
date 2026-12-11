@@ -246,12 +246,24 @@ json StateJsonSettingsCodecs::ToJson(const BrowsingPolicySettings& policy) {
   return result;
 }
 
+json StateJsonSettingsCodecs::ToJson(const OutboundBrokerSettings& broker) {
+  json result = {{"enabled", broker.enabled}};
+  if (broker.image != OutboundBrokerSettings::kDefaultImage) {
+    result["image"] = broker.image;
+  }
+  return result;
+}
+
 json StateJsonSettingsCodecs::ToJson(const BrowsingSettings& browsing) {
   json result = {
       {"enabled", browsing.enabled},
   };
   if (browsing.policy.has_value()) {
     result["policy"] = ToJson(*browsing.policy);
+  }
+  if (browsing.outbound_broker.enabled ||
+      browsing.outbound_broker.image != OutboundBrokerSettings::kDefaultImage) {
+    result["outbound_broker"] = ToJson(browsing.outbound_broker);
   }
   return result;
 }
@@ -515,10 +527,21 @@ SkillsSettings StateJsonSettingsCodecs::SkillsSettingsFromJson(
   return skills;
 }
 
+OutboundBrokerSettings StateJsonSettingsCodecs::OutboundBrokerSettingsFromJson(
+    const json& value) {
+  OutboundBrokerSettings broker;
+  broker.enabled = value.value("enabled", broker.enabled);
+  broker.image = value.value("image", broker.image);
+  return broker;
+}
+
 BrowsingSettings StateJsonSettingsCodecs::BrowsingSettingsFromJson(
     const json& value) {
   BrowsingSettings browsing;
   browsing.enabled = value.value("enabled", browsing.enabled);
+  if (value.contains("outbound_broker") && value.at("outbound_broker").is_object()) {
+    browsing.outbound_broker = OutboundBrokerSettingsFromJson(value.at("outbound_broker"));
+  }
   if (value.contains("policy") && value.at("policy").is_object()) {
     BrowsingPolicySettings policy;
     const auto& policy_json = value.at("policy");

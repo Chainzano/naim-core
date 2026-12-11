@@ -841,6 +841,11 @@ void DesiredStateV2Projector::ProjectBrowsing() {
     }
     browsing["policy"] = std::move(policy_json);
   }
+  if (state_.browsing.has_value() &&
+      (state_.browsing->outbound_broker.enabled ||
+       state_.browsing->outbound_broker.image != OutboundBrokerSettings::kDefaultImage)) {
+    browsing["outbound_broker"] = StateJsonSettingsCodecs::ToJson(state_.browsing->outbound_broker);
+  }
   if (browsing_instance_->image != kDefaultWebGatewayImage) {
     browsing["image"] = browsing_instance_->image;
   }

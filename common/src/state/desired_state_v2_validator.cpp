@@ -2289,6 +2289,28 @@ void DesiredStateV2Validator::ValidateBrowsing() const {
   if (!browsing_enabled) {
     return;
   }
+  if (browsing->contains("outbound_broker")) {
+    const auto& broker = browsing->at("outbound_broker");
+    if (!broker.is_object()) {
+      throw std::runtime_error("desired-state v2 webgateway.outbound_broker must be an object");
+    }
+    for (const auto& [name, field] : broker.items()) {
+      if (name == "enabled") {
+        if (!field.is_boolean()) {
+          throw std::runtime_error(
+              "desired-state v2 webgateway.outbound_broker.enabled must be a boolean");
+        }
+      } else if (name == "image") {
+        if (!field.is_string() || field.get<std::string>().empty()) {
+          throw std::runtime_error(
+              "desired-state v2 webgateway.outbound_broker.image must be a non-empty string");
+        }
+      } else {
+        throw std::runtime_error(
+            "desired-state v2 webgateway.outbound_broker." + name + " is not supported");
+      }
+    }
+  }
   if (browsing->contains("publish")) {
     if (!browsing->at("publish").is_array()) {
       throw std::runtime_error("desired-state v2 webgateway.publish must be an array");

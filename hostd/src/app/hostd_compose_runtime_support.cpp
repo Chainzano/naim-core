@@ -406,6 +406,10 @@ void HostdComposeRuntimeSupport::BuildNaimRuntimeImage(
     build_runtime("runtime/skill-runner/Dockerfile", image);
     return;
   }
+  if (image == "naim/outbound-broker:dev") {
+    build_runtime("runtime/egress/Dockerfile", image);
+    return;
+  }
   if (image == "naim/maglev-service:dev") {
     if (!DockerImageExists("naim/base-runtime:dev")) {
       build_base();

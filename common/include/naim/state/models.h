@@ -433,9 +433,22 @@ struct BrowsingPolicySettings {
   int browser_session_idle_timeout_seconds = 900;
 };
 
+// webgateway.outbound_broker: the plane runs the outbound broker
+// (runtime/egress) next to the webgateway. The webgateway sends each public
+// read with its signed device release to http://outbound-broker:18160. Before
+// this is enabled, the operator pins the issuers and makes the state folder
+// with scripts/configure-outbound-issuer.py.
+struct OutboundBrokerSettings {
+  static constexpr const char* kDefaultImage = "naim/outbound-broker:dev";
+
+  bool enabled = false;
+  std::string image = kDefaultImage;
+};
+
 struct BrowsingSettings {
   bool enabled = false;
   std::optional<BrowsingPolicySettings> policy;
+  OutboundBrokerSettings outbound_broker;
 };
 
 struct KnowledgeContextPolicySettings {
