@@ -11,6 +11,7 @@
 #include <system_error>
 #include <type_traits>
 
+#include "office/office_reflection_catalog.h"
 #include "office/office_text.h"
 
 namespace naim::office {
@@ -145,6 +146,15 @@ CREATE TABLE IF NOT EXISTS events(
   // `config_text`: the configured text of an `office.agents` entry, also when
   // the office API changed the text of its profile.
   AddColumnIfMissing("profiles", "config_text", "TEXT");
+  // `executor`: app for an action that an application runs, office for a
+  // built-in reflection tool. `executor_state_json` and `next_run_at` keep a
+  // running office action, for example the job of a skill fix.
+  AddColumnIfMissing("actions", "executor", "TEXT NOT NULL DEFAULT 'app'");
+  AddColumnIfMissing("actions", "executor_state_json", "TEXT");
+  AddColumnIfMissing("actions", "next_run_at", "INTEGER NOT NULL DEFAULT 0");
+  db_.ExecScript(
+      "CREATE INDEX IF NOT EXISTS actions_executor ON actions(executor, state, next_run_at);\n"
+      "CREATE INDEX IF NOT EXISTS goals_origin ON goals(origin, created_at);");
   // `role_agents`: the runtime number of agents of a role with fixed agents.
   // It applies while the configured number is `config_agents`.
   db_.ExecScript(R"SQL(
@@ -764,14 +774,23 @@ int OfficeStore::CancelOldGoals(std::int64_t max_age_ms) {
     int count = 0;
     for (const auto& goal :
          db_.Query("SELECT id FROM goals WHERE created_at < ? AND state NOT IN "
-                   "('done', 'failed', 'cancelled')",
-                   {I(NowMs() - max_age_ms)})) {
+                   "('done', 'failed', 'cancelled') AND origin NOT LIKE ?",
+                   {I(NowMs() - max_age_ms),
+                    std::string(OfficeReflectionCatalog::kGoalOriginPrefix) + "%"})) {
       if (CancelGoalLocked(goal.at("id").get<std::string>())) {
         ++count;
       }
     }
     return count;
   });
+}
+
+std::optional<json> OfficeStore::LastGoalOfOrigin(const std::string& origin) {
+  std::lock_guard lock(mutex_);
+  return db_.QueryOne(
+      "SELECT id, state, created_at FROM goals WHERE origin = ? ORDER BY created_at DESC "
+      "LIMIT 1",
+      {origin});
 }
 
 bool OfficeStore::CancelGoalLocked(const std::string& id) {
@@ -1618,11 +1637,13 @@ json OfficeStore::CreateAction(const json& task, const std::string& agent_id,
     }
     const auto id = NextIdLocked("action");
     const auto now = NowMs();
+    const std::string executor = OfficeReflectionCatalog::IsOfficeTool(tool) ? "office" : "app";
     db_.Exec("INSERT INTO actions(id, goal_id, task_id, agent_id, tool, effect, arguments_json, "
-             "state, reason, policy, created_at, updated_at) "
-             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             "state, reason, policy, created_at, updated_at, executor) "
+             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
              {id, task.at("goal_id").get<std::string>(), task.at("id").get<std::string>(),
-              agent_id, tool, effect, arguments.dump(), state, reason, policy, I(now), I(now)});
+              agent_id, tool, effect, arguments.dump(), state, reason, policy, I(now), I(now),
+              executor});
     AppendEventLocked("action", {{"id", id},
                                  {"goal_id", task.at("goal_id")},
                                  {"task_id", task.at("id")},
@@ -1643,7 +1664,8 @@ json OfficeStore::Actions(const std::string& state, int limit) {
   auto rows =
       state.empty()
           ? db_.Query("SELECT * FROM actions ORDER BY created_at DESC LIMIT ?", {I(limit)})
-          : db_.Query("SELECT * FROM actions WHERE state = ? ORDER BY created_at LIMIT ?",
+          : db_.Query("SELECT * FROM actions WHERE state = ? AND (state != 'approved' OR "
+                      "executor = 'app') ORDER BY created_at LIMIT ?",
                       {state, I(limit)});
   for (auto& row : rows) {
     result.push_back(Decode(std::move(row)));
@@ -1670,10 +1692,11 @@ json OfficeStore::TaskActions(const std::string& task_id) {
   return result;
 }
 
-bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& result) {
+bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& result,
+                                 const std::string& executor) {
   const auto completed = Transaction([&] {
     const auto action = db_.QueryOne("SELECT * FROM actions WHERE id = ?", {id});
-    if (!action || action->at("state") != "approved") {
+    if (!action || action->at("state") != "approved" || action->at("executor") != executor) {
       return false;
     }
     auto text = result.dump();
@@ -1697,6 +1720,28 @@ bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& res
     RefreshTasks();
   }
   return completed;
+}
+
+std::optional<json> OfficeStore::NextOfficeAction() {
+  std::lock_guard lock(mutex_);
+  auto row = db_.QueryOne(
+      "SELECT * FROM actions WHERE executor = 'office' AND state = 'approved' AND "
+      "next_run_at <= ? ORDER BY next_run_at, created_at LIMIT 1",
+      {I(NowMs())});
+  if (!row) {
+    return std::nullopt;
+  }
+  return Decode(std::move(*row));
+}
+
+void OfficeStore::DeferOfficeAction(const std::string& id, const json& executor_state,
+                                    std::int64_t delay_ms) {
+  std::lock_guard lock(mutex_);
+  const auto now = NowMs();
+  // updated_at changes too, so a running office action does not expire.
+  db_.Exec("UPDATE actions SET executor_state_json = ?, next_run_at = ?, updated_at = ? "
+           "WHERE id = ? AND state = 'approved' AND executor = 'office'",
+           {executor_state.dump(), I(now + delay_ms), I(now), id});
 }
 
 void OfficeStore::SetActionState(const std::string& id, const std::string& state,
@@ -1733,7 +1778,9 @@ int OfficeStore::ExpireActions(std::int64_t max_age_ms) {
     for (const auto& action :
          db_.Query("SELECT * FROM actions WHERE state = 'approved' AND updated_at < ?",
                    {I(NowMs() - max_age_ms)})) {
-      const std::string reason = "No application ran the action in time.";
+      const std::string reason = action.value("executor", std::string("app")) == "office"
+                                     ? "The office did not finish the action in time."
+                                     : "No application ran the action in time.";
       db_.Exec("UPDATE actions SET state = 'failed', reason = ?, updated_at = ? WHERE id = ?",
                {reason, I(NowMs()), action.at("id").get<std::string>()});
       AppendEventLocked("action", {{"id", action.at("id")},
@@ -1973,6 +2020,19 @@ json OfficeStore::Log(int limit) {
 
 void OfficeStore::Note(const std::string& kind, const json& payload) {
   Transaction([&] { AppendEventLocked(kind, payload); });
+}
+
+std::string OfficeStore::MetaValue(const std::string& key) {
+  std::lock_guard lock(mutex_);
+  const auto row = db_.QueryOne("SELECT value FROM meta WHERE key = ?", {key});
+  return row ? row->at("value").get<std::string>() : std::string();
+}
+
+void OfficeStore::SetMetaValue(const std::string& key, const std::string& value) {
+  std::lock_guard lock(mutex_);
+  db_.Exec("INSERT INTO meta(key, value) VALUES(?, ?) "
+           "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+           {key, value});
 }
 
 }  // namespace naim::office

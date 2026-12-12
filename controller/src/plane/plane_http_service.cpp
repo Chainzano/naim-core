@@ -16,6 +16,8 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "office/plane_office_service.h"
+#include "office/plane_reflection_service.h"
+#include "office/vault_reflection_knowledge_transport.h"
 #include "skills/plane_skill_catalog_service.h"
 #include "skills/plane_skills_service.h"
 #include "voice/plane_voice_service.h"
@@ -363,6 +365,17 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
       request.path.substr(std::string("/api/v1/planes/").size());
   if (remainder.empty()) {
     return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+  }
+
+  // The reflection tools of the office of the plane. The router accepts only
+  // the office of the plane on this route.
+  const std::string reflection_marker = "/reflection";
+  if (const auto reflection_pos = remainder.find('/');
+      reflection_pos != std::string::npos && reflection_pos > 0 &&
+      remainder.substr(reflection_pos) == reflection_marker) {
+    const naim::controller::VaultReflectionKnowledgeTransport knowledge;
+    return naim::controller::PlaneReflectionService(knowledge).Handle(
+        db_path, remainder.substr(0, reflection_pos), request);
   }
 
   const std::string office_marker = "/office";

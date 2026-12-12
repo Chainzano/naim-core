@@ -63,6 +63,9 @@ class OfficeConfig final {
     // high or normal. The operator can sign the approvals of a normal tool
     // as a group; an approval of a high tool needs a rule or its own signature.
     std::string risk = "high";
+    // The room of an agent that waits for an action of the tool. Empty: the
+    // `office.rooms` room that lists the tool, else the task board.
+    std::string room;
   };
   // An `office.policies.external.allow` or `office.policies.dangerous.allow`
   // entry. An action of `tool` matches when each listed argument has one of
@@ -85,9 +88,22 @@ class OfficeConfig final {
     std::string text;
   };
   static constexpr const char* kUniversalRole = "universal";
+  // `office.reflection`: the regular reflection goals of the office. A part
+  // runs only when the plane has its module (knowledge, skills). An interval
+  // of 0 turns the part off.
+  struct Reflection {
+    bool enabled = true;
+    int knowledge_interval_seconds = 86400;
+    int skills_interval_seconds = 86400;
+    bool knowledge = false;
+    bool skills = false;
+
+    nlohmann::json ToJson() const;
+  };
 
   // `modules` are the NAIM modules of the plane (infer, knowledge, skills,
-  // webgateway, voice, interaction); each gets a room.
+  // webgateway, voice, interaction); each gets a room. The built-in tools and
+  // roles of the reflection parts that run are added to `tools` and `roles`.
   static OfficeConfig FromJson(const nlohmann::json& office,
                                const std::vector<std::string>& modules);
 
@@ -113,6 +129,7 @@ class OfficeConfig final {
   std::vector<Room> rooms;
   std::vector<AgentEntry> agents;
   std::vector<std::string> modules;
+  Reflection reflection;
 };
 
 }  // namespace naim::office

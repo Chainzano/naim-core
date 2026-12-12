@@ -411,6 +411,25 @@ int desired_state_v2_validator_tests() {
                           [](json& o) { o["roles"][0]["name"] = "universal"; });
     expect_invalid_office("office-agents-not-array",
                           [](json& o) { o["agents"] = "ten agents"; });
+    // The office reflection: its settings and the reserved names.
+    auto reflection = with_office;
+    reflection["office"]["reflection"] = {
+        {"enabled", true}, {"knowledge_interval_seconds", 0}, {"skills_interval_seconds", 3600}};
+    RenderValid(reflection, "office-reflection");
+    expect_invalid_office("office-reflection-unknown-field",
+                          [](json& o) { o["reflection"]["speed"] = 1; });
+    expect_invalid_office("office-reflection-enabled-text",
+                          [](json& o) { o["reflection"]["enabled"] = "yes"; });
+    expect_invalid_office("office-reflection-interval-short",
+                          [](json& o) { o["reflection"]["skills_interval_seconds"] = 60; });
+    expect_invalid_office("office-reflection-interval-long", [](json& o) {
+      o["reflection"]["knowledge_interval_seconds"] = 2592001;
+    });
+    expect_invalid_office("office-reflection-tool-prefix", [](json& o) {
+      o["tools"]["naim_knowledge_scan"] = {{"effect", "read"}, {"description", "x"}};
+    });
+    expect_invalid_office("office-reflection-role-reserved",
+                          [](json& o) { o["roles"][0]["name"] = "knowledge-curator"; });
     auto compute = with_office;
     compute["plane_mode"] = "compute";
     compute.erase("model");

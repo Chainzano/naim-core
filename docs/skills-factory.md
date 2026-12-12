@@ -210,6 +210,17 @@ Code: `controller/src/skills/skill_authoring_service.cpp`.
   problems and `tests.report`, `tests.violation` and `tests.error`.
 - Job `attempts` counts the drafts that became versions; a draft that the input rules refused
   made no version. The bound of 5 drafts counts all `skill_draft` calls.
+- Office reflection (`office.reflection`; design: naim-docs `NAIM/Architecture/NAIM Agent
+  Office.md`, section "Reflection"):
+  - The skill auditor of the plane office starts a fix with the tool `naim_skill_fix`. The
+    office sends it to `POST /api/v1/planes/<plane>/reflection`.
+  - A fix is a background job. Its owner is `service_account:plane-office:<plane>`. Its task
+    holds the findings and the required change of the auditor.
+  - The ownership rules above apply. The office fixes only skills that a model of the plane
+    created.
+  - One plane has at most 2 open fixes of the office.
+  - The run log of the auditor is the `skill_calls` table: the last 20 calls of the skill in
+    the plane.
 
 ## Built-in skills
 

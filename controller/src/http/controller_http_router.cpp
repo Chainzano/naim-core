@@ -145,6 +145,14 @@ bool IsPlaneOfficeRequest(const std::string &path) {
   return ExtractPlaneFeatureRequestName(path, "/office").has_value();
 }
 
+// The reflection tools of the office of a plane: only the exact route
+// /api/v1/planes/<plane>/reflection.
+bool IsPlaneReflectionRequest(const std::string &path) {
+  const auto plane = ExtractPlaneFeatureRequestName(path, "/reflection");
+  return plane.has_value() && plane->find('/') == std::string::npos &&
+         path.ends_with("/reflection");
+}
+
 bool IsPlaneAppRequest(const std::string &path) {
   return ExtractPlaneFeatureRequestName(path, "/apps").has_value();
 }
@@ -1703,6 +1711,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     const bool voice_maker_request = IsPlaneVoiceMakerRequest(request.path);
     const bool app_request = IsPlaneAppRequest(request.path);
     const bool office_request = IsPlaneOfficeRequest(request.path);
+    const bool reflection_request = IsPlaneReflectionRequest(request.path);
     const bool webgateway_routes_enabled =
         request.listener_host.empty()
             ? webgateway_routes_enabled_
@@ -1715,7 +1724,30 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                                             {"method", request.method}},
                                        {});
     }
-    if (!interaction_request && !skills_request && !browsing_request &&
+    if (reflection_request) {
+      try {
+        naim::ControllerStore store(db_path_);
+        store.Initialize();
+        const auto plane_name =
+            ExtractPlaneFeatureRequestName(request.path, "/reflection");
+        if (!plane_name.has_value() ||
+            !auth_support_.AuthenticatePlaneOffice(store, request,
+                                                   *plane_name)) {
+          return deps_.build_json_response(
+              401,
+              json{{"status", "unauthorized"},
+                   {"message",
+                    "only the office of the plane runs reflection tools"}},
+              {});
+        }
+      } catch (const std::exception &error) {
+        return deps_.build_json_response(500,
+                                         json{{"status", "internal_error"},
+                                              {"message", error.what()},
+                                              {"path", request.path}},
+                                         {});
+      }
+    } else if (!interaction_request && !skills_request && !browsing_request &&
         !voice_request && !voice_maker_request && !app_request &&
         !office_request) {
       try {

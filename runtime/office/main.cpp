@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "office/office_controller_model.h"
+#include "office/office_controller_reflection_tools.h"
 #include "office/office_server.h"
 
 namespace {
@@ -54,9 +55,12 @@ int RunOffice() {
   // returns the task to the board while the agent still works on it.
   model_settings.timeout_ms = std::clamp(config.office.limits.lease_seconds * 1000 - 10000,
                                          20000, model_settings.timeout_ms);
+  auto reflection_tools =
+      std::make_unique<naim::office::OfficeControllerReflectionTools>(model_settings);
   auto model = std::make_unique<naim::office::OfficeControllerModel>(std::move(model_settings));
   // The server lives until std::_Exit: a detached worker can still use it.
-  auto* server = new naim::office::OfficeServer(std::move(config), std::move(model));
+  auto* server = new naim::office::OfficeServer(std::move(config), std::move(model),
+                                                std::move(reflection_tools));
   return server->Run();
 }
 

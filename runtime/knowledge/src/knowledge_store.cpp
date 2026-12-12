@@ -31,12 +31,6 @@ namespace naim::knowledge_runtime {
 
 namespace {
 
-bool IsDeletedRecord(const nlohmann::json& value) {
-  return value.value("deleted", false) ||
-         value.value("status", std::string{}) == "deleted" ||
-         value.value("tombstone", false);
-}
-
 std::string BlockSearchText(const nlohmann::json& block) {
   return KnowledgeTextProcessor::Lowercase(
     block.value("title", std::string{}) + "\n" +
@@ -165,6 +159,7 @@ void KnowledgeStore::Open() {
     repository_->PutRaw("meta:retrieval_index_version", "3");
   }
   repository_->PutRaw("meta:retrieval_index_state", "ready");
+  BuildCatalogKnowledgeIndex();
   index_links_->Start();
 }
 
@@ -3200,6 +3195,35 @@ nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
                         };
 }
 
+bool KnowledgeStore::IsDeletedRecord(const nlohmann::json& value) {
+  return value.value("deleted", false) ||
+         value.value("status", std::string{}) == "deleted" ||
+         value.value("tombstone", false);
+}
+
+void KnowledgeStore::BuildCatalogKnowledgeIndex() {
+  if (repository_->GetRaw("meta:catalog_knowledge_index_version").value_or("") == "1") {
+    return;
+  }
+  std::string cursor;
+  while (true) {
+    const auto rows = repository_->ScanJsonPage("catalog_objects:", cursor, 256);
+    if (rows.empty()) break;
+    rocksdb::WriteBatch batch;
+    for (const auto& [key, object] : rows) {
+      const auto knowledge_id = object.value("knowledge_id", nlohmann::json());
+      if (knowledge_id.is_string() && !knowledge_id.get<std::string>().empty()) {
+        const auto object_id = key.substr(std::string("catalog_objects:").size());
+        batch.Put("catalog_knowledge:" + knowledge_id.get<std::string>() + ":" + object_id,
+                  nlohmann::json{{"object_id", object_id}, {"knowledge_id", knowledge_id}}.dump());
+      }
+    }
+    if (batch.Count() > 0) repository_->Write(batch, "build catalog knowledge index");
+    cursor = rows.back().first;
+  }
+  repository_->PutRaw("meta:catalog_knowledge_index_version", "1");
+}
+
 nlohmann::json KnowledgeStore::CatalogUpsert(const nlohmann::json& payload) {
   const std::string object_id = payload.value("object_id", std::string{});
   if (object_id.empty()) {
@@ -3211,6 +3235,27 @@ nlohmann::json KnowledgeStore::CatalogUpsert(const nlohmann::json& payload) {
   object["shard_id"] = shard_id;
   object["updated_at"] = UtcNow();
   rocksdb::WriteBatch batch;
+  // A new version of an object replaces the old one: its old terms and its
+  // old knowledge id index go.
+  if (const auto previous = repository_->GetJson("catalog_objects:" + object_id);
+      previous.has_value()) {
+    for (const auto& hint : previous->value("hints", nlohmann::json::array())) {
+      const std::string term =
+          NormalizeTerm(hint.is_string() ? hint.get<std::string>() : hint.dump());
+      if (!term.empty()) batch.Delete("catalog_terms:" + term + ":" + object_id);
+    }
+    if (previous->value("knowledge_id", nlohmann::json()).is_string()) {
+      batch.Delete("catalog_knowledge:" + previous->at("knowledge_id").get<std::string>() + ":" +
+                   object_id);
+    }
+  }
+  // The catalog index of the knowledge ids: the structure scan reads it to
+  // find blocks that no catalog object names.
+  if (const auto knowledge_id = payload.value("knowledge_id", nlohmann::json());
+      knowledge_id.is_string() && !knowledge_id.get<std::string>().empty()) {
+    batch.Put("catalog_knowledge:" + knowledge_id.get<std::string>() + ":" + object_id,
+              nlohmann::json{{"object_id", object_id}, {"knowledge_id", knowledge_id}}.dump());
+  }
   batch.Put("catalog_objects:" + object_id, object.dump());
   for (const auto& hint : payload.value("hints", nlohmann::json::array())) {
     const std::string term = NormalizeTerm(hint.is_string() ? hint.get<std::string>() : hint.dump());

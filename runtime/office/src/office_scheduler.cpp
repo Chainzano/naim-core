@@ -14,14 +14,17 @@ constexpr auto kStopWait = std::chrono::seconds(5);
 }  // namespace
 
 OfficeScheduler::OfficeScheduler(OfficeStore& store, OfficeModel& model,
-                                 const OfficeConfig& config, const std::string& plane_name)
+                                 OfficeReflectionTools& tools, const OfficeConfig& config,
+                                 const std::string& plane_name)
     : store_(store),
       config_(config),
       policy_(config),
       orchestrator_(store, model, config, plane_name),
       runner_(store, model, config, policy_),
       profiler_(model),
-      card_writer_(model) {}
+      card_writer_(model),
+      reflection_(store, config),
+      reflection_executor_(store, tools) {}
 
 OfficeScheduler::~OfficeScheduler() { Stop(); }
 
@@ -149,6 +152,7 @@ void OfficeScheduler::Tick() {
     if (config_.limits.goal_max_age_seconds > 0) {
       store_.CancelOldGoals(config_.limits.goal_max_age_seconds * 1000LL);
     }
+    reflection_.Tick();
   }
   store_.RefreshTasks();
   store_.ReconcileAgents();
@@ -177,6 +181,20 @@ void OfficeScheduler::Tick() {
           throw;
         }
         card_busy_ = false;
+      });
+    }
+  }
+  if (!reflection_busy_.load()) {
+    if (auto action = store_.NextOfficeAction()) {
+      reflection_busy_ = true;
+      Launch([this, action = std::move(*action)] {
+        try {
+          reflection_executor_.Run(action);
+        } catch (...) {
+          reflection_busy_ = false;
+          throw;
+        }
+        reflection_busy_ = false;
       });
     }
   }

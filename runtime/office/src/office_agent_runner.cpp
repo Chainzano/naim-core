@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "office/office_agent_profiler.h"
+#include "office/office_reflection_catalog.h"
 #include "office/office_text.h"
 
 namespace naim::office {
@@ -151,7 +152,10 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     const auto mailbox = store_.TakeMailbox(agent_id);
     const auto messages =
         BuildMessages(*task, lease.agent, *role, *goal, mailbox, store_.TaskActions(task_id));
-    store_.SetAgentRoom(agent_id, "infer");
+    // An agent of a reflection role works in the room of its module, so the
+    // views show where it works.
+    store_.SetAgentRoom(agent_id,
+                        OfficeReflectionCatalog::WorkRoom(role->value("name", std::string())));
     OfficeModelReply reply;
     try {
       reply = model_.Complete(messages, "background", config_.limits.max_output_tokens,

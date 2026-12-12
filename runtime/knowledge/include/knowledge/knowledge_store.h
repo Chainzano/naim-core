@@ -10,15 +10,13 @@
 
 #include "naim/knowledge/knowledge_types.h"
 #include "naim/knowledge/client_sync_access.h"
+#include "knowledge/knowledge_index_links.h"
 
 namespace rocksdb {
 class WriteBatch;
 }
 
 namespace naim::knowledge_runtime {
-
-class RocksDbJsonRepository;
-class KnowledgeIndexLinks;
 
 class KnowledgeStore final {
 public:
@@ -94,6 +92,14 @@ public:
   nlohmann::json GraphNeighborhood(const nlohmann::json& payload) const;
   nlohmann::json CatalogUpsert(const nlohmann::json& payload);
   nlohmann::json CatalogQuery(const nlohmann::json& payload) const;
+  // A page of the current blocks (heads) that the request may see, with the
+  // service fields of each block: the number of its relations and whether a
+  // catalog object names its knowledge id. The office reflection of a plane
+  // uses it to find blocks without relations or without a catalog entry.
+  // Payload: plane_id, selected_knowledge_ids, after (the `next` of the last
+  // page), limit (an integer; the scan uses 1 to 100). It reads no block body
+  // and writes nothing.
+  nlohmann::json StructureScan(const nlohmann::json& payload) const;
   nlohmann::json QueryRoute(const nlohmann::json& payload) const;
   nlohmann::json ReconcileDailyReplicaSchedules(const nlohmann::json& payload);
   nlohmann::json ClientSyncExport(const nlohmann::json& payload) const;
@@ -114,6 +120,23 @@ public:
 private:
   bool GraphBlockVisible(const nlohmann::json &block,
                          const nlohmann::json &access) const;
+  // The stored relations of a block (at most kMaxCountedRelations in each
+  // direction) and the relations that the index derives from its text.
+  std::size_t CountRelations(const RocksDbJsonRepository::ReadView& view,
+                             const KnowledgeIndexLinks::View& derived,
+                             const nlohmann::json& block) const;
+  // True when a catalog object names `knowledge_id`.
+  static bool IsCataloged(const RocksDbJsonRepository::ReadView& view,
+                          const std::string& knowledge_id);
+  // Writes the knowledge id index of the catalog objects that were stored
+  // before the index existed. It runs once.
+  void BuildCatalogKnowledgeIndex();
+  static constexpr std::size_t kMaxCountedRelations = 64;
+  static constexpr std::size_t kMaxDerivedRelationReads = 512;
+  static constexpr std::size_t kMaxScanHeadReads = 2000;
+  static constexpr std::size_t kScanHeadPage = 64;
+  static constexpr int kDefaultScanLimit = 20;
+  static constexpr int kMaxScanLimit = 100;
   nlohmann::json ReadGraph(const nlohmann::json& payload, bool overview) const;
 
   /**
@@ -202,6 +225,8 @@ private:
   static std::vector<std::string> JsonStringArray(const nlohmann::json& value);
   static std::string JsonText(const nlohmann::json& value);
   static std::string NormalizeTerm(const std::string& value);
+  // True for a deleted block, relation or catalog record.
+  static bool IsDeletedRecord(const nlohmann::json& value);
   static std::string MarkdownEscape(const std::string& value);
   bool ProtectedPlaneRequested(const nlohmann::json& payload) const;
   nlohmann::json BuildProtectedReplicaMergeSkip(

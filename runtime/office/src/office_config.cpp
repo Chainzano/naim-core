@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "office/office_reflection_catalog.h"
+
 namespace naim::office {
 
 namespace {
@@ -83,7 +85,8 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
     config.tools[name] = Tool{name, tool.value("effect", std::string("dangerous")),
                               tool.value("description", std::string()),
                               tool.value("parameters", json::object()),
-                              tool.value("risk", std::string("high"))};
+                              tool.value("risk", std::string("high")),
+                              std::string()};
   }
   for (const auto& role : section.value("roles", json::array())) {
     if (role.is_object()) {
@@ -109,13 +112,34 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
           AgentEntry{agent.value("role", std::string()), agent.value("text", std::string())});
     }
   }
+
+  const auto reflection = section.value("reflection", json::object());
+  auto& r = config.reflection;
+  r.enabled = reflection.value("enabled", r.enabled);
+  r.knowledge_interval_seconds =
+      LimitValue(reflection, "knowledge_interval_seconds", r.knowledge_interval_seconds);
+  r.skills_interval_seconds =
+      LimitValue(reflection, "skills_interval_seconds", r.skills_interval_seconds);
+  const auto has_module = [&](const char* module) {
+    return std::find(modules.begin(), modules.end(), module) != modules.end();
+  };
+  r.knowledge = r.enabled && r.knowledge_interval_seconds > 0 && has_module("knowledge");
+  r.skills = r.enabled && r.skills_interval_seconds > 0 && has_module("skills");
+  for (auto& tool : OfficeReflectionCatalog::Tools(r.knowledge, r.skills)) {
+    const auto name = tool.name;
+    config.tools[name] = std::move(tool);
+  }
+  for (auto& role : OfficeReflectionCatalog::Roles(r.knowledge, r.skills)) {
+    config.roles.push_back(std::move(role));
+  }
   return config;
 }
 
 std::vector<OfficeConfig::Role> OfficeConfig::CatalogRoles() const {
   std::vector<std::string> read_tools;
   for (const auto& [name, tool] : tools) {
-    if (tool.effect == "read") {
+    // The built-in tools belong to the reflection roles.
+    if (tool.effect == "read" && !OfficeReflectionCatalog::IsOfficeTool(name)) {
       read_tools.push_back(name);
     }
   }
@@ -143,6 +167,9 @@ std::vector<OfficeConfig::Role> OfficeConfig::CatalogRoles() const {
 }
 
 std::string OfficeConfig::RoomOfTool(const std::string& tool) const {
+  if (const auto found = tools.find(tool); found != tools.end() && !found->second.room.empty()) {
+    return found->second.room;
+  }
   for (const auto& room : rooms) {
     if (std::find(room.tools.begin(), room.tools.end(), tool) != room.tools.end()) {
       return "room:" + room.name;
@@ -182,6 +209,14 @@ json OfficeConfig::Limits::ToJson() const {
           {"max_open_goals", max_open_goals}};
 }
 
+json OfficeConfig::Reflection::ToJson() const {
+  return {{"enabled", enabled},
+          {"knowledge_interval_seconds", knowledge_interval_seconds},
+          {"skills_interval_seconds", skills_interval_seconds},
+          {"knowledge", knowledge},
+          {"skills", skills}};
+}
+
 json OfficeConfig::ToJson() const {
   json tool_items = json::object();
   for (const auto& [name, tool] : tools) {
@@ -207,7 +242,8 @@ json OfficeConfig::ToJson() const {
             {"dangerous", {{"allow", AllowRulesJson(dangerous_rules)}}}}},
           {"rooms", room_items},
           {"agents", agent_items},
-          {"modules", modules}};
+          {"modules", modules},
+          {"reflection", reflection.ToJson()}};
 }
 
 }  // namespace naim::office

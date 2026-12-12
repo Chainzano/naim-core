@@ -974,6 +974,11 @@ public:
   void InsertSkillCall(const SkillCallRecord &call);
   // A call that has not expired.
   std::optional<SkillCallRecord> LoadSkillCall(const std::string &id) const;
+  // The newest calls of one skill in a plane that have not expired, newest
+  // first, at most `limit`.
+  std::vector<SkillCallRecord> LoadRecentSkillCalls(const std::string &plane_name,
+                                                    const std::string &skill_id,
+                                                    int limit) const;
   // Writes the call when its stored status is `expected_status` and its
   // stored revision is `call.revision`; then `call.revision` grows by one.
   // Returns false when another request changed the call first. A completed

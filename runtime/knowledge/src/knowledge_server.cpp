@@ -187,7 +187,8 @@ HttpResponse KnowledgeServer::HandleRequest(const HttpRequest& request) {
                        (parts[1] == "search" || parts[1] == "context" ||
                         parts[1] == "query-route" || parts[1] == "catalog" ||
                         parts[1] == "markdown-export" ||
-                        parts[1] == "graph-neighborhood" || parts[1] == "graph-overview" || parts[1] == "graph-activity");
+                        parts[1] == "graph-neighborhood" || parts[1] == "graph-overview" || parts[1] == "graph-activity" ||
+                        parts[1] == "structure-scan");
     const bool export_query = request.method == "POST" && parts.size() == 3 &&
                               parts[0] == "v1" && parts[1] == "client-sync" &&
                               parts[2] == "export";
@@ -246,8 +247,20 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
   }
   if (parts.size() == 4 && parts[0] == "v1" && parts[1] == "blocks" &&
       parts[3] == "neighbors") {
-    return BuildJsonResponse(
-        200, store_.Neighbors(parts[2], KnowledgeStore::AdmittedAccess(AdmittedScopes(request))));
+    auto access = KnowledgeStore::AdmittedAccess(AdmittedScopes(request));
+    // A plane reader (the office reflection) sees only the relations whose
+    // both blocks are visible to the plane.
+    if (const auto plane = request.query_params.find("plane_id");
+        plane != request.query_params.end() && !plane->second.empty()) {
+      access["plane_id"] = plane->second;
+      if (const auto selected = request.query_params.find("selected_knowledge_ids");
+          selected != request.query_params.end()) {
+        const auto ids = nlohmann::json::parse(selected->second, nullptr, false);
+        if (!ids.is_array()) throw ApiError(400, "invalid_request", "selected_knowledge_ids");
+        access["selected_knowledge_ids"] = ids;
+      }
+    }
+    return BuildJsonResponse(200, store_.Neighbors(parts[2], access));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "capsules") {
     const auto result = store_.ReadCapsule(parts[2]);
@@ -363,6 +376,9 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     const auto payload = ParseJsonBody(request);
     if (!payload.contains("_retrieval_trace")) throw ApiError(403, "trusted_trace_required", "An admitted retrieval trace is required");
     return BuildJsonResponse(200, store_.RecordContextIncluded(payload));
+  }
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "structure-scan") {
+    return BuildJsonResponse(200, store_.StructureScan(ParseReadBody(request)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "graph-overview") {
     const auto result = store_.GraphOverview(ParseReadBody(request));
