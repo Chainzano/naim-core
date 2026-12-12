@@ -2181,7 +2181,8 @@ void DesiredStateV2Validator::ValidateSkills() const {
     const auto invalid_programs = [] {
       throw std::runtime_error(
           "desired-state v2 skills.programs must be an object {\"enabled\": bool, "
-          "\"model_authoring\": {\"enabled\": bool, \"allowed_effects\": [...]}, "
+          "\"model_authoring\": {\"enabled\": bool, \"allowed_effects\": [...], "
+          "\"max_call_tokens\": 1024..16384}, "
           "\"services\": [{\"name\": string, \"url\": string}]}");
     };
     if (!programs.is_object()) invalid_programs();
@@ -2205,6 +2206,11 @@ void DesiredStateV2Validator::ValidateSkills() const {
                     "desired-state v2 skills.programs.model_authoring.allowed_effects items "
                     "must be unique values of read, write, network and device");
               }
+            }
+          } else if (field == "max_call_tokens") {
+            if (!field_value.is_number_integer() || field_value.get<long long>() < 1024 ||
+                field_value.get<long long>() > 16384) {
+              invalid_programs();
             }
           } else {
             invalid_programs();

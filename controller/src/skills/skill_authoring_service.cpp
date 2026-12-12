@@ -78,8 +78,8 @@ std::string OwnerText(const PlaneToolsScope& scope) {
 }
 
 // A program skill id from a skill name: lower-case ASCII words joined with
-// '-'. A number is added when the id is taken.
-std::string SkillIdFromName(naim::ControllerStore& store, const std::string& name) {
+// '-'.
+std::string SkillIdFromName(const std::string& name) {
   std::string base;
   for (const unsigned char ch : name) {
     if (std::isalnum(ch) && ch < 0x80) {
@@ -95,11 +95,22 @@ std::string SkillIdFromName(naim::ControllerStore& store, const std::string& nam
   }
   base = base.substr(0, 56);
   while (!base.empty() && base.back() == '-') base.pop_back();
+  return base;
+}
+
+// The first free id `base`, `base-2`, `base-3`, ...
+std::string FreeSkillId(naim::ControllerStore& store, const std::string& base) {
   std::string id = base;
   for (int number = 2; store.LoadSkillsFactorySkill(id); ++number) {
     id = base + "-" + std::to_string(number);
   }
   return id;
+}
+
+// The import name of a skill: "news-fresh" gives "news_fresh".
+std::string SkillModuleName(std::string skill_id) {
+  std::replace(skill_id.begin(), skill_id.end(), '-', '_');
+  return skill_id;
 }
 
 json Problem(const std::string& check, const std::string& message) {
@@ -166,6 +177,15 @@ A complete draft (skill_draft arguments):
            {"path": "tests/test_skill.py", "content": "import unittest\n\nfrom naim_skill.testing import context_for\nfrom skills.word_count.skill import WordCountSkill\n\n\nclass WordCountTests(unittest.TestCase):\n    def test_count(self):\n        result = WordCountSkill().run({\"text\": \"a b c\"}, context_for(WordCountSkill))\n        self.assertEqual(result.status, \"ok\")\n        self.assertEqual(result.data, {\"words\": 3})\n"}]})rules";
 
 }  // namespace
+
+std::string SkillAuthoringBackgroundOnlyInstruction() {
+  return "You can create a program skill when a task needs a new program: call "
+         "skill_create_background with the task and a new skillId (a-z, 0-9 and '-'), "
+         "then answer the user without waiting. A later answer in this conversation "
+         "gets the result of the job; do not promise another notice. Call skill_revoke "
+         "to stop your use of a version of a skill that a model created in this plane "
+         "when its results are wrong.";
+}
 
 std::string SkillAuthoringInstruction(bool background) {
   if (!background) {
@@ -262,6 +282,18 @@ std::string ModelSkillChangeProblem(naim::ControllerStore& store, const std::str
   return {};
 }
 
+// A skill that a model of `plane` created and that never had an approved
+// version: a later creation with the same name continues it.
+bool UnfinishedModelSkill(naim::ControllerStore& store, const std::string& skill_id,
+                          const std::string& plane) {
+  for (const auto& version : store.LoadSkillVersions(skill_id)) {
+    if (version.review_status == "approved" || version.review_status == "revoked") {
+      return false;
+    }
+  }
+  return ModelSkillChangeProblem(store, skill_id, plane).empty();
+}
+
 std::optional<std::vector<std::string>> CurrentAuthoringPolicy(naim::ControllerStore& store,
                                                                const std::string& plane_name) {
   const auto state = store.LoadDesiredState(plane_name);
@@ -315,7 +347,22 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
              known != authoring.skill_by_name.end()) {
     skill_id = known->second;
   } else {
-    skill_id = SkillIdFromName(store, name);
+    skill_id = SkillIdFromName(name);
+    // The code of the draft names its skill id and imports. A silent other
+    // id makes them wrong, so the model sends the id itself. This costs
+    // no draft. A skill that a model of this plane left without an
+    // approved version (for example in a failed job) gets the new draft.
+    if (store.LoadSkillsFactorySkill(skill_id) &&
+        !UnfinishedModelSkill(store, skill_id, plane)) {
+      const auto free_id = FreeSkillId(store, skill_id);
+      auto content = ErrorContent(
+          "skill_id_taken",
+          "The skill id '" + skill_id + "' is taken. Send the draft again with skillId '" +
+              free_id + "' (or another free id), the same id in skill_id, and the test "
+              "import \"from skills." + SkillModuleName(free_id) + ".<module> import <Class>\"");
+      content["freeSkillId"] = free_id;
+      return content;
+    }
   }
   const bool new_skill = !store.LoadSkillsFactorySkill(skill_id).has_value();
   // The plane gets the skill and its automatic binding only at its first
@@ -868,6 +915,9 @@ bool SkillAuthoringWorker::RunOne() {
   }
   if (finished.status == "failed" && authoring->drafts > 0) {
     result["lastDraft"] = authoring->last_result;
+  }
+  if (!authoring->approved && !authoring->model_end.is_null()) {
+    result["modelEnd"] = authoring->model_end;
   }
   finished.result_json = result.dump();
   // A cancelled job keeps its status and gets the result of a draft that

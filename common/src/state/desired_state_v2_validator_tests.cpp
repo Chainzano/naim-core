@@ -2314,6 +2314,22 @@ int desired_state_v2_validator_tests() {
                      .at("model_authoring") ==
                  json({{"enabled", false}, {"allowed_effects", {"read", "write"}}}),
              "skills-programs: the projector keeps a changed model_authoring");
+      auto call_tokens = with_programs;
+      call_tokens["skills"]["programs"]["model_authoring"] = {{"max_call_tokens", 12000}};
+      const auto call_tokens_state = RenderValid(call_tokens, "skills-programs-call-tokens");
+      Expect(call_tokens_state.skills->model_authoring_max_call_tokens == 12000 &&
+                 naim::DeserializeDesiredStateJson(
+                     naim::SerializeDesiredStateJson(call_tokens_state))
+                         .skills->model_authoring_max_call_tokens == 12000 &&
+                 naim::DesiredStateV2Projector::Project(call_tokens_state)
+                         .at("skills").at("programs").at("model_authoring")
+                         .at("max_call_tokens") == 12000,
+             "skills-programs: max_call_tokens is kept");
+      Expect(state.skills->model_authoring_max_call_tokens == 8192,
+             "skills-programs: a job call has 8192 tokens by default");
+      auto bad_tokens = with_programs;
+      bad_tokens["skills"]["programs"]["model_authoring"] = {{"max_call_tokens", 512}};
+      ExpectInvalid(bad_tokens, "skills-programs-call-tokens-too-small");
       // Plane services of service.get: kept by the renderer, the state JSON
       // and the projector; names unique, plain http URLs without a query.
       auto services = with_programs;

@@ -117,6 +117,18 @@ class CheckTests(PackageTestCase):
         self.assertIn("imports", self.probe("pass", "import naim_skill.testing"))
         self.assertIn("imports", self.probe("pass", "import unittest"))
 
+    def test_import_problem_names_the_skill_module(self):
+        package = self.package("news-fresh-2", {
+            "skill.py": "from naim_skill import Skill\n\n\n"
+                        "class Probe(Skill):\n    skill_id = 'news-fresh-2'\n",
+            "tests/test_skill.py": "from skills.news_fresh.skill import Probe\n"})
+        messages = [problem.message for problem in check_package(
+            package.directory, "news-fresh-2", "skill:Probe", (),
+            frozenset({"files"})) if problem.check == "imports"]
+        self.assertEqual(messages, [
+            "skills.news_fresh.skill is not this skill or its parent; "
+            "import from skills.news_fresh_2"])
+
     def test_skill_imports_only_its_chain(self):
         self.assertIn("imports", self.probe(
             "pass", "from skills.other_skill.skill import Other"))

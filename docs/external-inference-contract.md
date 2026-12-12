@@ -410,7 +410,13 @@ rules of skill creation in the system prompt:
   created in this plane, only for the model that calls it. The reason is `model: <reason>`.
   Result: `{"status":"blocked","skillId","version"}`.
 - `skill_create_background {"task","skillId"?,"extends"?}` starts a background job and returns at
-  once `{"jobId","status":"queued"}`. The model answers the user without waiting.
+  once `{"jobId","status":"queued"}`. The model answers the user without waiting; a later answer
+  in the same conversation gets the result (see "Notice").
+
+A response whose answer budget (`max_total_completion_tokens` of its completion policy) is smaller
+than `skills.programs.model_authoring.max_call_tokens` (default 8192) cannot hold a package: it gets
+only `skill_create_background` and `skill_revoke` and shorter rules, as a managed turn gets only
+`skill_create_background`. A `skill_draft` call there returns `{"error":"authoring_disabled"}`.
 
 With the switch off, the model gets none of these tools and uses only the approved skills of the
 plane. The controller reads the stored desired state again at each call of `skill_draft`,
@@ -422,7 +428,11 @@ plane. The controller reads the stored desired state again at each call of `skil
 - No `skillId`: the controller makes a program skill id from `name` (a draft with the same name in
   the same creation changes the same skill). A `skillId` that does not exist makes a new skill with
   this id. The tests import the skill as `skills.<skillId with _ for ->.<module>`, so the rules tell
-  the model to choose `skillId`.
+  the model to choose `skillId`. When the id from `name` is taken, the controller does not choose
+  another id, because the code of the draft names its id: the result is `{"error":"skill_id_taken",
+  "message","freeSkillId"}` with the free id and its import path, and the call costs no draft. A
+  skill of that id that a model of this plane created and never approved (no approved or revoked
+  version) gets the new draft.
 - A new skill has the group `model/<plane>`. The version author is `{"createdIn":"reply" or
   "background","plane","model","session","owner","jobId"?}`; `groupPath` is ignored.
 - An existing `skillId` must name a skill that a model created in this plane (the author of its
@@ -466,14 +476,18 @@ Background jobs (controller table `skill_authoring_jobs`, deleted with the plane
   plane interaction runtime and the dispatch permit of a non-stream request), with the rules of
   skill creation, the `naim_skill` API, the library list and the skill index as the system prompt,
   the task as the user message, only `skill_read` and `skill_draft`, and at most 24 plane rounds and
-  10 minutes. It stops at the first approved draft or after 5 drafts. Each model call waits for
+  10 minutes. Each model call has `skills.programs.model_authoring.max_call_tokens` completion
+  tokens (at most the segment of a named profile); the answer budget of the plane does not stop
+  the plane rounds of a job, and the job time limit bounds them. It stops at the first approved draft or after 5 drafts. Each model call waits for
   dispatch at most the dispatch timeout of the plane and never past the job time limit. The time
   limit, a cancel and a controller stop end the job at once, also in a dispatch wait or a model
   call (the job checks its status at most once per second and then updates its row).
 - Status: `queued`, `running`, then `approved` (an approved draft), `rejected` (5 failed drafts, or
   the model stopped after failed drafts), `failed` (`time_limit`, `job_failed` for a fault of the
   model loop or the skill runner, `no_draft`) or `cancelled`. A failed job with drafts keeps the
-  last draft result in `lastDraft`. A controller stop before a decision leaves the job `running`;
+  last draft result in `lastDraft`. A job without an approved draft keeps `modelEnd`:
+  `{"text","stopReason","finishReason","completionTokens"}` with the first 1000 bytes of the last
+  model text. A controller stop before a decision leaves the job `running`;
   at start and at each worker poll, a `running` job whose row did not change for the time limit
   and 60 seconds becomes `failed` with `{"error":"interrupted"}`. So two controller processes can
   use one database.

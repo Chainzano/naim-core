@@ -264,6 +264,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     modelAuthoringEffects: Array.isArray(value?.skills?.programs?.model_authoring?.allowed_effects)
       ? normalizeModelAuthoringEffects(value.skills.programs.model_authoring.allowed_effects)
       : [...DEFAULT_MODEL_AUTHORING_EFFECTS],
+    modelAuthoringMaxCallTokens: Number.isInteger(value?.skills?.programs?.model_authoring?.max_call_tokens)
+      ? value.skills.programs.model_authoring.max_call_tokens
+      : null,
     browsingEnabled: Boolean(browsing?.enabled),
     knowledgeEnabled: Boolean(value?.knowledge?.enabled),
     knowledgeServiceId: value?.knowledge?.service_id || defaults.knowledgeServiceId,

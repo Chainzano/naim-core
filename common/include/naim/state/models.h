@@ -407,6 +407,10 @@ struct SkillsSettings {
   // declares and that allowed_effects contains.
   bool model_authoring_enabled = true;
   std::vector<std::string> model_authoring_allowed_effects{"device", "read"};
+  // The completion tokens of one model call of a background creation job:
+  // a whole package (code, tests, usage, schemas) is one call. A response
+  // whose answer budget is smaller only starts background jobs.
+  int model_authoring_max_call_tokens = 8192;
   // skills.programs.services: read-only HTTP services of the plane for the
   // ctx operation service.get. The bearer token of a service is the
   // controller setting plane_service_token:<plane>:<name>.
