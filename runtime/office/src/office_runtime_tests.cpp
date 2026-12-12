@@ -1861,6 +1861,121 @@ void RosterRoutes() {
   std::filesystem::remove(path);
 }
 
+// The action results in the prompt: a large old result does not hide the
+// newest results, a long result comes in parts, and the prompt keeps the
+// newest turns.
+void ActionResultsBudget() {
+  using naim::office::OfficeAgentRunner;
+  const auto action = [](const std::string& id, const json& result) {
+    return json{{"id", id}, {"tool", "naim_skill_inspect"}, {"arguments", json::object()},
+                {"state", "done"}, {"reason", ""}, {"result", result}};
+  };
+  const std::string large(16000, 'a');
+  const std::string newest(9000, 'c');
+  const auto actions =
+      json::array({action("a-1", large), action("a-2", {{"skill", "b"}}), action("a-3", newest)});
+  const auto shown = OfficeAgentRunner::ActionResults(actions, nullptr);
+  Expect(shown.size() == 3 && shown.at(0).at("id") == "a-1" && shown.at(2).at("id") == "a-3",
+         "the actions are not in the order of creation");
+  Expect(shown.at(1).at("result") == json{{"skill", "b"}} && !shown.at(1).contains("result_chars"),
+         "a small result behind a large one was changed: " + shown.at(1).dump());
+  Expect(shown.at(2).at("result").get<std::string>().size() ==
+                 OfficeAgentRunner::kNewestResultChars &&
+             shown.at(2).at("result_chars") == 9000 &&
+             shown.at(2).at("next_offset") == OfficeAgentRunner::kNewestResultChars,
+         "the newest result did not get its budget and its next part");
+  Expect(shown.at(0).at("result").get<std::string>().size() <=
+                 OfficeAgentRunner::kActionResultsChars - OfficeAgentRunner::kNewestResultChars &&
+             shown.at(0).at("result_chars") == 16000,
+         "the old result was not cut to the rest of the budget");
+
+  // The part that the last turn asked for comes first and from its offset.
+  const auto part = OfficeAgentRunner::ActionResults(
+      actions, json{{"action", "a-1"}, {"offset", 15000}});
+  Expect(part.at(0).at("offset") == 15000 &&
+             part.at(0).at("result").get<std::string>().size() == 1000 &&
+             !part.at(0).contains("next_offset"),
+         "the asked part of the result is wrong: " + part.at(0).dump().substr(0, 200));
+  const std::string text = "ab\xC3\xA9" "cd";
+  const auto unicode =
+      OfficeAgentRunner::ActionResults(json::array({action("u-1", text)}),
+                                       json{{"action", "u-1"}, {"offset", 3}});
+  Expect(unicode.at(0).at("result") == "cd" && unicode.at(0).at("offset") == 4,
+         "a part did not start at the first byte of a character: " + unicode.dump());
+
+  json many = json::array();
+  for (int index = 0; index < 6; ++index) {
+    many.push_back(action("m-" + std::to_string(index), std::string(5000, 'x')));
+  }
+  const auto cut = OfficeAgentRunner::ActionResults(many, nullptr);
+  Expect(cut.at(0).at("result").get<std::string>().rfind("The result is omitted", 0) == 0 &&
+             cut.at(0).at("next_offset") == 0 &&
+             cut.at(5).at("result").get<std::string>().size() == 5000,
+         "the oldest result was kept before the newest: " + cut.at(0).dump());
+  Expect(cut.dump().size() < OfficeAgentRunner::kActionResultsChars + 2000,
+         "the action results are over the budget");
+
+  // The part request of a turn names an action of the task.
+  Expect(OfficeAgentRunner::PartRequest(json{{"read", {{"action", "a-2"}, {"offset", 10}}}},
+                                        actions) == json{{"action", "a-2"}, {"offset", 10}} &&
+             OfficeAgentRunner::PartRequest(json{{"read", {{"action", "x-9"}}}}, actions)
+                 .is_null() &&
+             OfficeAgentRunner::PartRequest(json{{"read", {{"action", "a-2"}, {"offset", -1}}}},
+                                            actions)
+                 .is_null() &&
+             OfficeAgentRunner::PartRequest(json{{"thought", "t"}}, actions).is_null(),
+         "the part request of a turn is wrong");
+
+  // The prompt keeps the newest turns.
+  json history = json::array();
+  for (int index = 0; index < 40; ++index) {
+    history.push_back({{"thought", "turn " + std::to_string(index) + std::string(500, '.')}});
+  }
+  const auto turns = OfficeAgentRunner::RecentTurns(history);
+  Expect(!turns.empty() && turns.size() < history.size() && turns.back() == history.back() &&
+             turns.dump().size() <= OfficeAgentRunner::kHistoryChars,
+         "the prompt did not keep the newest turns");
+
+  // The store keeps the full result; the list and the event get a short copy.
+  const auto path = TempDb("action-results");
+  {
+    const auto config = OfficeConfig::FromJson(
+        json{{"roles", json::array({{{"name", "researcher"}, {"prompt", "You find."}}})}},
+        {"infer"});
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.CreateGoal("Find facts", "maglev", nullptr,
+                     json::array({{{"key", "facts"}, {"title", "Facts"}, {"goal", "Find facts"},
+                                   {"role", "researcher"}}}));
+    store.RefreshTasks();
+    const auto lease = store.LeaseNextTask(4, 30);
+    Expect(lease.has_value(), "the task was not leased");
+    const auto created =
+        store.CreateAction(lease->task, lease->agent.at("id").get<std::string>(), "web_read",
+                           "read", json::object(), "approved", "", "");
+    const auto id = created.at("id").get<std::string>();
+    const std::string body(40000, 'r');
+    Expect(store.CompleteAction(id, true, {{"text", body}}, "app"), "the action did not complete");
+    Expect(store.Action(id)->at("result").at("text") == body,
+           "the store did not keep the full result");
+    Expect(store.Actions("", 10).at(0).at("result").get<std::string>().size() <=
+               OfficeStore::kMaxEventResultChars + 3,
+           "the action list gave the full result");
+
+    // A part read does not count in the turn budget, up to kMaxPartTurns.
+    const auto task_id = lease->task.at("id").get<std::string>();
+    for (int index = 0; index < OfficeStore::kMaxPartTurns + 2; ++index) {
+      Expect(store.RecordTurn(task_id, lease->lease_id, {{"read", {{"action", id}}}}, true),
+             "the part turn was not recorded");
+    }
+    Expect(store.RecordTurn(task_id, lease->lease_id, {{"thought", "next"}}),
+           "the turn was not recorded");
+    Expect(store.Task(task_id)->at("turns") == 3 &&
+               store.Task(task_id)->at("part_turns") == OfficeStore::kMaxPartTurns,
+           "the part turns are counted wrong: " + store.Task(task_id)->dump().substr(0, 300));
+  }
+  std::filesystem::remove(path);
+}
 }  // namespace
 
 int office_runtime_tests() {
@@ -1883,8 +1998,10 @@ int office_runtime_tests() {
   RosterSchemaMigration();
   RosterLimits();
   RosterRoutes();
+  ActionResultsBudget();
   std::cout << "Office runtime: leases, restart, application tasks, universal agents and "
                "profiles, goal cards, mailboxes, loop detection, effect rules, the orchestrator "
-               "cycle, given goal tasks, result schemas, the runtime roster and limits passed\n";
+               "cycle, given goal tasks, result schemas, the runtime roster, limits and the "
+               "action result parts passed\n";
   return 0;
 }

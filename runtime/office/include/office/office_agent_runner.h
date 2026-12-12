@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include <nlohmann/json.hpp>
 
 #include "office/office_config.h"
@@ -20,8 +22,25 @@ class OfficeAgentRunner final {
 
   void Run(const OfficeLease& lease);
 
+  // The actions of a task with their results for the prompt, in the order of
+  // creation. The newest results get the budget first, so that a large old
+  // result cannot hide the result of the last action. A result that does not
+  // fit comes in parts: `result_chars` is its size and `next_offset` the start
+  // of the next part. `read` ({"action", "offset"} of the last turn, or null)
+  // selects the part of one result.
+  static nlohmann::json ActionResults(const nlohmann::json& actions, const nlohmann::json& read);
+  // The newest turns of the task history that fit in kHistoryChars.
+  static nlohmann::json RecentTurns(const nlohmann::json& history);
+  // The part request of a turn: {"action", "offset"} when the turn names an
+  // action of the task with a valid offset, else null.
+  static nlohmann::json PartRequest(const nlohmann::json& turn, const nlohmann::json& actions);
+
   static constexpr int kMaxMessagesPerTurn = 5;
   static constexpr int kMaxActionsPerTurn = 5;
+  static constexpr std::size_t kActionResultsChars = 12000;
+  static constexpr std::size_t kNewestResultChars = 8000;
+  static constexpr std::size_t kMinResultChars = 200;
+  static constexpr std::size_t kHistoryChars = 12000;
 
  private:
   nlohmann::json BuildMessages(const nlohmann::json& task, const nlohmann::json& agent,

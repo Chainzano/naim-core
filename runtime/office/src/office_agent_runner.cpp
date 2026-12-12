@@ -1,9 +1,11 @@
 #include "office/office_agent_runner.h"
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <set>
 #include <thread>
+#include <vector>
 
 #include "office/office_agent_profiler.h"
 #include "office/office_reflection_catalog.h"
@@ -44,6 +46,93 @@ std::string OfficeAgentRunner::ToolList(const json& role_tools) const {
   return text.empty() ? "You have no tools.\n" : text;
 }
 
+json OfficeAgentRunner::ActionResults(const json& actions, const json& read) {
+  const auto read_id = read.is_object() ? read.value("action", std::string()) : std::string();
+  // The requested part goes first, then the results from the newest to the oldest.
+  std::vector<std::size_t> order;
+  for (std::size_t index = actions.size(); index-- > 0;) {
+    if (actions.at(index).at("id") == read_id) {
+      order.insert(order.begin(), index);
+    } else {
+      order.push_back(index);
+    }
+  }
+  json shown = json::array();
+  shown.get_ref<json::array_t&>().resize(actions.size());
+  std::size_t remaining = kActionResultsChars;
+  bool first = true;
+  for (const auto index : order) {
+    const auto& action = actions.at(index);
+    auto result = action.value("result", json());
+    const auto text = result.is_string() ? result.get<std::string>() : result.dump();
+    std::size_t offset = 0;
+    if (action.at("id") == read_id) {
+      offset = std::min<std::size_t>(read.value("offset", std::size_t{0}), text.size());
+      // A part starts at the first byte of a character.
+      while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80) {
+        ++offset;
+      }
+    }
+    const auto limit = std::min(remaining, first ? kNewestResultChars : remaining);
+    first = false;
+    json entry{{"id", action.at("id")},
+               {"tool", action.at("tool")},
+               {"arguments", action.at("arguments")},
+               {"state", action.at("state")},
+               {"reason", action.at("reason")}};
+    if (offset == 0 && text.size() <= limit) {
+      entry["result"] = result;
+      remaining -= text.size();
+    } else if (limit < kMinResultChars) {
+      entry["result"] = "The result is omitted: it is old. Read it with \"read\".";
+      entry["result_chars"] = text.size();
+      entry["next_offset"] = 0;
+    } else {
+      const auto part = naim::knowledge::ContextUtf8Prefix(text.substr(offset), limit);
+      entry["result"] = part;
+      entry["result_chars"] = text.size();
+      entry["offset"] = offset;
+      if (offset + part.size() < text.size()) {
+        entry["next_offset"] = offset + part.size();
+      }
+      remaining -= part.size();
+    }
+    shown[index] = std::move(entry);
+  }
+  return shown;
+}
+
+json OfficeAgentRunner::RecentTurns(const json& history) {
+  json turns = json::array();
+  std::size_t size = 2;
+  for (auto turn = history.rbegin(); turn != history.rend(); ++turn) {
+    size += turn->dump().size() + 1;
+    if (size > kHistoryChars) {
+      break;
+    }
+    turns.push_back(*turn);
+  }
+  std::reverse(turns.begin(), turns.end());
+  return turns;
+}
+
+json OfficeAgentRunner::PartRequest(const json& turn, const json& actions) {
+  const auto read = turn.value("read", json());
+  if (!read.is_object() || !read.contains("action") || !read.at("action").is_string()) {
+    return nullptr;
+  }
+  const auto offset = read.value("offset", json(0));
+  if (!offset.is_number_integer() || offset.get<long long>() < 0) {
+    return nullptr;
+  }
+  for (const auto& action : actions) {
+    if (action.at("id") == read.at("action")) {
+      return {{"action", read.at("action")}, {"offset", offset.get<std::size_t>()}};
+    }
+  }
+  return nullptr;
+}
+
 json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const json& role,
                                       const json& goal, const json& mailbox,
                                       const json& actions) const {
@@ -76,6 +165,9 @@ json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const
       "- Send a message to another agent only when it needs the information. Do not repeat "
       "messages.\n"
       "- Use only your tools. The result of an action comes in a later turn.\n"
+      "- A long result comes in parts: `result_chars` is its size and `next_offset` the start "
+      "of the next part. To read a part, give \"read\": {\"action\": \"action id\", "
+      "\"offset\": next_offset} in your turn; the part comes in the next turn.\n"
       "- When the task is complete, give status \"done\" and the complete result in the "
       "language of the goal. Do not stop with a plan when you can give the result.\n"
       "\nYour tools:\n" +
@@ -91,20 +183,13 @@ json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const
       }
     }
   }
+  const auto history = task.value("history", json::array());
+  const auto read = history.empty() ? json() : history.back().value("read", json());
   json mail = json::array();
   for (const auto& message : mailbox) {
     mail.push_back({{"from", message.at("sender")},
                     {"kind", message.at("kind")},
                     {"text", message.at("text")}});
-  }
-  json action_results = json::array();
-  for (const auto& action : actions) {
-    action_results.push_back({{"id", action.at("id")},
-                              {"tool", action.at("tool")},
-                              {"arguments", action.at("arguments")},
-                              {"state", action.at("state")},
-                              {"reason", action.at("reason")},
-                              {"result", action.value("result", json())}});
   }
   const std::string user =
       "Goal of the user: " + AsText(goal.value("text", json())) +
@@ -114,8 +199,9 @@ json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const
       "\n\nResults of the tasks that this task needs:\n" +
       (dependencies.empty() ? std::string("none\n") : dependencies) +
       "\nNew messages to you: " + mail.dump() +
-      "\nYour actions and their results: " + Clip(action_results.dump(), 12000) +
-      "\nYour previous turns: " + Clip(task.value("history", json::array()).dump(), 12000) +
+      "\nYour actions and their results: " +
+      Clip(ActionResults(actions, read).dump(), kActionResultsChars + 4000) +
+      "\nYour previous turns: " + RecentTurns(history).dump() +
       "\nTurn " + std::to_string(task.value("turns", 0) + 1) + " of " +
       std::to_string(config_.limits.max_turns) + ". Give your next turn as one JSON object.";
   return json::array({{{"role", "system"}, {"content", system}},
@@ -240,11 +326,17 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     }
 
     const auto status = turn.value("status", std::string("continue"));
-    if (!store_.RecordTurn(task_id, lease_id,
-                           {{"thought", Clip(AsText(turn.value("thought", json())), 600)},
-                            {"messages", sent},
-                            {"actions", taken},
-                            {"status", status}})) {
+    json record{{"thought", Clip(AsText(turn.value("thought", json())), 600)},
+                {"messages", sent},
+                {"actions", taken},
+                {"status", status}};
+    const auto read = PartRequest(turn, store_.TaskActions(task_id));
+    if (!read.is_null()) {
+      record["read"] = read;
+    }
+    const bool part_read =
+        !read.is_null() && sent.empty() && taken.empty() && status == "continue";
+    if (!store_.RecordTurn(task_id, lease_id, record, part_read)) {
       return;
     }
     if (status == "done") {
