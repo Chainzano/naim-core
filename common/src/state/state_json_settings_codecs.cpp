@@ -195,13 +195,18 @@ json StateJsonSettingsCodecs::ToJson(const SkillsSettings& skills) {
   const SkillsSettings defaults;
   const bool authoring_default =
       skills.model_authoring_enabled == defaults.model_authoring_enabled &&
-      skills.model_authoring_allowed_effects == defaults.model_authoring_allowed_effects;
+      skills.model_authoring_allowed_effects == defaults.model_authoring_allowed_effects &&
+      skills.model_authoring_max_call_tokens == defaults.model_authoring_max_call_tokens;
   if (skills.programs_enabled || !authoring_default || !skills.program_services.empty()) {
     result["programs"] = json{{"enabled", skills.programs_enabled}};
     if (!authoring_default) {
       result["programs"]["model_authoring"] =
           json{{"enabled", skills.model_authoring_enabled},
                {"allowed_effects", skills.model_authoring_allowed_effects}};
+      if (skills.model_authoring_max_call_tokens != defaults.model_authoring_max_call_tokens) {
+        result["programs"]["model_authoring"]["max_call_tokens"] =
+            skills.model_authoring_max_call_tokens;
+      }
     }
     if (!skills.program_services.empty()) {
       json services = json::array();
@@ -512,6 +517,10 @@ SkillsSettings StateJsonSettingsCodecs::SkillsSettingsFromJson(
           if (item.is_string()) effects.insert(item.get<std::string>());
         }
         skills.model_authoring_allowed_effects.assign(effects.begin(), effects.end());
+      }
+      if (authoring.contains("max_call_tokens") &&
+          authoring.at("max_call_tokens").is_number_integer()) {
+        skills.model_authoring_max_call_tokens = authoring.at("max_call_tokens").get<int>();
       }
     }
     if (programs.contains("services") && programs.at("services").is_array()) {

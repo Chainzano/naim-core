@@ -162,6 +162,17 @@ Code: `controller/src/skills/skill_authoring_service.cpp`.
 - Switch: `skills.programs.model_authoring.enabled` (default on). Off: the model gets no creation
   tools and uses only the approved skills of the plane. The controller checks the stored desired
   state also at each creation call.
+- Budget: each model call of a background job has `max_call_tokens` completion tokens (at most
+  the segment of a named profile), and the job time limit (600 s) bounds the job; the answer
+  budget of the plane does not stop its plane rounds. A response whose answer budget
+  (`max_total_completion_tokens`) is smaller than `max_call_tokens` gets only
+  `skill_create_background` and `skill_revoke`.
+- Skill id: a draft without `skillId` gets the id of its name. When that id is taken by another
+  skill, the draft is refused with `skill_id_taken` and `freeSkillId` and costs no draft, because
+  the code names the id in `skill_id` and in the test imports. A skill of that id that a model of
+  this plane created and never approved gets the new draft.
+- A job that ends without an approved draft keeps `modelEnd` in its result: the first 1000 bytes
+  of the last model text, `stopReason`, `finishReason` and `completionTokens`.
 - The model creates skills in a response (plane tool rounds) and in background jobs of the
   controller. A draft goes through the same SkillsFactory path as an operator draft:
   `POST /api/v1/skills-factory` for a new skill (group `model/<plane>`), `POST .../versions`, then
@@ -214,8 +225,9 @@ when the built-in text changes, so an operator version stays current until then.
   `programs.enabled=true` requires `skills.enabled=true` and adds the plane service
   `skill-runner-<plane>` (see "Plane skill runner")
 - `programs.model_authoring` is an object with the optional fields `enabled` (boolean, default
-  `true`) and `allowed_effects` (unique values of `read`, `write`, `network` and `device`, default
-  `["read", "device"]`). It has an effect only with `programs.enabled=true`, but it is kept while
+  `true`), `allowed_effects` (unique values of `read`, `write`, `network` and `device`, default
+  `["read", "device"]`) and `max_call_tokens` (integer 1024 to 16384, default 8192: the
+  completion tokens of one model call of a background creation job). It has an effect only with `programs.enabled=true`, but it is kept while
   programs are off. The controller projection, the state JSON and the plane editor omit it when it
   has the default values.
 - `Skills` remains `llm`-only

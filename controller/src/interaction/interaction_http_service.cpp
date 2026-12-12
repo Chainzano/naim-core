@@ -408,10 +408,18 @@ void InteractionHttpService::RunSkillAuthoringJobOn(
   // job time limit.
   const auto job_deadline =
       authoring->deadline.value_or(std::chrono::steady_clock::now() + std::chrono::minutes(10));
-  (void)naim::controller::InteractionHttpExecutorFactory(support_, context.dispatch_timeout_ms,
-                                                         job_deadline)
-      .MakeSessionExecutor()
-      .Execute(resolution, context);
+  const auto result =
+      naim::controller::InteractionHttpExecutorFactory(support_, context.dispatch_timeout_ms,
+                                                       job_deadline)
+          .MakeSessionExecutor()
+          .Execute(resolution, context);
+  // A job without an approved draft tells the owner how the model stopped.
+  authoring->model_end = json{
+      {"text", naim::controller::TruncateUtf8(result.content,
+                                              naim::controller::kSkillAuthoringModelTextBytes)},
+      {"stopReason", result.stop_reason},
+      {"finishReason", result.final_finish_reason},
+      {"completionTokens", result.total_completion_tokens}};
 }
 
 HttpResponse InteractionHttpService::BuildSessionResponse(

@@ -114,8 +114,11 @@ class _ModuleChecker(ast.NodeVisitor):
             # `from skills import x` is checked again with the full name.
             if len(parts) == 1 or parts[1] in self.allowed_skills:
                 return True
+            allowed = ", ".join(f"skills.{item}"
+                                for item in sorted(self.allowed_skills))
             self.problem("imports", node,
-                         f"{name} is not this skill or its parent")
+                         f"{name} is not this skill or its parent; "
+                         f"import from {allowed}")
             return False
         self.problem("imports", node, f"The module {name} is not allowed")
         return False

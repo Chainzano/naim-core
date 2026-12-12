@@ -22,11 +22,15 @@ inline constexpr int kMaxOpenSkillAuthoringJobsPerOwner = 2;
 inline constexpr int kMaxOpenSkillAuthoringJobsPerPlane = 20;
 // The time limit of one background job.
 inline constexpr int kSkillAuthoringJobSeconds = 600;
+// The bytes of the last model text that a job result keeps.
+inline constexpr std::size_t kSkillAuthoringModelTextBytes = 1000;
 
 // The rules of skill creation for the system prompt: short rules for a
 // response, the full rules with the naim_skill API and the library list for
 // a background job.
 std::string SkillAuthoringInstruction(bool background);
+// The rules of a response that creates skills only in background jobs.
+std::string SkillAuthoringBackgroundOnlyInstruction();
 
 // Adds the package files (text) and the schemas of a version to a skill card.
 void AddSkillPackage(naim::ControllerStore& store, const naim::SkillVersionRecord& version,

@@ -228,6 +228,9 @@ class PlaneTools final {
   int max_rounds() const;
   // True for a managed-inference request: only pinned program skills.
   bool managed() const;
+  // A response that creates skills only in background jobs: a managed
+  // turn, or a plane whose answer budget is smaller than one job call.
+  bool background_only() const { return background_only_; }
   // The served model name and the session key of background jobs: the
   // stored conversation session, empty without one.
   const std::string& model() const { return model_; }
@@ -270,6 +273,7 @@ class PlaneTools final {
   std::set<std::string> referenced_calls_;
   bool has_naim_ctx_ = false;
   bool managed_ = false;
+  bool background_only_ = false;
 };
 
 // The skill creation of one request (plane tool rounds of a response) or of
@@ -304,6 +308,9 @@ class SkillAuthoring final {
   // The last fault that was not a failed draft, for example a skill runner
   // that did not answer.
   std::string last_error;
+  // How the model work of a background job ended: {"text", "stopReason",
+  // "finishReason", "completionTokens"}, or null.
+  nlohmann::json model_end = nullptr;
   // skill_draft calls (the bound of a creation) and the drafts that became
   // a SkillsFactory version (the attempts of a job).
   int drafts = 0;

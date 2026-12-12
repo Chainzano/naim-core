@@ -439,7 +439,9 @@ struct FakeRuntime {
                                      {"message", message},
                                      {"finish_reason",
                                       message.contains("tool_calls") ? "tool_calls" : "stop"}}})},
-                      {"usage", {{"prompt_tokens", 3}, {"completion_tokens", 2}, {"total_tokens", 5}}}};
+                      {"usage", {{"prompt_tokens", 3},
+                                 {"completion_tokens", completion_tokens.load()},
+                                 {"total_tokens", 3 + completion_tokens.load()}}}};
                   response.set_content(body.dump(), "application/json");
                 });
     const int port = server.bind_to_any_port("127.0.0.1");
@@ -472,6 +474,8 @@ struct FakeRuntime {
   std::vector<json> bodies;
   std::atomic<bool> release{false};
   std::atomic<int> slow_requests{0};
+  // The completion tokens of each answer.
+  std::atomic<int> completion_tokens{2};
 };
 
 // The controller interaction service with the SkillsFactory route and the
@@ -912,11 +916,148 @@ void TestAuthoringRulesAndViolation() {
   std::cout << "ok: plane-tools-authoring-rules" << '\n';
 }
 
+// A draft without skillId whose name gives a taken id is refused without a
+// draft: the code names the id in skill_id and in the test imports.
+void TestAuthoringTakenNameId() {
+  World world("authoring-taken-id", true, true);
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  auto first = Context(world, UserPayload("make"));
+  PlaneToolsLoop first_loop(first.plane_tools, {});
+  auto draft = Draft("unused", {"read"});
+  draft.erase("skillId");
+  draft["name"] = "Made Free";
+  auto results = PlaneRound(first_loop, json::array({Call("f1", "skill_draft", draft)}));
+  Expect(results.at("f1").at("status") == "approved" && results.at("f1").at("skillId") == "made-free",
+         "a free name gives its id");
+  auto next = Context(world, UserPayload("again"));
+  PlaneToolsLoop next_loop(next.plane_tools, {});
+  results = PlaneRound(next_loop, json::array({Call("t1", "skill_draft", draft)}));
+  const auto& taken = results.at("t1");
+  Expect(taken.at("error") == "skill_id_taken" && taken.at("freeSkillId") == "made-free-2" &&
+             taken.at("message").get<std::string>().find("from skills.made_free_2.") !=
+                 std::string::npos &&
+             store.LoadSkillVersions("made-free").size() == 1 &&
+             !store.LoadSkillsFactorySkill("made-free-2"),
+         "a taken id is not changed in silence");
+  draft["skillId"] = "made-free-2";
+  results = PlaneRound(next_loop, json::array({Call("t2", "skill_draft", draft)}));
+  Expect(results.at("t2").at("status") == "approved" && results.at("t2").at("attempt") == 1,
+         "the refused draft did not use an attempt");
+  std::cout << "ok: plane-tools-authoring-taken-id" << '\n';
+}
+
+// A job has its own model budget: the chat budget of the plane (2048 tokens
+// for a whole answer) does not stop its drafts. A job without an approved
+// draft keeps the end of the model work.
+void TestAuthoringJobBudget() {
+  World world("authoring-job-budget", true, true);
+  world.resolution.desired_state.interaction->completion_policy =
+      naim::InteractionSettings::CompletionPolicy{"normal", 2048, std::nullopt, 0, 2048, 90000,
+                                                  std::nullopt};
+  FakeRuntime model(world);
+  model.completion_tokens = 5000;
+  JobService jobs(world);
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  auto context = SessionContext(world, "session-budget");
+  PlaneToolsLoop loop(context.plane_tools, {});
+  const auto queue = [&](const std::string& skill_id) {
+    auto results = PlaneRound(loop, json::array({Call("q", "skill_create_background",
+                                                      {{"task", "Read the feed"},
+                                                       {"skillId", skill_id}})}));
+    return results.at("q").at("jobId").get<std::string>();
+  };
+  world.tests_fail = 2;
+  auto job_id = queue("made-budget");
+  model.Script({ToolCalls(json::array({Call("j0", "skill_draft", Draft("made-budget", {"read"}))})),
+                ToolCalls(json::array({Call("j1", "skill_draft", Draft("made-budget", {"read"}))})),
+                ToolCalls(json::array({Call("j2", "skill_draft", Draft("made-budget", {"read"}))})),
+                Text("Created made-budget.")});
+  SkillAuthoringWorker worker(world.db_path, jobs.Runner(world), 0);
+  Expect(worker.RunOne(), "the worker runs the job");
+  auto job = *store.LoadSkillAuthoringJob(job_id);
+  Expect(job.status == "approved" && job.attempts == 3,
+         "a job drafts again past the chat token budget of the plane");
+  const auto bodies = model.Bodies();
+  Expect(bodies.at(0).dump().find("\"max_tokens\":8192") != std::string::npos,
+         "each model call of a job can write a whole package");
+
+  job_id = queue("made-silent");
+  model.Script({Text("I cannot write this skill.")});
+  model.completion_tokens = 2;
+  Expect(worker.RunOne(), "the worker runs the second job");
+  job = *store.LoadSkillAuthoringJob(job_id);
+  const auto result = json::parse(job.result_json);
+  Expect(job.status == "failed" && result.at("error") == "no_draft" &&
+             result.at("modelEnd").at("text") == "I cannot write this skill." &&
+             result.at("modelEnd").at("stopReason").is_string() &&
+             result.at("modelEnd").at("completionTokens") == 2,
+         "a job without a draft keeps the end of the model work");
+  std::cout << "ok: plane-tools-authoring-job-budget" << '\n';
+}
+
+// A response whose answer budget cannot hold a package only starts
+// background jobs and does not promise a notice.
+void TestAuthoringBackgroundOnly() {
+  World world("authoring-background-only", true, true);
+  world.resolution.desired_state.interaction->completion_policy =
+      naim::InteractionSettings::CompletionPolicy{"normal", 2048, std::nullopt, 0, 2048, 90000,
+                                                  std::nullopt};
+  auto context = Context(world, UserPayload("make"));
+  const auto names = DefinitionNames(*context.plane_tools);
+  Expect(context.plane_tools->background_only() && !Contains(names, "skill_draft") &&
+             Contains(names, "skill_create_background") && Contains(names, "skill_revoke"),
+         "a small answer budget offers only background creation");
+  const auto rules = context.plane_tools->SystemInstruction();
+  Expect(rules.find("do not promise another notice") != std::string::npos &&
+             rules.find("skill_draft") == std::string::npos,
+         "the rules name only background creation");
+  PlaneToolsLoop loop(context.plane_tools, {});
+  const auto results =
+      PlaneRound(loop, json::array({Call("d1", "skill_draft", Draft("made-small", {"read"}))}));
+  Expect(results.at("d1").at("error") == "authoring_disabled",
+         "a draft in a small response is refused");
+  world.resolution.desired_state.skills->model_authoring_max_call_tokens = 2048;
+  Expect(!Context(world, UserPayload("make")).plane_tools->background_only(),
+         "a budget that holds one job call can draft");
+  std::cout << "ok: plane-tools-authoring-background-only" << '\n';
+}
+
+// A later creation with the name of an own unfinished skill continues it.
+void TestAuthoringContinuesUnfinished() {
+  World world("authoring-unfinished", true, true);
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  auto draft = Draft("unused", {"read"});
+  draft.erase("skillId");
+  draft["name"] = "Made Again";
+  world.tests_fail = 1;
+  auto first = Context(world, UserPayload("make"));
+  PlaneToolsLoop first_loop(first.plane_tools, {});
+  auto results = PlaneRound(first_loop, json::array({Call("u1", "skill_draft", draft)}));
+  Expect(results.at("u1").at("status") == "rejected" &&
+             results.at("u1").at("skillId") == "made-again",
+         "the first draft fails");
+  auto next = Context(world, UserPayload("again"));
+  PlaneToolsLoop next_loop(next.plane_tools, {});
+  results = PlaneRound(next_loop, json::array({Call("u2", "skill_draft", draft)}));
+  Expect(results.at("u2").at("status") == "approved" &&
+             results.at("u2").at("skillId") == "made-again" &&
+             !store.LoadSkillsFactorySkill("made-again-2"),
+         "the own unfinished skill gets the new draft");
+  std::cout << "ok: plane-tools-authoring-continues-unfinished" << '\n';
+}
+
 int skill_authoring_service_tests() {
   TestAuthoringSwitch();
   TestAuthoringDraft();
   TestAuthoringOwnership();
   TestAuthoringAttempts();
+  TestAuthoringTakenNameId();
+  TestAuthoringJobBudget();
+  TestAuthoringBackgroundOnly();
+  TestAuthoringContinuesUnfinished();
   TestAuthoringChild();
   TestAuthoringJobs();
   TestAuthoringWorkerThread();

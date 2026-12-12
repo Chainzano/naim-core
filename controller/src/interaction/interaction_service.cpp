@@ -285,6 +285,8 @@ struct PlaneSession {
   // A managed request: its plane rounds do not use the completion token
   // budget of the answer; each call has its own max_tokens.
   bool managed = false;
+  // A background skill creation job: the same, with the job time limit.
+  bool background = false;
 };
 
 PlaneSession StartPlaneSession(const InteractionRequestContext& context,
@@ -293,6 +295,7 @@ PlaneSession StartPlaneSession(const InteractionRequestContext& context,
   plane.base_payload = context.payload;
   plane.keep_text = keep_text;
   plane.managed = context.managed_inference;
+  plane.background = context.plane_tools && context.plane_tools->background();
   // A client that asks for a JSON answer gets no plane tools: constrained
   // decoding cannot emit a tool call, and llama.cpp refuses response_format
   // together with tools. A managed request has its own schema round.
@@ -300,6 +303,28 @@ PlaneSession StartPlaneSession(const InteractionRequestContext& context,
     plane.loop.emplace(context.plane_tools, std::move(progress));
   }
   return plane;
+}
+
+// A background skill creation job: each model call can write a whole
+// package (skills.programs.model_authoring.max_call_tokens, within the
+// segment of a named profile), and the job time limit bounds the job.
+void ApplySkillAuthoringJobBudget(const naim::DesiredState& state, const SkillAuthoring& authoring,
+                                  InteractionCompletionPolicy* policy) {
+  int call_tokens = state.skills ? state.skills->model_authoring_max_call_tokens
+                                 : naim::SkillsSettings{}.model_authoring_max_call_tokens;
+  if (state.interaction && state.interaction->max_prompt_tokens > 0 &&
+      state.interaction->completion_policy) {
+    call_tokens = std::min(call_tokens, state.interaction->completion_policy->max_tokens);
+  }
+  policy->max_tokens = call_tokens;
+  policy->max_total_completion_tokens =
+      std::max(policy->max_total_completion_tokens, policy->max_tokens);
+  if (authoring.deadline) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          *authoring.deadline - std::chrono::steady_clock::now())
+                          .count();
+    policy->max_elapsed_time_ms = static_cast<int>(std::max<long long>(1000, left));
+  }
 }
 
 void ReturnToClient(InteractionSessionResult* result, const nlohmann::json& message) {
@@ -396,7 +421,7 @@ bool RunPlaneRound(PlaneSession* plane, const InteractionCompletionPolicy& polic
   // The plane calls never reach the client as the answer.
   result->assistant_message = nlohmann::json::object();
   // Token and time budgets are shared with the plane rounds.
-  const bool tokens = !plane->managed &&
+  const bool tokens = !plane->managed && !plane->background &&
                       result->total_completion_tokens >= policy.max_total_completion_tokens;
   if (tokens || result->total_latency_ms >= policy.max_elapsed_time_ms) {
     result->assistant_message = {{"role", "assistant"}, {"content", result->content}};
@@ -1367,10 +1392,15 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
   const nlohmann::json& original_payload = request_context.payload;
   const InteractionCompletionPolicySupport completion_policy_support;
   const InteractionRequestIdentitySupport request_identity_support;
-  const ResolvedInteractionPolicy resolved_policy =
+  ResolvedInteractionPolicy resolved_policy =
       completion_policy_support.ResolvePolicy(
           resolution.desired_state,
           original_payload);
+  if (request_context.plane_tools && request_context.plane_tools->background()) {
+    ApplySkillAuthoringJobBudget(resolution.desired_state,
+                                 *request_context.plane_tools->authoring(),
+                                 &resolved_policy.policy);
+  }
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
   const InteractionModelIdentityBuilder model_identity_builder;
   const naim::runtime::ModelIdentity model_identity =

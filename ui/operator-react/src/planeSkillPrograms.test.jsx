@@ -74,6 +74,17 @@ describe("plane program skills", () => {
     expect(buildDesiredStateV2FromForm(restored).skills.programs).toEqual(state.skills.programs);
   });
 
+  it("keeps the call tokens of a background creation job", () => {
+    const restored = buildPlaneFormStateFromDesiredStateV2({
+      ...buildDesiredStateV2FromForm(skillsForm({ programsEnabled: true })),
+      skills: { enabled: true, programs: { enabled: true, model_authoring: { max_call_tokens: 12000 } } },
+    });
+    expect(buildDesiredStateV2FromForm(restored).skills.programs).toEqual({
+      enabled: true,
+      model_authoring: { enabled: true, allowed_effects: ["read", "device"], max_call_tokens: 12000 },
+    });
+  });
+
   it("keeps an empty effect policy", () => {
     const state = buildDesiredStateV2FromForm(skillsForm({ programsEnabled: true, modelAuthoringEffects: [] }));
     expect(state.skills.programs.model_authoring).toEqual({ enabled: true, allowed_effects: [] });

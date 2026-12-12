@@ -160,6 +160,12 @@ struct World {
     if (!resolution.desired_state.interaction) {
       resolution.desired_state.interaction = naim::InteractionSettings{};
     }
+    // An answer budget that holds a package: a response can draft skills.
+    if (!resolution.desired_state.interaction->completion_policy) {
+      resolution.desired_state.interaction->completion_policy =
+          naim::InteractionSettings::CompletionPolicy{"normal", 512, std::nullopt, 0, 16384,
+                                                      30000, std::nullopt};
+    }
     resolution.status_payload = {{"plane_name", "tools-plane"},
                                  {"served_model_name", "qwen"},
                                  {"active_model_id", "qwen"}};

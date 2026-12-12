@@ -13,6 +13,7 @@
 #include <nlohmann/json-schema.hpp>
 #include <openssl/rand.h>
 
+#include "interaction/interaction_completion_policy_support.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "skills/skill_authoring_service.h"
@@ -460,6 +461,15 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
   if (tools->managed_ && !context.managed_plane_skills) return nullptr;
   if (AuthoringEnabled(state)) {
     tools->authoring_ = authoring ? std::move(authoring) : std::make_shared<SkillAuthoring>();
+    // A package does not fit a small answer budget: the response only
+    // starts a background job, which has its own budget.
+    tools->background_only_ =
+        tools->managed_ ||
+        (!tools->background() &&
+         InteractionCompletionPolicySupport{}
+                 .ResolvePolicy(state, context.payload)
+                 .policy.max_total_completion_tokens <
+             state.skills->model_authoring_max_call_tokens);
   }
   tools->model_ = !context.normalized_model.empty()
                       ? context.normalized_model
@@ -673,7 +683,8 @@ std::string PlaneTools::SystemInstruction() const {
     }
   }
   if (authoring_) {
-    const auto rules = SkillAuthoringInstruction(background());
+    const auto rules = background_only_ && !managed_ ? SkillAuthoringBackgroundOnlyInstruction()
+                                                     : SkillAuthoringInstruction(background());
     text = background() ? rules + (text.empty() ? "" : "\n\n" + text)
                         : (text.empty() ? "" : text + "\n\n") + rules;
   }
@@ -752,7 +763,8 @@ nlohmann::json PlaneTools::Definitions() const {
   const auto create_background = [&](const json& parent_schema) {
     function(kSkillCreateBackgroundTool,
              "Start the creation of a program skill in the background and answer the user "
-             "without waiting. The user gets a notice when the skill is ready.",
+             "without waiting. A later answer in this conversation gets the result; there "
+             "is no other notice.",
              {{"task", {{"type", "string"}}},
               {"skillId", {{"type", "string"}}},
               {"extends", parent_schema}},
@@ -764,8 +776,19 @@ nlohmann::json PlaneTools::Definitions() const {
                       {"version", {{"type", "integer"}, {"minimum", 1}}}}},
                     {"required", {"skillId"}},
                     {"additionalProperties", false}};
-  // A managed turn has a time limit: it starts a background job and answers.
-  if (managed_) {
+  const auto revoke = [&] {
+    function(kSkillRevokeTool,
+             "Stop your use of a version of a skill that a model created in this plane, for "
+             "example when its results are wrong. Other models can still use the version.",
+             {{"skillId", {{"type", "string"}}},
+              {"version", {{"type", "integer"}, {"minimum", 1}}},
+              {"reason", {{"type", "string"}}}},
+             {"skillId", "version", "reason"});
+  };
+  // A managed turn has a time limit, and a small answer budget cannot hold a
+  // package: the response starts a background job and answers.
+  if (background_only_) {
+    if (!managed_) revoke();
     create_background(parent);
     return definitions;
   }
@@ -800,13 +823,7 @@ nlohmann::json PlaneTools::Definitions() const {
            {"name", "usage", "entrypoint", "inputSchema", "outputSchema", "effects", "ctxGroups",
             "files"});
   if (background()) return definitions;
-  function(kSkillRevokeTool,
-           "Stop your use of a version of a skill that a model created in this plane, for "
-           "example when its results are wrong. Other models can still use the version.",
-           {{"skillId", {{"type", "string"}}},
-            {"version", {{"type", "integer"}, {"minimum", 1}}},
-            {"reason", {{"type", "string"}}}},
-           {"skillId", "version", "reason"});
+  revoke();
   create_background(parent);
   return definitions;
 }
@@ -1594,10 +1611,14 @@ PlaneToolsLoop::Round PlaneToolsLoop::Execute(const nlohmann::json& assistant_me
       }
     } else if (name == kSkillDraftTool || name == kSkillRevokeTool ||
                name == kSkillCreateBackgroundTool) {
-      // A managed turn only starts background creation jobs.
-      const bool offered = tools_->authoring() != nullptr &&
-                           (tools_->managed() ? name == kSkillCreateBackgroundTool
-                                              : name == kSkillDraftTool || !tools_->background());
+      // A managed turn and a response with a small answer budget only start
+      // background creation jobs (and revoke, outside a managed turn).
+      const bool offered =
+          tools_->authoring() != nullptr &&
+          (tools_->background_only()
+               ? name == kSkillCreateBackgroundTool ||
+                     (name == kSkillRevokeTool && !tools_->managed())
+               : name == kSkillDraftTool || !tools_->background());
       content = !offered ? PlaneToolErrorContent("authoring_disabled",
                                         "This plane does not let the model create skills here")
                 : name == kSkillDraftTool  ? DraftSkill(arguments)
