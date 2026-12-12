@@ -52,6 +52,10 @@ Plane-scoped catalog:
   data" in `external-inference-contract.md`). The data of a skill belongs to its root skill and to
   the request owner; the controller purges it when it deletes the plane.
 - `DELETE /api/v1/planes/<plane>/skills/<skill_id>`: detach only
+- Attach, `PATCH` and `DELETE` on a plane with skills on change only the attached skill list and
+  the bindings. They keep the plane generation (event `skills-updated`), so no change waits for
+  a restart, and the plane skills runtime syncs at once. An attach that turns skills on gets a
+  new generation, like other desired state changes.
 - `GET /api/v1/planes/<plane>/skills/packages/<sha256>`: a package blob of an attached skill or its
   chain, for the plane skills runtime
 - `POST /api/v1/planes/<plane>/skills/resolve-context`: lexical selection debug
