@@ -125,6 +125,8 @@ OfficeConfig OfficeConfig::FromJson(const json& office, const std::vector<std::s
   };
   r.knowledge = r.enabled && r.knowledge_interval_seconds > 0 && has_module("knowledge");
   r.skills = r.enabled && r.skills_interval_seconds > 0 && has_module("skills");
+  config.tools[OfficeReflectionCatalog::kResultPartTool] =
+      OfficeReflectionCatalog::ResultPartTool();
   for (auto& tool : OfficeReflectionCatalog::Tools(r.knowledge, r.skills)) {
     const auto name = tool.name;
     config.tools[name] = std::move(tool);

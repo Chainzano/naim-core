@@ -25,15 +25,11 @@ class OfficeAgentRunner final {
   // The actions of a task with their results for the prompt, in the order of
   // creation. The newest results get the budget first, so that a large old
   // result cannot hide the result of the last action. A result that does not
-  // fit comes in parts: `result_chars` is its size and `next_offset` the start
-  // of the next part. `read` ({"action", "offset"} of the last turn, or null)
-  // selects the part of one result.
-  static nlohmann::json ActionResults(const nlohmann::json& actions, const nlohmann::json& read);
+  // fit shows its first part, `result_chars` and `next_offset`; the agent reads
+  // the next parts with naim_result_part.
+  static nlohmann::json ActionResults(const nlohmann::json& actions);
   // The newest turns of the task history that fit in kHistoryChars.
   static nlohmann::json RecentTurns(const nlohmann::json& history);
-  // The part request of a turn: {"action", "offset"} when the turn names an
-  // action of the task with a valid offset, else null.
-  static nlohmann::json PartRequest(const nlohmann::json& turn, const nlohmann::json& actions);
 
   static constexpr int kMaxMessagesPerTurn = 5;
   static constexpr int kMaxActionsPerTurn = 5;

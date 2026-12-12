@@ -122,9 +122,9 @@ class OfficeStore final {
   std::optional<OfficeLease> LeaseNextTask(int max_agents, int lease_seconds);
   bool RenewLease(const std::string& task_id, const std::string& lease_id, int lease_seconds);
   bool HoldsLease(const std::string& task_id, const std::string& lease_id);
-  // Adds a turn to the task history. A turn that only reads a part of an action
-  // result (`part_read`) counts in `part_turns` up to kMaxPartTurns, and not in
-  // the turn budget of the task.
+  // Adds a turn to the task history. A turn that only reads parts of action
+  // results with naim_result_part (`part_read`) counts in `part_turns` up to
+  // kMaxPartTurns, and not in the turn budget of the task.
   bool RecordTurn(const std::string& task_id, const std::string& lease_id,
                   const nlohmann::json& entry, bool part_read = false);
   // Ends the lease with a new task state and frees or parks the agent.
