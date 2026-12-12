@@ -22,6 +22,9 @@ class OfficeReflectionExecutor final {
 
   // The meta key of the knowledge scan cursor.
   static constexpr const char* kScanCursorKey = "reflection_knowledge_cursor";
+  // A scan reads up to this number of pages until a page has a record without
+  // relations or catalog hints, so other pages cost the agent no turns.
+  static constexpr int kScanPages = 10;
   // The time between two requests for the state of a skill fix job.
   static constexpr std::int64_t kJobPollMs = 10000;
   // A skill fix job that does not end in this time after its start fails

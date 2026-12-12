@@ -40,8 +40,9 @@ std::vector<OfficeConfig::Tool> OfficeReflectionCatalog::Tools(bool knowledge, b
         "Lists a page of Knowledge Vault records of this plane: block_id, title, type, the "
         "number of relations and the catalog flag, and the records without relations or "
         "without catalog hints. Without `after` the scan continues where the last scan "
-        "of the office stopped. `next` is the cursor of the next page; `done` is true at the "
-        "end of the vault.",
+        "of the office stopped. A scan reads up to 10 pages and stops at the first page "
+        "with records to change. `next` is the cursor of the next page; `done` is true at "
+        "the end of the vault.",
         Object({{"after", {{"type", "string"}}},
                 {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}),
         kKnowledgeRoom);

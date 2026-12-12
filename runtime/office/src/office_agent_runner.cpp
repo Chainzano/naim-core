@@ -173,6 +173,17 @@ json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const
                       {{"role", "user"}, {"content", user}}});
 }
 
+bool OfficeAgentRunner::WaitForOfficeActions(const std::string& task_id) const {
+  const auto until = OfficeStore::NowMs() + kOfficeActionWaitMs;
+  while (store_.HasOpenActions(task_id)) {
+    if (OfficeStore::NowMs() >= until) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(kOfficeActionPollMs));
+  }
+  return true;
+}
+
 void OfficeAgentRunner::Run(const OfficeLease& lease) {
   const auto task_id = lease.task.at("id").get<std::string>();
   const auto goal_id = lease.task.at("goal_id").get<std::string>();
@@ -203,10 +214,11 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     const auto mailbox = store_.TakeMailbox(agent_id);
     const auto messages =
         BuildMessages(*task, lease.agent, *role, *goal, mailbox, store_.TaskActions(task_id));
-    // An agent of a reflection role works in the room of its module, so the
-    // views show where it works.
-    store_.SetAgentRoom(agent_id,
-                        OfficeReflectionCatalog::WorkRoom(role->value("name", std::string())));
+    // An agent of a reflection role works in the room of its module for all
+    // the task, so the views show where it works.
+    const auto work_room = OfficeReflectionCatalog::WorkRoom(role->value("name", std::string()));
+    const bool module_room = work_room != "infer";
+    store_.SetAgentRoom(agent_id, work_room);
     OfficeModelReply reply;
     try {
       reply = model_.Complete(messages, "background", config_.limits.max_output_tokens,
@@ -224,7 +236,9 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     if (!store_.AddGoalTokens(goal_id, reply.tokens, config_.limits.goal_token_budget)) {
       return;
     }
-    store_.SetAgentRoom(agent_id, "task-board");
+    if (!module_room) {
+      store_.SetAgentRoom(agent_id, "task-board");
+    }
     const auto& turn = reply.object;
     if (!turn.is_object()) {
       store_.RecordTurn(task_id, lease_id,
@@ -266,6 +280,7 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
 
     json taken = json::array();
     bool waits_for_action = false;
+    bool office_only = true;
     count = 0;
     for (const auto& action : turn.value("actions", json::array())) {
       if (!action.is_object() || ++count > kMaxActionsPerTurn) {
@@ -282,7 +297,10 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
       }
       if (decision.state != "refused") {
         waits_for_action = true;
-        store_.SetAgentRoom(agent_id, config_.RoomOfTool(tool));
+        office_only = office_only && OfficeReflectionCatalog::IsOfficeTool(tool);
+        if (!module_room) {
+          store_.SetAgentRoom(agent_id, config_.RoomOfTool(tool));
+        }
       }
       taken.push_back({{"id", record.at("id")},
                        {"tool", tool},
@@ -317,6 +335,12 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
       store_.FinishLease(task_id, lease_id, "failed",
                          "The agent is blocked: " + AsText(turn.value("reason", json())));
       return;
+    }
+    // The agent keeps the task and its room while the office runs its own
+    // actions; then the views do not show a pause after each turn.
+    if (waits_for_action && office_only &&
+        store_.RenewLease(task_id, lease_id, lease_seconds) && WaitForOfficeActions(task_id)) {
+      continue;
     }
     if (waits_for_action) {
       store_.FinishLease(task_id, lease_id, "waiting_action");
