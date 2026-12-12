@@ -1063,6 +1063,9 @@ void TestAuthoringNameIds() {
     draft["name"] = name;
     return draft;
   };
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  const auto before = *store.LoadPlane("tools-plane");
   auto context = Context(world, UserPayload("make"));
   PlaneToolsLoop loop(context.plane_tools, {});
   auto results = PlaneRound(loop, json::array({Call("r1", "skill_draft",
@@ -1070,6 +1073,13 @@ void TestAuthoringNameIds() {
   Expect(results.at("r1").at("status") == "approved" &&
              results.at("r1").at("skillId") == "svodka-novostey-po-temam",
          "a Russian name gives a Latin id");
+  const auto after = *store.LoadPlane("tools-plane");
+  const auto attached = store.LoadDesiredState("tools-plane")->skills->factory_skill_ids;
+  Expect(before.generation > 0 && after.generation == before.generation &&
+             after.applied_generation == before.applied_generation &&
+             std::find(attached.begin(), attached.end(), "svodka-novostey-po-temam") !=
+                 attached.end(),
+         "the attachment of a new skill keeps the plane generation");
   results = PlaneRound(loop, json::array({Call("r2", "skill_draft",
                                                named("Запись факта в базу знаний"))}));
   Expect(results.at("r2").at("skillId") == "zapis-fakta-v-bazu-znaniy",

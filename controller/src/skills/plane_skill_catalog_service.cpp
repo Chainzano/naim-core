@@ -16,6 +16,22 @@ namespace naim::controller {
 
 namespace {
 
+// The change keeps skills on and changes at most the attached skill list.
+// No node state has this list, so the change needs no rollout.
+bool OnlySkillListChanged(const naim::DesiredState &current,
+                          const naim::DesiredState &next) {
+  if (!current.skills.has_value() || !current.skills->enabled ||
+      !next.skills.has_value() || !next.skills->enabled) {
+    return false;
+  }
+  auto current_rest = current;
+  auto next_rest = next;
+  current_rest.skills->factory_skill_ids.clear();
+  next_rest.skills->factory_skill_ids.clear();
+  return naim::SerializeDesiredStateJson(current_rest) ==
+         naim::SerializeDesiredStateJson(next_rest);
+}
+
 using nlohmann::json;
 
 std::vector<std::string> UniqueNonEmptyStringArray(const json &payload,
@@ -191,6 +207,27 @@ void PlaneSkillCatalogService::PersistDesiredState(
     const std::string &db_path, const naim::DesiredState &desired_state,
     const std::string &fallback_artifacts_root,
     const std::string &source_label) const {
+  // A change of only the attached skills keeps the generation: else each
+  // skill that a model creates leaves the plane with a staged change that
+  // waits for a restart. The skills runtime reads the catalog at its sync.
+  {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto current = store.LoadDesiredState(desired_state.plane_name);
+    const auto plane = store.LoadPlane(desired_state.plane_name);
+    if (current.has_value() && plane.has_value() && plane->generation > 0 &&
+        OnlySkillListChanged(*current, desired_state)) {
+      store.ReplaceDesiredState(desired_state, plane->generation,
+                                plane->rebalance_iteration);
+      store.AppendEvent(naim::EventRecord{
+          0, desired_state.plane_name, "", "", std::nullopt, std::nullopt, "plane",
+          "skills-updated", "info",
+          "updated the attached skills; the generation and the runtime stay",
+          json{{"source", source_label}, {"generation", plane->generation}}.dump(), ""});
+      plane_mutation_service_.SyncSkillsRuntime(db_path, desired_state);
+      return;
+    }
+  }
   const std::string artifacts_root = resolve_artifacts_root_(
       db_path, desired_state.plane_name, fallback_artifacts_root);
   const auto result = plane_mutation_service_.ExecuteUpsertPlaneStateAction(
@@ -335,7 +372,7 @@ nlohmann::json PlaneSkillCatalogService::UpdateBinding(
   }
   store.UpsertPlaneSkillBinding(binding);
 
-  // The apply of the unchanged desired state makes the skills runtime sync.
+  // The store of the unchanged desired state makes the skills runtime sync.
   PersistDesiredState(db_path, desired_state, fallback_artifacts_root,
                       "plane-skills:patch");
   return BuildSkillPayload(db_path, plane_name, skill_id);
