@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "office/office_reflection_catalog.h"
+
 namespace naim::office {
 
 OfficePolicy::OfficePolicy(const OfficeConfig& config) : config_(config) {}
@@ -29,10 +31,12 @@ OfficePolicy::Decision OfficePolicy::Decide(const nlohmann::json& role_tools,
     return {"refused", "unknown", "The office has no tool '" + tool + "'.", ""};
   }
   const auto& effect = found->second.effect;
+  // Each role can read a part of a long result of its own task.
   const bool permitted =
-      role_tools.is_array() &&
-      std::any_of(role_tools.begin(), role_tools.end(),
-                  [&](const nlohmann::json& item) { return item == tool; });
+      tool == OfficeReflectionCatalog::kResultPartTool ||
+      (role_tools.is_array() &&
+       std::any_of(role_tools.begin(), role_tools.end(),
+                   [&](const nlohmann::json& item) { return item == tool; }));
   if (!permitted) {
     return {"refused", effect, "The role of the agent does not have the tool '" + tool + "'.",
             ""};

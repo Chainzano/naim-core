@@ -1862,8 +1862,8 @@ void RosterRoutes() {
 }
 
 // The action results in the prompt: a large old result does not hide the
-// newest results, a long result comes in parts, and the prompt keeps the
-// newest turns.
+// newest results, a long result shows its first part and the next offset, and
+// the prompt keeps the newest turns.
 void ActionResultsBudget() {
   using naim::office::OfficeAgentRunner;
   const auto action = [](const std::string& id, const json& result) {
@@ -1874,7 +1874,7 @@ void ActionResultsBudget() {
   const std::string newest(9000, 'c');
   const auto actions =
       json::array({action("a-1", large), action("a-2", {{"skill", "b"}}), action("a-3", newest)});
-  const auto shown = OfficeAgentRunner::ActionResults(actions, nullptr);
+  const auto shown = OfficeAgentRunner::ActionResults(actions);
   Expect(shown.size() == 3 && shown.at(0).at("id") == "a-1" && shown.at(2).at("id") == "a-3",
          "the actions are not in the order of creation");
   Expect(shown.at(1).at("result") == json{{"skill", "b"}} && !shown.at(1).contains("result_chars"),
@@ -1889,42 +1889,17 @@ void ActionResultsBudget() {
              shown.at(0).at("result_chars") == 16000,
          "the old result was not cut to the rest of the budget");
 
-  // The part that the last turn asked for comes first and from its offset.
-  const auto part = OfficeAgentRunner::ActionResults(
-      actions, json{{"action", "a-1"}, {"offset", 15000}});
-  Expect(part.at(0).at("offset") == 15000 &&
-             part.at(0).at("result").get<std::string>().size() == 1000 &&
-             !part.at(0).contains("next_offset"),
-         "the asked part of the result is wrong: " + part.at(0).dump().substr(0, 200));
-  const std::string text = "ab\xC3\xA9" "cd";
-  const auto unicode =
-      OfficeAgentRunner::ActionResults(json::array({action("u-1", text)}),
-                                       json{{"action", "u-1"}, {"offset", 3}});
-  Expect(unicode.at(0).at("result") == "cd" && unicode.at(0).at("offset") == 4,
-         "a part did not start at the first byte of a character: " + unicode.dump());
-
   json many = json::array();
   for (int index = 0; index < 6; ++index) {
     many.push_back(action("m-" + std::to_string(index), std::string(5000, 'x')));
   }
-  const auto cut = OfficeAgentRunner::ActionResults(many, nullptr);
+  const auto cut = OfficeAgentRunner::ActionResults(many);
   Expect(cut.at(0).at("result").get<std::string>().rfind("The result is omitted", 0) == 0 &&
              cut.at(0).at("next_offset") == 0 &&
              cut.at(5).at("result").get<std::string>().size() == 5000,
          "the oldest result was kept before the newest: " + cut.at(0).dump());
   Expect(cut.dump().size() < OfficeAgentRunner::kActionResultsChars + 2000,
          "the action results are over the budget");
-
-  // The part request of a turn names an action of the task.
-  Expect(OfficeAgentRunner::PartRequest(json{{"read", {{"action", "a-2"}, {"offset", 10}}}},
-                                        actions) == json{{"action", "a-2"}, {"offset", 10}} &&
-             OfficeAgentRunner::PartRequest(json{{"read", {{"action", "x-9"}}}}, actions)
-                 .is_null() &&
-             OfficeAgentRunner::PartRequest(json{{"read", {{"action", "a-2"}, {"offset", -1}}}},
-                                            actions)
-                 .is_null() &&
-             OfficeAgentRunner::PartRequest(json{{"thought", "t"}}, actions).is_null(),
-         "the part request of a turn is wrong");
 
   // The prompt keeps the newest turns.
   json history = json::array();
@@ -1965,7 +1940,7 @@ void ActionResultsBudget() {
     // A part read does not count in the turn budget, up to kMaxPartTurns.
     const auto task_id = lease->task.at("id").get<std::string>();
     for (int index = 0; index < OfficeStore::kMaxPartTurns + 2; ++index) {
-      Expect(store.RecordTurn(task_id, lease->lease_id, {{"read", {{"action", id}}}}, true),
+      Expect(store.RecordTurn(task_id, lease->lease_id, {{"thought", "part"}}, true),
              "the part turn was not recorded");
     }
     Expect(store.RecordTurn(task_id, lease->lease_id, {{"thought", "next"}}),

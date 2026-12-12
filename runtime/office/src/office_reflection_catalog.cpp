@@ -15,6 +15,18 @@ bool OfficeReflectionCatalog::IsOfficeTool(const std::string& tool) {
   return tool.starts_with(kToolPrefix);
 }
 
+OfficeConfig::Tool OfficeReflectionCatalog::ResultPartTool() {
+  return OfficeConfig::Tool{
+      kResultPartTool, "read",
+      "Reads a part of a long result of an earlier action of this task. Give the action id and "
+      "the offset (`next_offset` of the shown part). The answer has the text of the part and "
+      "`next_offset` when more text follows.",
+      Object({{"action_id", {{"type", "string"}, {"minLength", 1}}},
+              {"offset", {{"type", "integer"}, {"minimum", 0}}}},
+             {"action_id"}),
+      "normal", ""};
+}
+
 std::vector<OfficeConfig::Tool> OfficeReflectionCatalog::Tools(bool knowledge, bool skills) {
   std::vector<OfficeConfig::Tool> tools;
   const auto add = [&](const char* name, const char* effect, const char* description,

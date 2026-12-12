@@ -28,11 +28,15 @@ class OfficeReflectionCatalog final {
   static constexpr const char* kGoalOriginPrefix = "reflection.";
   static constexpr const char* kKnowledgeOrigin = "reflection.knowledge";
   static constexpr const char* kSkillsOrigin = "reflection.skills";
+  // The built-in tool of each role that reads a part of a long action result.
+  static constexpr const char* kResultPartTool = "naim_result_part";
 
   // True for a built-in tool: the office runs it, not an application.
   static bool IsOfficeTool(const std::string& tool);
   // The tools of the given reflection parts.
   static std::vector<OfficeConfig::Tool> Tools(bool knowledge, bool skills);
+  // The tool that reads a part of a long action result of the same task.
+  static OfficeConfig::Tool ResultPartTool();
   // The roles of the given reflection parts.
   static std::vector<OfficeConfig::Role> Roles(bool knowledge, bool skills);
   // The module room where an agent of `role` calls the model: the room of a

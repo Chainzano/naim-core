@@ -1,8 +1,11 @@
 #include "office/office_reflection_executor.h"
 
+#include <algorithm>
 #include <exception>
+#include <optional>
 #include <string>
 
+#include "office/office_reflection_catalog.h"
 #include "office/office_text.h"
 
 namespace naim::office {
@@ -38,6 +41,10 @@ void OfficeReflectionExecutor::Step(const json& action) {
     RunSkillFix(action);
     return;
   }
+  if (tool == OfficeReflectionCatalog::kResultPartTool) {
+    RunResultPart(action);
+    return;
+  }
   auto arguments = action.value("arguments", json::object());
   if (!arguments.is_object()) {
     arguments = json::object();
@@ -61,6 +68,41 @@ void OfficeReflectionExecutor::Step(const json& action) {
   } catch (const std::exception& error) {
     Fail(id, error.what());
   }
+}
+
+json OfficeReflectionExecutor::ResultPart(const json& result, std::size_t offset) {
+  const auto text = result.is_string() ? result.get<std::string>() : result.dump();
+  offset = std::min(offset, text.size());
+  while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80) {
+    ++offset;
+  }
+  const auto part = naim::knowledge::ContextUtf8Prefix(text.substr(offset), kResultPartChars);
+  json answer{{"ok", true}, {"offset", offset}, {"result_chars", text.size()}, {"text", part}};
+  if (offset + part.size() < text.size()) {
+    answer["next_offset"] = offset + part.size();
+  }
+  return answer;
+}
+
+void OfficeReflectionExecutor::RunResultPart(const json& action) {
+  const auto id = action.at("id").get<std::string>();
+  const auto arguments = action.value("arguments", json::object());
+  const auto source_id =
+      arguments.is_object() ? arguments.value("action_id", std::string()) : std::string();
+  const auto offset = arguments.is_object() ? arguments.value("offset", json(0)) : json(0);
+  if (!offset.is_number_integer() || offset.get<long long>() < 0) {
+    Fail(id, "The offset must be an integer of 0 or more.");
+    return;
+  }
+  const auto source = source_id.empty() ? std::nullopt : store_.Action(source_id);
+  // An agent reads only the results of its own task.
+  if (!source || source->at("task_id") != action.at("task_id")) {
+    Fail(id, "The task has no action '" + source_id + "'.");
+    return;
+  }
+  auto answer = ResultPart(source->value("result", json()), offset.get<std::size_t>());
+  answer["action_id"] = source_id;
+  store_.CompleteAction(id, true, answer, "office");
 }
 
 void OfficeReflectionExecutor::RunSkillFix(const json& action) {

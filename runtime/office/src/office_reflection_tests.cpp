@@ -132,7 +132,9 @@ void CatalogFollowsModules() {
              !no_skills.tools.contains("naim_skill_list"),
          "an interval of 0 does not turn the part off");
   const auto plain = OfficeConfig::FromJson(json::object(), {"infer"});
-  Expect(!plain.reflection.knowledge && !plain.reflection.skills && plain.tools.empty(),
+  // Each office has only the tool that reads parts of long results.
+  Expect(!plain.reflection.knowledge && !plain.reflection.skills && plain.tools.size() == 1 &&
+             plain.tools.contains(OfficeReflectionCatalog::kResultPartTool),
          "a plane without the modules got reflection tools");
   Expect(OfficeReflectionCatalog::WorkRoom("knowledge-curator") == "knowledge" &&
              OfficeReflectionCatalog::WorkRoom("researcher") == "infer",
@@ -378,11 +380,71 @@ void AgentWorksInTheModuleRoom() {
   std::filesystem::remove(path);
 }
 
+// naim_result_part: each role reads the parts of the long results of its own
+// task; the office runs the tool itself.
+void ResultPartsOfOwnTask() {
+  const auto path = TempDb("result-part");
+  const auto config = ReflectionConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  const naim::office::OfficePolicy policy(config);
+  const auto decision =
+      policy.Decide(json::array(), OfficeReflectionCatalog::kResultPartTool,
+                    {{"action_id", "action-1"}});
+  Expect(decision.state == "approved" && decision.effect == "read",
+         "a role without tools cannot read a result part");
+  store.CreateGoal("Two tasks", "api", nullptr,
+                   json::array({{{"key", "one"}, {"title", "One"}, {"goal", "one"},
+                                 {"role", "operator"}},
+                                {{"key", "two"}, {"title", "Two"}, {"goal", "two"},
+                                 {"role", "operator"}}}));
+  const auto first = store.LeaseNextTask(4, 30);
+  const auto second = store.LeaseNextTask(4, 30);
+  Expect(first && second, "the tasks were not leased");
+  const auto agent = first->agent.at("id").get<std::string>();
+  const auto source = store.CreateAction(first->task, agent, "device_action", "external",
+                                         json::object(), "approved", "", "rule");
+  const auto source_id = source.at("id").get<std::string>();
+  const std::string text = std::string(7000, 'a') + "\xC3\xA9" + std::string(5000, 'b');
+  store.CompleteAction(source_id, true, text, "app");
+
+  ScriptedTools tools;
+  OfficeReflectionExecutor executor(store, tools);
+  const auto read = [&](const naim::office::OfficeLease& lease, const json& arguments) {
+    const auto made = store.CreateAction(lease.task, lease.agent.at("id").get<std::string>(),
+                                         OfficeReflectionCatalog::kResultPartTool, "read",
+                                         arguments, "approved", "", "automatic read");
+    executor.Run(*store.NextOfficeAction());
+    return *store.Action(made.at("id").get<std::string>());
+  };
+  const auto part = read(*first, {{"action_id", source_id}});
+  Expect(part.at("state") == "done" && part.at("result").at("offset") == 0 &&
+             part.at("result").at("text").get<std::string>().size() ==
+                 OfficeReflectionExecutor::kResultPartChars &&
+             part.at("result").at("next_offset") == OfficeReflectionExecutor::kResultPartChars &&
+             part.at("result").at("result_chars") == text.size(),
+         "the first part is wrong: " + part.dump().substr(0, 300));
+  // A part starts at the first byte of a character.
+  const auto middle = read(*first, {{"action_id", source_id}, {"offset", 7001}});
+  Expect(middle.at("result").at("offset") == 7002 &&
+             middle.at("result").at("text").get<std::string>().size() == 5000 &&
+             !middle.at("result").contains("next_offset"),
+         "the last part is wrong: " + middle.dump().substr(0, 300));
+  Expect(tools.calls.empty(), "the office called the controller for a result part");
+  // Another task and a bad offset are refused.
+  const auto other = read(*second, {{"action_id", source_id}});
+  Expect(other.at("state") == "failed", "a task read the result of another task");
+  const auto negative = read(*first, {{"action_id", source_id}, {"offset", -5}});
+  Expect(negative.at("state") == "failed", "a negative offset was accepted");
+  std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int office_reflection_tests() {
   CatalogFollowsModules();
   OfficeActionsStayInTheOffice();
+  ResultPartsOfOwnTask();
   SkillFixWaitsForTheJob();
   RegularGoals();
   AgentWorksInTheModuleRoom();

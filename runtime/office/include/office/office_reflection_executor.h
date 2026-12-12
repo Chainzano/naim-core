@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include <nlohmann/json.hpp>
@@ -31,10 +32,17 @@ class OfficeReflectionExecutor final {
   // A step that cannot record its result runs again after this time, not
   // at each scheduler tick.
   static constexpr std::int64_t kRetryMs = 60000;
+  // The largest part of naim_result_part, in bytes.
+  static constexpr std::size_t kResultPartChars = 6000;
+
+  // The part of a stored action result from `offset`: the text, its size and
+  // the offset of the next part. A part starts at the first byte of a character.
+  static nlohmann::json ResultPart(const nlohmann::json& result, std::size_t offset);
 
  private:
   void Step(const nlohmann::json& action);
   void RunSkillFix(const nlohmann::json& action);
+  void RunResultPart(const nlohmann::json& action);
   void Fail(const std::string& id, const std::string& error);
 
   OfficeStore& store_;
