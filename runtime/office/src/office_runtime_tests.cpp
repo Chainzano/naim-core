@@ -22,6 +22,7 @@
 #include "office/office_goal_card.h"
 #include "office/office_orchestrator.h"
 #include "office/office_policy.h"
+#include "office/office_reflection_tools.h"
 #include "office/office_roster_request.h"
 #include "office/office_server.h"
 #include "office/office_store.h"
@@ -866,6 +867,14 @@ class ScriptedModel final : public naim::office::OfficeModel {
 
 constexpr const char* kTestToken = "office-test-token";
 
+// The office tests here do not use the reflection tools.
+class NoReflectionTools final : public naim::office::OfficeReflectionTools {
+ public:
+  json Run(const std::string& tool, const json&) override {
+    throw std::runtime_error("no reflection tool " + tool + " in this test");
+  }
+};
+
 json Call(naim::office::OfficeServer& server, const std::string& method, const std::string& path,
           const json& body = nullptr, int expected = 200,
           const std::string& token = kTestToken) {
@@ -979,7 +988,8 @@ void FullCycle() {
   config.office = TestConfig();
   auto model = std::make_unique<ScriptedModel>();
   auto* scripted = model.get();
-  naim::office::OfficeServer server(std::move(config), std::move(model));
+  naim::office::OfficeServer server(std::move(config), std::move(model),
+                                    std::make_unique<NoReflectionTools>());
   server.scheduler().Start();
 
   Call(server, "GET", "/health", nullptr, 200, "");
@@ -1091,7 +1101,8 @@ void GoalTasksAndResultSchema() {
   config.office = TestConfig();
   auto model = std::make_unique<ScriptedModel>();
   auto* scripted = model.get();
-  naim::office::OfficeServer server(std::move(config), std::move(model));
+  naim::office::OfficeServer server(std::move(config), std::move(model),
+                                    std::make_unique<NoReflectionTools>());
   server.scheduler().Start();
 
   const json schema{{"type", "object"},
@@ -1712,7 +1723,8 @@ void RosterLimits() {
   config.db_path = path;
   config.office = TestConfig();
   const auto configured = config.office.limits;
-  naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>());
+  naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>(),
+                                    std::make_unique<NoReflectionTools>());
   auto limits = Call(server, "GET", "/v1/office/limits");
   Expect(limits.at("limits").at("max_active_workers") == 2 &&
              limits.at("limits").at("max_open_goals") == 0 && limits.at("limit_overrides").empty(),
@@ -1769,7 +1781,8 @@ void RosterRoutes() {
   config.office.agents = {{"", "Mia: cheerful."}};
   // The scheduler does not run: only the requests of the test change the
   // office.
-  naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>());
+  naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>(),
+                                    std::make_unique<NoReflectionTools>());
   server.store().ReconcileAgents();
   const auto audit_agents = [&] {
     std::vector<json> result;

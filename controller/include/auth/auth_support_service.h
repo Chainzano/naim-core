@@ -102,6 +102,13 @@ public:
                            const HttpRequest &request,
                            const std::string &plane_name) const;
 
+  // The office service of the plane sends the request with the plane runtime
+  // token (POST /api/v1/planes/<plane>/reflection). No other credential is
+  // accepted on that route.
+  bool AuthenticatePlaneOffice(naim::ControllerStore &store,
+                               const HttpRequest &request,
+                               const std::string &plane_name) const;
+
 private:
   mutable std::mutex pending_webauthn_mutex_;
   mutable std::map<std::string, PendingWebAuthnFlow> pending_webauthn_flows_;

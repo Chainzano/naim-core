@@ -12,6 +12,7 @@
 #include "naim/core/platform_compat.h"
 #include "office/office_config.h"
 #include "office/office_model.h"
+#include "office/office_reflection_tools.h"
 #include "office/office_scheduler.h"
 #include "office/office_store.h"
 
@@ -36,7 +37,8 @@ struct OfficeRuntimeConfig {
 // /api/v1/planes/<plane>/office to /v1/office of this server.
 class OfficeServer final {
  public:
-  OfficeServer(OfficeRuntimeConfig config, std::unique_ptr<OfficeModel> model);
+  OfficeServer(OfficeRuntimeConfig config, std::unique_ptr<OfficeModel> model,
+               std::unique_ptr<OfficeReflectionTools> reflection_tools);
   ~OfficeServer();
 
   OfficeServer(const OfficeServer&) = delete;
@@ -76,6 +78,7 @@ class OfficeServer final {
 
   OfficeRuntimeConfig config_;
   std::unique_ptr<OfficeModel> model_;
+  std::unique_ptr<OfficeReflectionTools> reflection_tools_;
   OfficeStore store_;
   OfficeScheduler scheduler_;
   std::atomic<bool> stop_requested_{false};

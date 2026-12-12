@@ -156,9 +156,11 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
                                  const HttpRequest &request,
                                  const std::string &plane_name) {
   const std::string route = "/api/v1/planes/" + plane_name + "/interaction/chat/completions";
+  // The office also runs the reflection tools of the plane.
+  const bool reflection = request.path == "/api/v1/planes/" + plane_name + "/reflection";
   if (request.method != "POST" ||
       (request.path != route && request.path != route + "/stream" &&
-       request.path != route + "/prepare")) {
+       request.path != route + "/prepare" && !reflection)) {
     return std::nullopt;
   }
   const auto bearer = FindBearerToken(request);
@@ -169,6 +171,7 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
   // The office service of the plane calls the same route with its own role.
   const bool office = role.has_value() && *role == "office";
   if (!bearer.has_value() || !role.has_value() || (*role != "interaction" && !office) ||
+      (reflection && !office) ||
       !header_plane.has_value() || *header_plane != plane_name ||
       !instance_name.has_value() || !node_name.has_value()) {
     return std::nullopt;
@@ -774,6 +777,14 @@ AuthSupportService::AuthenticatePlaneServiceAccount(
     const std::string& plane_name, const std::string& required_scope) const {
   if (plane_name.empty()) return std::nullopt;
   return AuthenticateScopedServiceAccount(store, request, required_scope, plane_name);
+}
+
+bool AuthSupportService::AuthenticatePlaneOffice(
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::string &plane_name) const {
+  const auto principal = PlaneRuntimeInteractionPrincipal(store, request, plane_name);
+  return principal.has_value() &&
+         principal->second.principal_id == "plane-office:" + plane_name;
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>

@@ -14,6 +14,7 @@
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
 #include "office/office_api_error.h"
+#include "office/office_reflection_catalog.h"
 #include "office/office_result_schema.h"
 #include "office/office_roster_request.h"
 
@@ -51,11 +52,13 @@ std::string RequiredText(const json& body, const char* field, std::size_t limit)
 
 }  // namespace
 
-OfficeServer::OfficeServer(OfficeRuntimeConfig config, std::unique_ptr<OfficeModel> model)
+OfficeServer::OfficeServer(OfficeRuntimeConfig config, std::unique_ptr<OfficeModel> model,
+                           std::unique_ptr<OfficeReflectionTools> reflection_tools)
     : config_(std::move(config)),
       model_(std::move(model)),
+      reflection_tools_(std::move(reflection_tools)),
       store_(config_.db_path),
-      scheduler_(store_, *model_, config_.office, config_.plane_name) {
+      scheduler_(store_, *model_, *reflection_tools_, config_.office, config_.plane_name) {
   store_.SyncRoles(config_.office.CatalogRoles());
   store_.SyncProfiles(config_.office.agents);
   store_.RecoverAfterRestart();
@@ -346,7 +349,10 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
   const auto section = parts.size() > 2 ? parts[2] : std::string();
   if (parts.size() == 3 && section == "goals") {
     auto origin = body.value("origin", std::string("api"));
-    if (origin.empty() || origin.size() > 64) {
+    // The reflection origins belong to the office: their goals have their own
+    // age limit.
+    if (origin.empty() || origin.size() > 64 ||
+        origin.starts_with(OfficeReflectionCatalog::kGoalOriginPrefix)) {
       origin = "api";
     }
     const auto text = RequiredText(body, "text", kMaxGoalChars);
@@ -417,9 +423,12 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
     if (!body.contains("ok") || !body.at("ok").is_boolean()) {
       throw OfficeApiError(400, "invalid_request", "ok must be a boolean");
     }
+    // The office runs its built-in actions itself; an application cannot
+    // complete them.
     if (!store_.CompleteAction(parts[3], body.at("ok").get<bool>(),
-                               body.value("result", json(nullptr)))) {
-      throw OfficeApiError(409, "action_not_approved", "the action does not wait for a result");
+                               body.value("result", json(nullptr)), "app")) {
+      throw OfficeApiError(409, "action_not_approved",
+                           "the action does not wait for a result of an application");
     }
     return Json(200, *store_.Action(parts[3]));
   }

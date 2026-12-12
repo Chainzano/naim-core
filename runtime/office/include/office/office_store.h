@@ -107,8 +107,11 @@ class OfficeStore final {
                const std::string& question);
   bool AnswerGoal(const std::string& goal_id, const std::string& text);
   bool CancelGoal(const std::string& id);
-  // Cancels the open goals older than `max_age_ms`. Returns their number.
+  // Cancels the open goals older than `max_age_ms`. Returns their number. The
+  // reflection goals have their own age limit (OfficeReflection).
   int CancelOldGoals(std::int64_t max_age_ms);
+  // The newest goal of `origin`: id, state, created_at.
+  std::optional<nlohmann::json> LastGoalOfOrigin(const std::string& origin);
   // Adds tokens. Returns false and fails the goal when the budget is spent.
   bool AddGoalTokens(const std::string& goal_id, std::int64_t tokens, std::int64_t budget);
 
@@ -216,15 +219,25 @@ class OfficeStore final {
   void MarkQuestionsAnswered(const std::string& task_id);
 
   // Returns null and writes nothing when `agent_id` is not an agent of the
-  // office (it was removed).
+  // office (it was removed). The executor of the action is `office` for a
+  // built-in reflection tool, else `app`.
   nlohmann::json CreateAction(const nlohmann::json& task, const std::string& agent_id,
                               const std::string& tool, const std::string& effect,
                               const nlohmann::json& arguments, const std::string& state,
                               const std::string& reason, const std::string& policy);
+  // The `approved` list has only the actions that the applications run.
   nlohmann::json Actions(const std::string& state, int limit);
   std::optional<nlohmann::json> Action(const std::string& id);
   nlohmann::json TaskActions(const std::string& task_id);
-  bool CompleteAction(const std::string& id, bool ok, const nlohmann::json& result);
+  // Completes an approved action of `executor` (app or office).
+  bool CompleteAction(const std::string& id, bool ok, const nlohmann::json& result,
+                      const std::string& executor);
+  // The approved office action that is due first.
+  std::optional<nlohmann::json> NextOfficeAction();
+  // Keeps the state of a running office action and runs it again after
+  // `delay_ms`.
+  void DeferOfficeAction(const std::string& id, const nlohmann::json& executor_state,
+                         std::int64_t delay_ms);
   void SetActionState(const std::string& id, const std::string& state, const std::string& reason,
                       const std::string& policy = {});
   void CountActionFailure(const std::string& id);
@@ -247,6 +260,9 @@ class OfficeStore final {
   void WaitForEvents(std::int64_t after, int wait_ms);
   nlohmann::json Log(int limit);
   void Note(const std::string& kind, const nlohmann::json& payload);
+  // A value of the office meta table; empty when there is none.
+  std::string MetaValue(const std::string& key);
+  void SetMetaValue(const std::string& key, const std::string& value);
 
   // An application task in the state ready that no call saw in this time is
   // cancelled.

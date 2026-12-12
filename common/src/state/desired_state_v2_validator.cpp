@@ -1859,7 +1859,7 @@ void DesiredStateV2Validator::ValidateOffice() const {
                                               "dangerous"};
   require_keys(office,
                {"enabled", "image", "orchestrator", "limits", "policies", "roles", "rooms", "tools",
-                "agents"},
+                "agents", "reflection"},
                "office");
   if (office.contains("enabled") && !office.at("enabled").is_boolean())
     fail("enabled must be a boolean");
@@ -1903,6 +1903,8 @@ void DesiredStateV2Validator::ValidateOffice() const {
     for (const auto& item : tools.items()) {
       const auto where = "tools." + item.key();
       if (!std::regex_match(item.key(), kName)) fail(where + " has an invalid name");
+      // The built-in reflection tools of the office (OfficeReflectionCatalog).
+      if (item.key().starts_with("naim_")) fail(where + " uses the reserved prefix naim_");
       require_keys(item.value(), {"effect", "description", "parameters", "risk"}, where);
       const auto effect = item.value().value("effect", std::string());
       if (!kEffects.contains(effect))
@@ -1943,6 +1945,9 @@ void DesiredStateV2Validator::ValidateOffice() const {
         fail("roles entry needs a unique name that matches [a-z0-9][a-z0-9_-]{0,47}");
       // The role of the universal agents while they are free.
       if (name == "universal") fail("roles entry name universal is reserved");
+      // The built-in reflection roles of the office (OfficeReflectionCatalog).
+      if (name == "knowledge-curator" || name == "skill-auditor")
+        fail("roles entry name " + name + " is reserved for the office reflection");
       // 0 is the most important role; its ready tasks go first.
       if (role.contains("priority") &&
           (!role.at("priority").is_number_integer() || role.at("priority").get<int>() < 0 ||
@@ -2006,6 +2011,28 @@ void DesiredStateV2Validator::ValidateOffice() const {
       if (!std::regex_match(name, kRoomName) || !names.insert(name).second)
         fail("rooms entry needs a unique name of letters, digits, spaces, '_' or '-'");
       require_tools(room, "rooms." + name);
+    }
+  }
+
+  // The regular reflection goals of the office. An interval of 0 turns the
+  // part off; a shorter interval than 10 minutes uses the model too often.
+  if (office.contains("reflection")) {
+    constexpr long long kMinIntervalSeconds = 10LL * 60;           // 10 minutes
+    constexpr long long kMaxIntervalSeconds = 30LL * 24 * 60 * 60;  // 30 days
+    const auto& reflection = office.at("reflection");
+    require_keys(reflection, {"enabled", "knowledge_interval_seconds", "skills_interval_seconds"},
+                 "reflection");
+    if (reflection.contains("enabled") && !reflection.at("enabled").is_boolean())
+      fail("reflection.enabled must be a boolean");
+    for (const char* key : {"knowledge_interval_seconds", "skills_interval_seconds"}) {
+      if (!reflection.contains(key)) continue;
+      const auto& interval = reflection.at(key);
+      if (!interval.is_number_integer() ||
+          (interval.get<long long>() != 0 &&
+           (interval.get<long long>() < kMinIntervalSeconds ||
+            interval.get<long long>() > kMaxIntervalSeconds)))
+        fail(std::string("reflection.") + key + " must be 0 or an integer of seconds from " +
+             std::to_string(kMinIntervalSeconds) + " to " + std::to_string(kMaxIntervalSeconds));
     }
   }
 

@@ -32,6 +32,10 @@ void InitializeSchema(sqlite3* db, std::string_view bootstrap_sql) {
   EnsureColumn(db, "skill_calls", "client_journal_json",
                "client_journal_json TEXT NOT NULL DEFAULT '[]'");
   EnsureColumn(db, "skill_calls", "revision", "revision INTEGER NOT NULL DEFAULT 0");
+  // The run log of one skill of a plane (office reflection).
+  Exec(db,
+       "CREATE INDEX IF NOT EXISTS idx_skill_calls_plane_skill "
+       "ON skill_calls(plane_name, skill_id, created_at);");
   EnsureColumn(
       db,
       "model_library_download_jobs",

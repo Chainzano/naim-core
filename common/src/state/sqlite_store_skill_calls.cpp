@@ -104,6 +104,24 @@ std::optional<SkillCallRecord> ControllerStore::LoadSkillCall(const std::string&
   return ReadSkillCall(statement.raw());
 }
 
+std::vector<SkillCallRecord> ControllerStore::LoadRecentSkillCalls(const std::string& plane_name,
+                                                                  const std::string& skill_id,
+                                                                  int limit) const {
+  SqliteStatement statement(AsSqlite(db_),
+                            std::string("SELECT ") + kSkillCallColumns +
+                                " FROM skill_calls WHERE plane_name = ?1 AND skill_id = ?2 AND "
+                                "expires_at >= " +
+                                kNow + " ORDER BY created_at DESC, id DESC LIMIT ?3;");
+  statement.BindText(1, plane_name);
+  statement.BindText(2, skill_id);
+  statement.BindInt(3, limit);
+  std::vector<SkillCallRecord> calls;
+  while (statement.StepRow()) {
+    calls.push_back(ReadSkillCall(statement.raw()));
+  }
+  return calls;
+}
+
 bool ControllerStore::UpdateSkillCall(SkillCallRecord& call,
                                       const std::string& expected_status) {
   const bool finished = Finished(call.status);

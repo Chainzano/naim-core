@@ -2258,6 +2258,81 @@ void GraphReadTest() {
          "overview must retain historical relation endpoints without moving their links to the new head");
 }
 
+// The structure scan of the office reflection: the visible heads of a plane
+// in pages, with their relations and catalog flag, and no body.
+void StructureScanTest() {
+  const TempStoreDirectory directory;
+  naim::knowledge_runtime::KnowledgeStore store(directory.StorePath());
+  store.Open();
+  const auto write = [&](const std::string& id, const std::string& plane) {
+    store.WriteBlock({{"block_id", id}, {"knowledge_id", id}, {"plane_id", plane},
+                      {"type", "note"}, {"title", "Title " + id},
+                      {"body", "Unique body text " + id + " of the scan test."}});
+  };
+  write("scan-a", "scan-plane");
+  write("scan-b", "scan-plane");
+  write("scan-c", "scan-plane");
+  write("scan-other", "other-plane");
+  store.WriteRelation({{"relation_id", "scan-ab"}, {"from_block_id", "scan-a"},
+                       {"to_block_id", "scan-b"}, {"type", "related"}});
+  store.CatalogUpsert({{"object_id", "scan-object"}, {"knowledge_id", "scan-b"},
+                       {"hints", nlohmann::json::array({"scan hint"})}});
+
+  std::map<std::string, nlohmann::json> seen;
+  nlohmann::json query{{"plane_id", "scan-plane"}, {"limit", 2}};
+  int pages = 0;
+  for (;;) {
+    const auto page = store.StructureScan(query);
+    ++pages;
+    Expect(page.at("items").size() <= 2, "a structure scan page exceeds its limit");
+    for (const auto& item : page.at("items")) {
+      Expect(!item.contains("body"), "a structure scan must not return bodies");
+      seen[item.at("block_id").get<std::string>()] = item;
+    }
+    if (page.at("done") == true) {
+      Expect(page.at("next") == "", "the last structure scan page has a cursor");
+      break;
+    }
+    Expect(pages < 5, "the structure scan does not end");
+    query["after"] = page.at("next");
+  }
+  Expect(seen.size() == 3 && !seen.contains("scan-other") && pages >= 2,
+         "the structure scan must page over the blocks of the plane only");
+  Expect(seen.at("scan-a").at("relations").get<int>() >= 1 &&
+             seen.at("scan-b").at("relations").get<int>() >= 1,
+         "the structure scan must count stored relations");
+  Expect(seen.at("scan-b").at("cataloged") == true && seen.at("scan-a").at("cataloged") == false,
+         "the structure scan must find the catalog entry of a knowledge id");
+
+  // A catalog object that moves to another knowledge id leaves the first one,
+  // and its new hints replace the old terms.
+  store.CatalogUpsert({{"object_id", "scan-object"}, {"knowledge_id", "scan-c"},
+                       {"hints", nlohmann::json::array({"moved hint"})}});
+  Expect(store.CatalogQuery({{"term", "scan hint"}}).dump().find("scan-object") ==
+                 std::string::npos &&
+             store.CatalogQuery({{"term", "moved hint"}}).dump().find("scan-object") !=
+                 std::string::npos,
+         "a new version of a catalog object must replace its terms");
+  // A knowledge id with the first one as its prefix does not catalog it.
+  store.CatalogUpsert({{"object_id", "scan-prefix"}, {"knowledge_id", "scan-a:other"},
+                       {"hints", nlohmann::json::array({"prefix hint"})}});
+  std::map<std::string, bool> cataloged;
+  const auto moved = store.StructureScan({{"plane_id", "scan-plane"}, {"limit", 10}});
+  for (const auto& item : moved.at("items")) {
+    cataloged[item.at("block_id").get<std::string>()] = item.at("cataloged").get<bool>();
+  }
+  Expect(!cataloged.at("scan-b") && cataloged.at("scan-c") && !cataloged.at("scan-a"),
+         "a moved catalog object must leave its former knowledge id");
+
+  bool refused = false;
+  try {
+    store.StructureScan({{"plane_id", "scan-plane"}, {"after", "blocks:scan-a"}});
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Expect(refused, "a structure scan cursor outside the heads must be refused");
+}
+
 void WaitForIndexLinks(naim::knowledge_runtime::KnowledgeStore &store) {
   for (int retry = 0; retry < 1000; ++retry) {
     const auto status = store.Status("fixture").at("index_links").at("state");
@@ -2819,6 +2894,7 @@ int knowledge_store_tests() {
   IndexLinksResumeTest();
   GraphActivityTest();
   GraphReadTest();
+  StructureScanTest();
   MainStoreTest();
   StorageCompressionTest();
   LogSegmentIdempotencyRestartTest();
