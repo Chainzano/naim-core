@@ -30,7 +30,8 @@ inline constexpr std::size_t kSkillAuthoringModelTextBytes = 1000;
 // a background job.
 std::string SkillAuthoringInstruction(bool background);
 // The rules of a response that creates skills only in background jobs.
-std::string SkillAuthoringBackgroundOnlyInstruction();
+// notice: a later answer of the conversation gets the job result.
+std::string SkillAuthoringBackgroundOnlyInstruction(bool notice);
 
 // Adds the package files (text) and the schemas of a version to a skill card.
 void AddSkillPackage(naim::ControllerStore& store, const naim::SkillVersionRecord& version,

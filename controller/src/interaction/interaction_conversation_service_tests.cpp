@@ -73,6 +73,32 @@ int interaction_conversation_service_tests() {
                !ephemeral.conversation_session_id.empty() &&
                ephemeral.payload.at("messages") == ephemeral.client_messages,
            "stateless request must retain its prompt and runtime correlation");
+    auto keyed = Request(false);
+    keyed.payload["conversation_key"] = "maglev:Conv-1.a_b";
+    Expect(!service.PrepareRequest(root.string(), resolution, principal, &keyed) &&
+               keyed.conversation_key == "maglev:Conv-1.a_b" &&
+               !keyed.payload.contains("conversation_key"),
+           "a stateless request keeps its conversation key out of the runtime payload");
+    auto provided_keyed = Request(false);
+    provided_keyed.payload["messages"] = provided_keyed.client_messages;
+    provided_keyed.payload["context_mode"] = "provided_only";
+    provided_keyed.payload["web_lookup_disabled"] = true;
+    provided_keyed.payload["conversation_key"] = "conv-p";
+    ProvidedContextPolicy{}.Validate(provided_keyed.payload);
+    Expect(!service.PrepareRequest(root.string(), resolution, principal,
+                                   &provided_keyed) &&
+               provided_keyed.conversation_key == "conv-p" &&
+               !provided_keyed.payload.contains("conversation_key"),
+           "a provided-only request can name its conversation");
+    for (const json value : {json(""), json(1), json("a b"), json("ключ"),
+                             json(std::string(129, 'a'))}) {
+      auto invalid = Request(false);
+      invalid.payload["conversation_key"] = value;
+      const auto error = service.PrepareRequest(root.string(), resolution,
+                                                principal, &invalid);
+      Expect(error && error->code == "conversation_key_invalid",
+             "conversation_key is a short ASCII key");
+    }
     InteractionSessionResult result;
     result.segments.emplace_back();
     result.content = "answer";

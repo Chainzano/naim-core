@@ -427,6 +427,11 @@ PlaneCtxError::PlaneCtxError(const std::string& message, nlohmann::json receipt)
 
 const nlohmann::json& PlaneCtxError::receipt() const noexcept { return receipt_; }
 
+std::string SkillJobConversation(const InteractionRequestContext& context) {
+  if (context.persist_conversation) return context.conversation_session_id;
+  return context.conversation_key.empty() ? "" : "key:" + context.conversation_key;
+}
+
 std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
     const PlaneInteractionResolution& resolution, const InteractionRequestContext& context,
     PlaneToolsBackends backends, std::optional<InteractionValidationError>* error,
@@ -474,7 +479,7 @@ std::shared_ptr<const PlaneTools> PlaneTools::Prepare(
   tools->model_ = !context.normalized_model.empty()
                       ? context.normalized_model
                       : resolution.status_payload.value("served_model_name", std::string{});
-  if (context.persist_conversation) tools->job_session_id_ = context.conversation_session_id;
+  tools->job_session_id_ = SkillJobConversation(context);
   naim::ControllerStore store(resolution.db_path);
   store.Initialize();
   // The model selects the skills: the index has the program skills (when the
@@ -683,7 +688,8 @@ std::string PlaneTools::SystemInstruction() const {
     }
   }
   if (authoring_) {
-    const auto rules = background_only_ && !managed_ ? SkillAuthoringBackgroundOnlyInstruction()
+    const auto rules = background_only_ && !managed_
+                           ? SkillAuthoringBackgroundOnlyInstruction(!job_session_id_.empty())
                                                      : SkillAuthoringInstruction(background());
     text = background() ? rules + (text.empty() ? "" : "\n\n" + text)
                         : (text.empty() ? "" : text + "\n\n") + rules;
@@ -762,13 +768,19 @@ nlohmann::json PlaneTools::Definitions() const {
   const json object{{"type", "object"}};
   const auto create_background = [&](const json& parent_schema) {
     function(kSkillCreateBackgroundTool,
-             "Start the creation of a program skill in the background and answer the user "
-             "without waiting. A later answer in this conversation gets the result; there "
-             "is no other notice.",
+             std::string("Start the creation of a program skill in the background and "
+                         "answer the user without waiting. skillId is a new id (a-z, 0-9 "
+                         "and '-') or a skill that a model of this plane created; tell "
+                         "the user this id. ") +
+                 (job_session_id_.empty()
+                      ? "This request has no conversation: no later answer gets the "
+                        "result."
+                      : "A later answer in this conversation gets the result; there is "
+                        "no other notice."),
              {{"task", {{"type", "string"}}},
               {"skillId", {{"type", "string"}}},
               {"extends", parent_schema}},
-             {"task"});
+             {"task", "skillId"});
   };
   const json parent{{"type", "object"},
                     {"properties",

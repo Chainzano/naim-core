@@ -101,7 +101,7 @@ void TestAuthoringSwitch() {
         loop, json::array({Call("d1", "skill_draft", Draft("made-off", {"read"})),
                            Call("r1", "skill_revoke",
                                 {{"skillId", "kv-count"}, {"version", 1}, {"reason", "x"}}),
-                           Call("b1", "skill_create_background", {{"task", "x"}})}));
+                           Call("b1", "skill_create_background", {{"task", "x"}, {"skillId", "made-x"}})}));
     for (const auto* id : {"d1", "r1", "b1"}) {
       Expect(results.at(id).at("error") == "authoring_disabled",
              "with the switch off a creation call is refused");
@@ -131,7 +131,7 @@ void TestAuthoringSwitch() {
   PlaneToolsLoop loop(context.plane_tools, {});
   auto results = PlaneRound(
       loop, json::array({Call("d1", "skill_draft", Draft("made-late", {"read"})),
-                         Call("b1", "skill_create_background", {{"task", "x"}})}));
+                         Call("b1", "skill_create_background", {{"task", "x"}, {"skillId", "made-x"}})}));
   Expect(results.at("d1").at("error") == "authoring_disabled" &&
              results.at("b1").at("error") == "authoring_disabled" &&
              world.factory_requests.empty() && !store.LoadSkillsFactorySkill("made-late"),
@@ -741,10 +741,10 @@ void TestAuthoringJobs() {
 
   // Limits: 2 open jobs of one owner, 20 of one plane.
   for (const auto* id : {"q1", "q2"}) {
-    results = PlaneRound(loop, json::array({Call(id, "skill_create_background", {{"task", "x"}})}));
+    results = PlaneRound(loop, json::array({Call(id, "skill_create_background", {{"task", "x"}, {"skillId", "made-x"}})}));
     Expect(results.at(id).at("status") == "queued", "the owner can have 2 open jobs");
   }
-  results = PlaneRound(loop, json::array({Call("q3", "skill_create_background", {{"task", "x"}})}));
+  results = PlaneRound(loop, json::array({Call("q3", "skill_create_background", {{"task", "x"}, {"skillId", "made-x"}})}));
   Expect(results.at("q3").at("error") == "job_limit", "a third open job of the owner is refused");
   for (int index = 0; index < 18; ++index) {
     InsertJob(store, "other-" + std::to_string(index), "x",
@@ -760,7 +760,8 @@ void TestAuthoringJobs() {
   auto anonymous = SessionContext(world, "session-x", "anonymous");
   PlaneToolsLoop anonymous_loop(anonymous.plane_tools, {});
   results = PlaneRound(anonymous_loop,
-                       json::array({Call("a1", "skill_create_background", {{"task", "x"}})}));
+                       json::array({Call("a1", "skill_create_background",
+                                         {{"task", "x"}, {"skillId", "made-x"}})}));
   Expect(results.at("a1").at("error") == "owner_required",
          "an anonymous request cannot start a job");
 
@@ -1010,9 +1011,12 @@ void TestAuthoringBackgroundOnly() {
              Contains(names, "skill_create_background") && Contains(names, "skill_revoke"),
          "a small answer budget offers only background creation");
   const auto rules = context.plane_tools->SystemInstruction();
-  Expect(rules.find("do not promise another notice") != std::string::npos &&
+  Expect(rules.find("No later answer gets the result of the job") != std::string::npos &&
              rules.find("skill_draft") == std::string::npos,
-         "the rules name only background creation");
+         "the rules name only background creation, without a notice for no conversation");
+  Expect(SkillAuthoringBackgroundOnlyInstruction(true).find("do not promise another notice") !=
+             std::string::npos,
+         "a conversation is told that a later answer gets the result");
   PlaneToolsLoop loop(context.plane_tools, {});
   const auto results =
       PlaneRound(loop, json::array({Call("d1", "skill_draft", Draft("made-small", {"read"}))}));
@@ -1049,12 +1053,158 @@ void TestAuthoringContinuesUnfinished() {
   std::cout << "ok: plane-tools-authoring-continues-unfinished" << '\n';
 }
 
+// A name without Latin letters gives its own id: Cyrillic letters become
+// Latin letters, other names get "skill-" and a hash.
+void TestAuthoringNameIds() {
+  World world("authoring-name-ids", true, true);
+  const auto named = [](const std::string& name) {
+    auto draft = Draft("unused", {"read"});
+    draft.erase("skillId");
+    draft["name"] = name;
+    return draft;
+  };
+  auto context = Context(world, UserPayload("make"));
+  PlaneToolsLoop loop(context.plane_tools, {});
+  auto results = PlaneRound(loop, json::array({Call("r1", "skill_draft",
+                                                    named("Сводка новостей по темам"))}));
+  Expect(results.at("r1").at("status") == "approved" &&
+             results.at("r1").at("skillId") == "svodka-novostey-po-temam",
+         "a Russian name gives a Latin id");
+  results = PlaneRound(loop, json::array({Call("r2", "skill_draft",
+                                               named("Запись факта в базу знаний"))}));
+  Expect(results.at("r2").at("skillId") == "zapis-fakta-v-bazu-znaniy",
+         "two Russian names give two ids");
+  results = PlaneRound(loop, json::array({Call("r3", "skill_draft", named("新闻摘要"))}));
+  const auto hashed = results.at("r3").at("skillId").get<std::string>();
+  Expect(hashed.size() == 14 && hashed.rfind("skill-", 0) == 0 &&
+             hashed.find_first_not_of("0123456789abcdef", 6) == std::string::npos,
+         "a name without Latin or Cyrillic letters gets a hash id");
+  auto next = Context(world, UserPayload("again"));
+  PlaneToolsLoop next_loop(next.plane_tools, {});
+  results = PlaneRound(next_loop, json::array({Call("t1", "skill_draft",
+                                                    named("Сводка новостей по темам")),
+                                               Call("t2", "skill_draft", named("新闻摘要"))}));
+  Expect(results.at("t1").at("error") == "skill_id_taken" &&
+             results.at("t1").at("freeSkillId") == "svodka-novostey-po-temam-2" &&
+             results.at("t2").at("error") == "skill_id_taken" &&
+             results.at("t2").at("freeSkillId") == hashed + "-2",
+         "the ids are stable, and a taken id is not changed in silence");
+  std::cout << "ok: plane-tools-authoring-name-ids" << '\n';
+}
+
+// A job has the skill id that the answer told the user, and only the
+// conversation that started it gets its notice.
+void TestAuthoringJobIdAndConversation() {
+  World world("authoring-job-conversation", true, true);
+  FakeRuntime model(world);
+  JobService jobs(world);
+  naim::ControllerStore store(world.db_path);
+  store.Initialize();
+  const auto stateless = [&](const std::string& key) {
+    InteractionRequestContext context;
+    context.request_id = "request-k";
+    context.payload = UserPayload("make later");
+    context.owner_kind = "user";
+    context.persist_conversation = false;
+    context.conversation_key = key;
+    std::optional<InteractionValidationError> error;
+    context.plane_tools = PlaneTools::Prepare(world.resolution, context, world.backends, &error);
+    return context;
+  };
+  const auto create_background = [](const PlaneTools& tools) {
+    for (const auto& tool : tools.Definitions()) {
+      if (tool.at("function").at("name") == "skill_create_background") return tool;
+    }
+    return json();
+  };
+  auto keyed = stateless("conv-a");
+  const auto tool = create_background(*keyed.plane_tools);
+  Expect(tool.at("function").at("parameters").at("required") == json({"task", "skillId"}) &&
+             tool.at("function").at("description").get<std::string>().find(
+                 "A later answer in this conversation") != std::string::npos,
+         "a job needs skillId; a request with a conversation gets the notice");
+  const auto plain = stateless("");
+  Expect(create_background(*plain.plane_tools)
+                 .at("function")
+                 .at("description")
+                 .get<std::string>()
+                 .find("no later answer gets the result") != std::string::npos,
+         "a request without a conversation is told that it gets no notice");
+  PlaneToolsLoop loop(keyed.plane_tools, {});
+  auto results = PlaneRound(loop, json::array({Call("n1", "skill_create_background",
+                                                    {{"task", "Digest the news"}})}));
+  Expect(results.at("n1").at("error") == "invalid_arguments" &&
+             results.at("n1").at("message").get<std::string>().find("needs skillId") !=
+                 std::string::npos,
+         "a job without skillId is refused");
+  results = PlaneRound(loop, json::array({Call("b1", "skill_create_background",
+                                               {{"task", "Digest the news"},
+                                                {"skillId", "news-digest"}})}));
+  const auto job_id = results.at("b1").at("jobId").get<std::string>();
+  auto job = *store.LoadSkillAuthoringJob(job_id);
+  Expect(results.at("b1").at("skillId") == "news-digest" && job.skill_id == "news-digest" &&
+             job.session_id == "key:conv-a",
+         "the job keeps its skill id and the conversation key");
+  Expect(SkillAuthoringJobTask(job).find("set skill_id = \"news-digest\"") != std::string::npos &&
+             SkillAuthoringJobTask(job).find("from skills.news_digest.") != std::string::npos,
+         "the job task names the id for the code and the tests");
+
+  // The drafts use the id of the job: a draft with another skillId and a
+  // draft with only a Russian name.
+  auto other = Draft("other-id", {"read"});
+  other["name"] = "Сводка новостей";
+  auto unnamed = other;
+  unnamed.erase("skillId");
+  world.tests_fail = 1;
+  model.Script({ToolCalls(json::array({Call("j1", "skill_draft", other)})),
+                ToolCalls(json::array({Call("j2", "skill_draft", unnamed)})),
+                Text("Created news-digest.")});
+  SkillAuthoringWorker worker(world.db_path, jobs.Runner(world), 0);
+  Expect(worker.RunOne(), "the worker runs the job");
+  world.tests_fail = 0;
+  job = *store.LoadSkillAuthoringJob(job_id);
+  Expect(job.status == "approved" && job.attempts == 2 &&
+             json::parse(job.result_json).at("skillId") == "news-digest" &&
+             store.LoadSkillVersions("news-digest").size() == 2 &&
+             !store.LoadSkillsFactorySkill("other-id") &&
+             !store.LoadSkillsFactorySkill("svodka-novostey"),
+         "each draft of a job uses the id of the job");
+
+  // Only the next answer of the same conversation gets the notice: not a
+  // request without a key (for example an office agent), not another key,
+  // not a saved session.
+  world.resolution.desired_state.skills->factory_skill_ids =
+      store.LoadDesiredState("tools-plane")->skills->factory_skill_ids;
+  const auto notices = [&](bool persist, const std::string& session, const std::string& key) {
+    InteractionRequestContext next;
+    next.request_id = "request-n";
+    next.payload = UserPayload("hi");
+    next.owner_kind = "user";
+    next.persist_conversation = persist;
+    next.conversation_session_id = session;
+    next.conversation_key = key;
+    Expect(!jobs.service.ResolveRequestPlaneTools(world.resolution, &next),
+           "plane tools are ready");
+    return next.skill_authoring_notices;
+  };
+  Expect(notices(false, "sess-1", "").empty() && notices(false, "sess-2", "conv-b").empty() &&
+             notices(true, "conv-a", "").empty(),
+         "a request of another conversation gets no notice");
+  const auto delivered = notices(false, "sess-3", "conv-a");
+  Expect(delivered.size() == 1 && delivered.at(0).at("jobId") == job_id &&
+             delivered.at(0).at("skillId") == "news-digest",
+         "the request of the conversation gets the notice");
+  std::cout << "ok: plane-tools-authoring-job-conversation" << '\n';
+}
+
 int skill_authoring_service_tests() {
   TestAuthoringSwitch();
   TestAuthoringDraft();
   TestAuthoringOwnership();
   TestAuthoringAttempts();
   TestAuthoringTakenNameId();
+  TestAuthoringNameIds();
+  TestAuthoringJobIdAndConversation();
   TestAuthoringJobBudget();
   TestAuthoringBackgroundOnly();
   TestAuthoringContinuesUnfinished();

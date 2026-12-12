@@ -198,6 +198,10 @@ struct InteractionRequestContext {
   std::string normalized_model;
   std::optional<std::string> requested_session_id;
   std::string conversation_session_id;
+  // conversation_key of a request that keeps no history: the client names
+  // its conversation, so that only this conversation gets the notices of
+  // its background skill jobs.
+  std::string conversation_key;
   std::string owner_kind = "anonymous";
   std::optional<int> owner_user_id;
   std::string auth_session_kind;

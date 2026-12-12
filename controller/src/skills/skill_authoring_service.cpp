@@ -77,22 +77,62 @@ std::string OwnerText(const PlaneToolsScope& scope) {
                              : scope.owner_kind;
 }
 
+// The Latin letters of a Cyrillic letter (lower case), or null.
+const char* CyrillicLatin(unsigned code) {
+  static const char* const kRussian[] = {
+      "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+      "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"};
+  if (code >= 0x410 && code <= 0x42F) code += 0x20;
+  if (code >= 0x430 && code <= 0x44F) return kRussian[code - 0x430];
+  switch (code) {
+    case 0x401: case 0x451: return "e";
+    case 0x404: case 0x454: return "ye";
+    case 0x406: case 0x456: return "i";
+    case 0x407: case 0x457: return "yi";
+    case 0x490: case 0x491: return "g";
+    default: return nullptr;
+  }
+}
+
 // A program skill id from a skill name: lower-case ASCII words joined with
-// '-'.
+// '-'. Cyrillic letters become Latin letters. A name without such letters
+// gets "skill-" and the start of its SHA-256, so that two names do not get
+// the same id.
 std::string SkillIdFromName(const std::string& name) {
   std::string base;
-  for (const unsigned char ch : name) {
-    if (std::isalnum(ch) && ch < 0x80) {
-      base += static_cast<char>(std::tolower(ch));
-    } else if (!base.empty() && base.back() != '-') {
-      base += '-';
+  const auto separate = [&] {
+    if (!base.empty() && base.back() != '-') base += '-';
+  };
+  for (std::size_t index = 0; index < name.size(); ++index) {
+    const auto ch = static_cast<unsigned char>(name[index]);
+    if (ch < 0x80) {
+      if (std::isalnum(ch)) {
+        base += static_cast<char>(std::tolower(ch));
+      } else {
+        separate();
+      }
+      continue;
+    }
+    const char* latin = nullptr;
+    if ((ch & 0xE0) == 0xC0 && index + 1 < name.size() &&
+        (static_cast<unsigned char>(name[index + 1]) & 0xC0) == 0x80) {
+      latin = CyrillicLatin(((ch & 0x1Fu) << 6) |
+                            (static_cast<unsigned char>(name[index + 1]) & 0x3Fu));
+    }
+    if (latin != nullptr) {
+      base += latin;
+      ++index;
+    } else {
+      separate();
+      while (index + 1 < name.size() &&
+             (static_cast<unsigned char>(name[index + 1]) & 0xC0) == 0x80) {
+        ++index;
+      }
     }
   }
   while (!base.empty() && base.back() == '-') base.pop_back();
-  if (base.empty() || !std::isalpha(static_cast<unsigned char>(base.front()))) {
-    base = "skill-" + base;
-    while (!base.empty() && base.back() == '-') base.pop_back();
-  }
+  if (base.empty()) return "skill-" + naim::ComputeSha256Hex(name).substr(0, 8);
+  if (!std::isalpha(static_cast<unsigned char>(base.front()))) base = "skill-" + base;
   base = base.substr(0, 56);
   while (!base.empty() && base.back() == '-') base.pop_back();
   return base;
@@ -178,13 +218,15 @@ A complete draft (skill_draft arguments):
 
 }  // namespace
 
-std::string SkillAuthoringBackgroundOnlyInstruction() {
-  return "You can create a program skill when a task needs a new program: call "
-         "skill_create_background with the task and a new skillId (a-z, 0-9 and '-'), "
-         "then answer the user without waiting. A later answer in this conversation "
-         "gets the result of the job; do not promise another notice. Call skill_revoke "
-         "to stop your use of a version of a skill that a model created in this plane "
-         "when its results are wrong.";
+std::string SkillAuthoringBackgroundOnlyInstruction(bool notice) {
+  return std::string("You can create a program skill when a task needs a new program: "
+                     "call skill_create_background with the task and a new skillId (a-z, "
+                     "0-9 and '-'), tell the user this id and answer without waiting. ") +
+         (notice ? "A later answer in this conversation gets the result of the job; do "
+                   "not promise another notice. "
+                 : "No later answer gets the result of the job; do not promise a notice. ") +
+         "Call skill_revoke to stop your use of a version of a skill that a model "
+         "created in this plane when its results are wrong.";
 }
 
 std::string SkillAuthoringInstruction(bool background) {
@@ -341,7 +383,10 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
   }
   const auto name = arguments.at("name").get<std::string>();
   std::string skill_id;
-  if (arguments.contains("skillId")) {
+  if (!authoring.job_skill_id.empty()) {
+    // The job announced its skill id to the user: each draft uses it.
+    skill_id = authoring.job_skill_id;
+  } else if (arguments.contains("skillId")) {
     skill_id = arguments.at("skillId").get<std::string>();
   } else if (const auto known = authoring.skill_by_name.find(name);
              known != authoring.skill_by_name.end()) {
@@ -632,6 +677,13 @@ json PlaneToolsLoop::CreateInBackground(const json& arguments) const {
                         "skill_create_background needs a task of at most 8000 bytes; skillId is "
                         "a string and extends is {skillId, version?}");
   }
+  // The answer tells the user the id, and each draft of the job uses it.
+  if (!arguments.contains("skillId")) {
+    return ErrorContent("invalid_arguments",
+                        "skill_create_background needs skillId: a new id (a-z, 0-9 and '-', "
+                        "starts with a letter) or a skill that a model of this plane "
+                        "created");
+  }
   // Anonymous requests share one owner: nobody could read or cancel the job
   // as its owner.
   if (scope.owner_kind == "anonymous") {
@@ -644,16 +696,14 @@ json PlaneToolsLoop::CreateInBackground(const json& arguments) const {
   job.owner_user_id = scope.owner_user_id;
   job.session_id = tools_->job_session_id();
   job.task = arguments.at("task").get<std::string>();
-  if (arguments.contains("skillId")) {
-    job.skill_id = arguments.at("skillId").get<std::string>();
-    if (store.LoadSkillsFactorySkill(job.skill_id)) {
-      if (const auto problem = ModelSkillChangeProblem(store, job.skill_id, plane);
-          !problem.empty()) {
-        return ErrorContent("not_allowed", problem);
-      }
-    } else if (!IsProgramSkillId(job.skill_id)) {
-      return ErrorContent("invalid_arguments", "skillId is not a program skill id");
+  job.skill_id = arguments.at("skillId").get<std::string>();
+  if (store.LoadSkillsFactorySkill(job.skill_id)) {
+    if (const auto problem = ModelSkillChangeProblem(store, job.skill_id, plane);
+        !problem.empty()) {
+      return ErrorContent("not_allowed", problem);
     }
+  } else if (!IsProgramSkillId(job.skill_id)) {
+    return ErrorContent("invalid_arguments", "skillId is not a program skill id");
   }
   if (arguments.contains("extends") && !arguments.at("extends").is_null()) {
     const auto& extends = arguments.at("extends");
@@ -674,13 +724,16 @@ json PlaneToolsLoop::CreateInBackground(const json& arguments) const {
                             : "The plane has 20 open skill creation jobs");
   }
   NotifySkillAuthoringWorkers();
-  return json{{"jobId", job.id}, {"status", "queued"}};
+  return json{{"jobId", job.id}, {"status", "queued"}, {"skillId", job.skill_id}};
 }
 
 std::string SkillAuthoringJobTask(const naim::SkillAuthoringJobRecord& job) {
   std::string text = "Task: " + job.task;
   if (!job.skill_id.empty()) {
-    text += "\nUse skillId \"" + job.skill_id + "\" in skill_draft.";
+    text += "\nThe skill id is \"" + job.skill_id +
+            "\": send it as skillId in each skill_draft, set skill_id = \"" + job.skill_id +
+            "\" in the skill class and import the skill in the tests from skills." +
+            SkillModuleName(job.skill_id) + ".";
   }
   const auto extends = ParseJson(job.extends_json, json(nullptr));
   if (extends.is_object() && extends.value("skillId", json()).is_string()) {
@@ -867,6 +920,7 @@ bool SkillAuthoringWorker::RunOne() {
   authoring->created_in = "background";
   authoring->job_id = job->id;
   authoring->session_id = job->session_id;
+  authoring->job_skill_id = job->skill_id;
   authoring->deadline = Clock::now() + std::chrono::seconds(job_seconds_);
   authoring->stopping = &stopping_;
   // The touch also shows that the job is alive (SweepStaleJobs).
