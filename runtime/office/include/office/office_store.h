@@ -122,8 +122,11 @@ class OfficeStore final {
   std::optional<OfficeLease> LeaseNextTask(int max_agents, int lease_seconds);
   bool RenewLease(const std::string& task_id, const std::string& lease_id, int lease_seconds);
   bool HoldsLease(const std::string& task_id, const std::string& lease_id);
+  // Adds a turn to the task history. A turn that only reads a part of an action
+  // result (`part_read`) counts in `part_turns` up to kMaxPartTurns, and not in
+  // the turn budget of the task.
   bool RecordTurn(const std::string& task_id, const std::string& lease_id,
-                  const nlohmann::json& entry);
+                  const nlohmann::json& entry, bool part_read = false);
   // Ends the lease with a new task state and frees or parks the agent.
   bool FinishLease(const std::string& task_id, const std::string& lease_id,
                    const std::string& state, const std::string& result = {});
@@ -274,6 +277,11 @@ class OfficeStore final {
   // The office API adds no agent when the office has this number of agents
   // (the largest `office.limits.max_agents` of the desired state).
   static constexpr int kMaxRosterAgents = 32;
+  // The part reads of a task that do not count in its turn budget.
+  static constexpr int kMaxPartTurns = 12;
+  // The stored result of an action, and its copy in the event for the views.
+  static constexpr std::size_t kMaxActionResultChars = 200000;
+  static constexpr std::size_t kMaxEventResultChars = 16000;
   // The ranges of the runtime limit overrides.
   static constexpr int kMaxActiveWorkersOverride = 16;
   static constexpr int kMaxOpenGoalsOverride = 500;

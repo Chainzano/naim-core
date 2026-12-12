@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS events(
   AddColumnIfMissing("actions", "executor", "TEXT NOT NULL DEFAULT 'app'");
   AddColumnIfMissing("actions", "executor_state_json", "TEXT");
   AddColumnIfMissing("actions", "next_run_at", "INTEGER NOT NULL DEFAULT 0");
+  AddColumnIfMissing("tasks", "part_turns", "INTEGER NOT NULL DEFAULT 0");
   db_.ExecScript(
       "CREATE INDEX IF NOT EXISTS actions_executor ON actions(executor, state, next_run_at);\n"
       "CREATE INDEX IF NOT EXISTS goals_origin ON goals(origin, created_at);");
@@ -1075,10 +1076,11 @@ bool OfficeStore::HoldsLease(const std::string& task_id, const std::string& leas
 }
 
 bool OfficeStore::RecordTurn(const std::string& task_id, const std::string& lease_id,
-                             const json& entry) {
+                             const json& entry, bool part_read) {
   return Transaction([&] {
     const auto task = db_.QueryOne(
-        "SELECT history_json FROM tasks WHERE id = ? AND lease_id = ? AND state = 'leased'",
+        "SELECT history_json, part_turns FROM tasks WHERE id = ? AND lease_id = ? AND "
+        "state = 'leased'",
         {task_id, lease_id});
     if (!task) {
       return false;
@@ -1089,7 +1091,11 @@ bool OfficeStore::RecordTurn(const std::string& task_id, const std::string& leas
     while (history.size() > 12) {
       history.erase(history.begin());
     }
-    db_.Exec("UPDATE tasks SET history_json = ?, turns = turns + 1, updated_at = ? WHERE id = ?",
+    const bool free_turn = part_read && task->at("part_turns").get<int>() < kMaxPartTurns;
+    db_.Exec(free_turn ? "UPDATE tasks SET history_json = ?, part_turns = part_turns + 1, "
+                         "updated_at = ? WHERE id = ?"
+                       : "UPDATE tasks SET history_json = ?, turns = turns + 1, updated_at = ? "
+                         "WHERE id = ?",
              {history.dump(), I(NowMs()), task_id});
     db_.Exec("UPDATE agents SET turns = turns + 1, heartbeat_at = ? WHERE task_id = ?",
              {I(NowMs()), task_id});
@@ -1668,7 +1674,13 @@ json OfficeStore::Actions(const std::string& state, int limit) {
                       "executor = 'app') ORDER BY created_at LIMIT ?",
                       {state, I(limit)});
   for (auto& row : rows) {
-    result.push_back(Decode(std::move(row)));
+    auto action = Decode(std::move(row));
+    // A list gives the short copy of a large result, as the events do.
+    if (const auto stored = action.find("result");
+        stored != action.end() && stored->dump().size() > kMaxEventResultChars) {
+      *stored = Clip(stored->dump(), kMaxEventResultChars);
+    }
+    result.push_back(std::move(action));
   }
   return result;
 }
@@ -1699,9 +1711,15 @@ bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& res
     if (!action || action->at("state") != "approved" || action->at("executor") != executor) {
       return false;
     }
+    // The action keeps the full result, so an agent can read it in parts; the
+    // event for the views gets a short copy.
     auto text = result.dump();
-    if (text.size() > 16000) {
-      text = json(Clip(text, 16000)).dump();
+    if (text.size() > kMaxActionResultChars) {
+      text = json(Clip(text, kMaxActionResultChars)).dump();
+    }
+    auto event_text = text;
+    if (event_text.size() > kMaxEventResultChars) {
+      event_text = json(Clip(event_text, kMaxEventResultChars)).dump();
     }
     const std::string state = ok ? "done" : "failed";
     db_.Exec("UPDATE actions SET state = ?, result_json = ?, updated_at = ? WHERE id = ?",
@@ -1713,7 +1731,7 @@ bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& res
                                  {"tool", action->at("tool")},
                                  {"effect", action->at("effect")},
                                  {"state", state},
-                                 {"result", json::parse(text, nullptr, false)}});
+                                 {"result", json::parse(event_text, nullptr, false)}});
     return true;
   });
   if (completed) {
