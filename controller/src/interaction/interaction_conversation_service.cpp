@@ -24,6 +24,16 @@ using nlohmann::json;
 
 namespace {
 
+bool ValidConversationKey(const json &key) {
+  if (!key.is_string()) return false;
+  const auto &text = key.get_ref<const std::string &>();
+  return !text.empty() && text.size() <= 128 &&
+         std::all_of(text.begin(), text.end(), [](unsigned char ch) {
+           return std::isalnum(ch) || ch == '.' || ch == '_' || ch == ':' ||
+                  ch == '-';
+         });
+}
+
 int EffectivePromptTokens(const InteractionSessionResult &result) {
   if (!result.segments.empty()) {
     return result.segments.back().prompt_tokens;
@@ -125,6 +135,21 @@ InteractionConversationService::PrepareRequest(
   const InteractionRequestIdentitySupport request_identity_support;
   if (context == nullptr) {
     throw std::invalid_argument("interaction request context is required");
+  }
+
+  // The client names the conversation of a request that keeps no history;
+  // only this conversation gets the notices of its background skill jobs.
+  if (context->payload.contains("conversation_key")) {
+    if (!ValidConversationKey(context->payload.at("conversation_key"))) {
+      return InteractionValidationError{
+          "conversation_key_invalid",
+          "conversation_key is a string of 1 to 128 characters: A-Z, a-z, 0-9, "
+          "'.', '_', ':' and '-'",
+          false, json::object()};
+    }
+    context->conversation_key =
+        context->payload.at("conversation_key").get<std::string>();
+    context->payload.erase("conversation_key");
   }
 
   if (ProvidedContextPolicy{}.IsProvidedOnly(context->payload)) {

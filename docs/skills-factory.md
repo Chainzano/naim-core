@@ -167,7 +167,9 @@ Code: `controller/src/skills/skill_authoring_service.cpp`.
   budget of the plane does not stop its plane rounds. A response whose answer budget
   (`max_total_completion_tokens`) is smaller than `max_call_tokens` gets only
   `skill_create_background` and `skill_revoke`.
-- Skill id: a draft without `skillId` gets the id of its name. When that id is taken by another
+- Skill id: a background job has the `skillId` of `skill_create_background` (required), and each
+  draft of the job uses it. A draft without `skillId` in a response gets the id of its name
+  (Cyrillic letters become Latin letters; other names get `skill-<hash>`). When that id is taken by another
   skill, the draft is refused with `skill_id_taken` and `freeSkillId` and costs no draft, because
   the code names the id in `skill_id` and in the test imports. A skill of that id that a model of
   this plane created and never approved gets the new draft.

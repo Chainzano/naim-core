@@ -213,7 +213,10 @@ void ProvidedContextPolicy::Validate(const json &payload) const {
                                             "skill_ids",
                                             // A managed caller allows the
                                             // plane skills.
-                                            "plane_skills"};
+                                            "plane_skills",
+                                            // The conversation of the
+                                            // background skill jobs.
+                                            "conversation_key"};
   for (const auto &item : payload.items())
     Require(fields.contains(item.key()), item.key(),
             "unsupported field in provided-only context");

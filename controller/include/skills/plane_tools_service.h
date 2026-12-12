@@ -276,6 +276,11 @@ class PlaneTools final {
   bool background_only_ = false;
 };
 
+// The conversation of the background skill jobs of a request: its saved
+// session, or "key:<conversation_key>" of a request that keeps no history.
+// Empty: the request has no conversation and gets no job notices.
+std::string SkillJobConversation(const InteractionRequestContext& context);
+
 // The skill creation of one request (plane tool rounds of a response) or of
 // one background job. The calls of one creation run in one thread, one after
 // another, so it needs no lock.
@@ -288,6 +293,8 @@ class SkillAuthoring final {
   // The job and its session; empty in a response.
   std::string job_id;
   std::string session_id;
+  // The skill id that the job announced; each draft of the job uses it.
+  std::string job_skill_id;
   // A job ends at this time, when `stopping` is set (the controller stops)
   // or when `still_running` returns false (the job was cancelled). The job
   // checks `still_running` at most once per second.

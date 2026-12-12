@@ -46,6 +46,10 @@ Supported fields for chat requests:
 - `preferred_language`
 - `model`
 - `session_id`
+- `conversation_key`: the conversation of a request with `store=false` (1 to 128 characters
+  `A-Z a-z 0-9 . _ : -`; else `400 conversation_key_invalid`). Only requests with this key get
+  the notices of the background skill jobs that such a request started ("Skill creation").
+  It is also allowed in a `provided_only` request. The controller removes it before the runtime.
 - `skill_ids`
 - `auto_skills`
 - `response_format`
@@ -409,9 +413,13 @@ rules of skill creation in the system prompt:
 - `skill_revoke {"skillId","version","reason"}` blocks an approved version of a skill that a model
   created in this plane, only for the model that calls it. The reason is `model: <reason>`.
   Result: `{"status":"blocked","skillId","version"}`.
-- `skill_create_background {"task","skillId"?,"extends"?}` starts a background job and returns at
-  once `{"jobId","status":"queued"}`. The model answers the user without waiting; a later answer
-  in the same conversation gets the result (see "Notice").
+- `skill_create_background {"task","skillId","extends"?}` starts a background job and returns at
+  once `{"jobId","status":"queued","skillId"}`. `skillId` is required (a new id or a skill that a
+  model of this plane created), so that the answer can tell the user the id. Each draft of the
+  job uses this id, also a draft with another `skillId` or without one. The model answers the
+  user without waiting; a later answer in the same conversation gets the result (see
+  "Notice"). A request without a conversation (`store=false` without `conversation_key`) gets
+  a tool description that says that no later answer gets the result.
 
 A response whose answer budget (`max_total_completion_tokens` of its completion policy) is smaller
 than `skills.programs.model_authoring.max_call_tokens` (default 8192) cannot hold a package: it gets
@@ -426,7 +434,9 @@ plane. The controller reads the stored desired state again at each call of `skil
 `skill_draft`:
 
 - No `skillId`: the controller makes a program skill id from `name` (a draft with the same name in
-  the same creation changes the same skill). A `skillId` that does not exist makes a new skill with
+  the same creation changes the same skill). Cyrillic letters become Latin letters
+  (`Сводка новостей` → `svodka-novostey`); a name without Latin or Cyrillic letters gets
+  `skill-<first 8 hex of the SHA-256 of the name>`. A `skillId` that does not exist makes a new skill with
   this id. The tests import the skill as `skills.<skillId with _ for ->.<module>`, so the rules tell
   the model to choose `skillId`. When the id from `name` is taken, the controller does not choose
   another id, because the code of the draft names its id: the result is `{"error":"skill_id_taken",
@@ -468,8 +478,8 @@ plane. The controller reads the stored desired state again at each call of `skil
 
 Background jobs (controller table `skill_authoring_jobs`, deleted with the plane):
 
-- A job belongs to the plane, the owner of the request and its stored conversation session (empty
-  for `store=false`). An anonymous request gets `owner_required`. Limits: 2 open (`queued` or
+- A job belongs to the plane, the owner of the request and its conversation: the stored session,
+  or `key:<conversation_key>` for `store=false` (empty without a key). An anonymous request gets `owner_required`. Limits: 2 open (`queued` or
   `running`) jobs per owner and plane, 20 per plane; else `job_limit`.
 - A worker in the controller process (`NAIM_SKILL_AUTHORING_WORKERS`, 0 to 8, default 1) runs
   queued jobs. A job runs a model loop through the default protocol executor of the plane (the
@@ -491,7 +501,9 @@ Background jobs (controller table `skill_authoring_jobs`, deleted with the plane
   at start and at each worker poll, a `running` job whose row did not change for the time limit
   and 60 seconds becomes `failed` with `{"error":"interrupted"}`. So two controller processes can
   use one database.
-- Notice: the next response of the same owner and session (`default`: `naim.skill_authoring` in the
+- Notice: the next response of the same owner and conversation (a request without a
+  conversation gets no notices, so an office agent request of the same owner does not take
+  them; `default`: `naim.skill_authoring` in the
   non-stream body and in the stream `complete` and `session_complete` events; `public-v1`:
   `skill_authoring` in the response object) has `[{"jobId","status","skillId","version","name",
   "runnable","problems"?}]` for each finished job that no response reported (at most 20). The job

@@ -342,13 +342,14 @@ InteractionHttpService::ResolveRequestPlaneTools(
   // finished and that no response reported. The response marks them notified
   // when it carries them (MarkSkillAuthoringNoticesDelivered).
   std::string notice_lines;
-  if (!resolution.db_path.empty()) {
+  const auto job_conversation = naim::controller::SkillJobConversation(*request_context);
+  if (!resolution.db_path.empty() && !job_conversation.empty()) {
     naim::ControllerStore store(resolution.db_path);
     store.Initialize();
     request_context->skill_authoring_notices = naim::controller::LoadSkillAuthoringNotices(
         store, resolution.desired_state.plane_name, request_context->owner_kind,
         request_context->owner_user_id,
-        request_context->persist_conversation ? request_context->conversation_session_id : "",
+        job_conversation,
         &notice_lines);
   }
   std::string instruction =
