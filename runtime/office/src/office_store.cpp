@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <map>
 #include <random>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <type_traits>
 
 #include "office/office_text.h"
@@ -21,7 +23,8 @@ using V = OfficeDatabase::Value;
 constexpr std::int64_t kEventsKept = 20000;
 // An agent with the profile of its `office.agents` entry.
 constexpr const char* kAgentSelect =
-    "SELECT a.*, p.profile_json, p.state AS profile_state, p.text AS profile_text "
+    "SELECT a.*, p.profile_json, p.state AS profile_state, p.text AS profile_text, "
+    "p.source AS profile_source, p.overrides_json "
     "FROM agents a LEFT JOIN profiles p ON p.slot = a.slot";
 constexpr std::int64_t kEndedAppTaskKeepMs = 24LL * 60 * 60 * 1000;
 const std::set<std::string> kTerminalTaskStates{"done", "failed", "blocked", "cancelled"};
@@ -132,6 +135,24 @@ CREATE TABLE IF NOT EXISTS events(
   AddColumnIfMissing("goals", "card_attempts", "INTEGER NOT NULL DEFAULT 0");
   AddColumnIfMissing("goals", "card_next_at", "INTEGER NOT NULL DEFAULT 0");
   db_.ExecScript("CREATE INDEX IF NOT EXISTS goals_card ON goals(card_state, created_at)");
+  // The roster at runtime. `source`: config for an `office.agents` entry,
+  // runtime for a profile that the office API added or changed. `removed`:
+  // the office API removed the agent of the entry. `overrides_json`: an
+  // object of the client, kept as it is.
+  AddColumnIfMissing("profiles", "source", "TEXT NOT NULL DEFAULT 'config'");
+  AddColumnIfMissing("profiles", "removed", "INTEGER NOT NULL DEFAULT 0");
+  AddColumnIfMissing("profiles", "overrides_json", "TEXT");
+  // `config_text`: the configured text of an `office.agents` entry, also when
+  // the office API changed the text of its profile.
+  AddColumnIfMissing("profiles", "config_text", "TEXT");
+  // `role_agents`: the runtime number of agents of a role with fixed agents.
+  // It applies while the configured number is `config_agents`.
+  db_.ExecScript(R"SQL(
+CREATE TABLE IF NOT EXISTS role_agents(
+  role TEXT PRIMARY KEY, config_agents INTEGER NOT NULL, agents INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS limit_overrides(
+  name TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+)SQL");
 }
 
 void OfficeStore::AddColumnIfMissing(const std::string& table, const std::string& column,
@@ -215,25 +236,69 @@ json OfficeStore::CreateAgentLocked(const std::string& role, const std::string& 
   return *AgentLocked(id);
 }
 
+void OfficeStore::SetRoleAgentsLocked(const std::string& role, int agents) {
+  const auto override_row =
+      db_.QueryOne("SELECT config_agents FROM role_agents WHERE role = ?", {role});
+  const auto current = db_.QueryOne("SELECT agents FROM roles WHERE name = ?", {role});
+  // Without an override the role has its configured number now.
+  const auto config_agents = override_row ? override_row->at("config_agents").get<int>()
+                                          : (current ? current->at("agents").get<int>() : 0);
+  db_.Exec("INSERT INTO role_agents(role, config_agents, agents) VALUES(?, ?, ?) "
+           "ON CONFLICT(role) DO UPDATE SET agents = excluded.agents",
+           {role, I(config_agents), I(agents)});
+  db_.Exec("UPDATE roles SET agents = ? WHERE name = ?", {I(agents), role});
+}
+
+int OfficeStore::NextRuntimeSlotLocked() {
+  const auto row = db_.QueryOne("SELECT value FROM meta WHERE key = 'next_profile_slot'");
+  const auto used =
+      db_.QueryOne("SELECT COALESCE(MAX(slot), 0) AS slot FROM profiles")->at("slot").get<int>();
+  // A damaged meta value counts as the first runtime slot. The largest used
+  // slot keeps each slot unique, also after a lost or damaged meta row.
+  int stored = kFirstRuntimeSlot;
+  if (row && row->at("value").is_string()) {
+    const auto& text = row->at("value").get_ref<const std::string&>();
+    int parsed = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (error == std::errc() && end == text.data() + text.size()) {
+      stored = parsed;
+    }
+  }
+  const int slot = std::max({stored, kFirstRuntimeSlot, used + 1});
+  db_.Exec("INSERT INTO meta(key, value) VALUES('next_profile_slot', ?) "
+           "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+           {std::to_string(slot + 1)});
+  return slot;
+}
+
 void OfficeStore::SyncProfiles(const std::vector<OfficeConfig::AgentEntry>& entries) {
   Transaction([&] {
-    db_.Exec("DELETE FROM profiles WHERE slot >= ?",
+    // The profiles of runtime agents and the entries that the office API
+    // changed are not entries of the configuration.
+    db_.Exec("DELETE FROM profiles WHERE source = 'config' AND slot >= ?",
              {I(static_cast<std::int64_t>(entries.size()))});
     for (std::size_t index = 0; index < entries.size(); ++index) {
       const auto slot = static_cast<std::int64_t>(index);
       const auto& entry = entries[index];
-      const auto old = db_.QueryOne("SELECT role, text FROM profiles WHERE slot = ?", {I(slot)});
-      if (old && old->at("role") == entry.role && old->at("text") == entry.text) {
-        continue;
+      const auto old =
+          db_.QueryOne("SELECT role, text, source FROM profiles WHERE slot = ?", {I(slot)});
+      // A text change through the office API wins over the configured entry.
+      const bool changed_by_api = old && old->at("source") != "config";
+      const bool same = old && old->at("role") == entry.role && old->at("text") == entry.text;
+      if (!changed_by_api && !same) {
+        // A new or changed text: the model interprets it again, and a removed
+        // agent of the entry comes back.
+        db_.Exec("INSERT INTO profiles(slot, role, text, state, updated_at) "
+                 "VALUES(?, ?, ?, 'pending', ?) ON CONFLICT(slot) DO UPDATE SET "
+                 "role = excluded.role, text = excluded.text, state = 'pending', "
+                 "profile_json = NULL, error = '', attempts = 0, next_at = 0, removed = 0, "
+                 "updated_at = excluded.updated_at",
+                 {I(slot), entry.role, entry.text, I(NowMs())});
+        AppendEventLocked("profile", {{"slot", slot}, {"state", "pending"}});
       }
-      // A new or changed text: the model interprets it again.
-      db_.Exec("INSERT INTO profiles(slot, role, text, state, updated_at) "
-               "VALUES(?, ?, ?, 'pending', ?) ON CONFLICT(slot) DO UPDATE SET "
-               "role = excluded.role, text = excluded.text, state = 'pending', "
-               "profile_json = NULL, error = '', attempts = 0, next_at = 0, "
-               "updated_at = excluded.updated_at",
-               {I(slot), entry.role, entry.text, I(NowMs())});
-      AppendEventLocked("profile", {{"slot", slot}, {"state", "pending"}});
+      // The configured text stays known for a profile with an API text: a
+      // removed agent then waits for a change of this text.
+      db_.Exec("UPDATE profiles SET config_text = ? WHERE slot = ?", {entry.text, I(slot)});
     }
   });
 }
@@ -241,8 +306,8 @@ void OfficeStore::SyncProfiles(const std::vector<OfficeConfig::AgentEntry>& entr
 std::optional<json> OfficeStore::NextProfileJob() {
   std::lock_guard lock(mutex_);
   return db_.QueryOne(
-      "SELECT slot, role, text, attempts FROM profiles WHERE state = 'pending' AND next_at <= ? "
-      "ORDER BY slot LIMIT 1",
+      "SELECT slot, role, text, attempts FROM profiles WHERE state = 'pending' AND removed = 0 "
+      "AND next_at <= ? ORDER BY slot LIMIT 1",
       {I(NowMs())});
 }
 
@@ -345,92 +410,119 @@ void OfficeStore::SyncRoles(const std::vector<OfficeConfig::Role>& catalog) {
                {role.name, role.prompt, json(role.tools).dump(), I(role.priority),
                 I(role.agents), I(NowMs())});
     }
+    // A runtime number of agents applies while the configured number stays;
+    // a new configured number or a removed role drops it.
+    for (const auto& row : db_.Query(
+             "SELECT o.role, o.config_agents, o.agents, r.agents AS configured FROM role_agents o "
+             "LEFT JOIN roles r ON r.name = o.role")) {
+      const auto role = row.at("role").get<std::string>();
+      if (!row.at("configured").is_null() && row.at("configured") == row.at("config_agents")) {
+        db_.Exec("UPDATE roles SET agents = ? WHERE name = ?",
+                 {I(row.at("agents").get<std::int64_t>()), role});
+      } else {
+        db_.Exec("DELETE FROM role_agents WHERE role = ?", {role});
+      }
+    }
   });
 }
 
 void OfficeStore::ReconcileAgents() {
-  Transaction([&] {
-    const auto remove = [&](const json& agent) {
-      const auto id = agent.at("id").get<std::string>();
-      db_.Exec("DELETE FROM agents WHERE id = ?", {id});
-      AppendEventLocked("agent", {{"id", id}, {"role", agent.at("role")}, {"removed", true}});
-    };
-    const std::string universal = OfficeConfig::kUniversalRole;
-    // A free universal agent goes back to the universal role.
-    for (const auto& agent :
-         db_.Query("SELECT id FROM agents WHERE home_role = ? AND role != ? AND "
-                   "state IN ('idle', 'stopped')",
-                   {universal, universal})) {
-      const auto id = agent.at("id").get<std::string>();
-      db_.Exec("UPDATE agents SET role = ? WHERE id = ?", {universal, id});
-      AppendEventLocked("agent", {{"id", id}, {"role", universal}});
-    }
-    // Agents of a role with fixed agents keep that role. The agents of a role
-    // that has no fixed agents now become agents on demand.
-    db_.Exec("UPDATE agents SET home_role = '' WHERE home_role NOT IN ('', ?) AND home_role NOT IN "
-             "(SELECT name FROM roles WHERE agents > 0)",
-             {universal});
-    db_.Exec("UPDATE agents SET home_role = role WHERE home_role = '' AND role IN "
-             "(SELECT name FROM roles WHERE agents > 0)");
-    for (const auto& agent :
-         db_.Query("SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND role NOT IN "
-                   "(SELECT name FROM roles) AND home_role != ? ORDER BY created_at, id",
-                   {universal})) {
+  Transaction([&] { ReconcileAgentsLocked(); });
+}
+
+bool OfficeStore::UsesUniversalAgentsLocked() {
+  // A removed entry still counts: an office whose universal agents the
+  // office API removed does not go back to agents on demand.
+  return db_.QueryOne("SELECT COUNT(*) AS n FROM profiles WHERE role = ''")->at("n").get<int>() >
+         0;
+}
+
+void OfficeStore::ReconcileAgentsLocked() {
+  const auto remove = [&](const json& agent) {
+    const auto id = agent.at("id").get<std::string>();
+    db_.Exec("DELETE FROM agents WHERE id = ?", {id});
+    AppendEventLocked("agent", {{"id", id}, {"role", agent.at("role")}, {"removed", true}});
+  };
+  const std::string universal = OfficeConfig::kUniversalRole;
+  // A free universal agent goes back to the universal role.
+  for (const auto& agent :
+       db_.Query("SELECT id FROM agents WHERE home_role = ? AND role != ? AND "
+                 "state IN ('idle', 'stopped')",
+                 {universal, universal})) {
+    const auto id = agent.at("id").get<std::string>();
+    db_.Exec("UPDATE agents SET role = ? WHERE id = ?", {universal, id});
+    AppendEventLocked("agent", {{"id", id}, {"role", universal}});
+  }
+  // Agents of a role with fixed agents keep that role. The agents of a role
+  // that has no fixed agents now become agents on demand.
+  db_.Exec("UPDATE agents SET home_role = '' WHERE home_role NOT IN ('', ?) AND home_role NOT IN "
+           "(SELECT name FROM roles WHERE agents > 0)",
+           {universal});
+  db_.Exec("UPDATE agents SET home_role = role WHERE home_role = '' AND role IN "
+           "(SELECT name FROM roles WHERE agents > 0)");
+  for (const auto& agent :
+       db_.Query("SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND role NOT IN "
+                 "(SELECT name FROM roles) AND home_role != ? ORDER BY created_at, id",
+                 {universal})) {
+    remove(agent);
+  }
+  // One universal agent for each `office.agents` entry without a role. With
+  // universal agents, the office starts no agents on demand. A removed
+  // entry has no agent.
+  const bool uses_universal = UsesUniversalAgentsLocked();
+  std::set<std::int64_t> universal_slots;
+  for (const auto& row : db_.Query(
+           "SELECT slot FROM profiles WHERE role = '' AND removed = 0 ORDER BY slot")) {
+    universal_slots.insert(row.at("slot").get<std::int64_t>());
+  }
+  for (const auto& agent : db_.Query(
+           "SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND (home_role = '' OR "
+           "(home_role = ? AND (slot IS NULL OR slot NOT IN (SELECT slot FROM profiles WHERE "
+           "role = '' AND removed = 0))))",
+           {universal})) {
+    if (uses_universal || agent.at("home_role") == universal) {
       remove(agent);
     }
-    // One universal agent for each `office.agents` entry without a role. With
-    // universal agents, the office starts no agents on demand.
-    std::set<std::int64_t> universal_slots;
-    for (const auto& row : db_.Query("SELECT slot FROM profiles WHERE role = '' ORDER BY slot")) {
-      universal_slots.insert(row.at("slot").get<std::int64_t>());
+  }
+  for (const auto slot : universal_slots) {
+    if (!db_.QueryOne("SELECT id FROM agents WHERE home_role = ? AND slot = ?",
+                      {universal, I(slot)})) {
+      CreateAgentLocked(universal, universal, static_cast<int>(slot));
     }
-    for (const auto& agent : db_.Query(
-             "SELECT * FROM agents WHERE state IN ('idle', 'stopped') AND (home_role = '' OR "
-             "(home_role = ? AND (slot IS NULL OR slot NOT IN (SELECT slot FROM profiles WHERE "
-             "role = ''))))",
-             {universal})) {
-      if (!universal_slots.empty() || agent.at("home_role") == universal) {
+  }
+  for (const auto& role : db_.Query("SELECT name, agents FROM roles WHERE agents > 0")) {
+    const auto name = role.at("name").get<std::string>();
+    const auto wanted = role.at("agents").get<int>();
+    auto count =
+        db_.QueryOne("SELECT COUNT(*) AS n FROM agents WHERE role = ?", {name})->at("n").get<int>();
+    for (; count < wanted; ++count) {
+      CreateAgentLocked(name, name, std::nullopt);
+    }
+    if (count > wanted) {
+      // The newest free agents go first. A working extra agent goes when it is free.
+      for (const auto& agent :
+           db_.Query("SELECT * FROM agents WHERE role = ? AND state IN ('idle', 'stopped') "
+                     "ORDER BY created_at DESC, id DESC LIMIT ?",
+                     {name, I(count - wanted)})) {
         remove(agent);
       }
     }
-    for (const auto slot : universal_slots) {
-      if (!db_.QueryOne("SELECT id FROM agents WHERE home_role = ? AND slot = ?",
-                        {universal, I(slot)})) {
-        CreateAgentLocked(universal, universal, static_cast<int>(slot));
+    // The `office.agents` entries of the role go to its agents in order:
+    // the oldest agent gets the lowest slot. A runtime profile can so go to
+    // an older agent without a profile and not to the agent that it started.
+    const auto slots = db_.Query(
+        "SELECT slot FROM profiles WHERE role = ? AND removed = 0 ORDER BY slot", {name});
+    std::size_t next = 0;
+    for (const auto& agent : db_.Query(
+             "SELECT id, slot FROM agents WHERE role = ? ORDER BY created_at, id", {name})) {
+      const auto slot = next < slots.size() ? json(slots[next++].at("slot")) : json(nullptr);
+      if (agent.at("slot") != slot) {
+        db_.Exec("UPDATE agents SET slot = ? WHERE id = ?",
+                 {slot.is_null() ? V(nullptr) : I(slot.get<std::int64_t>()),
+                  agent.at("id").get<std::string>()});
       }
     }
-    for (const auto& role : db_.Query("SELECT name, agents FROM roles WHERE agents > 0")) {
-      const auto name = role.at("name").get<std::string>();
-      const auto wanted = role.at("agents").get<int>();
-      auto count =
-          db_.QueryOne("SELECT COUNT(*) AS n FROM agents WHERE role = ?", {name})->at("n").get<int>();
-      for (; count < wanted; ++count) {
-        CreateAgentLocked(name, name, std::nullopt);
-      }
-      if (count > wanted) {
-        // The newest free agents go first. A working extra agent goes when it is free.
-        for (const auto& agent :
-             db_.Query("SELECT * FROM agents WHERE role = ? AND state IN ('idle', 'stopped') "
-                       "ORDER BY created_at DESC, id DESC LIMIT ?",
-                       {name, I(count - wanted)})) {
-          remove(agent);
-        }
-      }
-      // The `office.agents` entries of the role go to its agents in order.
-      const auto slots =
-          db_.Query("SELECT slot FROM profiles WHERE role = ? ORDER BY slot", {name});
-      std::size_t next = 0;
-      for (const auto& agent : db_.Query(
-               "SELECT id, slot FROM agents WHERE role = ? ORDER BY created_at, id", {name})) {
-        const auto slot = next < slots.size() ? json(slots[next++].at("slot")) : json(nullptr);
-        if (agent.at("slot") != slot) {
-          db_.Exec("UPDATE agents SET slot = ? WHERE id = ?",
-                   {slot.is_null() ? V(nullptr) : I(slot.get<std::int64_t>()),
-                    agent.at("id").get<std::string>()});
-        }
-      }
-    }
-  });
+  }
 }
 
 void OfficeStore::RecoverAfterRestart() {
@@ -908,9 +1000,7 @@ std::optional<OfficeLease> OfficeStore::LeaseNextTask(int max_agents, int lease_
         }
       } else if (!agent) {
         const auto count = db_.QueryOne("SELECT COUNT(*) AS n FROM agents");
-        const auto universal = db_.QueryOne("SELECT COUNT(*) AS n FROM profiles WHERE role = ''");
-        if (count && count->at("n").get<int>() < max_agents && universal &&
-            universal->at("n").get<int>() == 0) {
+        if (count && count->at("n").get<int>() < max_agents && !UsesUniversalAgentsLocked()) {
           agent = CreateAgentLocked(role, "", std::nullopt);
         }
       }
@@ -1204,6 +1294,194 @@ std::optional<json> OfficeStore::Agent(const std::string& id) {
   return agent;
 }
 
+std::optional<json> OfficeStore::AddAgent(const OfficeRosterRequest& request) {
+  return Transaction([&]() -> std::optional<json> {
+    const auto& role = request.role();
+    std::optional<int> fixed_agents;
+    if (!role.empty()) {
+      // A role with fixed agents. A role whose runtime number went down to 0
+      // is still such a role while its override stays.
+      const auto row = db_.QueryOne(
+          "SELECT r.agents, o.role AS overridden FROM roles r LEFT JOIN role_agents o ON "
+          "o.role = r.name WHERE r.name = ? AND r.approved > 0",
+          {role});
+      if (!row || (row->at("agents").get<int>() <= 0 && row->at("overridden").is_null())) {
+        throw std::invalid_argument("role '" + role +
+                                    "' has no fixed agents: a new agent is universal or "
+                                    "belongs to a role with fixed agents");
+      }
+      fixed_agents = row->at("agents").get<int>();
+    }
+    // The agents and the runtime profiles that have no agent yet.
+    const auto roster = db_.QueryOne(
+        "SELECT (SELECT COUNT(*) FROM agents) + (SELECT COUNT(*) FROM profiles p WHERE "
+        "p.slot >= ? AND p.removed = 0 AND NOT EXISTS (SELECT 1 FROM agents a WHERE "
+        "a.slot = p.slot)) AS n",
+        {I(kFirstRuntimeSlot)});
+    if (roster->at("n").get<int>() >= kMaxRosterAgents) {
+      return std::nullopt;
+    }
+    const auto slot = NextRuntimeSlotLocked();
+    const auto& overrides = request.overrides();
+    db_.Exec("INSERT INTO profiles(slot, role, text, state, updated_at, source, overrides_json) "
+             "VALUES(?, ?, ?, 'pending', ?, 'runtime', ?)",
+             {I(slot), role, *request.text(), I(NowMs()),
+              overrides.is_object() ? V(overrides.dump()) : V(nullptr)});
+    AppendEventLocked("profile", {{"slot", slot}, {"state", "pending"}});
+    if (fixed_agents) {
+      SetRoleAgentsLocked(role, *fixed_agents + 1);
+    }
+    AppendEventLocked("roster", {{"op", "add"}, {"slot", slot}, {"role", role}});
+    ReconcileAgentsLocked();
+    const auto agent = db_.QueryOne("SELECT id FROM agents WHERE slot = ?", {I(slot)});
+    return json{{"slot", slot},
+                {"role", role},
+                {"agent", agent ? json(*AgentLocked(agent->at("id").get<std::string>()))
+                                : json(nullptr)}};
+  });
+}
+
+std::optional<json> OfficeStore::UpdateAgent(const std::string& id,
+                                             const OfficeRosterRequest& request) {
+  return Transaction([&]() -> std::optional<json> {
+    const auto agent = db_.QueryOne("SELECT slot FROM agents WHERE id = ?", {id});
+    if (!agent) {
+      return std::nullopt;
+    }
+    const auto slot = agent->at("slot");
+    if (slot.is_null() ||
+        !db_.QueryOne("SELECT slot FROM profiles WHERE slot = ?", {I(slot.get<std::int64_t>())})) {
+      throw std::invalid_argument("agent '" + id + "' has no profile slot");
+    }
+    const auto now = NowMs();
+    if (request.text()) {
+      // The model interprets the new text; the configured entry no longer
+      // changes this profile.
+      db_.Exec("UPDATE profiles SET text = ?, state = 'pending', profile_json = NULL, "
+               "error = '', attempts = 0, next_at = 0, source = 'runtime', updated_at = ? "
+               "WHERE slot = ?",
+               {*request.text(), I(now), I(slot.get<std::int64_t>())});
+      AppendEventLocked("profile", {{"slot", slot}, {"state", "pending"}});
+    }
+    if (request.has_overrides()) {
+      const auto& overrides = request.overrides();
+      db_.Exec("UPDATE profiles SET overrides_json = ?, updated_at = ? WHERE slot = ?",
+               {overrides.is_object() ? V(overrides.dump()) : V(nullptr), I(now),
+                I(slot.get<std::int64_t>())});
+    }
+    AppendEventLocked("roster", {{"op", "update"}, {"id", id}});
+    return AgentLocked(id);
+  });
+}
+
+bool OfficeStore::RemoveAgent(const std::string& id) {
+  return Transaction([&] {
+    const auto agent = db_.QueryOne("SELECT * FROM agents WHERE id = ?", {id});
+    if (!agent) {
+      return false;
+    }
+    // The runner of a leased task loses its lease, so its later writes change
+    // nothing. A goal task goes back to the board for another agent.
+    for (auto task :
+         db_.Query("SELECT * FROM tasks WHERE owner = ? AND state = 'leased'", {id})) {
+      if (task.at("kind") == "app") {
+        SetTaskStateLocked(task, "failed", "The agent left the office.");
+        continue;
+      }
+      db_.Exec("UPDATE tasks SET owner = NULL WHERE id = ?", {task.at("id").get<std::string>()});
+      task["owner"] = nullptr;
+      SetTaskStateLocked(task, "ready");
+    }
+    // A waiting or returned task of the agent goes to the next free agent.
+    db_.Exec("UPDATE tasks SET owner = NULL WHERE owner = ? AND state NOT IN "
+             "('done', 'failed', 'blocked', 'cancelled')",
+             {id});
+    const auto slot = agent->at("slot");
+    if (!slot.is_null()) {
+      // The slot of an `office.agents` entry stays as removed, so the entry
+      // does not start the agent again until its configured text changes. A
+      // text of the office API goes back to the configured text for that
+      // check. A runtime profile goes.
+      if (slot.get<std::int64_t>() >= kFirstRuntimeSlot) {
+        db_.Exec("DELETE FROM profiles WHERE slot = ?", {I(slot.get<std::int64_t>())});
+      } else {
+        db_.Exec("UPDATE profiles SET removed = 1, source = 'config', "
+                 "text = COALESCE(config_text, text), updated_at = ? WHERE slot = ?",
+                 {I(NowMs()), I(slot.get<std::int64_t>())});
+      }
+    }
+    // A role with fixed agents keeps one agent less. An extra agent that
+    // still worked after the number went down is not one of them.
+    const auto home_role = agent->at("home_role").get<std::string>();
+    if (!home_role.empty() && home_role != OfficeConfig::kUniversalRole) {
+      const auto role = db_.QueryOne(
+          "SELECT agents, (SELECT COUNT(*) FROM agents WHERE role = ?) AS present FROM roles "
+          "WHERE name = ? AND agents > 0",
+          {home_role, home_role});
+      if (role && role->at("present").get<int>() <= role->at("agents").get<int>()) {
+        SetRoleAgentsLocked(home_role, role->at("agents").get<int>() - 1);
+      }
+    }
+    db_.Exec("DELETE FROM agents WHERE id = ?", {id});
+    AppendEventLocked("agent", {{"id", id}, {"role", agent->at("role")}, {"removed", true}});
+    AppendEventLocked("roster", {{"op", "remove"}, {"id", id}});
+    return true;
+  });
+}
+
+json OfficeStore::LimitOverrides() {
+  std::lock_guard lock(mutex_);
+  json result = json::object();
+  for (const auto& row : db_.Query("SELECT name, value FROM limit_overrides ORDER BY name")) {
+    result[row.at("name").get<std::string>()] = row.at("value");
+  }
+  return result;
+}
+
+void OfficeStore::SetLimitOverrides(const json& overrides) {
+  static const std::map<std::string, int> kMaxValues{
+      {"max_active_workers", kMaxActiveWorkersOverride},
+      {"max_open_goals", kMaxOpenGoalsOverride}};
+  if (!overrides.is_object()) {
+    throw std::invalid_argument("the limits must be a JSON object");
+  }
+  for (const auto& [name, value] : overrides.items()) {
+    const auto max = kMaxValues.find(name);
+    if (max == kMaxValues.end()) {
+      throw std::invalid_argument("limit '" + name + "' cannot change at runtime");
+    }
+    if (!value.is_null() && (!value.is_number_integer() || value.get<std::int64_t>() < 1 ||
+                             value.get<std::int64_t>() > max->second)) {
+      throw std::invalid_argument(name + " must be null or a number from 1 to " +
+                                  std::to_string(max->second));
+    }
+  }
+  Transaction([&] {
+    std::int64_t changed = 0;
+    for (const auto& [name, value] : overrides.items()) {
+      if (value.is_null()) {
+        changed += db_.Exec("DELETE FROM limit_overrides WHERE name = ?", {name});
+      } else {
+        changed += db_.Exec(
+            "INSERT INTO limit_overrides(name, value, updated_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET value = excluded.value, "
+            "updated_at = excluded.updated_at WHERE value != excluded.value",
+            {name, I(value.get<std::int64_t>()), I(NowMs())});
+      }
+    }
+    if (changed > 0) {
+      AppendEventLocked("limits", overrides);
+    }
+  });
+}
+
+int OfficeStore::OpenGoals() {
+  std::lock_guard lock(mutex_);
+  const auto row = db_.QueryOne(
+      "SELECT COUNT(*) AS n FROM goals WHERE state NOT IN ('done', 'failed', 'cancelled')");
+  return row ? row->at("n").get<int>() : 0;
+}
+
 void OfficeStore::SetAgentRoom(const std::string& id, const std::string& room) {
   Transaction([&] {
     const auto agent = AgentLocked(id);
@@ -1252,6 +1530,10 @@ OfficeMessageResult OfficeStore::PostMessage(const std::string& goal_id,
   return Transaction([&]() -> OfficeMessageResult {
     if (recipient != "orchestrator" && !AgentLocked(recipient)) {
       return {false, "There is no agent '" + recipient + "'."};
+    }
+    // The runner of a removed agent can still finish its model call.
+    if (sender != "orchestrator" && !AgentLocked(sender)) {
+      return {false, "The agent '" + sender + "' left the office."};
     }
     if (recipient == sender) {
       return {false, "An agent cannot send a message to itself."};
@@ -1328,7 +1610,12 @@ json OfficeStore::CreateAction(const json& task, const std::string& agent_id,
                                const std::string& tool, const std::string& effect,
                                const json& arguments, const std::string& state,
                                const std::string& reason, const std::string& policy) {
-  return Transaction([&] {
+  return Transaction([&]() -> json {
+    // The runner of a removed agent can still finish its model call: its
+    // actions are not written.
+    if (!AgentLocked(agent_id)) {
+      return nullptr;
+    }
     const auto id = NextIdLocked("action");
     const auto now = NowMs();
     db_.Exec("INSERT INTO actions(id, goal_id, task_id, agent_id, tool, effect, arguments_json, "
@@ -1676,7 +1963,7 @@ json OfficeStore::Log(int limit) {
   json result = json::array();
   for (auto& row : db_.Query(
            "SELECT * FROM events WHERE kind IN ('message', 'action', 'approval', 'loop', 'goal', "
-           "'lease_expired') ORDER BY seq DESC LIMIT ?",
+           "'lease_expired', 'roster', 'limits') ORDER BY seq DESC LIMIT ?",
            {I(limit)})) {
     result.push_back(Decode(std::move(row)));
   }

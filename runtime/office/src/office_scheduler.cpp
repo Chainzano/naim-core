@@ -195,8 +195,9 @@ void OfficeScheduler::Tick() {
     }
   }
   // A leased application task takes a worker place too: its application runs
-  // the model call.
-  while (ActiveWorkers() < config_.limits.max_active_workers) {
+  // the model call. The office API can change the number of worker places.
+  const auto limits = config_.limits.WithOverrides(store_.LimitOverrides());
+  while (ActiveWorkers() < limits.max_active_workers) {
     auto lease = store_.LeaseNextTask(config_.limits.max_agents, config_.limits.lease_seconds);
     if (!lease) {
       break;
