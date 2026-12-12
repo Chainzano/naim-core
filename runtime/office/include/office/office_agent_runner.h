@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 #include <nlohmann/json.hpp>
 
@@ -37,6 +38,10 @@ class OfficeAgentRunner final {
   static constexpr std::size_t kNewestResultChars = 8000;
   static constexpr std::size_t kMinResultChars = 200;
   static constexpr std::size_t kHistoryChars = 12000;
+  // The office runs its own actions in seconds. The agent keeps its task
+  // during this time, up to kOfficeActionWaitMs (less than a lease).
+  static constexpr std::int64_t kOfficeActionWaitMs = 120000;
+  static constexpr std::int64_t kOfficeActionPollMs = 250;
 
  private:
   nlohmann::json BuildMessages(const nlohmann::json& task, const nlohmann::json& agent,
@@ -44,6 +49,9 @@ class OfficeAgentRunner final {
                                const nlohmann::json& mailbox,
                                const nlohmann::json& actions) const;
   std::string ToolList(const nlohmann::json& role_tools) const;
+  // Waits while the office runs the actions of the task. False when the
+  // actions did not end in kOfficeActionWaitMs.
+  bool WaitForOfficeActions(const std::string& task_id) const;
 
   OfficeStore& store_;
   OfficeModel& model_;

@@ -56,7 +56,16 @@ void OfficeReflectionExecutor::Step(const json& action) {
     }
   }
   try {
-    const auto result = tools_.Run(tool, arguments);
+    auto result = tools_.Run(tool, arguments);
+    for (int page = 1; scan && page < kScanPages && result.value("ok", true) &&
+                       !result.value("done", true) &&
+                       result.value("without_relations", 0) == 0 &&
+                       result.value("without_catalog", 0) == 0 &&
+                       !result.value("next", std::string()).empty();
+         ++page) {
+      arguments["after"] = result.at("next");
+      result = tools_.Run(tool, arguments);
+    }
     if (scan && result.value("ok", true)) {
       // At the end of the vault the next scan starts again at the first record.
       store_.SetMetaValue(kScanCursorKey,

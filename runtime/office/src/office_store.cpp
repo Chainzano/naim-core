@@ -1704,6 +1704,15 @@ json OfficeStore::TaskActions(const std::string& task_id) {
   return result;
 }
 
+bool OfficeStore::HasOpenActions(const std::string& task_id) {
+  std::lock_guard lock(mutex_);
+  return db_
+      .QueryOne("SELECT id FROM actions WHERE task_id = ? AND "
+                "state IN ('approved', 'checking', 'awaiting_user') LIMIT 1",
+                {task_id})
+      .has_value();
+}
+
 bool OfficeStore::CompleteAction(const std::string& id, bool ok, const json& result,
                                  const std::string& executor) {
   const auto completed = Transaction([&] {

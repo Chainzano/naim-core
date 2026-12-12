@@ -232,6 +232,8 @@ class OfficeStore final {
   nlohmann::json Actions(const std::string& state, int limit);
   std::optional<nlohmann::json> Action(const std::string& id);
   nlohmann::json TaskActions(const std::string& task_id);
+  // True while an action of the task waits for a decision or for its run.
+  bool HasOpenActions(const std::string& task_id);
   // Completes an approved action of `executor` (app or office).
   bool CompleteAction(const std::string& id, bool ok, const nlohmann::json& result,
                       const std::string& executor);

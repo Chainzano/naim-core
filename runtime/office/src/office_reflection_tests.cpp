@@ -1,9 +1,12 @@
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -175,7 +178,10 @@ void OfficeActionsStayInTheOffice() {
   ScriptedTools tools;
   OfficeReflectionExecutor executor(store, tools);
   // The first scan starts at the first record and keeps the cursor.
-  tools.answers.push_back({{"items", json::array()}, {"next", "heads:b-7"}, {"done", false}});
+  tools.answers.push_back({{"items", json::array({{{"block_id", "b-3"}}})},
+                           {"without_relations", 1},
+                           {"next", "heads:b-7"},
+                           {"done", false}});
   auto next = store.NextOfficeAction();
   Expect(next && next->at("id") == scan.at("id"), "the executor did not get the scan");
   executor.Run(*next);
@@ -194,8 +200,30 @@ void OfficeActionsStayInTheOffice() {
          "the scan did not continue at the cursor");
   Expect(store.MetaValue(OfficeReflectionExecutor::kScanCursorKey).empty(),
          "the cursor did not go back after the end of the vault");
+  // Pages without records to change cost no turn: one scan reads on to the
+  // first page with a record without relations or catalog hints.
+  const auto pages = store.CreateAction(lease->task, agent, "naim_knowledge_scan", "read",
+                                        json::object(), "approved", "", "automatic read");
+  tools.answers.push_back({{"items", json::array()}, {"next", "heads:c-1"}, {"done", false}});
+  tools.answers.push_back({{"items", json::array({{{"block_id", "c-2"}}})},
+                           {"without_relations", 0},
+                           {"without_catalog", 0},
+                           {"next", "heads:c-2"},
+                           {"done", false}});
+  tools.answers.push_back({{"items", json::array({{{"block_id", "c-3"}}})},
+                           {"without_catalog", 1},
+                           {"next", "heads:c-3"},
+                           {"done", false}});
+  executor.Run(*store.NextOfficeAction());
+  Expect(tools.calls.size() == 5 && tools.calls.at(3).second.at("after") == "heads:c-1" &&
+             tools.calls.at(4).second.at("after") == "heads:c-2",
+         "the scan did not read on to the page with records to change");
+  Expect(store.Action(pages.at("id").get<std::string>())->at("result").at("items").size() == 1 &&
+             store.MetaValue(OfficeReflectionExecutor::kScanCursorKey) == "heads:c-3",
+         "the scan lost the records to change or the cursor of the last page");
 
   // A failed tool fails the action with the reason.
+  tools.calls.clear();
   const auto read = store.CreateAction(lease->task, agent, "naim_knowledge_read", "read",
                                        {{"block_id", "b-1"}}, "approved", "", "automatic read");
   tools.answers.push_back("HTTP 400: the record is not visible to this plane");
@@ -380,6 +408,79 @@ void AgentWorksInTheModuleRoom() {
   std::filesystem::remove(path);
 }
 
+// A model that asks for one office action and then ends the task. It keeps
+// the room of the agent at each call.
+class OfficeActionModel final : public naim::office::OfficeModel {
+ public:
+  explicit OfficeActionModel(OfficeStore& store) : store_(store) {}
+  OfficeModelReply Complete(const json&, const std::string&, int, const json&) override {
+    for (const auto& agent : store_.Agents()) {
+      if (agent.at("state") == "working") {
+        rooms.push_back(agent.at("room").get<std::string>());
+      }
+    }
+    const json answer =
+        rooms.size() == 1
+            ? json{{"status", "continue"},
+                   {"actions", json::array({{{"tool", "naim_knowledge_scan"},
+                                             {"arguments", json::object()}}})}}
+            : json{{"status", "done"}, {"result", "The vault is in order."}};
+    return OfficeModelReply{answer, answer.dump(), 10};
+  }
+
+  std::vector<std::string> rooms;
+
+ private:
+  OfficeStore& store_;
+};
+
+// While the office runs the action of a reflection agent, the agent keeps
+// its task and stays in the room of its module.
+void AgentKeepsTaskDuringOfficeActions() {
+  const auto path = TempDb("keep-task");
+  const auto config = ReflectionConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.CreateGoal("Reflection", OfficeReflectionCatalog::kKnowledgeOrigin, nullptr,
+                   json::array({{{"key", "curate"}, {"title", "Curate"}, {"goal", "curate"},
+                                 {"role", "knowledge-curator"}}}));
+  const auto lease = store.LeaseNextTask(4, 30);
+  Expect(lease.has_value(), "the curator task was not leased");
+  const auto task_id = lease->task.at("id").get<std::string>();
+  const auto agent_id = lease->agent.at("id").get<std::string>();
+  OfficeActionModel model(store);
+  const naim::office::OfficePolicy policy(config);
+  naim::office::OfficeAgentRunner runner(store, model, config, policy);
+  std::thread work([&] { runner.Run(*lease); });
+
+  std::optional<json> action;
+  for (int i = 0; i < 200 && !action; ++i) {
+    action = store.NextOfficeAction();
+    if (!action) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
+  bool kept = false;
+  if (action) {
+    const auto task = store.Task(task_id);
+    for (const auto& agent : store.Agents()) {
+      kept = kept || (agent.at("id") == agent_id && agent.at("state") == "working" &&
+                      agent.at("room") == "knowledge" && task &&
+                      task->at("state") == "leased");
+    }
+    ScriptedTools tools;
+    tools.answers.push_back({{"items", json::array()}, {"next", ""}, {"done", true}});
+    OfficeReflectionExecutor(store, tools).Run(*action);
+  }
+  work.join();
+  Expect(action.has_value(), "the agent did not ask for the office action");
+  Expect(kept, "the agent did not keep its task and room during the office action");
+  Expect(store.Task(task_id)->at("state") == "done", "the task did not end");
+  Expect(model.rooms == std::vector<std::string>{"knowledge", "knowledge"},
+         "the agent left the module room between the turns");
+  std::filesystem::remove(path);
+}
+
 // naim_result_part: each role reads the parts of the long results of its own
 // task; the office runs the tool itself.
 void ResultPartsOfOwnTask() {
@@ -445,6 +546,7 @@ int office_reflection_tests() {
   CatalogFollowsModules();
   OfficeActionsStayInTheOffice();
   ResultPartsOfOwnTask();
+  AgentKeepsTaskDuringOfficeActions();
   SkillFixWaitsForTheJob();
   RegularGoals();
   AgentWorksInTheModuleRoom();
