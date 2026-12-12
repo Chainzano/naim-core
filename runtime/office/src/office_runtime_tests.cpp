@@ -22,6 +22,7 @@
 #include "office/office_goal_card.h"
 #include "office/office_orchestrator.h"
 #include "office/office_policy.h"
+#include "office/office_roster_request.h"
 #include "office/office_server.h"
 #include "office/office_store.h"
 #include "office/office_text.h"
@@ -1267,6 +1268,586 @@ void GoalCards() {
   std::filesystem::remove(path);
 }
 
+// The agent with a profile slot, or null.
+json AgentOfSlot(OfficeStore& store, int slot) {
+  for (const auto& agent : store.Agents()) {
+    if (agent.at("slot") == slot) {
+      return agent;
+    }
+  }
+  return nullptr;
+}
+
+std::optional<json> FailedRosterRequest(const json& body, bool new_agent) {
+  try {
+    if (new_agent) {
+      naim::office::OfficeRosterRequest::ForNewAgent(body);
+    } else {
+      naim::office::OfficeRosterRequest::ForChange(body);
+    }
+  } catch (const std::invalid_argument& error) {
+    return json(error.what());
+  }
+  return std::nullopt;
+}
+
+// The roster at runtime: a runtime universal agent stays after a reconcile
+// and a restart, a removed `office.agents` entry does not come back until its
+// text changes, and a change of an entry wins over the configuration.
+void RuntimeRoster() {
+  using naim::office::OfficeRosterRequest;
+  const auto path = TempDb("roster");
+  const auto make = [](const json& agents) {
+    return OfficeConfig::FromJson(
+        json{{"roles", json::array({{{"name", "audit"}, {"prompt", "You check."},
+                                     {"agents", 1}}})},
+             {"agents", agents}},
+        {"infer"});
+  };
+  const json entries = json::array({{{"text", "Mia: cheerful."}},
+                                    {{"role", "audit"}, {"text", "Strict auditor."}},
+                                    {{"text", "Leo: calm."}}});
+  const auto config = make(entries);
+
+  Expect(FailedRosterRequest(json::object(), true).has_value() &&
+             FailedRosterRequest({{"text", " \n "}}, true).has_value() &&
+             FailedRosterRequest({{"text", std::string(2001, 'x')}}, true).has_value() &&
+             FailedRosterRequest({{"text", "x"}, {"role", 5}}, true).has_value() &&
+             FailedRosterRequest({{"text", "x"}, {"overrides", "red"}}, true).has_value() &&
+             FailedRosterRequest({{"text", "x"},
+                                  {"overrides", {{"note", std::string(4100, 'x')}}}},
+                                 true)
+                 .has_value() &&
+             FailedRosterRequest(json::object(), false).has_value() &&
+             FailedRosterRequest({{"text", "x"}, {"role", "audit"}}, false).has_value() &&
+             !FailedRosterRequest({{"overrides", nullptr}}, false).has_value(),
+         "a roster request was not checked");
+  const auto trimmed = OfficeRosterRequest::ForNewAgent({{"text", "  Zoe: quiet.\n"}});
+  Expect(trimmed.text() == "Zoe: quiet." && trimmed.role().empty() && !trimmed.has_overrides(),
+         "a roster request was not read");
+
+  std::string leo;
+  std::string zoe;
+  {
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.SyncProfiles(config.agents);
+    store.ReconcileAgents();
+    Expect(store.Agents().size() == 3, "the configured agents did not start");
+    const auto added = store.AddAgent(OfficeRosterRequest::ForNewAgent(
+        {{"text", " Zoe: quiet. "}, {"overrides", {{"name", "Zoe"}, {"home_room", "library"}}}}));
+    Expect(added.has_value(), "the runtime agent was not added");
+    // The add starts the agent of the new slot in the same call.
+    Expect(added->at("slot") == OfficeStore::kFirstRuntimeSlot && added->at("role") == "" &&
+               added->at("agent").at("slot") == OfficeStore::kFirstRuntimeSlot,
+           "the runtime agent did not get the first runtime slot: " + added->dump());
+    store.ReconcileAgents();
+    const auto agent = AgentOfSlot(store, OfficeStore::kFirstRuntimeSlot);
+    Expect(store.Agents().size() == 4 && !agent.is_null() && agent.at("home_role") == "universal" &&
+               agent.at("profile_source") == "runtime" &&
+               agent.at("profile_text") == "Zoe: quiet." &&
+               agent.at("profile_state") == "pending" &&
+               agent.at("overrides").at("name") == "Zoe",
+           "the runtime universal agent was not started: " + agent.dump());
+    zoe = agent.at("id").get<std::string>();
+    Expect(AgentOfSlot(store, 0).at("profile_source") == "config" &&
+               AgentOfSlot(store, 0).at("overrides").is_null(),
+           "a configured agent has the wrong profile source");
+
+    leo = AgentOfSlot(store, 2).at("id").get<std::string>();
+    Expect(store.RemoveAgent(leo) && !store.RemoveAgent(leo) && !store.RemoveAgent("agent-none"),
+           "the removal of an agent is wrong");
+    store.ReconcileAgents();
+    Expect(store.Agents().size() == 3 && AgentOfSlot(store, 2).is_null(),
+           "the removed configured agent came back");
+  }
+  {
+    // A restart with the same configuration.
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    store.SyncProfiles(config.agents);
+    store.RecoverAfterRestart();
+    store.ReconcileAgents();
+    const auto runtime_agent = AgentOfSlot(store, OfficeStore::kFirstRuntimeSlot);
+    Expect(store.Agents().size() == 3 && AgentOfSlot(store, 2).is_null() &&
+               !runtime_agent.is_null() && runtime_agent.at("id") == zoe,
+           "the roster did not survive the restart: " + store.Agents().dump());
+    // The removed entry gets no profile job.
+    store.SetProfile(0, "Mia: cheerful.", json{{"name", "Mia"}});
+    store.SetProfile(1, "Strict auditor.", json{{"name", "Rex"}});
+    const auto job = store.NextProfileJob();
+    Expect(job && job->at("slot") == OfficeStore::kFirstRuntimeSlot,
+           "the next profile job is not the runtime agent");
+    // A second runtime agent gets the next slot.
+    Expect(store.AddAgent(OfficeRosterRequest::ForNewAgent({{"text", "Ivy"}}))->at("slot") ==
+               OfficeStore::kFirstRuntimeSlot + 1,
+           "the runtime slots are not in order");
+
+    // A changed text of the entry brings the removed agent back.
+    auto changed = entries;
+    changed[2]["text"] = "Leo: calm, likes tea.";
+    store.SyncProfiles(make(changed).agents);
+    store.ReconcileAgents();
+    const auto back = AgentOfSlot(store, 2);
+    Expect(store.Agents().size() == 5 && !back.is_null() && back.at("id") != leo &&
+               back.at("profile_text") == "Leo: calm, likes tea.",
+           "a changed entry did not bring the agent back");
+
+    // A change through the API wins over the configured entry.
+    const auto mia = AgentOfSlot(store, 0).at("id").get<std::string>();
+    const auto updated =
+        store.UpdateAgent(mia, OfficeRosterRequest::ForChange({{"text", "Mia: loud."}}));
+    Expect(updated && updated->at("profile_text") == "Mia: loud." &&
+               updated->at("profile_state") == "pending" &&
+               updated->at("profile_source") == "runtime" && updated->at("profile").is_null(),
+           "the text of the agent did not change");
+    store.SyncProfiles(make(changed).agents);
+    Expect(AgentOfSlot(store, 0).at("profile_text") == "Mia: loud.",
+           "the configuration replaced a change of the API");
+    const auto cleared =
+        store.UpdateAgent(zoe, OfficeRosterRequest::ForChange({{"overrides", nullptr}}));
+    Expect(cleared && cleared->at("overrides").is_null() &&
+               cleared->at("profile_text") == "Zoe: quiet.",
+           "null did not clear the overrides");
+    Expect(!store.UpdateAgent("agent-none", OfficeRosterRequest::ForChange({{"text", "x"}})),
+           "an unknown agent was changed");
+    // The runtime agent goes with its profile.
+    Expect(store.RemoveAgent(zoe), "the runtime agent was not removed");
+    store.ReconcileAgents();
+    Expect(AgentOfSlot(store, OfficeStore::kFirstRuntimeSlot).is_null() &&
+               store.Agents().size() == 4,
+           "the runtime agent came back");
+    const auto log = store.Log(100);
+    Expect(std::count_if(log.begin(), log.end(),
+                         [](const json& event) { return event.at("kind") == "roster"; }) == 6,
+           "the log does not have the roster events");
+
+    // An entry with a text of the API that is then removed waits for a change
+    // of its configured text, not of the API text.
+    Expect(store.RemoveAgent(mia), "the changed configured agent was not removed");
+    store.SyncProfiles(make(changed).agents);
+    store.ReconcileAgents();
+    Expect(AgentOfSlot(store, 0).is_null() && store.Agents().size() == 3,
+           "the removed agent with a text of the API came back without a change");
+    auto changed_again = changed;
+    changed_again[0]["text"] = "Mia: cheerful, sings.";
+    store.SyncProfiles(make(changed_again).agents);
+    store.ReconcileAgents();
+    const auto mia_back = AgentOfSlot(store, 0);
+    Expect(!mia_back.is_null() && mia_back.at("profile_text") == "Mia: cheerful, sings." &&
+               mia_back.at("profile_source") == "config" && store.Agents().size() == 4,
+           "a new configured text did not bring the removed agent back: " + mia_back.dump());
+  }
+  std::filesystem::remove(path);
+}
+
+// A removed agent loses its leases: the goal task goes back to the board for
+// another agent, the application task fails, and a waiting task loses its
+// owner.
+void RosterRemovalLeases() {
+  const auto path = TempDb("roster-leases");
+  auto config = TestConfig();
+  config.agents = {{"", "Mia"}, {"", "Leo"}, {"", "Ada"}};
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.SyncProfiles(config.agents);
+  store.ReconcileAgents();
+  const auto goal_id = store.CreateGoal("Find facts", "test", nullptr,
+                                        json::array({{{"key", "facts"}, {"title", "Facts"},
+                                                      {"goal", "Find facts"},
+                                                      {"role", "researcher"}}}))
+                           .at("id")
+                           .get<std::string>();
+  const auto task_id = TaskId(store, goal_id, "facts");
+  const auto lease = store.LeaseNextTask(4, 30);
+  Expect(lease && lease->task.at("id") == task_id, "the goal task was not leased");
+  const auto first = lease->agent.at("id").get<std::string>();
+  Expect(store.RemoveAgent(first), "the working agent was not removed");
+  const auto returned = store.Task(task_id);
+  Expect(returned->at("state") == "ready" && returned->at("owner").is_null() &&
+             returned->at("lease_id").is_null(),
+         "the leased task did not go back to the board: " + returned->dump());
+  Expect(!store.RenewLease(task_id, lease->lease_id, 30) &&
+             !store.FinishLease(task_id, lease->lease_id, "done", "late"),
+         "the lease of the removed agent still works");
+  // The runner of the removed agent ends its model call: it writes no action
+  // and no message.
+  Expect(store.CreateAction(lease->task, first, "web_search", "read", {{"q", "x"}}, "approved",
+                            "", "")
+                 .is_null() &&
+             store.TaskActions(task_id).empty(),
+         "the removed agent wrote an action");
+  const auto message = store.PostMessage(goal_id, task_id, first, "orchestrator", "question",
+                                         "Which source?", config.limits);
+  Expect(!message.delivered && store.Agent(first) == std::nullopt,
+         "the removed agent sent a message");
+  const auto next = store.LeaseNextTask(4, 30);
+  Expect(next && next->task.at("id") == task_id && next->agent.at("id") != first,
+         "another agent did not take the task");
+
+  // The task waits for an answer and keeps its owner; the owner leaves.
+  const auto second = next->agent.at("id").get<std::string>();
+  Expect(store.FinishLease(task_id, next->lease_id, "waiting_answer"), "the task did not wait");
+  Expect(store.Task(task_id)->at("owner") == second, "the waiting task lost its owner");
+  Expect(store.RemoveAgent(second), "the owner was not removed");
+  Expect(store.Task(task_id)->at("owner").is_null() &&
+             store.Task(task_id)->at("state") == "waiting_answer",
+         "the waiting task kept the removed owner");
+
+  // An application task fails when its agent leaves.
+  const auto app = store.CreateAppTask("writer", "Write", "test").at("id").get<std::string>();
+  const auto app_lease = store.LeaseNextTask(4, 30);
+  Expect(app_lease && app_lease->task.at("id") == app, "the application task was not leased");
+  Expect(store.RemoveAgent(app_lease->agent.at("id").get<std::string>()),
+         "the agent of the application task was not removed");
+  const auto failed = store.WaitAppTask(app, 0);
+  Expect(failed && failed->at("state") == "failed" &&
+             failed->at("result") == "The agent left the office.",
+         "the application task did not fail: " + failed->dump());
+  Expect(!store.FinishAppTask(app, app_lease->lease_id, true, "late"),
+         "the lease of the application task still works");
+  Expect(store.Agents().empty(), "an agent stayed");
+
+  // All universal agents are removed: the office stays an office of
+  // universal agents, so no agent starts on demand and none comes back.
+  store.CreateGoal("More facts", "test", nullptr,
+                   json::array({{{"key", "more"}, {"title", "More"}, {"goal", "More facts"},
+                                 {"role", "researcher"}}}));
+  Expect(!store.LeaseNextTask(4, 30) && store.Agents().empty(),
+         "an agent started on demand after the removal of the universal agents");
+  store.ReconcileAgents();
+  store.SyncRoles(config.CatalogRoles());
+  store.SyncProfiles(config.agents);
+  store.ReconcileAgents();
+  Expect(!store.LeaseNextTask(4, 30) && store.Agents().empty(),
+         "a reconcile started agents again: " + store.Agents().dump());
+  std::filesystem::remove(path);
+}
+
+// A removed agent of a role with fixed agents that has an `office.agents`
+// entry: the entry stays as removed and the role keeps one agent less, also
+// after a sync of the same configuration.
+void RosterFixedRoleSeed() {
+  using naim::office::OfficeRosterRequest;
+  const auto path = TempDb("roster-fixed-seed");
+  const auto config = OfficeConfig::FromJson(
+      json{{"roles", json::array({{{"name", "audit"}, {"prompt", "You check."}, {"agents", 2}}})},
+           {"agents", json::array({{{"role", "audit"}, {"text", "Rex: strict."}}})}},
+      {"infer"});
+  OfficeStore store(path);
+  const auto audit_agents = [&] {
+    const auto agents = store.Agents();
+    std::vector<json> result;
+    for (const auto& agent : agents) {
+      if (agent.at("role") == "audit") {
+        result.push_back(agent);
+      }
+    }
+    return result;
+  };
+  const auto sync = [&] {
+    store.SyncRoles(config.CatalogRoles());
+    store.SyncProfiles(config.agents);
+    store.ReconcileAgents();
+  };
+  sync();
+  const auto rex = AgentOfSlot(store, 0);
+  Expect(audit_agents().size() == 2 && !rex.is_null() && rex.at("role") == "audit",
+         "the audit agents did not start: " + store.Agents().dump());
+  Expect(store.RemoveAgent(rex.at("id").get<std::string>()), "the audit agent was not removed");
+  store.ReconcileAgents();
+  Expect(audit_agents().size() == 1 && store.Role("audit")->at("agents") == 1 &&
+             AgentOfSlot(store, 0).is_null() && audit_agents()[0].at("slot").is_null(),
+         "the removal of the audit agent with an entry is wrong: " + store.Agents().dump());
+  sync();
+  Expect(audit_agents().size() == 1 && store.Role("audit")->at("agents") == 1 &&
+             AgentOfSlot(store, 0).is_null() && !store.NextProfileJob(),
+         "a sync of the same configuration brought the removed audit agent back");
+  std::filesystem::remove(path);
+}
+
+// An office database of an older release: the store adds the new columns
+// and tables, and the agents and profiles stay.
+void RosterSchemaMigration() {
+  using naim::office::OfficeRosterRequest;
+  const auto path = TempDb("roster-migration");
+  {
+    OfficeDatabase db(path);
+    db.ExecScript(R"SQL(
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE roles(
+  name TEXT PRIMARY KEY, prompt TEXT NOT NULL, tools_json TEXT NOT NULL,
+  source TEXT NOT NULL, approved INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 100, agents INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE agents(
+  id TEXT PRIMARY KEY, role TEXT NOT NULL, state TEXT NOT NULL, task_id TEXT,
+  room TEXT NOT NULL, heartbeat_at INTEGER NOT NULL, tokens INTEGER NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  home_role TEXT NOT NULL DEFAULT '', slot INTEGER);
+CREATE TABLE profiles(
+  slot INTEGER PRIMARY KEY, role TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL,
+  profile_json TEXT, error TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+  next_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+INSERT INTO meta(key, value) VALUES('next_agent', '2');
+INSERT INTO meta(key, value) VALUES('next_profile_slot', 'damaged');
+INSERT INTO agents(id, role, state, room, heartbeat_at, created_at, home_role, slot)
+  VALUES('agent-1', 'universal', 'idle', 'agent:agent-1', 1, 1, 'universal', 0);
+INSERT INTO profiles(slot, role, text, state, profile_json, updated_at)
+  VALUES(0, '', 'Mia: cheerful.', 'ready', '{"name":"Mia"}', 1);
+)SQL");
+  }
+  OfficeStore store(path);
+  {
+    OfficeDatabase check(path);
+    std::set<std::string> columns;
+    for (const auto& row : check.Query("PRAGMA table_info(profiles)")) {
+      columns.insert(row.at("name").get<std::string>());
+    }
+    for (const auto* column : {"source", "removed", "overrides_json", "config_text"}) {
+      Expect(columns.contains(column), std::string("the profiles have no column ") + column);
+    }
+    for (const auto* table : {"role_agents", "limit_overrides"}) {
+      Expect(check.QueryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                            {std::string(table)})
+                 .has_value(),
+             std::string("the store did not make the table ") + table);
+    }
+  }
+  const auto agents = store.Agents();
+  Expect(agents.size() == 1 && agents.at(0).at("id") == "agent-1" &&
+             agents.at(0).at("profile_source") == "config" &&
+             agents.at(0).at("profile").at("name") == "Mia" &&
+             agents.at(0).at("overrides").is_null(),
+         "the agents of the older database did not load: " + agents.dump());
+  const auto config = OfficeConfig::FromJson(
+      json{{"agents", json::array({{{"text", "Mia: cheerful."}}})}}, {"infer"});
+  store.SyncRoles(config.CatalogRoles());
+  store.SyncProfiles(config.agents);
+  store.ReconcileAgents();
+  Expect(store.Agents().size() == 1 && AgentOfSlot(store, 0).at("id") == "agent-1" &&
+             AgentOfSlot(store, 0).at("profile_state") == "ready",
+         "the sync changed the profile of the older database");
+  // A damaged slot counter does not stop the add.
+  const auto added = store.AddAgent(OfficeRosterRequest::ForNewAgent({{"text", "Zoe"}}));
+  Expect(added && added->at("slot") == OfficeStore::kFirstRuntimeSlot,
+         "the add with a damaged slot counter failed");
+  std::filesystem::remove(path);
+}
+
+// Runtime agents of a role with fixed agents: the number of the role follows
+// the roster and survives a sync of the same catalog; a new configured number
+// drops the runtime number.
+void RosterFixedRole() {
+  using naim::office::OfficeRosterRequest;
+  const auto path = TempDb("roster-fixed");
+  const auto catalog = [](int audit) {
+    return OfficeConfig::FromJson(
+               json{{"roles", json::array({{{"name", "audit"}, {"prompt", "You check."},
+                                            {"agents", audit}}})}},
+               {"infer"})
+        .CatalogRoles();
+  };
+  OfficeStore store(path);
+  const auto audit_agents = [&] {
+    const auto agents = store.Agents();
+    std::vector<json> result;
+    for (const auto& agent : agents) {
+      if (agent.at("role") == "audit") {
+        result.push_back(agent);
+      }
+    }
+    return result;
+  };
+  store.SyncRoles(catalog(1));
+  store.ReconcileAgents();
+  Expect(audit_agents().size() == 1, "the fixed role did not start its agent");
+
+  const auto added =
+      store.AddAgent(OfficeRosterRequest::ForNewAgent({{"text", "Second auditor"}, {"role", "audit"}}));
+  Expect(added && added->at("role") == "audit" && store.Role("audit")->at("agents") == 2,
+         "the role did not get one agent more");
+  store.ReconcileAgents();
+  Expect(audit_agents().size() == 2, "the second agent of the role did not start");
+  store.SyncRoles(catalog(1));
+  store.ReconcileAgents();
+  Expect(store.Role("audit")->at("agents") == 2 && audit_agents().size() == 2,
+         "a sync of the same catalog dropped the runtime number");
+
+  bool refused = false;
+  try {
+    store.AddAgent(OfficeRosterRequest::ForNewAgent({{"text", "x"}, {"role", "writer"}}));
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Expect(refused, "an agent of a role without fixed agents was added");
+
+  for (const auto& agent : audit_agents()) {
+    Expect(store.RemoveAgent(agent.at("id").get<std::string>()), "an audit agent was not removed");
+  }
+  store.ReconcileAgents();
+  Expect(audit_agents().empty() && store.Role("audit")->at("agents") == 0,
+         "the role did not keep zero agents");
+  store.SyncRoles(catalog(1));
+  store.ReconcileAgents();
+  Expect(audit_agents().empty(), "a sync of the same catalog started the removed agents");
+  store.AddAgent(OfficeRosterRequest::ForNewAgent({{"text", "Back"}, {"role", "audit"}}));
+  store.ReconcileAgents();
+  Expect(audit_agents().size() == 1, "the role at zero agents did not take a new agent");
+
+  // A new configured number replaces the runtime number.
+  store.SyncRoles(catalog(3));
+  store.ReconcileAgents();
+  Expect(store.Role("audit")->at("agents") == 3 && audit_agents().size() == 3,
+         "a new configured number did not drop the runtime number");
+  std::filesystem::remove(path);
+}
+
+// The runtime limits: the overrides change the limits in use, a full queue
+// refuses a new goal, and null removes an override.
+void RosterLimits() {
+  const auto path = TempDb("roster-limits");
+  naim::office::OfficeRuntimeConfig config;
+  config.plane_name = "office-test";
+  config.plane_runtime_token = kTestToken;
+  config.db_path = path;
+  config.office = TestConfig();
+  const auto configured = config.office.limits;
+  naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>());
+  auto limits = Call(server, "GET", "/v1/office/limits");
+  Expect(limits.at("limits").at("max_active_workers") == 2 &&
+             limits.at("limits").at("max_open_goals") == 0 && limits.at("limit_overrides").empty(),
+         "the limits without overrides are wrong: " + limits.dump());
+  Call(server, "POST", "/v1/office/limits", {{"max_active_workers", 17}}, 400);
+  Call(server, "POST", "/v1/office/limits", {{"max_open_goals", 0}}, 400);
+  Call(server, "POST", "/v1/office/limits", {{"max_open_goals", "2"}}, 400);
+  Call(server, "POST", "/v1/office/limits", {{"max_agents", 3}}, 400);
+  limits = Call(server, "POST", "/v1/office/limits",
+                {{"max_active_workers", 5}, {"max_open_goals", 2}});
+  Expect(limits.at("limits").at("max_active_workers") == 5 &&
+             limits.at("limits").at("max_open_goals") == 2 &&
+             limits.at("limit_overrides") == json{{"max_active_workers", 5}, {"max_open_goals", 2}},
+         "the overrides were not applied: " + limits.dump());
+  // The same value again changes nothing and writes no event.
+  Call(server, "POST", "/v1/office/limits", {{"max_active_workers", 5}});
+  Expect(configured.WithOverrides(server.store().LimitOverrides()).max_active_workers == 5,
+         "the scheduler does not get the worker override");
+  const auto settings = Call(server, "GET", "/v1/office").at("settings");
+  Expect(settings.at("limits").at("max_active_workers") == 5 &&
+             settings.at("limit_overrides").at("max_open_goals") == 2,
+         "the office state does not show the limits in use");
+
+  Call(server, "POST", "/v1/office/goals", {{"text", "First"}}, 201);
+  Call(server, "POST", "/v1/office/goals", {{"text", "Second"}}, 201);
+  const auto full = Call(server, "POST", "/v1/office/goals", {{"text", "Third"}}, 429);
+  Expect(full.at("error") == "office_queue_full", "the full queue gave the wrong error");
+  Expect(server.store().OpenGoals() == 2, "the open goals are not counted");
+
+  limits = Call(server, "POST", "/v1/office/limits", {{"max_open_goals", nullptr}});
+  Expect(limits.at("limits").at("max_open_goals") == 0 &&
+             limits.at("limit_overrides") == json{{"max_active_workers", 5}},
+         "null did not remove the override: " + limits.dump());
+  Call(server, "POST", "/v1/office/goals", {{"text", "Third"}}, 201);
+  limits = Call(server, "POST", "/v1/office/limits", {{"max_active_workers", nullptr}});
+  Expect(limits.at("limits").at("max_active_workers") == 2 && limits.at("limit_overrides").empty(),
+         "the worker override was not removed");
+  const auto log = Call(server, "GET", "/v1/office/log").at("log");
+  Expect(std::count_if(log.begin(), log.end(),
+                       [](const json& event) { return event.at("kind") == "limits"; }) == 3,
+         "the log does not have the limit events");
+  std::filesystem::remove(path);
+}
+
+// The roster routes of the office API.
+void RosterRoutes() {
+  const auto path = TempDb("roster-routes");
+  naim::office::OfficeRuntimeConfig config;
+  config.plane_name = "office-test";
+  config.plane_runtime_token = kTestToken;
+  config.db_path = path;
+  config.office = TestConfig();
+  config.office.roles.push_back(OfficeConfig::Role{"audit", "You check.", {}, 50, 1});
+  config.office.agents = {{"", "Mia: cheerful."}};
+  // The scheduler does not run: only the requests of the test change the
+  // office.
+  naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>());
+  server.store().ReconcileAgents();
+  const auto audit_agents = [&] {
+    std::vector<json> result;
+    // Keep the state: a loop over a member of a temporary reads freed memory.
+    const auto state = Call(server, "GET", "/v1/office");
+    for (const auto& agent : state.at("agents")) {
+      if (agent.at("role") == "audit") {
+        result.push_back(agent);
+      }
+    }
+    return result;
+  };
+  // The configured audit agent has no `office.agents` entry, so it has no
+  // profile slot and its profile cannot change.
+  const auto configured_audit = audit_agents();
+  Expect(configured_audit.size() == 1 && configured_audit[0].at("slot").is_null(),
+         "the configured audit agent is wrong: " + json(configured_audit).dump());
+  const auto without_slot = configured_audit[0].at("id").get<std::string>();
+  const auto conflict =
+      Call(server, "POST", "/v1/office/agents/" + without_slot, {{"text", "x"}}, 409);
+  Expect(conflict.at("error") == "agent_has_no_profile", "the conflict has the wrong error");
+
+  Call(server, "POST", "/v1/office/agents", json::object(), 400);
+  Call(server, "POST", "/v1/office/agents", {{"text", "  "}}, 400);
+  Call(server, "POST", "/v1/office/agents", {{"text", "x"}, {"role", "writer"}}, 400);
+  Call(server, "POST", "/v1/office/agents", {{"text", "x"}, {"overrides", "red"}}, 400);
+  const auto added = Call(server, "POST", "/v1/office/agents",
+                          {{"text", "Zoe: quiet."}, {"overrides", {{"name", "Zoe"}}}}, 201);
+  Expect(added.at("slot") == OfficeStore::kFirstRuntimeSlot &&
+             added.at("agent").at("slot") == OfficeStore::kFirstRuntimeSlot &&
+             added.at("agent").at("home_role") == "universal" &&
+             added.at("agent").at("overrides").at("name") == "Zoe",
+         "the new agent is wrong: " + added.dump());
+  const auto zoe = added.at("agent").at("id").get<std::string>();
+  const auto audit =
+      Call(server, "POST", "/v1/office/agents", {{"text", "Second auditor"}, {"role", "audit"}}, 201);
+  // The role has two agents now and one profile. Which agent gets the
+  // profile follows the order of the agents; the answer gives that agent.
+  const auto second_slot = OfficeStore::kFirstRuntimeSlot + 1;
+  const auto both = audit_agents();
+  const auto with_profile = std::count_if(both.begin(), both.end(), [&](const json& agent) {
+    return agent.at("slot") == second_slot && agent.at("profile_text") == "Second auditor";
+  });
+  Expect(audit.at("slot") == second_slot && audit.at("agent").at("slot") == second_slot &&
+             audit.at("agent").at("role") == "audit" && both.size() == 2 && with_profile == 1,
+         "the new audit agent is wrong: " + audit.dump() + " " + json(both).dump());
+
+  const auto changed =
+      Call(server, "POST", "/v1/office/agents/" + zoe, {{"text", "Zoe: calm."}});
+  Expect(changed.at("agent").at("profile_text") == "Zoe: calm." &&
+             changed.at("agent").at("overrides").at("name") == "Zoe",
+         "the agent did not change: " + changed.dump());
+  Call(server, "POST", "/v1/office/agents/" + zoe, json::object(), 400);
+  Call(server, "POST", "/v1/office/agents/agent-none", {{"text", "x"}}, 404);
+
+  const auto removed = Call(server, "POST", "/v1/office/agents/" + zoe + "/remove",
+                            json::object());
+  Expect(removed.at("removed") == true && removed.at("id") == zoe, "the removal answer is wrong");
+  Call(server, "POST", "/v1/office/agents/" + zoe + "/remove", json::object(), 404);
+  Call(server, "GET", "/v1/office/agents/" + zoe, nullptr, 404);
+  const auto state = Call(server, "GET", "/v1/office");
+  Expect(state.at("agents").size() == 3, "the office state has the wrong agents: " +
+                                             state.at("agents").dump());
+
+  // The roster has a maximum: the office refuses one agent more.
+  const auto max_roster = static_cast<std::size_t>(OfficeStore::kMaxRosterAgents);
+  for (std::size_t count = state.at("agents").size(); count < max_roster; ++count) {
+    Call(server, "POST", "/v1/office/agents", {{"text", "Agent " + std::to_string(count)}}, 201);
+  }
+  const auto full = Call(server, "POST", "/v1/office/agents", {{"text", "One more"}}, 429);
+  Expect(full.at("error") == "office_roster_full" &&
+             server.store().Agents().size() == max_roster,
+         "the full roster took one agent more: " + full.dump());
+  Call(server, "POST", "/v1/office/agents/" + without_slot + "/remove", json::object());
+  Call(server, "POST", "/v1/office/agents", {{"text", "One more"}}, 201);
+  std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int office_runtime_tests() {
@@ -1282,8 +1863,15 @@ int office_runtime_tests() {
   FullCycle();
   GoalTasksAndResultSchema();
   GoalCards();
+  RuntimeRoster();
+  RosterRemovalLeases();
+  RosterFixedRole();
+  RosterFixedRoleSeed();
+  RosterSchemaMigration();
+  RosterLimits();
+  RosterRoutes();
   std::cout << "Office runtime: leases, restart, application tasks, universal agents and "
                "profiles, goal cards, mailboxes, loop detection, effect rules, the orchestrator "
-               "cycle, given goal tasks and result schemas passed\n";
+               "cycle, given goal tasks, result schemas, the runtime roster and limits passed\n";
   return 0;
 }

@@ -13,6 +13,7 @@
 #include "naim/runtime/runtime_status.h"
 #include "office/office_config.h"
 #include "office/office_database.h"
+#include "office/office_roster_request.h"
 
 namespace naim::office {
 
@@ -46,7 +47,8 @@ class OfficeStore final {
 
   static std::int64_t NowMs();
 
-  // Writes the base and configured roles as approved roles.
+  // Writes the base and configured roles as approved roles. A runtime number
+  // of agents of a role stays while the configured number does not change.
   void SyncRoles(const std::vector<OfficeConfig::Role>& catalog);
   // Keeps the agents of the roles with a fixed number of agents and one
   // universal agent for each `office.agents` entry without a role: starts the
@@ -56,7 +58,10 @@ class OfficeStore final {
   // goes back to the universal role.
   void ReconcileAgents();
   // Writes the `office.agents` entries. A new or changed text waits for the
-  // model again (state pending); the profile of an unchanged text stays.
+  // model again (state pending) and brings back a removed entry; the profile
+  // of an unchanged text stays. An entry whose text the office API changed
+  // keeps that text; a change of the overrides only does not stop the
+  // configured text. The profiles of runtime agents stay.
   void SyncProfiles(const std::vector<OfficeConfig::AgentEntry>& entries);
   // The next entry that waits for the model: slot, role, text, attempts.
   std::optional<nlohmann::json> NextProfileJob();
@@ -151,6 +156,42 @@ class OfficeStore final {
 
   nlohmann::json Agents();
   std::optional<nlohmann::json> Agent(const std::string& id);
+
+  // The roster at runtime: agents that the office API adds, changes and
+  // removes without a restart of the plane. A runtime agent has a profile
+  // slot from kFirstRuntimeSlot on; the `office.agents` entries keep their
+  // slots.
+  //
+  // A new universal agent (empty role) or a new agent of a role with fixed
+  // agents; for such a role the number of its agents grows by one. Starts
+  // the agent in the same transaction. Returns the slot and the role of the
+  // new profile and the agent that got the slot (null when no agent got
+  // it). Returns nullopt when the office has kMaxRosterAgents agents and
+  // runtime profiles without an agent. Throws std::invalid_argument for any
+  // other role.
+  std::optional<nlohmann::json> AddAgent(const OfficeRosterRequest& request);
+  // A new text (the model interprets it again) and/or new overrides of the
+  // profile of an agent. Returns nullopt when there is no such agent. Throws
+  // std::invalid_argument when the agent has no profile slot.
+  std::optional<nlohmann::json> UpdateAgent(const std::string& id,
+                                            const OfficeRosterRequest& request);
+  // Removes an agent at once. Its leased goal tasks go back to the board, its
+  // leased application tasks fail, and its waiting tasks lose their owner, so
+  // another agent continues them. The profile of an `office.agents` entry
+  // stays as removed (the entry does not start an agent again until its
+  // configured text changes, also when the office API changed its text); the
+  // profile of a runtime agent goes. A role with fixed
+  // agents keeps one agent less. Returns false when there is no such agent.
+  bool RemoveAgent(const std::string& id);
+
+  // The runtime limit overrides: an object of limit names and values.
+  nlohmann::json LimitOverrides();
+  // Writes the given overrides (`max_active_workers`, `max_open_goals`); a
+  // null value removes an override. Throws std::invalid_argument for an
+  // unknown limit or a value out of range; then nothing changes.
+  void SetLimitOverrides(const nlohmann::json& overrides);
+  // The number of goals that are not done, failed or cancelled.
+  int OpenGoals();
   void SetAgentRoom(const std::string& id, const std::string& room);
   void AddAgentTokens(const std::string& id, std::int64_t tokens);
   void SetOrchestrator(const std::string& state, const std::string& room,
@@ -163,7 +204,8 @@ class OfficeStore final {
 
   // A direct message. It goes into the mailbox of the recipient and into
   // the shared log in one transaction. A message loop between two agents
-  // blocks their tasks.
+  // blocks their tasks. A sender that is not an agent of the office (it was
+  // removed) sends nothing.
   OfficeMessageResult PostMessage(const std::string& goal_id, const std::string& task_id,
                                   const std::string& sender, const std::string& recipient,
                                   const std::string& kind, const std::string& text,
@@ -173,6 +215,8 @@ class OfficeStore final {
   // Questions of workers to the orchestrator.
   void MarkQuestionsAnswered(const std::string& task_id);
 
+  // Returns null and writes nothing when `agent_id` is not an agent of the
+  // office (it was removed).
   nlohmann::json CreateAction(const nlohmann::json& task, const std::string& agent_id,
                               const std::string& tool, const std::string& effect,
                               const nlohmann::json& arguments, const std::string& state,
@@ -209,6 +253,14 @@ class OfficeStore final {
   static constexpr std::int64_t kAppTaskWaitTimeoutMs = 60000;
   // The largest arguments of an inbox item in the runtime summary, in bytes.
   static constexpr std::size_t kInboxArgumentsLimit = 2000;
+  // The first profile slot of an agent that the office API adds.
+  static constexpr int kFirstRuntimeSlot = 1000;
+  // The office API adds no agent when the office has this number of agents
+  // (the largest `office.limits.max_agents` of the desired state).
+  static constexpr int kMaxRosterAgents = 32;
+  // The ranges of the runtime limit overrides.
+  static constexpr int kMaxActiveWorkersOverride = 16;
+  static constexpr int kMaxOpenGoalsOverride = 500;
 
  private:
   void InitializeSchema();
@@ -227,6 +279,14 @@ class OfficeStore final {
   // A new free agent of `role`, with its event.
   nlohmann::json CreateAgentLocked(const std::string& role, const std::string& home_role,
                                    std::optional<int> slot);
+  // Sets the number of agents of a role with fixed agents and keeps it as a
+  // runtime override of the configured number.
+  void SetRoleAgentsLocked(const std::string& role, int agents);
+  int NextRuntimeSlotLocked();
+  void ReconcileAgentsLocked();
+  // True when the office has `office.agents` entries or runtime profiles
+  // without a role, also removed ones.
+  bool UsesUniversalAgentsLocked();
   nlohmann::json GoalLocked(const std::string& id);
   void AddTasksLocked(const std::string& goal_id, const nlohmann::json& tasks);
   std::optional<nlohmann::json> TaskLocked(const std::string& id);

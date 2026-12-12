@@ -156,6 +156,32 @@ std::string OfficeConfig::RiskOfTool(const std::string& tool) const {
   return found != tools.end() && found->second.risk == "normal" ? "normal" : "high";
 }
 
+OfficeConfig::Limits OfficeConfig::Limits::WithOverrides(const json& overrides) const {
+  Limits result = *this;
+  if (!overrides.is_object()) {
+    return result;
+  }
+  result.max_active_workers =
+      LimitValue(overrides, "max_active_workers", result.max_active_workers);
+  result.max_open_goals = LimitValue(overrides, "max_open_goals", result.max_open_goals);
+  return result;
+}
+
+json OfficeConfig::Limits::ToJson() const {
+  return {{"max_agents", max_agents},
+          {"max_active_workers", max_active_workers},
+          {"goal_token_budget", goal_token_budget},
+          {"lease_seconds", lease_seconds},
+          {"max_turns", max_turns},
+          {"max_messages_per_task", max_messages_per_task},
+          {"loop_message_limit", loop_message_limit},
+          {"max_tasks_per_goal", max_tasks_per_goal},
+          {"max_rounds", max_rounds},
+          {"max_output_tokens", max_output_tokens},
+          {"goal_max_age_seconds", goal_max_age_seconds},
+          {"max_open_goals", max_open_goals}};
+}
+
 json OfficeConfig::ToJson() const {
   json tool_items = json::object();
   for (const auto& [name, tool] : tools) {
@@ -174,18 +200,7 @@ json OfficeConfig::ToJson() const {
     agent_items.push_back({{"role", agent.role}, {"text", agent.text}});
   }
   return {{"orchestrator_prompt", orchestrator_prompt},
-          {"limits",
-           {{"max_agents", limits.max_agents},
-            {"max_active_workers", limits.max_active_workers},
-            {"goal_token_budget", limits.goal_token_budget},
-            {"lease_seconds", limits.lease_seconds},
-            {"max_turns", limits.max_turns},
-            {"max_messages_per_task", limits.max_messages_per_task},
-            {"loop_message_limit", limits.loop_message_limit},
-            {"max_tasks_per_goal", limits.max_tasks_per_goal},
-            {"max_rounds", limits.max_rounds},
-            {"max_output_tokens", limits.max_output_tokens},
-            {"goal_max_age_seconds", limits.goal_max_age_seconds}}},
+          {"limits", limits.ToJson()},
           {"tools", tool_items},
           {"policies",
            {{"external", {{"allow", AllowRulesJson(external_rules)}}},

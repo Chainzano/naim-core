@@ -61,6 +61,10 @@ class OfficeServer final {
   // The JSON schema of the goal result, checked; null when the body has none.
   static nlohmann::json GoalResultSchema(const nlohmann::json& body);
   nlohmann::json Rooms(const nlohmann::json& agents, const nlohmann::json& orchestrator) const;
+  // The configured limits with the runtime overrides of the office store.
+  OfficeConfig::Limits EffectiveLimits();
+  // The limits in use and the runtime overrides: {limits, limit_overrides}.
+  nlohmann::json LimitsState();
   static std::vector<std::string> SplitPath(const std::string& path);
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static int QueryInt(const HttpRequest& request, const std::string& name, int fallback, int min,

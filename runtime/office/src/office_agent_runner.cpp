@@ -178,6 +178,11 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
       continue;
     }
 
+    // The lease can end during the model call: the agent left the office or
+    // the lease expired. Then the turn writes no messages and no actions.
+    if (!store_.HoldsLease(task_id, lease_id)) {
+      return;
+    }
     json sent = json::array();
     bool asked = false;
     int count = 0;
@@ -216,6 +221,10 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
       const auto decision = policy_.Decide(role->value("tools", json::array()), tool, arguments);
       const auto record = store_.CreateAction(*task, agent_id, tool, decision.effect, arguments,
                                               decision.state, decision.reason, decision.policy);
+      if (record.is_null()) {
+        // The agent left the office during the model call; its lease is lost.
+        return;
+      }
       if (decision.state != "refused") {
         waits_for_action = true;
         store_.SetAgentRoom(agent_id, config_.RoomOfTool(tool));

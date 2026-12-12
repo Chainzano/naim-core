@@ -15,6 +15,7 @@
 #include "naim/state/plane_runtime_token.h"
 #include "office/office_api_error.h"
 #include "office/office_result_schema.h"
+#include "office/office_roster_request.h"
 
 namespace naim::office {
 
@@ -253,6 +254,9 @@ HttpResponse OfficeServer::HandleGet(const std::vector<std::string>& parts,
   if (parts.size() == 3 && section == "roles") {
     return Json(200, {{"roles", store_.Roles()}});
   }
+  if (parts.size() == 3 && section == "limits") {
+    return Json(200, LimitsState());
+  }
   if (parts.size() == 4 && section == "tasks") {
     const auto task =
         store_.WaitAppTask(parts[3], QueryInt(request, "wait_ms", 0, 0, kMaxEventWaitMs));
@@ -346,7 +350,49 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
       origin = "api";
     }
     const auto text = RequiredText(body, "text", kMaxGoalChars);
-    return Json(201, store_.CreateGoal(text, origin, GoalResultSchema(body), GoalTasks(body)));
+    const auto result_schema = GoalResultSchema(body);
+    const auto tasks = GoalTasks(body);
+    // A soft limit: the count and the new goal are not one transaction, so
+    // two parallel requests can pass it by one goal.
+    const auto max_open_goals = EffectiveLimits().max_open_goals;
+    if (max_open_goals > 0 && store_.OpenGoals() >= max_open_goals) {
+      throw OfficeApiError(429, "office_queue_full",
+                           "the office has " + std::to_string(max_open_goals) +
+                               " open goals; wait until a goal ends");
+    }
+    return Json(201, store_.CreateGoal(text, origin, result_schema, tasks));
+  }
+  if (parts.size() == 3 && section == "agents") {
+    const auto added = store_.AddAgent(OfficeRosterRequest::ForNewAgent(body));
+    if (!added) {
+      throw OfficeApiError(429, "office_roster_full",
+                           "the office has " + std::to_string(OfficeStore::kMaxRosterAgents) +
+                               " agents; remove an agent first");
+    }
+    return Json(201, {{"agent", added->at("agent")}, {"slot", added->at("slot")}});
+  }
+  if (parts.size() == 4 && section == "agents") {
+    const auto change = OfficeRosterRequest::ForChange(body);
+    std::optional<json> agent;
+    try {
+      agent = store_.UpdateAgent(parts[3], change);
+    } catch (const std::invalid_argument& error) {
+      throw OfficeApiError(409, "agent_has_no_profile", error.what());
+    }
+    if (!agent) {
+      throw OfficeApiError(404, "agent_not_found", "agent not found");
+    }
+    return Json(200, {{"agent", *agent}});
+  }
+  if (parts.size() == 5 && section == "agents" && parts[4] == "remove") {
+    if (!store_.RemoveAgent(parts[3])) {
+      throw OfficeApiError(404, "agent_not_found", "agent not found");
+    }
+    return Json(200, {{"removed", true}, {"id", parts[3]}});
+  }
+  if (parts.size() == 3 && section == "limits") {
+    store_.SetLimitOverrides(body);
+    return Json(200, LimitsState());
   }
   if (parts.size() == 5 && section == "goals" && parts[4] == "answer") {
     if (!store_.AnswerGoal(parts[3], RequiredText(body, "text", kMaxGoalChars))) {
@@ -477,9 +523,14 @@ json OfficeServer::State() {
   for (auto& task : tasks) {
     task.erase("lease_id");
   }
+  // The settings show the limits in use: the runtime overrides applied.
+  auto settings = config_.office.ToJson();
+  const auto limits = LimitsState();
+  settings["limits"] = limits.at("limits");
+  settings["limit_overrides"] = limits.at("limit_overrides");
   return {{"plane", config_.plane_name},
           {"instance", config_.instance_name},
-          {"settings", config_.office.ToJson()},
+          {"settings", settings},
           {"roles", store_.Roles()},
           {"agents", agents},
           {"orchestrator", orchestrator},
@@ -490,6 +541,16 @@ json OfficeServer::State() {
           {"approvals", store_.Approvals(true)},
           {"active_workers", scheduler_.ActiveWorkers()},
           {"last_seq", store_.LastSeq()}};
+}
+
+OfficeConfig::Limits OfficeServer::EffectiveLimits() {
+  return config_.office.limits.WithOverrides(store_.LimitOverrides());
+}
+
+json OfficeServer::LimitsState() {
+  const auto overrides = store_.LimitOverrides();
+  return {{"limits", config_.office.limits.WithOverrides(overrides).ToJson()},
+          {"limit_overrides", overrides}};
 }
 
 std::vector<std::string> OfficeServer::SplitPath(const std::string& path) {

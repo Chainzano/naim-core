@@ -29,6 +29,15 @@ class OfficeConfig final {
     // client that stops waiting for its goals sets it, so that the agents
     // do not work on goals that nobody reads.
     int goal_max_age_seconds = 0;
+    // The office refuses a new goal while this number of goals is open. 0: no
+    // limit. Only a runtime override sets it; the desired state has no such
+    // limit.
+    int max_open_goals = 0;
+
+    // These limits with the runtime overrides of the office store
+    // (`max_active_workers`, `max_open_goals`) applied.
+    Limits WithOverrides(const nlohmann::json& overrides) const;
+    nlohmann::json ToJson() const;
   };
   // 0 is the most important role. A role without a priority has the lowest.
   static constexpr int kLowestRolePriority = 100;
