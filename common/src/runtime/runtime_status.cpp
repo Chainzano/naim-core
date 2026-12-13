@@ -191,6 +191,7 @@ json ToJson(const GpuTelemetrySnapshot& snapshot) {
       {"contract_version", snapshot.contract_version},
       {"degraded", snapshot.degraded},
       {"source", snapshot.source},
+      {"backend", snapshot.backend},
       {"collected_at", snapshot.collected_at},
       {"devices", std::move(devices)},
   };
@@ -201,6 +202,7 @@ GpuTelemetrySnapshot GpuTelemetrySnapshotFromJson(const json& value) {
   snapshot.contract_version = value.value("contract_version", 1);
   snapshot.degraded = value.value("degraded", false);
   snapshot.source = value.value("source", std::string{});
+  snapshot.backend = value.value("backend", std::string{});
   snapshot.collected_at = value.value("collected_at", std::string{});
   for (const auto& device : value.value("devices", json::array())) {
     if (device.is_object()) {
@@ -866,6 +868,22 @@ std::vector<RuntimeProcessStatus> RuntimeStatusJsonCodec::DeserializeList(
 
 std::string SerializeGpuTelemetryJson(const GpuTelemetrySnapshot& snapshot) {
   return GpuTelemetryJsonCodec().Serialize(snapshot);
+}
+
+std::string GpuTelemetrySnapshot::ReportedBackend() const {
+  if (!backend.empty()) {
+    return backend;
+  }
+  if (source == "nvidia-smi" || source == "nvml") {
+    return "cuda";
+  }
+  if (source.rfind("ROCm", 0) == 0) {
+    return "rocm";
+  }
+  if (source.rfind("vulkan", 0) == 0) {
+    return "vulkan";
+  }
+  return {};
 }
 
 GpuTelemetrySnapshot DeserializeGpuTelemetryJson(const std::string& json_text) {

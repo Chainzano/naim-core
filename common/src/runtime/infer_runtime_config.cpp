@@ -337,7 +337,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
        {
            {"primary_infer_node", infer.node_name},
            {"runtime_engine", state.inference.runtime_engine},
-           {"gpu_backend", state.inference.gpu_backend},
+           {"gpu_backend", EffectiveNodeGpuBackend(state.inference, infer.node_name)},
            {"runtime_flavor",
             infer.environment.count("NAIM_LLAMA_RUNTIME_FLAVOR") == 0
                 ? std::string("default")

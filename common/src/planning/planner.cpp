@@ -355,7 +355,7 @@ ComposeService BuildComposeService(
   }
   if (instance.role == InstanceRole::Infer ||
       instance.role == InstanceRole::Worker)
-    service.gpu_backend = state.inference.gpu_backend;
+    service.gpu_backend = EffectiveNodeGpuBackend(state.inference, instance.node_name);
   service.gpu_device = instance.gpu_device;
   if (use_vllm && instance.role == InstanceRole::Infer) {
     service.gpu_devices = LocalWorkerGpuDevices(node_instances);
@@ -574,29 +574,33 @@ void AppendVoiceMakerServices(
 // gateway infer, link-in with the replica. A stopped or deleted plane has no
 // instances, so its node plans have no link services, and they need no key.
 void AppendPlaneLinkServices(NodeComposePlan& plan, const DesiredState& state) {
-  const auto infer_on_node = [&](const auto& matches) {
-    return std::any_of(state.instances.begin(), state.instances.end(),
-                       [&](const InstanceSpec& instance) {
-                         return instance.role == InstanceRole::Infer &&
-                                instance.node_name == plan.node_name && matches(instance);
-                       });
+  // The infer on this node that the link service belongs to. Its image runs on
+  // this node; a replica on another node can have the image of another backend.
+  const auto infer_on_node = [&](const auto& matches) -> const InstanceSpec* {
+    const auto it = std::find_if(state.instances.begin(), state.instances.end(),
+                                 [&](const InstanceSpec& instance) {
+                                   return instance.role == InstanceRole::Infer &&
+                                          instance.node_name == plan.node_name &&
+                                          matches(instance);
+                                 });
+    return it == state.instances.end() ? nullptr : &*it;
   };
   for (const auto& link : state.plane_links) {
     const bool out = link.from_node == plan.node_name;
     if (!out && link.to_node != plan.node_name) continue;
-    const bool has_infer =
+    const InstanceSpec* const local_infer =
         out ? infer_on_node([](const InstanceSpec& instance) {
                 return instance.environment.count("NAIM_REPLICA_UPSTREAMS") > 0;
               })
             : infer_on_node(
                   [&](const InstanceSpec& instance) { return instance.name == link.name; });
-    if (!has_infer) continue;
-    if (link.port <= 0 || link.image.empty())
+    if (local_infer == nullptr) continue;
+    if (link.port <= 0 || local_infer->image.empty())
       throw std::runtime_error("plane link '" + link.name + "' has no port or image");
     const std::string port = std::to_string(link.port);
     ComposeService service;
     service.inference_component = InferenceComponent::Link;
-    service.image = link.image;
+    service.image = local_infer->image;
     if (out) {
       service.name = link.name;
       service.command = "/runtime/bin/naim-plane-link out --listen-port " + port +

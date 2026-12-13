@@ -620,6 +620,77 @@ void TestSetHostPool() {
 
 }  // namespace
 
+// Each host updates to the hostd build of the GPU backend that it reports.
+void TestManagedReleaseRolloutPerBackend() {
+  const std::string db_path = MakeTempDbPath("managed-release-rollout-backend");
+  const fs::path manifest_path =
+      fs::temp_directory_path() /
+      ("naim-host-registry-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) /
+      "backend-release-manifest.json";
+  fs::create_directories(manifest_path.parent_path());
+  {
+    std::ofstream out(manifest_path);
+    out << R"({
+  "tag": "abc123",
+  "images": {
+    "hostd": "registry.example.org/naim/hostd@sha256:cuda",
+    "hostd-vulkan": "registry.example.org/naim/hostd@sha256:vulkan"
+  }
+})";
+  }
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto seed = [&](const std::string& node_name,
+                        const std::string& backend,
+                        const std::string& source = "test") {
+    SeedHost(store, node_name, "/srv/" + node_name);
+    if (backend.empty() && source == "test") {
+      return;
+    }
+    naim::HostObservation observation;
+    observation.node_name = node_name;
+    observation.status = naim::HostObservationStatus::Idle;
+    observation.heartbeat_at = "2026-12-13 12:00:00";
+    naim::GpuTelemetrySnapshot gpu;
+    gpu.source = source;
+    gpu.backend = backend;
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    store.UpsertHostObservation(observation);
+  };
+  seed("cuda-a", "cuda");
+  seed("vulkan-b", "vulkan");
+  seed("rocm-c", "rocm");
+  seed("old-d", "");
+  // An older ROCm hostd reports no backend field, only its telemetry source.
+  seed("old-rocm-e", "", "ROCm AMDSMI");
+
+  const naim::controller::HostRegistryService service(db_path, TestEventSink());
+  const json payload =
+      service.StartManagedReleaseRolloutPayload(manifest_path.string(), std::nullopt);
+  const auto image_of = [&](const std::string& node_name) {
+    const auto assignments =
+        store.LoadHostAssignments(node_name, naim::HostAssignmentStatus::Pending);
+    return assignments.empty()
+               ? std::string()
+               : json::parse(assignments.front().desired_state_json)
+                     .at("hostd_image")
+                     .get<std::string>();
+  };
+  Expect(image_of("cuda-a") == "registry.example.org/naim/hostd@sha256:cuda",
+         "a CUDA host must get the CUDA hostd");
+  Expect(image_of("vulkan-b") == "registry.example.org/naim/hostd@sha256:vulkan",
+         "a Vulkan host must get the Vulkan hostd");
+  Expect(image_of("old-d") == "registry.example.org/naim/hostd@sha256:cuda",
+         "a host that reports no backend must get the release backend");
+  Expect(image_of("rocm-c").empty() && image_of("old-rocm-e").empty(),
+         "a ROCm host must not get a hostd of another backend");
+  Expect(payload.at("targeted_count").get<int>() == 3 &&
+             payload.at("skipped_nodes").size() == 2,
+         "the ROCm hosts must be listed as skipped");
+  fs::remove_all(manifest_path.parent_path());
+}
+
 int host_registry_service_tests() {
   TestCurrentStorageRootOverridesRegistration();
   TestPayloadShowsLinkAddress();
@@ -634,6 +705,7 @@ int host_registry_service_tests() {
   TestResetOnboardingRejectsConnectedHost();
   TestResetOnboardingRejectsActiveAssignments();
   TestStartManagedReleaseRollout();
+  TestManagedReleaseRolloutPerBackend();
   std::cout << "host registry service tests passed\n";
   return 0;
 }

@@ -1506,6 +1506,132 @@ int desired_state_v2_validator_tests() {
     }
 
     {
+      // One plane on a CUDA node and a Vulkan node: each node runs the images
+      // and the device settings of its own GPU backend.
+      json mixed{
+          {"version", 2},
+          {"plane_name", "mixed-backend"},
+          {"plane_mode", "llm"},
+          {"model",
+           {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+            {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+            {"served_model_name", "qwen"}}},
+          {"runtime",
+           {{"engine", "llama.cpp"},
+            {"workers", 2},
+            {"gpu_backend", "cuda"},
+            {"gpu_backend_by_node", {{"strix-hostd", "vulkan"}}}}},
+          {"placement",
+           {{"execution_node", "cuda-hostd"},
+            {"worker_nodes", json::array({"cuda-hostd", "strix-hostd"})}}},
+          {"infer",
+           {{"replicas", 2},
+            {"image", "naim/infer-runtime:r1"},
+            {"backend_images", {{"vulkan", "naim/infer-runtime:r1-vulkan"}}}}},
+          {"worker",
+           {{"gpu_devices", json::array({"0", "/dev/dri/renderD128"})},
+            {"image", "naim/worker-runtime:r1"},
+            {"backend_images", {{"vulkan", "naim/worker-runtime:r1-vulkan"}}}}},
+          {"app", {{"enabled", false}}},
+      };
+      const auto state = RenderValid(mixed, "mixed-backend");
+      const auto cuda_infer = FindInstance(state, "infer-mixed-backend-a");
+      const auto strix_infer = FindInstance(state, "infer-mixed-backend-b");
+      Expect(FindInstance(state, "infer-mixed-backend").image == "naim/infer-runtime:r1" &&
+                 cuda_infer.node_name == "cuda-hostd" &&
+                 cuda_infer.image == "naim/infer-runtime:r1" &&
+                 strix_infer.node_name == "strix-hostd" &&
+                 strix_infer.image == "naim/infer-runtime:r1-vulkan",
+             "mixed-backend: infer images do not follow the node backend");
+      Expect(FindInstance(state, "worker-mixed-backend-a").image == "naim/worker-runtime:r1" &&
+                 FindInstance(state, "worker-mixed-backend-b").image ==
+                     "naim/worker-runtime:r1-vulkan",
+             "mixed-backend: worker images do not follow the node backend");
+      Expect(json::parse(naim::RenderInferRuntimeConfigJsonForInstance(
+                 state, strix_infer.name))["inference"]["gpu_backend"] == "vulkan" &&
+                 json::parse(naim::RenderInferRuntimeConfigJsonForInstance(
+                     state, cuda_infer.name))["inference"]["gpu_backend"] == "cuda",
+             "mixed-backend: infer runtime config does not follow the node backend");
+      bool checked_strix = false;
+      bool checked_cuda = false;
+      for (const auto& plan : naim::BuildNodeComposePlans(state)) {
+        for (const auto& service : plan.services) {
+          if (service.name != "worker-mixed-backend-a" &&
+              service.name != "worker-mixed-backend-b")
+            continue;
+          if (plan.node_name == "strix-hostd") {
+            Expect(service.gpu_backend == "vulkan" && !service.use_nvidia_runtime &&
+                       service.environment.at("NAIM_GPU_BACKEND") == "vulkan",
+                   "mixed-backend: the Vulkan node got CUDA device settings");
+            checked_strix = true;
+          } else {
+            Expect(service.gpu_backend == "cuda" && service.use_nvidia_runtime,
+                   "mixed-backend: the CUDA node lost the NVIDIA runtime");
+            checked_cuda = true;
+          }
+        }
+      }
+      Expect(checked_strix && checked_cuda, "mixed-backend: workers were not planned");
+      // Each side of the plane link runs the infer image of its own node.
+      for (const auto& [node, image] :
+           {std::pair<std::string, std::string>{"cuda-hostd", "naim/infer-runtime:r1"},
+            std::pair<std::string, std::string>{"strix-hostd",
+                                                "naim/infer-runtime:r1-vulkan"}}) {
+        auto slice = naim::SliceDesiredStateForNode(state, node);
+        Expect(slice.plane_links.size() == 1, "mixed-backend: " + node + " has no plane link");
+        slice.plane_links.front().key = "link-key";
+        const auto plan = naim::FindNodeComposePlan(slice, node);
+        const auto link_service = std::find_if(
+            plan->services.begin(), plan->services.end(), [](const naim::ComposeService& service) {
+              return service.inference_component == naim::InferenceComponent::Link;
+            });
+        Expect(link_service != plan->services.end() && link_service->image == image,
+               "mixed-backend: the plane link on " + node + " has the image of another node");
+      }
+      const auto projected = naim::DesiredStateV2Projector::Project(state);
+      Expect(projected["runtime"]["gpu_backend_by_node"]["strix-hostd"] == "vulkan" &&
+                 projected["infer"]["image"] == "naim/infer-runtime:r1" &&
+                 projected["infer"]["backend_images"]["vulkan"] ==
+                     "naim/infer-runtime:r1-vulkan" &&
+                 projected["worker"]["image"] == "naim/worker-runtime:r1" &&
+                 projected["worker"]["backend_images"]["vulkan"] ==
+                     "naim/worker-runtime:r1-vulkan",
+             "mixed-backend: projection lost the node backends or images");
+      const auto restored = naim::DeserializeDesiredStateJson(
+          naim::SerializeDesiredStateJson(state));
+      Expect(restored.inference.gpu_backend_by_node == state.inference.gpu_backend_by_node &&
+                 restored.inference.infer_backend_images ==
+                     state.inference.infer_backend_images &&
+                 restored.inference.worker_backend_images ==
+                     state.inference.worker_backend_images,
+             "mixed-backend: stored state lost the node backends or images");
+
+      auto missing_image = mixed;
+      missing_image["worker"].erase("backend_images");
+      ExpectInvalid(missing_image, "mixed-backend-missing-worker-image");
+      auto bad_backend = mixed;
+      bad_backend["runtime"]["gpu_backend_by_node"]["strix-hostd"] = "metal";
+      ExpectInvalid(bad_backend, "mixed-backend-unknown-backend");
+      auto vllm = mixed;
+      vllm["runtime"]["engine"] = "vllm";
+      vllm["infer"].erase("replicas");
+      ExpectInvalid(vllm, "mixed-backend-vllm");
+      auto turboquant = mixed;
+      turboquant["features"]["turboquant"]["enabled"] = true;
+      ExpectInvalid(turboquant, "mixed-backend-vulkan-turboquant");
+      auto unknown_node = mixed;
+      unknown_node["runtime"]["gpu_backend_by_node"] = {{"strix-hots", "vulkan"}};
+      ExpectInvalid(unknown_node, "mixed-backend-unknown-node");
+      auto images_not_object = mixed;
+      images_not_object["infer"]["backend_images"] = "naim/infer-runtime:r1-vulkan";
+      ExpectInvalid(images_not_object, "mixed-backend-images-not-object");
+      auto images_bad_key = mixed;
+      images_bad_key["worker"]["backend_images"]["metal"] = "naim/worker-runtime:r1-metal";
+      ExpectInvalid(images_bad_key, "mixed-backend-images-bad-key");
+      std::cout << "ok: mixed-backend" << '\n';
+    }
+
+    {
       json llama_backend{
           {"version", 2},
           {"plane_name", "llama-backend"},
@@ -1577,7 +1703,7 @@ int desired_state_v2_validator_tests() {
              "plane-link: each node gets the link of the remote replica");
       const auto& link = replica_slice.plane_links.front();
       Expect(link.name == "infer-llama-backend-b" && link.from_node == "local-hostd" &&
-                 link.to_node == "remote-hostd" && link.port > 0 && !link.image.empty() &&
+                 link.to_node == "remote-hostd" && link.port > 0 &&
                  link.key.empty() && link.to_address.empty(),
              "plane-link: link fields");
       // The controller sets the key and the link address in host assignments.

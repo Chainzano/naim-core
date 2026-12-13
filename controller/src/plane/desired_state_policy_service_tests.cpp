@@ -9,6 +9,7 @@
 #include "app/controller_time_support.h"
 #include "plane/desired_state_policy_service.h"
 
+#include "naim/runtime/runtime_status.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
 
@@ -99,6 +100,36 @@ int desired_state_policy_service_tests() {
     Expect(missing_error == "placement.services 'missing-node' is not registered in naim",
            "an unknown service node must be rejected, got: " + missing_error);
     std::cout << "ok: unknown service node rejected\n";
+
+    // The hostd of gpu-node reports a Vulkan build.
+    naim::HostObservation observation;
+    observation.node_name = "gpu-node";
+    observation.status = naim::HostObservationStatus::Idle;
+    observation.heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+    naim::GpuTelemetrySnapshot gpu;
+    gpu.source = "test";
+    gpu.backend = "vulkan";
+    observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu);
+    store.UpsertHostObservation(observation);
+    const auto cuda_plane = PlaneWithServices({{"execution_node", "gpu-node"}});
+    const std::string backend_error = AdmissionError(store, cuda_plane);
+    Expect(backend_error.find("needs GPU backend 'cuda', but hostd on node 'gpu-node' runs "
+                              "'vulkan'") != std::string::npos,
+           "a CUDA worker on a Vulkan hostd must be rejected, got: " + backend_error);
+    auto cpu_plane = cuda_plane;
+    cpu_plane["runtime"]["gpu_backend"] = "cpu";
+    cpu_plane["worker"].erase("gpu_device");
+    const std::string cpu_error = AdmissionError(store, cpu_plane);
+    Expect(cpu_error.empty(), "a CPU worker runs on any hostd, got: " + cpu_error);
+    auto vulkan_plane = cuda_plane;
+    vulkan_plane["runtime"]["gpu_backend_by_node"] = {{"gpu-node", "vulkan"}};
+    vulkan_plane["infer"]["backend_images"] = {{"vulkan", "example/infer:vulkan"}};
+    vulkan_plane["worker"]["backend_images"] = {{"vulkan", "example/worker:vulkan"}};
+    vulkan_plane["worker"]["gpu_device"] = "/dev/dri/renderD128";
+    const std::string vulkan_error = AdmissionError(store, vulkan_plane);
+    Expect(vulkan_error.empty(),
+           "a Vulkan worker on a Vulkan hostd must be accepted, got: " + vulkan_error);
+    std::cout << "ok: worker backend checked against the hostd backend\n";
   }
   fs::remove(db_path);
   return 0;

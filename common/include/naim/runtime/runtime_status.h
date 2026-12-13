@@ -86,8 +86,14 @@ struct GpuTelemetrySnapshot {
   int contract_version = 1;
   bool degraded = false;
   std::string source;
+  // GPU backend of the reporting hostd build: cpu, cuda, rocm or vulkan.
+  std::string backend;
   std::string collected_at;
   std::vector<GpuDeviceTelemetry> devices;
+
+  // The backend field, or for a hostd build that does not report it, the
+  // backend of its telemetry source. Empty when the source tells nothing.
+  std::string ReportedBackend() const;
 };
 
 struct DiskTelemetryRecord {

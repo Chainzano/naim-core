@@ -26,6 +26,7 @@ class DesiredStateV2Projector final {
   void ProjectNetwork();
   void ProjectInfer();
   void ProjectWorker();
+  std::string DefaultBackendImage(InstanceRole role) const;
   void ProjectApp();
   void ProjectSkills();
   void ProjectBrowsing();

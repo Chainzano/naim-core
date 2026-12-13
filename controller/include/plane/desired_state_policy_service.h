@@ -93,6 +93,9 @@ class DesiredStatePolicyService {
   void ApplyObservedHostGpuInventory(
       naim::ControllerStore& store,
       naim::DesiredState* desired_state) const;
+  void ValidateNodeGpuBackends(
+      naim::ControllerStore& store,
+      const naim::DesiredState& desired_state) const;
   std::optional<AutoPlacementDecision> SelectAutoPlacement(
       const naim::DesiredState& desired_state,
       const std::map<std::pair<std::string, std::string>, PlacementUsage>& placement_usage,

@@ -673,7 +673,14 @@ void DesiredStateV2Validator::ValidateFeatures() const {
     }
     if (enabled) {
       const auto& runtime = value_.at("runtime");
-      if (runtime.value("gpu_backend", std::string("cuda")) == "vulkan") {
+      bool any_vulkan = runtime.value("gpu_backend", std::string("cuda")) == "vulkan";
+      if (runtime.contains("gpu_backend_by_node") &&
+          runtime.at("gpu_backend_by_node").is_object()) {
+        for (const auto& backend : runtime.at("gpu_backend_by_node")) {
+          any_vulkan = any_vulkan || (backend.is_string() && backend == "vulkan");
+        }
+      }
+      if (any_vulkan) {
         throw std::runtime_error(
             "Vulkan inference images require the default llama.cpp runtime "
             "flavor");
@@ -953,6 +960,72 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   if (gpu_backend == "vulkan" && engine != "llama.cpp")
     throw std::runtime_error(
         "Vulkan inference requires the llama.cpp GGUF runtime");
+  const auto is_backend = [](const std::string& backend) {
+    return backend == "cpu" || backend == "cuda" || backend == "rocm" || backend == "vulkan";
+  };
+  for (const char* section : {"infer", "worker"}) {
+    if (!value_.contains(section) || !value_.at(section).is_object() ||
+        !value_.at(section).contains("backend_images"))
+      continue;
+    const auto& images = value_.at(section).at("backend_images");
+    const std::string field = std::string(section) + ".backend_images";
+    if (!images.is_object())
+      throw std::runtime_error(field + " must be an object");
+    for (const auto& [backend, image] : images.items()) {
+      if (!is_backend(backend))
+        throw std::runtime_error(field + " keys must be cpu, cuda, rocm or vulkan");
+      if (!image.is_string() || image.get<std::string>().empty())
+        throw std::runtime_error(field + "." + backend + " must be a non-empty string");
+    }
+  }
+  if (runtime.contains("gpu_backend_by_node")) {
+    const auto& by_node = runtime.at("gpu_backend_by_node");
+    if (!by_node.is_object())
+      throw std::runtime_error("runtime.gpu_backend_by_node must be an object");
+    // With explicit placement, each listed node must be a plane node, so a
+    // misspelled name does not leave its node on the plane backend.
+    std::set<std::string> placed_nodes;
+    if (value_.contains("placement") && value_.at("placement").is_object()) {
+      const auto& placement = value_.at("placement");
+      if (placement.contains("execution_node") && placement.at("execution_node").is_string())
+        placed_nodes.insert(placement.at("execution_node").get<std::string>());
+      if (placement.contains("worker_nodes") && placement.at("worker_nodes").is_array())
+        for (const auto& node : placement.at("worker_nodes"))
+          if (node.is_string())
+            placed_nodes.insert(node.get<std::string>());
+    }
+    for (const auto& [node_name, backend_json] : by_node.items()) {
+      const std::string field = "runtime.gpu_backend_by_node." + node_name;
+      if (!placed_nodes.empty() && placed_nodes.count(node_name) == 0)
+        throw std::runtime_error(
+            field + ": the node is not placement.execution_node or in placement.worker_nodes");
+      if (!backend_json.is_string())
+        throw std::runtime_error(field + " must be a string");
+      const std::string backend = backend_json.get<std::string>();
+      if (!is_backend(backend))
+        throw std::runtime_error(field + " must be cpu, cuda, rocm or vulkan");
+      if (backend == "vulkan" && engine != "llama.cpp")
+        throw std::runtime_error(
+            "Vulkan inference requires the llama.cpp GGUF runtime");
+      if (backend == gpu_backend)
+        continue;
+      if (engine != "llama.cpp")
+        throw std::runtime_error(
+            field + ": only llama.cpp replicas can run another GPU backend than "
+                    "runtime.gpu_backend");
+      // Each backend has its own artifact set, so a node of another backend
+      // needs the infer and worker images of that backend.
+      for (const char* section : {"infer", "worker"}) {
+        const auto images = value_.contains(section) && value_.at(section).is_object()
+                                ? value_.at(section).value("backend_images",
+                                                           nlohmann::json::object())
+                                : nlohmann::json::object();
+        if (!images.contains(backend))
+          throw std::runtime_error(
+              field + " requires " + section + ".backend_images." + backend);
+      }
+    }
+  }
   const std::string data_parallel_mode = runtime.value("data_parallel_mode", std::string("off"));
   const std::string distributed_backend =
       runtime.value("distributed_backend", engine == "llama.cpp" ? std::string{}

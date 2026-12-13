@@ -41,6 +41,7 @@
 
 #ifdef NAIM_RUNTIME_ROCM
 #include <amd_smi/amdsmi.h>
+#include "app/hostd_kfd_topology.h"
 #endif
 
 namespace naim::hostd {
@@ -446,9 +447,30 @@ std::optional<std::array<double, 3>> ReadLoadAverage() {
   return load;
 }
 
+// The GPU backend of this hostd build. The controller checks it against the
+// backend that the desired state selects for the node.
+#if defined(NAIM_RUNTIME_CUDA)
+constexpr const char* kHostdGpuBackend = "cuda";
+#elif defined(NAIM_RUNTIME_VULKAN)
+constexpr const char* kHostdGpuBackend = "vulkan";
+#elif defined(NAIM_RUNTIME_ROCM)
+constexpr const char* kHostdGpuBackend = "rocm";
+#else
+constexpr const char* kHostdGpuBackend = "cpu";
+#endif
+
 }  // namespace
 
 naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
+    const naim::DesiredState& state,
+    const std::string& node_name,
+    const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
+  auto snapshot = CollectBackendGpuTelemetry(state, node_name, instance_statuses);
+  snapshot.backend = kHostdGpuBackend;
+  return snapshot;
+}
+
+naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectBackendGpuTelemetry(
   [[maybe_unused]] const naim::DesiredState& state,
   [[maybe_unused]] const std::string& node_name,
   [[maybe_unused]] const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
@@ -953,6 +975,8 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   std::vector<amdsmi_socket_handle> sockets(socket_count);
   amdsmi_get_socket_handles(&socket_count, sockets.data());
 
+  const naim::hostd::HostdKfdTopology kfd_topology;
+  int amd_gpu_ordinal = 0;
   for (uint32_t i = 0; i < socket_count; i++) {
     uint32_t device_count = 0;
     amdsmi_get_processor_handles(sockets[i], &device_count, nullptr);
@@ -968,17 +992,45 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
 
       GpuDeviceTelemetry deviceData;
 
-      amdsmi_board_info_t board_info;
-      if (amdsmi_get_gpu_board_info(dev, &board_info) == AMDSMI_STATUS_SUCCESS) {
-        deviceData.gpu_device = board_info.product_name;
+      std::optional<naim::hostd::KfdGpuNode> kfd_node;
+      amdsmi_bdf_t bdf{};
+      if (amdsmi_get_gpu_device_bdf(dev, &bdf) == AMDSMI_STATUS_SUCCESS) {
+        const std::uint64_t location_id = (bdf.bus_number << 8) |
+                                          (bdf.device_number << 3) |
+                                          bdf.function_number;
+        kfd_node = kfd_topology.FindGpu(bdf.domain_number, location_id);
       }
+      // The planner puts gpu_device into ROCR_VISIBLE_DEVICES, which takes
+      // the ROCm device index, not a product name.
+      deviceData.gpu_device =
+          std::to_string(kfd_node.has_value() ? kfd_node->rocr_index : amd_gpu_ordinal);
+      ++amd_gpu_ordinal;
 
       amdsmi_vram_usage_t vram_usage;
       if (amdsmi_get_gpu_vram_usage(dev, &vram_usage) == AMDSMI_STATUS_SUCCESS) {
         deviceData.total_vram_mb = static_cast<int>(vram_usage.vram_total);
         deviceData.used_vram_mb = static_cast<int>(vram_usage.vram_used);
-        deviceData.free_vram_mb = deviceData.total_vram_mb - deviceData.used_vram_mb;
       }
+      // On an APU the dedicated VRAM is only the firmware carve-out. The ROCm
+      // runtime allocates from the shared GTT pool, which KFD reports as the
+      // GPU local memory. Report that pool so that placement sees real memory.
+      // A discrete GPU reports about the same size in both places, so only a
+      // KFD pool of more than twice the VRAM selects this path.
+      constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+      const std::uint64_t kfd_local_mb =
+          kfd_node.has_value() ? kfd_node->local_memory_bytes / kMiB : 0;
+      if (kfd_local_mb > 2 * static_cast<std::uint64_t>(deviceData.total_vram_mb)) {
+        std::uint64_t gtt_used_bytes = 0;
+        if (amdsmi_get_gpu_memory_usage(dev, AMDSMI_MEM_TYPE_GTT, &gtt_used_bytes) !=
+            AMDSMI_STATUS_SUCCESS) {
+          gtt_used_bytes = 0;
+        }
+        deviceData.total_vram_mb = static_cast<int>(kfd_local_mb);
+        deviceData.used_vram_mb =
+            std::min(deviceData.total_vram_mb,
+                     deviceData.used_vram_mb + static_cast<int>(gtt_used_bytes / kMiB));
+      }
+      deviceData.free_vram_mb = deviceData.total_vram_mb - deviceData.used_vram_mb;
 
       int64_t temp = 0;
       if (amdsmi_get_temp_metric(dev, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, &temp) == AMDSMI_STATUS_SUCCESS) {

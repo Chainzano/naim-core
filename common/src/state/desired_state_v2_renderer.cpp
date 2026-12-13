@@ -723,6 +723,15 @@ void DesiredStateV2Renderer::RenderRuntime() {
   state_.inference.runtime_engine = runtime_json.value("engine", std::string("llama.cpp"));
   state_.inference.gpu_backend =
       runtime_json.value("gpu_backend", state_.inference.gpu_backend);
+  state_.inference.gpu_backend_by_node =
+      runtime_json.value("gpu_backend_by_node", nlohmann::json::object())
+          .get<std::map<std::string, std::string>>();
+  state_.inference.infer_backend_images =
+      infer_json_.value("backend_images", nlohmann::json::object())
+          .get<std::map<std::string, std::string>>();
+  state_.inference.worker_backend_images =
+      worker_json_.value("backend_images", nlohmann::json::object())
+          .get<std::map<std::string, std::string>>();
   state_.inference.data_parallel_mode =
       runtime_json.value("data_parallel_mode", state_.inference.data_parallel_mode);
   state_.inference.data_parallel_lb_mode =
@@ -921,10 +930,14 @@ void DesiredStateV2Renderer::RenderInferInstance() {
     infer.role = InstanceRole::Infer;
     infer.plane_name = state_.plane_name;
     infer.node_name = ResolveInferNodeName(infer_index);
-    infer.image = infer_json_.value(
-        "image",
-        state_.inference.runtime_engine == "vllm" ? std::string("naim/vllm-runtime:dev")
-                                                  : std::string("naim/infer-runtime:dev"));
+    infer.image = NodeBackendImage(
+        state_.inference,
+        state_.inference.infer_backend_images,
+        infer.node_name,
+        infer_json_.value(
+            "image",
+            state_.inference.runtime_engine == "vllm" ? std::string("naim/vllm-runtime:dev")
+                                                      : std::string("naim/infer-runtime:dev")));
     infer.command =
         BuildCommandFromStartSpec(infer_json_.value("start", nlohmann::json::object()),
                                   "/runtime/bin/naim-inferctl container-boot");
@@ -1017,10 +1030,14 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
     worker.plane_name = state_.plane_name;
     worker.node_name = ResolveWorkerNodeName(worker_index);
     worker.gpu_device = ResolveWorkerGpuDevice(worker_index);
-    worker.image = worker_json_.value(
-        "image",
-        state_.inference.runtime_engine == "vllm" ? std::string("naim/vllm-runtime:dev")
-                                                  : std::string("naim/worker-runtime:dev"));
+    worker.image = NodeBackendImage(
+        state_.inference,
+        state_.inference.worker_backend_images,
+        worker.node_name,
+        worker_json_.value(
+            "image",
+            state_.inference.runtime_engine == "vllm" ? std::string("naim/vllm-runtime:dev")
+                                                      : std::string("naim/worker-runtime:dev")));
     const std::string default_worker_command =
         state_.inference.runtime_engine == "vllm"
             ? std::string("/runtime/bin/naim-inferctl vllm-worker")

@@ -110,6 +110,18 @@ describe("plane editor save of a stored plane", () => {
     expect(stored).toEqual(storedPlane());
   });
 
+  it("a save keeps the GPU backends and images of the nodes", () => {
+    const stored = storedPlane();
+    stored.runtime.gpu_backend_by_node = { "node-b": "vulkan" };
+    stored.infer.backend_images = { vulkan: "naim/infer-runtime:demo-vulkan" };
+    stored.worker = { backend_images: { vulkan: "naim/worker-runtime:demo-vulkan" } };
+    const result = save(openEditor(stored), { maxNumSeqs: 8 });
+    expect(result.patch).toEqual({ runtime: { max_num_seqs: 8 } });
+    expect(result.desiredState.runtime.gpu_backend_by_node).toEqual({ "node-b": "vulkan" });
+    expect(result.desiredState.infer.backend_images).toEqual({ vulkan: "naim/infer-runtime:demo-vulkan" });
+    expect(result.desiredState.worker.backend_images).toEqual({ vulkan: "naim/worker-runtime:demo-vulkan" });
+  });
+
   it("a changed field is the only field in the patch", () => {
     const result = save(openEditor(storedPlane()), { maxNumSeqs: 8 });
     expect(result.patch).toEqual({ runtime: { max_num_seqs: 8 } });

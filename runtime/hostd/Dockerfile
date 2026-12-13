@@ -7,6 +7,7 @@ ARG NAIM_HUGGING_FACE_CLIENT_VERSION=1.26.0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+# ROCm: AMD SMI (GPU telemetry) loads libdrm_amdgpu at run time.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       bash \
@@ -22,6 +23,9 @@ RUN apt-get update \
       util-linux \
     && if [ "${NAIM_RUNTIME_BACKEND}" = vulkan ]; then \
          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers; \
+       fi \
+    && if [ "${NAIM_RUNTIME_BACKEND}" = rocm ]; then \
+         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libdrm-amdgpu1; \
        fi \
     && (DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-v2 \
         || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-plugin) \

@@ -59,10 +59,9 @@ elseif(NAIM_ENABLE_VULKAN)
 
 elseif(NAIM_ENABLE_ROCM)
 
-  find_package(rocm_smi REQUIRED)
-
   set(GGML_HIP ON CACHE BOOL "" FORCE)
-  set(AMDGPU_TARGETS="gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "" FORCE)
+  set(AMDGPU_TARGETS "gfx1030;gfx1100;gfx1101;gfx1102;gfx1151;gfx1200;gfx1201"
+      CACHE STRING "AMD GPU architectures for the HIP runtime")
 
   add_definitions(-DNAIM_RUNTIME_ROCM)
 

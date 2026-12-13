@@ -328,6 +328,9 @@ json DesiredStateToJson(const DesiredState& state) {
            {"primary_infer_node", state.inference.primary_infer_node},
            {"runtime_engine", state.inference.runtime_engine},
            {"gpu_backend", state.inference.gpu_backend},
+           {"gpu_backend_by_node", state.inference.gpu_backend_by_node},
+           {"infer_backend_images", state.inference.infer_backend_images},
+           {"worker_backend_images", state.inference.worker_backend_images},
            {"data_parallel_mode", state.inference.data_parallel_mode},
            {"data_parallel_lb_mode", state.inference.data_parallel_lb_mode},
            {"api_server_count", state.inference.api_server_count},
@@ -485,7 +488,6 @@ json DesiredStateToJson(const DesiredState& state) {
                                        {"from_node", link.from_node},
                                        {"to_node", link.to_node},
                                        {"port", link.port},
-                                       {"image", link.image},
                                        {"to_address", link.to_address}});
       if (!link.key.empty()) {
         result["plane_links"].back()["key"] = link.key;
@@ -719,6 +721,12 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("primary_infer_node", state.inference.primary_infer_node);
     state.inference.gpu_backend =
         inference.value("gpu_backend", state.inference.gpu_backend);
+    state.inference.gpu_backend_by_node = inference.value(
+        "gpu_backend_by_node", std::map<std::string, std::string>{});
+    state.inference.infer_backend_images = inference.value(
+        "infer_backend_images", std::map<std::string, std::string>{});
+    state.inference.worker_backend_images = inference.value(
+        "worker_backend_images", std::map<std::string, std::string>{});
     state.inference.runtime_engine =
         inference.value("runtime_engine", state.inference.runtime_engine);
     state.inference.data_parallel_mode =
@@ -903,7 +911,6 @@ DesiredState DesiredStateFromJson(const json& value) {
     link.from_node = item.value("from_node", std::string{});
     link.to_node = item.value("to_node", std::string{});
     link.port = item.value("port", 0);
-    link.image = item.value("image", std::string{});
     link.to_address = item.value("to_address", std::string{});
     link.key = item.value("key", std::string{});
     state.plane_links.push_back(std::move(link));
@@ -1013,7 +1020,6 @@ std::vector<PlaneLinkSpec> PlaneLinksOf(const DesiredState& state) {
     link.from_node = gateway->node_name;
     link.to_node = replica->node_name;
     link.port = std::stoi(authority.substr(colon + 1));
-    link.image = replica->image;
     links.push_back(std::move(link));
   }
   return links;
