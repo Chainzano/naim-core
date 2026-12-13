@@ -111,6 +111,12 @@ std::optional<VoiceGpuHost> SelectVoiceGpuHost(const DesiredState& state) {
         instance.gpu_device->empty()) {
       continue;
     }
+    // Voice images have no backend variants: they are built for the backend of
+    // the plane, so a node of runtime.gpu_backend_by_node cannot run them.
+    if (EffectiveNodeGpuBackend(state.inference, instance.node_name) !=
+        state.inference.gpu_backend) {
+      continue;
+    }
     auto& host = hosts[{instance.node_name, *instance.gpu_device}];
     if (host.node_name.empty()) {
       host.node_name = instance.node_name;

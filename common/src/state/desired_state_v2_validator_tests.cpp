@@ -1534,6 +1534,30 @@ int desired_state_v2_validator_tests() {
             {"backend_images", {{"vulkan", "naim/worker-runtime:r1-vulkan"}}}}},
           {"app", {{"enabled", false}}},
       };
+      {
+        // The voice module image is built for the plane backend: it stays on
+        // the CUDA node, also when the Vulkan node comes first by name.
+        json voice = mixed;
+        voice["plane_name"] = "mixed-backend-voice";
+        voice["runtime"]["gpu_backend_by_node"] = {{"alpha-strix", "vulkan"}};
+        voice["placement"] = {{"execution_node", "zeta-cuda"},
+                              {"worker_nodes", json::array({"zeta-cuda", "alpha-strix"})}};
+        voice["features"] = {
+            {"voice_listener",
+             {{"enabled", true},
+              {"model",
+               {{"name", "whisper"},
+                {"source", {{"type", "library"}, {"path", "/models/whisper/ggml-base.bin"}}},
+                {"mount_path", "/models/whisper/ggml-base.bin"},
+                {"env", "WHISPER_MODEL_PATH"},
+                {"required", true}}}}}};
+        voice["resources"] = {{"voice_module", {{"gpu_enabled", true}, {"gpu_fraction", 0.2}}}};
+        const auto voice_state = RenderValid(voice, "mixed-backend-voice");
+        const auto module = FindInstance(voice_state, "voice-module-mixed-backend-voice");
+        Expect(module.node_name == "zeta-cuda" &&
+                   module.gpu_device == std::optional<std::string>("0"),
+               "mixed-backend: the voice module went to a node of another backend");
+      }
       const auto state = RenderValid(mixed, "mixed-backend");
       const auto cuda_infer = FindInstance(state, "infer-mixed-backend-a");
       const auto strix_infer = FindInstance(state, "infer-mixed-backend-b");
