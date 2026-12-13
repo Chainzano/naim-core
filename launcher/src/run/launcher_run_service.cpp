@@ -1331,7 +1331,9 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     }
     if (apply_pid <= 0) {
       run_managed_disk_trim_if_due();
+#if !defined(_WIN32)
       run_host_state_check_if_due();
+#endif
     }
     if (apply_pid <= 0 &&
         std::chrono::steady_clock::now() >= next_apply_spawn_at) {
