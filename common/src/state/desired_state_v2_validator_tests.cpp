@@ -1558,6 +1558,35 @@ int desired_state_v2_validator_tests() {
                    module.gpu_device == std::optional<std::string>("0"),
                "mixed-backend: the voice module went to a node of another backend");
       }
+      {
+        // The model file is on the CUDA node. The Vulkan node runs the copy that
+        // hostd puts into its plane-shared disk, at the same container path.
+        json copied = mixed;
+        copied["plane_name"] = "mixed-backend-copy";
+        copied["model"]["materialization"]["local_path"] = "/models/qwen/model.gguf";
+        copied["model"]["materialization"]["source_node_name"] = "cuda-hostd";
+        const auto copied_state = RenderValid(copied, "mixed-backend-copy");
+        const auto shared = std::find_if(
+            copied_state.disks.begin(), copied_state.disks.end(), [](const naim::DiskSpec& disk) {
+              return disk.kind == naim::DiskKind::PlaneShared && disk.node_name == "strix-hostd";
+            });
+        Expect(shared != copied_state.disks.end(), "mixed-backend: no shared disk on strix-hostd");
+        std::map<std::string, std::string> model_sources;
+        for (const auto& plan : naim::BuildNodeComposePlans(copied_state)) {
+          for (const auto& service : plan.services) {
+            for (const auto& volume : service.volumes) {
+              if (volume.target == "/models/qwen/model.gguf") model_sources[service.name] = volume.source;
+            }
+          }
+        }
+        const auto copy_path =
+            (std::filesystem::path(shared->host_path) / "models/gguf/model.gguf").string();
+        Expect(model_sources["worker-mixed-backend-copy-a"] == "/models/qwen/model.gguf" &&
+                   model_sources["infer-mixed-backend-copy-a"] == "/models/qwen/model.gguf" &&
+                   model_sources["worker-mixed-backend-copy-b"] == copy_path &&
+                   model_sources["infer-mixed-backend-copy-b"] == copy_path,
+               "mixed-backend: the second node does not mount its model copy");
+      }
       const auto state = RenderValid(mixed, "mixed-backend");
       const auto cuda_infer = FindInstance(state, "infer-mixed-backend-a");
       const auto strix_infer = FindInstance(state, "infer-mixed-backend-b");
