@@ -13,6 +13,7 @@
 #include "app/hostd_host_state_restore_support.h"
 #include "app/hostd_local_state_path_support.h"
 #include "app/hostd_local_state_repository.h"
+#include "backend/hostd_backend.h"
 #include "naim/core/platform_compat.h"
 
 namespace {
@@ -22,6 +23,62 @@ void Expect(bool condition, const std::string& message) {
     throw std::runtime_error(message);
   }
 }
+
+// A controller that is not reachable until it is set online.
+class StartingControllerBackend final : public naim::hostd::HostdBackend {
+ public:
+  bool online = false;
+  int reported_disks = 0;
+
+  std::optional<naim::HostAssignment> ClaimNextHostAssignment(
+      const std::string&, bool, bool, bool) override {
+    return std::nullopt;
+  }
+  bool TransitionClaimedHostAssignment(
+      int, naim::HostAssignmentStatus, const std::string&) override {
+    return false;
+  }
+  bool UpdateHostAssignmentProgress(int, const nlohmann::json&) override { return false; }
+  nlohmann::json RequestModelArtifactChunk(
+      const std::string&, const std::string&, const std::string&, std::uintmax_t,
+      std::uintmax_t) override {
+    return {};
+  }
+  nlohmann::json LoadModelArtifactChunk(const std::string&, int) override { return {}; }
+  nlohmann::json RequestModelArtifactManifest(
+      const std::string&, const std::string&, const std::vector<std::string>&) override {
+    return {};
+  }
+  nlohmann::json LoadModelArtifactManifest(const std::string&, int) override { return {}; }
+  nlohmann::json RequestFileTransferTicket(
+      const std::string&, const std::string&, const std::vector<std::string>&) override {
+    return {};
+  }
+  nlohmann::json ValidateFileTransferTicket(const std::string&, const std::string&) override {
+    return {};
+  }
+  nlohmann::json RequestFileUploadTicket(
+      const std::string&, const std::string&, const std::string&, const std::string&,
+      std::uintmax_t, bool) override {
+    return {};
+  }
+  nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {
+    return {};
+  }
+  void UpsertHostObservation(const naim::HostObservation&) override {}
+  void UpsertHostTelemetry(const naim::HostTelemetryFrame&) override {}
+  void AppendEvent(const naim::EventRecord&) override {}
+  void UpsertDiskRuntimeState(const naim::DiskRuntimeState&) override {
+    if (!online) {
+      throw std::runtime_error("failed to connect to controller target");
+    }
+    ++reported_disks;
+  }
+  std::optional<naim::DiskRuntimeState> LoadDiskRuntimeState(
+      const std::string&, const std::string&) override {
+    return std::nullopt;
+  }
+};
 
 }  // namespace
 
@@ -122,7 +179,28 @@ int hostd_host_state_restore_support_tests() {
   Expect(report.at("disks_remounted") == 0, "a directory-backed disk is not mounted again");
   Expect(report.at("restarted_containers").empty(), "the storage phase restarts no container");
   Expect(fs::is_directory(disk.host_path), "the disk path of the applied state exists");
-  fs::remove_all(temp_root, cleanup_error);
   std::cout << "ok: hostd-host-state-restore-applied-disks\n";
+
+  const HostdHostStateRestoreSupport restore(local_states, disks, compose, commands);
+  const fs::path marker = fs::path(state_root) / "node-a" / "host-state-report-pending";
+  StartingControllerBackend controller;
+  const auto offline = restore.Restore(
+      "node-a", "/storage", temp_root.string(), state_root, HostStateRestorePhase::Start,
+      &controller);
+  Expect(offline.at("failures").empty(), "a controller that is not ready is not a restore failure");
+  Expect(offline.at("report_failures").size() == 1, "one failed report stops the other reports");
+  Expect(fs::exists(marker), "a failed report is kept for the next run");
+  controller.online = true;
+  restore.Restore(
+      "node-a", "/storage", temp_root.string(), state_root, HostStateRestorePhase::Check,
+      &controller);
+  Expect(controller.reported_disks == 1, "the next check reports all disks again");
+  Expect(!fs::exists(marker), "a report that passed clears the pending report");
+  restore.Restore(
+      "node-a", "/storage", temp_root.string(), state_root, HostStateRestorePhase::Check,
+      &controller);
+  Expect(controller.reported_disks == 1, "a check without changes sends no report");
+  fs::remove_all(temp_root, cleanup_error);
+  std::cout << "ok: hostd-host-state-restore-report-retry\n";
   return 0;
 }
