@@ -991,6 +991,15 @@ ManagedDiskRestoreResult HostdDiskRuntimeSupport::RestoreDiskAfterHostRestart(
         "managed disk '" + disk.name + "@" + disk.node_name +
         "' cannot be restored: " + inspected.status_message);
   }
+  // The normal mount path makes and formats an image when it finds none. A
+  // restore must only mount the data that exists.
+  const auto image_path = ManagedDiskImagePath(disk, storage_root, runtime_root);
+  if (!std::filesystem::is_regular_file(image_path) ||
+      DetectFilesystemTypeForDevice(image_path).empty()) {
+    throw std::runtime_error(
+        "managed disk '" + disk.name + "@" + disk.node_name + "' cannot be restored: image '" +
+        image_path + "' is missing or has no file system");
+  }
   if (DirectoryHasManagedDiskPayload(disk.host_path)) {
     result.moved_payload_path = MovedPayloadPath(disk.host_path, moved_payload_suffix);
     if (std::filesystem::exists(result.moved_payload_path)) {
