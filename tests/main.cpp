@@ -96,6 +96,7 @@ int hostd_desired_state_path_support_tests();
 int hostd_file_support_tests();
 int hostd_model_library_delete_tests();
 int hostd_install_layout_support_tests();
+int hostd_kfd_topology_tests();
 int hostd_local_state_support_tests();
 int hostd_post_deploy_support_tests();
 int hostd_reporting_support_tests();
@@ -340,6 +341,7 @@ int main(int argc, char** argv) {
         {"hostd_model_library_delete_tests", hostd_model_library_delete_tests},
         {"hostd_install_layout_support_tests",
          hostd_install_layout_support_tests},
+        {"hostd_kfd_topology_tests", hostd_kfd_topology_tests},
         {"hostd_local_state_support_tests", hostd_local_state_support_tests},
         {"hostd_post_deploy_support_tests", hostd_post_deploy_support_tests},
         {"hostd_repo_root_support_tests", hostd_repo_root_support_tests},
@@ -526,6 +528,7 @@ int main(int argc, char** argv) {
     hostd_file_support_tests();
     hostd_model_library_delete_tests();
     hostd_install_layout_support_tests();
+    hostd_kfd_topology_tests();
     hostd_local_state_support_tests();
     hostd_post_deploy_support_tests();
     hostd_reporting_support_tests();

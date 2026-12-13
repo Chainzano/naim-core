@@ -41,6 +41,7 @@
 
 #ifdef NAIM_RUNTIME_ROCM
 #include <amd_smi/amdsmi.h>
+#include "app/hostd_kfd_topology.h"
 #endif
 
 namespace naim::hostd {
@@ -953,6 +954,8 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   std::vector<amdsmi_socket_handle> sockets(socket_count);
   amdsmi_get_socket_handles(&socket_count, sockets.data());
 
+  const naim::hostd::HostdKfdTopology kfd_topology;
+  int amd_gpu_ordinal = 0;
   for (uint32_t i = 0; i < socket_count; i++) {
     uint32_t device_count = 0;
     amdsmi_get_processor_handles(sockets[i], &device_count, nullptr);
@@ -968,17 +971,40 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
 
       GpuDeviceTelemetry deviceData;
 
-      amdsmi_board_info_t board_info;
-      if (amdsmi_get_gpu_board_info(dev, &board_info) == AMDSMI_STATUS_SUCCESS) {
-        deviceData.gpu_device = board_info.product_name;
+      std::optional<naim::hostd::KfdGpuNode> kfd_node;
+      amdsmi_bdf_t bdf{};
+      if (amdsmi_get_gpu_device_bdf(dev, &bdf) == AMDSMI_STATUS_SUCCESS) {
+        const std::uint64_t location_id = (bdf.bus_number << 8) |
+                                          (bdf.device_number << 3) |
+                                          bdf.function_number;
+        kfd_node = kfd_topology.FindGpu(bdf.domain_number, location_id);
       }
+      // The planner puts gpu_device into ROCR_VISIBLE_DEVICES, which takes
+      // the ROCm device index, not a product name.
+      deviceData.gpu_device =
+          std::to_string(kfd_node.has_value() ? kfd_node->rocr_index : amd_gpu_ordinal);
+      ++amd_gpu_ordinal;
 
       amdsmi_vram_usage_t vram_usage;
       if (amdsmi_get_gpu_vram_usage(dev, &vram_usage) == AMDSMI_STATUS_SUCCESS) {
         deviceData.total_vram_mb = static_cast<int>(vram_usage.vram_total);
         deviceData.used_vram_mb = static_cast<int>(vram_usage.vram_used);
-        deviceData.free_vram_mb = deviceData.total_vram_mb - deviceData.used_vram_mb;
       }
+      // On an APU the dedicated VRAM is only the firmware carve-out. The ROCm
+      // runtime allocates from the shared GTT pool, which KFD reports as the
+      // GPU local memory. Report that pool so that placement sees real memory.
+      constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+      if (kfd_node.has_value() &&
+          kfd_node->local_memory_bytes / kMiB >
+              static_cast<std::uint64_t>(deviceData.total_vram_mb)) {
+        std::uint64_t gtt_used_bytes = 0;
+        amdsmi_get_gpu_memory_usage(dev, AMDSMI_MEM_TYPE_GTT, &gtt_used_bytes);
+        deviceData.total_vram_mb = static_cast<int>(kfd_node->local_memory_bytes / kMiB);
+        deviceData.used_vram_mb =
+            std::min(deviceData.total_vram_mb,
+                     deviceData.used_vram_mb + static_cast<int>(gtt_used_bytes / kMiB));
+      }
+      deviceData.free_vram_mb = deviceData.total_vram_mb - deviceData.used_vram_mb;
 
       int64_t temp = 0;
       if (amdsmi_get_temp_metric(dev, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, &temp) == AMDSMI_STATUS_SUCCESS) {

@@ -336,15 +336,22 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
 
   elseif(NAIM_ENABLE_ROCM)
 
-    find_package(rocm_smi REQUIRED)
-    message(STATUS "Rocm Found: ${rocm_smi_FOUND}")
-    message(STATUS "Rocm Include: ${rocm_smi_INCLUDE_DIRS}")
-    message(STATUS "Rocm Libraries: ${rocm_smi_LIBRARIES}")
+    # ROCm installs its CMake packages under its own prefix, which is not a
+    # default search path (rocm/dev images and host packages: /opt/rocm).
+    if(DEFINED ENV{ROCM_PATH})
+      list(APPEND CMAKE_PREFIX_PATH "$ENV{ROCM_PATH}")
+    endif()
+    list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
+    # Hostd GPU telemetry uses AMD SMI (amd_smi/amdsmi.h).
+    find_package(amd_smi REQUIRED)
 
     set(GGML_HIP ON CACHE BOOL "" FORCE)
-    set(AMDGPU_TARGETS "gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201"
+    # gfx1151: Radeon 8060S/8050S iGPU of Ryzen AI Max (Strix Halo).
+    set(AMDGPU_TARGETS "gfx1030;gfx1100;gfx1101;gfx1102;gfx1151;gfx1200;gfx1201"
         CACHE STRING "AMD GPU architectures for the HIP runtime")
-    set(NAIM_ROCM_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.1.1-complete"
+    # 7.2.4: the 7.1.1 HSA runtime stops with a segmentation fault on a
+    # Strix Halo APU (gfx1151) with a Linux 7.0 kernel.
+    set(NAIM_ROCM_BASE_IMAGE "rocm/dev-ubuntu-24.04:7.2.4-complete"
         CACHE STRING "ROCm base matching the HIP artifact build environment")
     set(DOCKER_GPU_BASE_IMAGE "${NAIM_ROCM_BASE_IMAGE}")
     # The non-GPU image line (hostd, controller, skills, ...) keeps the
@@ -400,9 +407,12 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     target_link_libraries(ggml-vulkan PRIVATE SPIRV-Headers::SPIRV-Headers)
   endif()
 
-  #hip can be build only on release mode
+  # HIP builds only in Release mode: the pinned ggml-hip Debug flags
+  # (-Xarch_device -O2) are rejected by the ROCm 7.1 clang.
   if (TARGET ggml-hip)
       target_compile_options(ggml-hip PRIVATE -O3 -g0)
+      # The static HIP objects link into PIE executables (llama-server).
+      set_property(TARGET ggml-hip PROPERTY POSITION_INDEPENDENT_CODE ON)
   endif()
 
   # llama.cpp is an external dependency and should not inherit NAIM's C++23
@@ -551,6 +561,9 @@ endif()
 # The launcher (naim-node) and the hostd daemon keep the GPU vendor libraries
 # (Vulkan/ROCm) next to their private runtime libraries.
 if(NOT WIN32)
+  # naim-hostd-core compiles the GPU telemetry collector, which includes the
+  # vendor headers (amd_smi is not on the default include path).
+  target_link_libraries(naim-hostd-core PUBLIC ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   if(NAIM_ENABLE_VOICE_MODULE)
