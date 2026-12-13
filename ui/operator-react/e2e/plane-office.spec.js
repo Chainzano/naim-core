@@ -476,10 +476,15 @@ test("reduced motion stops the idle motion of the office", async ({ page }) => {
   await mockOffice(page, []);
   await page.goto("/planes/alpha");
   await page.getByRole("tab", { name: /Office/ }).click();
-  const names = await page.locator(".office-building").evaluate((svg) =>
-    [".office-clock-hand", ".office-steam", ".office-pose.is-desk.is-working .office-arm-type"].map(
-      (selector) => getComputedStyle(svg.querySelector(selector)).animationName,
-    ),
+  const building = page.locator(".office-building");
+  const selectors = [".office-clock-hand", ".office-steam", ".office-pose.is-desk.is-working .office-arm-type"];
+  // The desk agents come with the office state, after the building itself.
+  for (const selector of selectors) {
+    await expect(building.locator(selector).first()).toBeAttached();
+  }
+  const names = await building.evaluate(
+    (svg, list) => list.map((selector) => getComputedStyle(svg.querySelector(selector)).animationName),
+    selectors,
   );
   expect(names).toEqual(["none", "none", "none"]);
 });
