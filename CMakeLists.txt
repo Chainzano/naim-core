@@ -144,8 +144,10 @@ endif()
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   include(FetchContent)
 
+  set(NAIM_LLAMA_CPP_GIT_REPOSITORY "https://github.com/ggml-org/llama.cpp.git" CACHE STRING
+      "llama.cpp repository of NAIM_LLAMA_CPP_GIT_TAG. A hardware-specific build can pin a fork, for example the Strix Halo Vulkan build (docs: runtime/infer/draft-vocab/README.md)")
   set(NAIM_LLAMA_CPP_GIT_TAG "a274a3948fa5c917d54a3f28fe8af74bca513688" CACHE STRING
-      "Pinned ggml-org/llama.cpp revision used for naim runtime binaries")
+      "Pinned llama.cpp revision used for naim runtime binaries")
   set(NAIM_LLAMA_CPP_SOURCE_DIR "" CACHE PATH
       "Optional local llama.cpp source directory override for naim runtime binaries")
 
@@ -395,7 +397,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   else()
     FetchContent_Declare(
       llama_cpp
-      GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
+      GIT_REPOSITORY ${NAIM_LLAMA_CPP_GIT_REPOSITORY}
       GIT_TAG ${NAIM_LLAMA_CPP_GIT_TAG}
       GIT_SHALLOW TRUE
       GIT_PROGRESS TRUE
