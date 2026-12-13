@@ -42,6 +42,10 @@ class HostdHostStateRestoreSupport final {
   static std::string PhaseName(HostStateRestorePhase phase);
   // True when a bind mount source is the mount point or a path under it.
   static bool SourceUsesMountPoint(const std::string& source, const std::string& mount_point);
+  // True when both paths exist and are not the same directory. A bind made on
+  // an empty mount point is another directory than the disk mounted there now.
+  static bool PathsShowDifferentDirectories(
+      const std::string& host_path, const std::string& container_path);
 
  private:
   // Restarts each running container that binds a path of a mounted disk but

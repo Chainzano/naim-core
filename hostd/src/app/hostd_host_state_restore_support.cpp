@@ -49,6 +49,16 @@ bool HostdHostStateRestoreSupport::SourceUsesMountPoint(
   return source == root || source.starts_with(root + "/");
 }
 
+bool HostdHostStateRestoreSupport::PathsShowDifferentDirectories(
+    const std::string& host_path,
+    const std::string& container_path) {
+  struct stat host_view {};
+  struct stat container_view {};
+  return ::stat(host_path.c_str(), &host_view) == 0 &&
+         ::stat(container_path.c_str(), &container_view) == 0 &&
+         (host_view.st_dev != container_view.st_dev || host_view.st_ino != container_view.st_ino);
+}
+
 std::string HostdHostStateRestoreSupport::RestoreStamp() {
   const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::tm utc{};
@@ -164,16 +174,7 @@ std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersOnUnmoun
       const auto destination = mount.substr(separator + 1);
       for (const auto& mount_point : mount_points) {
         if (!SourceUsesMountPoint(source, mount_point)) continue;
-        // A bind made on the empty mount point shows another file system
-        // than the disk that is mounted there now.
-        struct stat host_view {};
-        struct stat container_view {};
-        if (::stat(source.c_str(), &host_view) == 0 &&
-            ::stat(("/proc/" + pid + "/root" + destination).c_str(), &container_view) == 0 &&
-            (host_view.st_dev != container_view.st_dev ||
-             host_view.st_ino != container_view.st_ino)) {
-          stale_view = true;
-        }
+        stale_view = PathsShowDifferentDirectories(source, "/proc/" + pid + "/root" + destination);
         break;
       }
     }

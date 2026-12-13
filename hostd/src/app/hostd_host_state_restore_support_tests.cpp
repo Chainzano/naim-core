@@ -51,6 +51,28 @@ int hostd_host_state_restore_support_tests() {
       "an empty mount point matches nothing");
   std::cout << "ok: hostd-host-state-restore-container-mount-match\n";
 
+  {
+    const fs::path views =
+        fs::temp_directory_path() / ("naim-host-state-views-" + std::to_string(::getpid()));
+    fs::create_directories(views / "disk");
+    fs::create_directories(views / "empty-mount-point");
+    Expect(
+        !HostdHostStateRestoreSupport::PathsShowDifferentDirectories(
+            (views / "disk").string(), (views / "disk" / ".").string()),
+        "a bind of the mounted disk shows the same directory");
+    Expect(
+        HostdHostStateRestoreSupport::PathsShowDifferentDirectories(
+            (views / "disk").string(), (views / "empty-mount-point").string()),
+        "a bind made on the empty mount point shows another directory");
+    Expect(
+        !HostdHostStateRestoreSupport::PathsShowDifferentDirectories(
+            (views / "disk").string(), (views / "missing").string()),
+        "a path that cannot be read is not a reason to restart");
+    std::error_code views_error;
+    fs::remove_all(views, views_error);
+    std::cout << "ok: hostd-host-state-restore-container-view\n";
+  }
+
   for (const auto phase : {HostStateRestorePhase::Storage, HostStateRestorePhase::Start,
                            HostStateRestorePhase::Check}) {
     const auto parsed =
