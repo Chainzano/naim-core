@@ -5,6 +5,7 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 
@@ -61,6 +62,12 @@ bool HostdHostStateRestoreSupport::PathsShowDifferentDirectories(
          (host_view.st_dev != container_view.st_dev || host_view.st_ino != container_view.st_ino);
 }
 
+std::filesystem::path HostdHostStateRestoreSupport::ReportPendingMarker(
+    const std::string& state_root,
+    const std::string& node_name) {
+  return std::filesystem::path(state_root) / node_name / "host-state-report-pending";
+}
+
 std::string HostdHostStateRestoreSupport::RestoreStamp() {
   const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::tm utc{};
@@ -85,8 +92,16 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
       {"moved_payloads", nlohmann::json::array()},
       {"restarted_containers", nlohmann::json::array()},
       {"failures", nlohmann::json::array()},
+      {"report_failures", nlohmann::json::array()},
   };
   const auto stamp = RestoreStamp();
+  // At boot hostd can start before the controller. A report that failed is
+  // sent again, for all disks, by the next run that has the controller.
+  const auto pending_marker = ReportPendingMarker(state_root, node_name);
+  const bool report_all =
+      phase == HostStateRestorePhase::Start || std::filesystem::exists(pending_marker);
+  bool report_failed = false;
+  bool reported = false;
   std::vector<std::string> mounted;
   std::vector<std::string> remounted;
   for (const auto& state : local_state_repository_.LoadAllLocalAppliedStates(state_root, node_name)) {
@@ -111,14 +126,29 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
           std::cout << "[hostd] files written while disk " << disk_key
                     << " was not mounted are in " << result.moved_payload_path << "\n";
         }
-        const bool report_disk = phase == HostStateRestorePhase::Start ||
-                                 (phase == HostStateRestorePhase::Check && result.remounted);
-        if (backend != nullptr && report_disk) {
-          backend->UpsertDiskRuntimeState(result.runtime_state);
+        const bool report_disk = report_all || result.remounted;
+        if (backend != nullptr && report_disk && !report_failed) {
+          try {
+            backend->UpsertDiskRuntimeState(result.runtime_state);
+            reported = true;
+          } catch (const std::exception& error) {
+            // The disk is restored; only its report waits for the controller.
+            report_failed = true;
+            report["report_failures"].push_back(disk_key + ": " + error.what());
+          }
         }
       } catch (const std::exception& error) {
         report["failures"].push_back(disk_key + ": " + error.what());
       }
+    }
+  }
+  if (backend != nullptr) {
+    std::error_code marker_error;
+    if (report_failed) {
+      std::filesystem::create_directories(pending_marker.parent_path(), marker_error);
+      std::ofstream(pending_marker) << RestoreStamp() << "\n";
+    } else if (report_all && (reported || report["failures"].empty())) {
+      std::filesystem::remove(pending_marker, marker_error);
     }
   }
   // Docker runs after the storage phase only: that phase must not start it.

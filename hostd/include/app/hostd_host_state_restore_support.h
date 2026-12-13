@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,7 +30,8 @@ class HostdHostStateRestoreSupport final {
 
   // Returns a report with the counts, the moved payloads, the restarted
   // containers and the failures. A failure of one disk does not stop the
-  // restore of the other disks.
+  // restore of the other disks. A failed report to the controller is not a
+  // failure of the restore: it is in report_failures and is sent again.
   nlohmann::json Restore(
       const std::string& node_name,
       const std::string& storage_root,
@@ -58,6 +60,9 @@ class HostdHostStateRestoreSupport final {
       const std::vector<std::string>& remounted_points,
       nlohmann::json& failures) const;
   static std::string RestoreStamp();
+  // A file that says that the controller did not get the last disk report.
+  static std::filesystem::path ReportPendingMarker(
+      const std::string& state_root, const std::string& node_name);
 
   const HostdLocalStateRepository& local_state_repository_;
   const HostdDiskRuntimeSupport& disk_runtime_support_;
