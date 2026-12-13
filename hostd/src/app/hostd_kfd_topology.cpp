@@ -47,11 +47,23 @@ std::uint64_t PropertyOrZero(const std::map<std::string, std::uint64_t>& propert
   return it == properties.end() ? 0 : it->second;
 }
 
+// Sysfs entries can go away during a scan (GPU reset, hot unplug), so each
+// step uses the error_code overloads, which do not throw.
+std::vector<std::filesystem::path> ChildPaths(const std::filesystem::path& dir) {
+  std::vector<std::filesystem::path> children;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(dir, error), end;
+       !error && it != end;
+       it.increment(error)) {
+    children.push_back(it->path());
+  }
+  return children;
+}
+
 std::vector<std::uint64_t> SortedNodeIds(const std::filesystem::path& nodes_root) {
   std::vector<std::uint64_t> ids;
-  std::error_code error;
-  for (const auto& entry : std::filesystem::directory_iterator(nodes_root, error)) {
-    if (const auto id = ParseUnsigned(entry.path().filename().string())) {
+  for (const auto& child : ChildPaths(nodes_root)) {
+    if (const auto id = ParseUnsigned(child.filename().string())) {
       ids.push_back(*id);
     }
   }
@@ -61,10 +73,8 @@ std::vector<std::uint64_t> SortedNodeIds(const std::filesystem::path& nodes_root
 
 std::uint64_t FramebufferMemoryBytes(const std::filesystem::path& node_dir) {
   std::uint64_t total = 0;
-  std::error_code error;
-  for (const auto& bank :
-       std::filesystem::directory_iterator(node_dir / "mem_banks", error)) {
-    const auto properties = ReadProperties(bank.path() / "properties");
+  for (const auto& bank : ChildPaths(node_dir / "mem_banks")) {
+    const auto properties = ReadProperties(bank / "properties");
     const auto heap_type = PropertyOrZero(properties, "heap_type");
     if (heap_type == kHeapTypeFramebufferPublic ||
         heap_type == kHeapTypeFramebufferPrivate) {

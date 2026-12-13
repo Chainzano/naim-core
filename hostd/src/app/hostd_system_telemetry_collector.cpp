@@ -993,13 +993,18 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
       // On an APU the dedicated VRAM is only the firmware carve-out. The ROCm
       // runtime allocates from the shared GTT pool, which KFD reports as the
       // GPU local memory. Report that pool so that placement sees real memory.
+      // A discrete GPU reports about the same size in both places, so only a
+      // KFD pool of more than twice the VRAM selects this path.
       constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
-      if (kfd_node.has_value() &&
-          kfd_node->local_memory_bytes / kMiB >
-              static_cast<std::uint64_t>(deviceData.total_vram_mb)) {
+      const std::uint64_t kfd_local_mb =
+          kfd_node.has_value() ? kfd_node->local_memory_bytes / kMiB : 0;
+      if (kfd_local_mb > 2 * static_cast<std::uint64_t>(deviceData.total_vram_mb)) {
         std::uint64_t gtt_used_bytes = 0;
-        amdsmi_get_gpu_memory_usage(dev, AMDSMI_MEM_TYPE_GTT, &gtt_used_bytes);
-        deviceData.total_vram_mb = static_cast<int>(kfd_node->local_memory_bytes / kMiB);
+        if (amdsmi_get_gpu_memory_usage(dev, AMDSMI_MEM_TYPE_GTT, &gtt_used_bytes) !=
+            AMDSMI_STATUS_SUCCESS) {
+          gtt_used_bytes = 0;
+        }
+        deviceData.total_vram_mb = static_cast<int>(kfd_local_mb);
         deviceData.used_vram_mb =
             std::min(deviceData.total_vram_mb,
                      deviceData.used_vram_mb + static_cast<int>(gtt_used_bytes / kMiB));
