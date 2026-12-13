@@ -35,6 +35,7 @@ class HostdCommandLine {
   std::optional<int> telemetry_interval_ms() const;
   std::optional<int> telemetry_ttl_ms() const;
   bool watch() const;
+  std::optional<std::string> phase() const;
 
   std::string ResolveDbPath(const std::optional<std::string>& db_arg) const;
   std::string ResolveArtifactsRoot(

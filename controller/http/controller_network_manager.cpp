@@ -192,6 +192,12 @@ ControllerNetworkManager::CreateListenSocket(
 #else
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 #endif
+#if defined(IP_FREEBIND)
+  // At boot the internal address of the host can appear after the controller
+  // starts. A free bind listens on it at once instead of failing until the
+  // network is up; connections arrive when the address exists.
+  setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &yes, sizeof(yes));
+#endif
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;

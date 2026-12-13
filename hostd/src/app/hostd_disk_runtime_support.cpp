@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -655,6 +656,7 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
           "' is already mounted by a different source");
     }
   } else {
+    SetMountPointImmutable(runtime_state.mount_point, true);
     const std::string mount_command =
         "/usr/bin/mount " + command_support_.ShellQuote(runtime_state.loop_device) + " " +
         command_support_.ShellQuote(runtime_state.mount_point) + " >/dev/null 2>&1";
@@ -927,8 +929,82 @@ void HostdDiskRuntimeSupport::RemoveRealDiskMount(
   }
 
   if (!runtime_state.mount_point.empty()) {
+    if (!IsPathMounted(runtime_state.mount_point)) {
+      SetMountPointImmutable(runtime_state.mount_point, false);
+    }
     RemoveDiskDirectory(runtime_state.mount_point, runtime_root);
   }
+}
+
+std::string HostdDiskRuntimeSupport::MovedPayloadPath(
+    const std::string& mount_point,
+    const std::string& moved_payload_suffix) {
+  std::string path = mount_point;
+  while (path.size() > 1 && path.back() == '/') {
+    path.pop_back();
+  }
+  return path + ".unmounted-" + moved_payload_suffix;
+}
+
+void HostdDiskRuntimeSupport::SetMountPointImmutable(
+    const std::string& mount_point,
+    const bool immutable) const {
+  const int descriptor = ::open(
+      mount_point.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (descriptor < 0) {
+    return;
+  }
+  int flags = 0;
+  if (::ioctl(descriptor, FS_IOC_GETFLAGS, &flags) == 0) {
+    const int wanted = immutable ? (flags | FS_IMMUTABLE_FL) : (flags & ~FS_IMMUTABLE_FL);
+    if (wanted != flags && ::ioctl(descriptor, FS_IOC_SETFLAGS, &wanted) != 0) {
+      std::cerr << "[hostd] cannot " << (immutable ? "set" : "clear")
+                << " the immutable flag of mount point '" << mount_point
+                << "': errno=" << errno << "\n";
+    }
+  }
+  ::close(descriptor);
+}
+
+ManagedDiskRestoreResult HostdDiskRuntimeSupport::RestoreDiskAfterHostRestart(
+    const naim::DiskSpec& disk,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& moved_payload_suffix) const {
+  ManagedDiskRestoreResult result;
+  if (!HostCanManageRealDisks()) {
+    EnsureDiskDirectory(disk.host_path, disk.name + "@" + disk.node_name);
+    result.runtime_state = BuildDiskRuntimeState(
+        disk,
+        "directory-backed-fallback",
+        "real disk lifecycle unavailable; hostd is not running with root privileges");
+    return result;
+  }
+  const auto inspected = InspectRealDiskRuntime(disk, storage_root, runtime_root);
+  if (inspected.runtime_state == "mounted") {
+    result.runtime_state = inspected;
+    result.runtime_state.status_message = "disk runtime verified after host start";
+    return result;
+  }
+  if (inspected.runtime_state == "drifted" || inspected.runtime_state == "missing") {
+    throw std::runtime_error(
+        "managed disk '" + disk.name + "@" + disk.node_name +
+        "' cannot be restored: " + inspected.status_message);
+  }
+  if (DirectoryHasManagedDiskPayload(disk.host_path)) {
+    result.moved_payload_path = MovedPayloadPath(disk.host_path, moved_payload_suffix);
+    if (std::filesystem::exists(result.moved_payload_path)) {
+      throw std::runtime_error(
+          "cannot move the payload of unmounted disk '" + disk.host_path +
+          "': '" + result.moved_payload_path + "' exists");
+    }
+    std::filesystem::rename(disk.host_path, result.moved_payload_path);
+    std::filesystem::create_directories(disk.host_path);
+  }
+  result.runtime_state = EnsureRealDiskMount(disk, storage_root, runtime_root);
+  result.runtime_state.status_message = "disk mounted again after host start";
+  result.remounted = true;
+  return result;
 }
 
 }  // namespace naim::hostd

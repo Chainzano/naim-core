@@ -67,6 +67,78 @@ class RuntimeImageDependencyTests(unittest.TestCase):
         self.assertIn(f"cache_dir='{cache}'", recipe)
 
 
+class GuardRestoreTests(unittest.TestCase):
+    """A host restart removes the nft tables; Docker keeps the networks and starts their containers."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        for name, value in (("STATE", root / "state"), ("LEGACY_STATE", root / "legacy")):
+            patcher = mock.patch.object(boundary, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        boundary.STATE.mkdir()
+        self.name = network()["Name"]
+        self.table, self.rules = boundary.network_guard(network(), purpose="voice-model")
+        boundary.record_path(self.name).write_text(json.dumps(
+            {"id": "a" * 64, "name": self.name, "purpose": "voice-model"}))
+        boundary.rules_path(self.name).write_text(self.rules)
+
+    def restore(self, tables):
+        calls = []
+        lock = mock.MagicMock()
+        with mock.patch.object(boundary, "admission_lock", return_value=lock), \
+                mock.patch.object(boundary, "read_record", side_effect=lambda name: json.loads(
+                    boundary.record_path(name).read_text())), \
+                mock.patch.object(boundary, "read_rules", side_effect=lambda name, table: (
+                    boundary.rules_path(name).read_text() if boundary.rules_path(name).exists() else None)), \
+                mock.patch.object(boundary, "has_table", side_effect=lambda table: table in tables), \
+                mock.patch.object(boundary, "run", side_effect=lambda args, **kwargs: calls.append((args, kwargs))):
+            result = boundary.restore_guards()
+        return result, calls
+
+    def test_restart_installs_the_stored_guard_without_docker(self):
+        result, calls = self.restore(set())
+        self.assertTrue(result)
+        self.assertEqual(calls, [([boundary.NFT, "-f", "-"], {"input": self.rules})])
+
+    def test_present_guard_is_kept(self):
+        result, calls = self.restore({self.table})
+        self.assertTrue(result)
+        self.assertEqual(calls, [])
+
+    def test_record_without_stored_rules_waits_for_the_next_apply(self):
+        boundary.rules_path(self.name).unlink()
+        result, calls = self.restore(set())
+        self.assertTrue(result)
+        self.assertEqual(calls, [])
+
+    def test_record_under_a_foreign_file_name_is_refused(self):
+        boundary.record_path(self.name).rename(boundary.STATE / ("b" * 64 + ".json"))
+        result, calls = self.restore(set())
+        self.assertFalse(result)
+        self.assertEqual(calls, [])
+
+    def test_stored_rules_only_make_the_table_of_their_record(self):
+        private = os.stat_result((0o100600, 0, 0, 1, 0, 0, 10, 0, 0, 0))
+        for text in ("table inet naim_rt_" + "b" * 64 + " {\n}\n",
+                     self.rules + "table inet other {\n}\n"):
+            with self.subTest(text=text[:40]):
+                boundary.rules_path(self.name).write_text(text)
+                with mock.patch.object(boundary.os, "fstat", return_value=private), \
+                        self.assertRaises(ValueError):
+                    boundary.read_rules(self.name, self.table)
+        boundary.rules_path(self.name).write_text(self.rules)
+        with mock.patch.object(boundary.os, "fstat", return_value=private):
+            self.assertEqual(boundary.read_rules(self.name, self.table), self.rules)
+
+    def test_removal_forgets_the_stored_rules(self):
+        boundary.forget_network(self.name)
+        self.assertFalse(boundary.record_path(self.name).exists())
+        self.assertFalse(boundary.rules_path(self.name).exists())
+
+
 class LifecycleTests(unittest.TestCase):
     def test_recreated_name_has_distinct_guard(self):
         first, _ = boundary.network_guard(network(), purpose="voice-model")

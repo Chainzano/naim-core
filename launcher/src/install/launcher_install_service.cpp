@@ -213,28 +213,27 @@ void LauncherInstallService::InstallController(
   WriteTextFile(
       options.layout.systemd_dir / "naim-node-controller.service",
       RenderControllerUnit(options, options.layout.config_path));
+  const HostdInstallOptions hostd_options{
+      options.layout,
+      self_path,
+      "http://127.0.0.1:" + std::to_string(options.listen_port),
+      controller_fingerprint,
+      "",
+      options.node_name,
+      "out",
+      "mixed",
+      "",
+      storage_root,
+      options.compose_mode,
+      3600,
+      86400,
+      options.internal_listen_host,
+      {},
+  };
   if (options.with_hostd) {
     WriteTextFile(
         options.layout.systemd_dir / "naim-node-hostd.service",
-        RenderHostdUnit(
-            HostdInstallOptions{
-                options.layout,
-                self_path,
-                "http://127.0.0.1:" + std::to_string(options.listen_port),
-                controller_fingerprint,
-                "",
-                options.node_name,
-                "out",
-                "mixed",
-                "",
-                storage_root,
-                options.compose_mode,
-                3600,
-                86400,
-                options.internal_listen_host,
-                {},
-            },
-            options.layout.config_path));
+        RenderHostdUnit(hostd_options, options.layout.config_path));
   }
 
   if (options.with_connector && connector_options.has_value()) {
@@ -247,6 +246,7 @@ void LauncherInstallService::InstallController(
   MaybeRunSystemctl(
       {"naim-node-controller.service"}, {"enable", "restart"}, skip_systemctl);
   if (options.with_hostd) {
+    InstallHostStateRestoreUnit(hostd_options, skip_systemctl);
     MaybeRunSystemctl(
         {"naim-node-hostd.service"}, {"enable", "restart"}, skip_systemctl);
   }
@@ -354,6 +354,7 @@ void LauncherInstallService::InstallHostd(
       options.layout.systemd_dir / "naim-node-hostd.service",
       RenderHostdUnit(options, options.layout.config_path));
   MaybeRunSystemctl({}, {"daemon-reload"}, skip_systemctl);
+  InstallHostStateRestoreUnit(options, skip_systemctl);
   MaybeRunSystemctl({"naim-node-hostd.service"}, {"enable", "restart"}, skip_systemctl);
   std::cout << "installed hostd\n";
   std::cout << "node=" << options.node_name << "\n";
@@ -469,6 +470,11 @@ void LauncherInstallService::ServiceCommand(
     MaybeRunSystemctl(units, {"disable", "stop"}, skip_systemctl);
     for (const std::string& unit : units) {
       std::filesystem::remove(layout.systemd_dir / unit);
+    }
+    const auto restore_unit = layout.systemd_dir / "naim-node-host-restore.service";
+    if (role != "controller" && std::filesystem::exists(restore_unit)) {
+      MaybeRunSystemctl({"naim-node-host-restore.service"}, {"disable"}, skip_systemctl);
+      std::filesystem::remove(restore_unit);
     }
     if (!skip_systemctl) {
       MaybeRunSystemctl({"naim-node-controller.service"}, {"daemon-reload"}, false);
@@ -635,6 +641,44 @@ std::string LauncherInstallService::RenderHostdUnit(
   out << "[Install]\n";
   out << "WantedBy=" << (user_service ? "default.target" : "multi-user.target") << "\n";
   return out.str();
+}
+
+std::string LauncherInstallService::RenderHostStateRestoreUnit(
+    const HostdInstallOptions& options,
+    const std::filesystem::path& config_path) const {
+  std::ostringstream out;
+  out << "[Unit]\n";
+  out << "Description=Naim Node Host State Restore\n";
+  out << "After=local-fs.target\n";
+  out << "Before=docker.service naim-node-hostd.service\n\n";
+  out << "[Service]\n";
+  out << "Type=oneshot\n";
+  out << "RemainAfterExit=yes\n";
+  out << "TimeoutStartSec=600\n";
+  out << "ExecStart=" << (options.binary_path.parent_path() / "naim-hostd").string()
+      << " restore-host-state --phase storage"
+      << " --node " << options.node_name
+      << " --storage-root " << options.storage_root
+      << " --runtime-root " << (options.layout.state_root / "runtime").string()
+      << " --state-root " << (options.layout.state_root / "hostd-state").string()
+      << "\n";
+  out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n\n";
+  out << "[Install]\n";
+  out << "WantedBy=multi-user.target\n";
+  return out.str();
+}
+
+void LauncherInstallService::InstallHostStateRestoreUnit(
+    const HostdInstallOptions& options,
+    const bool skip_systemctl) const {
+  if (install_layout_resolver_.IsUserServiceLayout(options.layout)) {
+    return;
+  }
+  WriteTextFile(
+      options.layout.systemd_dir / "naim-node-host-restore.service",
+      RenderHostStateRestoreUnit(options, options.layout.config_path));
+  MaybeRunSystemctl({}, {"daemon-reload"}, skip_systemctl);
+  MaybeRunSystemctl({"naim-node-host-restore.service"}, {"enable"}, skip_systemctl);
 }
 
 std::string LauncherInstallService::RenderConnectorUnit(const ConnectorInstallOptions &options,

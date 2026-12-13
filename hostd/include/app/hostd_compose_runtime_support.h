@@ -45,6 +45,10 @@ class HostdComposeRuntimeSupport final {
   // Runs the root-owned cgroup helper for one container. Returns the error,
   // or nothing on success.
   std::optional<std::string> DelegateSkillRunnerCgroup(const std::string& container) const;
+  // Installs again the stored host-input guards of the model networks that a
+  // host restart removed. It needs no Docker. Returns the error, or nothing on
+  // success or when the guard program is not installed.
+  std::optional<std::string> RestoreModelNetworkGuards() const;
   static std::string ComposeContainerName(
       const std::string& plane_name, const std::string& node_name,
       const std::string& service_name);

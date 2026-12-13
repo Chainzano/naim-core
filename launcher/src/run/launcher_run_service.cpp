@@ -938,6 +938,37 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     };
   };
 
+#if !defined(_WIN32)
+  // A host restart loses the loop mounts and the network guards, and the
+  // controller sends no new assignment for the same generation. hostd checks
+  // them when it starts and then periodically (restore-host-state).
+  constexpr std::chrono::seconds kHostStateCheckInterval(60);
+  const auto build_restore_host_state_args = [&](const std::string& phase) {
+    auto args = build_apply_args();
+    args[1] = "restore-host-state";
+    args.insert(args.end(), {"--phase", phase});
+    return args;
+  };
+  const auto run_restore_host_state = [&](const std::string& phase) {
+    const int restore_code =
+        process_runner_.RunCommand(build_restore_host_state_args(phase));
+    if (restore_code != 0) {
+      std::cerr << "naim-node: hostd restore-host-state --phase " << phase
+                << " exit=" << restore_code << "\n";
+    }
+  };
+  auto next_host_state_check_at =
+      std::chrono::steady_clock::now() + kHostStateCheckInterval;
+  const auto run_host_state_check_if_due = [&]() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_host_state_check_at) {
+      return;
+    }
+    run_restore_host_state("check");
+    next_host_state_check_at = std::chrono::steady_clock::now() + kHostStateCheckInterval;
+  };
+#endif
+
   const auto run_managed_disk_trim_if_due = [&]() {
     const auto now = std::chrono::steady_clock::now();
     if (now < next_managed_disk_trim_at) {
@@ -1017,6 +1048,11 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
               << "\n";
     return kInventoryRetryAfterFailure;
   };
+#if !defined(_WIN32)
+  // Mount the disks and restart the containers that started on empty mount
+  // points before the first report, so the controller sees the real state.
+  run_restore_host_state("start");
+#endif
   // The first report can register this node. No other client starts before it.
   const auto first_report_delay = run_report();
   // Each client of this node has its own session. A report takes several
@@ -1292,6 +1328,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     }
     if (apply_pid <= 0) {
       run_managed_disk_trim_if_due();
+      run_host_state_check_if_due();
     }
     if (apply_pid <= 0 &&
         std::chrono::steady_clock::now() >= next_apply_spawn_at) {

@@ -44,6 +44,16 @@ class LauncherInstallService {
   std::string RenderHostdUnit(
       const HostdInstallOptions& options,
       const std::filesystem::path& config_path) const;
+  // A one-shot unit that mounts the managed disks and installs the network
+  // guards of the applied state before Docker starts the containers at boot.
+  std::string RenderHostStateRestoreUnit(
+      const HostdInstallOptions& options,
+      const std::filesystem::path& config_path) const;
+  // Writes and enables the restore unit. A user service layout has no root
+  // and no Docker ordering, so it gets no restore unit.
+  void InstallHostStateRestoreUnit(
+      const HostdInstallOptions& options,
+      bool skip_systemctl) const;
   std::string RenderConnectorUnit(
     const ConnectorInstallOptions& options,
     const std::filesystem::path& config_path) const;

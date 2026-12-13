@@ -1,0 +1,60 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "app/hostd_command_support.h"
+#include "app/hostd_compose_runtime_support.h"
+#include "app/hostd_disk_runtime_support.h"
+#include "app/hostd_host_state_restore_phase.h"
+#include "app/hostd_local_state_repository.h"
+#include "backend/hostd_backend.h"
+
+namespace naim::hostd {
+
+// Brings back the host state that a host restart loses: the loop mounts of the
+// managed disks and the host-input guards of the model networks. After a
+// restart the desired generation is the same, so the controller sends no new
+// assignment, and the applied state on the host is the only source of truth.
+class HostdHostStateRestoreSupport final {
+ public:
+  HostdHostStateRestoreSupport(
+      const HostdLocalStateRepository& local_state_repository,
+      const HostdDiskRuntimeSupport& disk_runtime_support,
+      const HostdComposeRuntimeSupport& compose_runtime_support,
+      const HostdCommandSupport& command_support);
+
+  // Returns a report with the counts, the moved payloads, the restarted
+  // containers and the failures. A failure of one disk does not stop the
+  // restore of the other disks.
+  nlohmann::json Restore(
+      const std::string& node_name,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      HostStateRestorePhase phase,
+      HostdBackend* backend) const;
+
+  static std::optional<HostStateRestorePhase> ParsePhase(const std::string& value);
+  static std::string PhaseName(HostStateRestorePhase phase);
+  // True when a bind mount source is the mount point or a path under it.
+  static bool SourceUsesMountPoint(const std::string& source, const std::string& mount_point);
+
+ private:
+  // A container started before its disk was mounted sees the empty mount
+  // point, so each running container that binds a remounted disk restarts.
+  std::vector<std::string> RestartContainersUsing(
+      const std::vector<std::string>& mount_points,
+      nlohmann::json& failures) const;
+  static std::string RestoreStamp();
+
+  const HostdLocalStateRepository& local_state_repository_;
+  const HostdDiskRuntimeSupport& disk_runtime_support_;
+  const HostdComposeRuntimeSupport& compose_runtime_support_;
+  const HostdCommandSupport& command_support_;
+};
+
+}  // namespace naim::hostd
