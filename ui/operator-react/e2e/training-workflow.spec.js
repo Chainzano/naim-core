@@ -146,7 +146,7 @@ test("action settings select recorded sources on the execution node without ente
   await expect(sourceField.getByRole("option",{name:"English speech · store01",exact:true})).toHaveCount(0);
   await sourceField.selectOption({label:"English speech · buildhost"});
   await page.getByRole("button",{name:"Save draft",exact:true}).click();
-  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.parameters.candidate).toBe("native-copy:compute");
+  await expect.poll(()=>state.drafts[0]?.graph?.nodes?.[0]?.settings?.parameters?.candidate).toBe("native-copy:compute");
   await expect(sourceField.getByRole("option",{name:"English speech · buildhost",exact:true})).toHaveJSProperty("selected",true);
   expect(state.errors).toEqual([]);
   await screenshot(page,testInfo,"recorded-source-action-settings");
