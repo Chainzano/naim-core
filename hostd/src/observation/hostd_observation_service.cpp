@@ -3,6 +3,8 @@
 #include <chrono>
 #include <algorithm>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <thread>
 
 namespace naim::hostd {
@@ -66,6 +68,42 @@ void HostdObservationService::ReportObservedState(
   }
   if (!observation.status_message.empty()) {
     std::cout << "message=" << observation.status_message << "\n";
+  }
+}
+
+void HostdObservationService::RestoreLocalHostState(
+    const std::optional<std::string>& db_path,
+    const std::optional<std::string>& controller_url,
+    const std::optional<std::string>& host_private_key_path,
+    const std::optional<std::string>& controller_fingerprint,
+    const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& onboarding_key_file,
+    const std::string& node_name,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& state_root,
+    const HostStateRestorePhase phase) const {
+  std::unique_ptr<HostdBackend> backend;
+  if (phase != HostStateRestorePhase::Storage) {
+    backend = backend_factory_.CreateBackend(
+        db_path,
+        controller_url,
+        host_private_key_path,
+        controller_fingerprint,
+        onboarding_key,
+        onboarding_key_file,
+        node_name,
+        storage_root);
+  }
+  const auto report = support_.RestoreHostState(
+      node_name, storage_root, runtime_root, state_root, phase, backend.get());
+  std::cout << report.dump() << "\n";
+  const auto failures = report.find("failures");
+  if (failures != report.end() && failures->is_array() && !failures->empty()) {
+    for (const auto& failure : *failures) {
+      std::cerr << "[hostd] host state restore: " << failure.get<std::string>() << "\n";
+    }
+    throw std::runtime_error("one or more parts of the host state could not be restored");
   }
 }
 

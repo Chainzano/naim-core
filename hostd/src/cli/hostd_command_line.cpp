@@ -32,6 +32,10 @@ void HostdCommandLine::PrintUsage(std::ostream& out) const {
          "[--interval-ms <ms>] [--ttl-ms <ms>]\n"
       << "  naim-hostd trim-managed-disks --node <node-name> [--runtime-root "
          "<path>] [--config <path>]\n"
+      << "  naim-hostd restore-host-state --node <node-name> --phase "
+         "storage|start|check [--db <path> | --controller <url>] "
+         "[--host-private-key <path>] [--controller-fingerprint <sha256>] "
+         "[--storage-root <path>] [--runtime-root <path>] [--state-root <path>]\n"
       << "  naim-hostd apply-state-ops --node <node-name> [--db <path>] "
          "[--artifacts-root <path>] [--storage-root <path>] [--runtime-root "
          "<path>] [--state-root <path>] [--compose-mode skip|exec] [--config "
@@ -118,6 +122,10 @@ std::optional<int> HostdCommandLine::telemetry_ttl_ms() const {
 
 bool HostdCommandLine::watch() const {
   return HasFlag("--watch");
+}
+
+std::optional<std::string> HostdCommandLine::phase() const {
+  return FindOptionValue("--phase");
 }
 
 std::string HostdCommandLine::ResolveDbPath(

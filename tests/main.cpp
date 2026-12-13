@@ -138,6 +138,7 @@ int office_reflection_tests();
 int plane_office_service_tests();
 int plane_reflection_service_tests();
 int hostd_disk_runtime_support_tests();
+int hostd_host_state_restore_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
 int infer_prewarm_profile_tests();
@@ -291,6 +292,7 @@ int main(int argc, char** argv) {
          hostd_desired_state_apply_support_tests},
         {"plane_registry_service_tests", plane_registry_service_tests},
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
+        {"hostd_host_state_restore_support_tests", hostd_host_state_restore_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
         {"hostd_training_artifact_publication_tests",
@@ -548,6 +550,7 @@ int main(int argc, char** argv) {
     plane_office_service_tests();
     plane_reflection_service_tests();
     hostd_disk_runtime_support_tests();
+    hostd_host_state_restore_support_tests();
     worker_group_topology_tests();
     prompt_token_budget_tests();
     provided_context_policy_tests();

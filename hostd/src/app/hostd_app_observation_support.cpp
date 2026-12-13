@@ -5,6 +5,9 @@
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_compose_runtime_support.h"
+#include "app/hostd_disk_runtime_support.h"
+#include "app/hostd_file_support.h"
+#include "app/hostd_host_state_restore_support.h"
 #include "app/hostd_local_state_path_support.h"
 #include "app/hostd_local_state_repository.h"
 #include "app/hostd_runtime_http_proxy.h"
@@ -85,6 +88,23 @@ void HostdAppObservationSupport::AppendHostdEvent(
       assignment_id,
       rollout_action_id,
       severity);
+}
+
+nlohmann::json HostdAppObservationSupport::RestoreHostState(
+    const std::string& node_name,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& state_root,
+    const HostStateRestorePhase phase,
+    HostdBackend* backend) const {
+  const HostdLocalStatePathSupport local_paths;
+  const HostdLocalStateRepository local_states(local_paths);
+  const HostdCommandSupport commands;
+  const HostdFileSupport files;
+  const HostdDiskRuntimeSupport disks(commands, path_support_, files);
+  const HostdComposeRuntimeSupport compose(commands);
+  return HostdHostStateRestoreSupport(local_states, disks, compose, commands)
+      .Restore(node_name, storage_root, runtime_root, state_root, phase, backend);
 }
 
 std::vector<std::string> HostdAppObservationSupport::SuperviseSkillRunnerCgroups(

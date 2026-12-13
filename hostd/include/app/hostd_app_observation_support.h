@@ -47,6 +47,13 @@ class HostdAppObservationSupport final : public IHostdObservationSupport {
       const std::string& severity) const override;
   std::vector<std::string> SuperviseSkillRunnerCgroups(
       const std::string& node_name, const std::string& state_root) const override;
+  nlohmann::json RestoreHostState(
+      const std::string& node_name,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      HostStateRestorePhase phase,
+      HostdBackend* backend) const override;
 
  private:
   HostdDesiredStatePathSupport path_support_;

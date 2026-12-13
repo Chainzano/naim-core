@@ -1,5 +1,6 @@
 #include "app/hostd_compose_runtime_support.h"
 
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -13,6 +14,7 @@
 #endif
 
 #include "app/hostd_repo_root_support.h"
+#include "naim/core/platform_compat.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
@@ -102,6 +104,26 @@ std::optional<std::string> HostdComposeRuntimeSupport::DelegateSkillRunnerCgroup
     const auto output = command_support_.RunCommandCapture(command, &status);
     if (status == 0) return std::nullopt;
     return "helper exit " + std::to_string(status) + ": " +
+           command_support_.Trim(output).substr(0, 500);
+  } catch (const std::exception& error) {
+    return std::string(error.what());
+  }
+}
+
+std::optional<std::string> HostdComposeRuntimeSupport::RestoreModelNetworkGuards(
+    const bool from_docker) const {
+  // Only root can make the guards, and only root hostd makes model networks.
+  if (!naim::platform::HasElevatedPrivileges() ||
+      !std::filesystem::exists(kRuntimeNetworkProgram)) {
+    return std::nullopt;
+  }
+  try {
+    const auto command = RuntimeNetworkCommand() + " --restore-guards" +
+                         (from_docker ? " --from-docker" : "") + " 2>&1";
+    int status = 0;
+    const auto output = command_support_.RunCommandCapture(command, &status);
+    if (status == 0) return std::nullopt;
+    return "guard restore exit " + std::to_string(status) + ": " +
            command_support_.Trim(output).substr(0, 500);
   } catch (const std::exception& error) {
     return std::string(error.what());

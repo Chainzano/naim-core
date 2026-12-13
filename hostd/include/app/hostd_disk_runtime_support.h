@@ -23,6 +23,15 @@ struct ManagedDiskTrimResult {
   std::uint64_t bytes = 0;
 };
 
+// The result of the check of one managed disk after a host restart.
+struct ManagedDiskRestoreResult {
+  naim::DiskRuntimeState runtime_state;
+  bool remounted = false;
+  // The folder that got the files written into the empty mount point while the
+  // disk was not mounted. Empty when the mount point had no such files.
+  std::string moved_payload_path;
+};
+
 class HostdDiskRuntimeSupport final {
  public:
   HostdDiskRuntimeSupport(
@@ -48,6 +57,16 @@ class HostdDiskRuntimeSupport final {
       const std::optional<std::string>& runtime_root,
       const std::string& status_message) const;
 
+  // Mounts an existing managed disk image again after a host restart. Unlike
+  // EnsureDesiredDiskRuntimeState, it never makes a new image: a missing image
+  // is an error, because a new empty disk would hide the loss of the data.
+  // Files written into the empty mount point are moved aside first.
+  ManagedDiskRestoreResult RestoreDiskAfterHostRestart(
+      const naim::DiskSpec& disk,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& moved_payload_suffix) const;
+
   void EnsureDesiredDisksReady(
       HostdBackend* backend,
       const naim::DesiredState& desired_node_state,
@@ -68,6 +87,9 @@ class HostdDiskRuntimeSupport final {
   static std::uintmax_t RequestedImageSizeBytes(int size_gb);
   static bool ImageRequiresGrowth(std::uintmax_t current_size_bytes, int requested_size_gb);
   static bool DirectoryHasManagedDiskPayload(const std::filesystem::path& path);
+  static std::string MovedPayloadPath(
+      const std::string& mount_point,
+      const std::string& moved_payload_suffix);
 
   // Repairs the ext4 journal and grows the filesystem to the device size. An
   // unmounted filesystem gets a full check first: resize2fs refuses an offline
@@ -110,6 +132,11 @@ class HostdDiskRuntimeSupport final {
   std::string RequireLoopDeviceForImage(const std::string& image_path) const;
   std::string DetectFilesystemTypeForDevice(const std::string& device_path) const;
   bool IsPathMounted(const std::string& mount_point) const;
+  // An empty mount point is immutable while its disk is not mounted. A service
+  // that starts before the disk is mounted then fails to write, and does not
+  // make new empty data on the root filesystem. The flag is best effort: a
+  // filesystem without the flag keeps the old behavior.
+  void SetMountPointImmutable(const std::string& mount_point, bool immutable) const;
   std::optional<std::string> CurrentMountSource(const std::string& mount_point) const;
   bool CreateOrGrowSparseImageFile(const std::string& image_path, int size_gb) const;
   bool IsSharedManagedDiskImagePath(const std::string& image_path) const;

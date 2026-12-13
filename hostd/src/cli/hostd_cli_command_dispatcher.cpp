@@ -3,6 +3,7 @@
 #include <iostream>
 #include <stdexcept>
 
+#include "app/hostd_host_state_restore_support.h"
 #include "observation/hostd_observation_service.h"
 #include "state_apply/hostd_assignment_service.h"
 
@@ -24,6 +25,7 @@ bool HostdCliCommandDispatcher::Dispatch(
          DispatchShowLocalState(command_line, node_name) ||
          DispatchShowRuntimeStatus(command_line, node_name) ||
          DispatchReportObservedState(command_line, node_config, node_name) ||
+         DispatchRestoreHostState(command_line, node_config, node_name) ||
          DispatchReportTelemetry(command_line, node_config, node_name) ||
          DispatchTrimManagedDisks(command_line, node_config, node_name) ||
          DispatchApplyStateOps(command_line, node_config, node_name) ||
@@ -137,6 +139,35 @@ bool HostdCliCommandDispatcher::DispatchReportObservedState(
       request.common.node_name,
       request.common.storage_root,
       request.common.state_root);
+  return true;
+}
+
+bool HostdCliCommandDispatcher::DispatchRestoreHostState(
+    const HostdCommandLine& command_line,
+    const NaimNodeConfig& node_config,
+    const std::string& node_name) const {
+  if (command_line.command() != "restore-host-state") {
+    return false;
+  }
+  const auto phase =
+      HostdHostStateRestoreSupport::ParsePhase(command_line.phase().value_or(""));
+  if (!phase.has_value()) {
+    throw std::runtime_error("restore-host-state needs --phase storage, start or check");
+  }
+  const auto request =
+      resolution_support_.ResolveAssignmentRequest(command_line, node_config, node_name);
+  observation_service_.RestoreLocalHostState(
+      request.db_path,
+      request.controller_url,
+      request.host_private_key_path,
+      request.controller_fingerprint,
+      request.onboarding_key,
+      request.onboarding_key_file,
+      request.common.node_name,
+      request.common.storage_root,
+      request.common.runtime_root,
+      request.common.state_root,
+      *phase);
   return true;
 }
 
