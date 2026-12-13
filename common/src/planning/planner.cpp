@@ -41,11 +41,40 @@ std::optional<ComposeVolume> BuildDirectModelCacheVolume(
       state.bootstrap_model->materialization_mode != "reference") {
     return std::nullopt;
   }
-  const std::string& local_path = *state.bootstrap_model->local_path;
+  const auto& model = *state.bootstrap_model;
+  const std::string& local_path = *model.local_path;
   if (local_path.empty() || local_path.front() != '/') {
     return std::nullopt;
   }
-  return ComposeVolume{local_path, local_path, true};
+  if (!model.source_node_name.has_value() || model.source_node_name->empty() ||
+      *model.source_node_name == instance.node_name) {
+    return ComposeVolume{local_path, local_path, true};
+  }
+  // On another node, hostd copies the model from the source node into the plane
+  // shared disk of this node (HostdBootstrapModelArtifactSupport). The copy is
+  // mounted at the same container path, so the runtime config does not change.
+  const auto disk = std::find_if(state.disks.begin(), state.disks.end(), [&](const DiskSpec& value) {
+    return value.kind == DiskKind::PlaneShared && value.node_name == instance.node_name;
+  });
+  if (disk == state.disks.end()) {
+    throw std::runtime_error("plane '" + state.plane_name +
+                             "' has no plane-shared disk for the model copy on node '" +
+                             instance.node_name + "'");
+  }
+  const std::filesystem::path model_dir(
+      UsesVllmRuntime(state)
+          ? (std::filesystem::path(state.inference.models_root) / "vllm").generic_string()
+          : state.inference.gguf_cache_dir);
+  auto relative = model_dir.lexically_relative(std::filesystem::path(disk->container_path));
+  if (relative.empty() || *relative.begin() == "..") {
+    relative = UsesVllmRuntime(state) ? "models/vllm" : "models/gguf";
+  }
+  const std::string filename =
+      model.target_filename.has_value() && !model.target_filename->empty()
+          ? *model.target_filename
+          : std::filesystem::path(local_path).filename().string();
+  return ComposeVolume{
+      (std::filesystem::path(disk->host_path) / relative / filename).string(), local_path, true};
 }
 
 bool IsLoopbackHost(std::string_view host) {
