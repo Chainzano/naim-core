@@ -481,6 +481,81 @@ void AgentKeepsTaskDuringOfficeActions() {
   std::filesystem::remove(path);
 }
 
+// A model that reads two parts in one turn and then ends the task.
+class TwoPartsModel final : public naim::office::OfficeModel {
+ public:
+  explicit TwoPartsModel(std::string source) : source_(std::move(source)) {}
+  OfficeModelReply Complete(const json&, const std::string&, int, const json&) override {
+    const json read = {{"tool", OfficeReflectionCatalog::kResultPartTool},
+                       {"arguments", {{"action_id", source_}}}};
+    const json answer = ++calls == 1
+                            ? json{{"status", "continue"}, {"actions", json::array({read, read})}}
+                            : json{{"status", "done"}, {"result", "Read."}};
+    return OfficeModelReply{answer, answer.dump(), 10};
+  }
+
+  int calls = 0;
+
+ private:
+  std::string source_;
+};
+
+// An agent reads one part in each turn: the prompt keeps the newest part in
+// full only then.
+void OnePartInEachTurn() {
+  const auto path = TempDb("one-part");
+  const auto config = ReflectionConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.CreateGoal("Read", "api", nullptr,
+                   json::array({{{"key", "read"}, {"title", "Read"}, {"goal", "read"},
+                                 {"role", "operator"}}}));
+  const auto lease = store.LeaseNextTask(4, 30);
+  Expect(lease.has_value(), "the task was not leased");
+  const auto task_id = lease->task.at("id").get<std::string>();
+  const auto source = store.CreateAction(lease->task, lease->agent.at("id").get<std::string>(),
+                                         "device_action", "external", json::object(), "approved",
+                                         "", "rule");
+  const auto source_id = source.at("id").get<std::string>();
+  store.CompleteAction(source_id, true, std::string(20000, 'a'), "app");
+  TwoPartsModel model(source_id);
+  const naim::office::OfficePolicy policy(config);
+  naim::office::OfficeAgentRunner runner(store, model, config, policy);
+  std::thread work([&] { runner.Run(*lease); });
+  std::optional<json> action;
+  for (int i = 0; i < 200 && !action; ++i) {
+    action = store.NextOfficeAction();
+    if (!action) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
+  if (action) {
+    ScriptedTools tools;
+    OfficeReflectionExecutor(store, tools).Run(*action);
+  }
+  work.join();
+  int done = 0;
+  int refused = 0;
+  for (const auto& item : store.TaskActions(task_id)) {
+    if (item.at("tool") != OfficeReflectionCatalog::kResultPartTool) {
+      continue;
+    }
+    done += item.at("state") == "done" ? 1 : 0;
+    refused +=
+        item.at("state") == "refused" &&
+                item.at("reason") == naim::office::OfficeAgentRunner::kExtraPartReason
+            ? 1
+            : 0;
+  }
+  Expect(done == 1 && refused == 1, "the second part of a turn was not refused");
+  const auto task = store.Task(task_id);
+  Expect(task->at("state") == "done", "the task did not end");
+  Expect(task->value("part_turns", 0) == 1 && task->value("turns", 0) == 1,
+         "the part turn with a refused extra part used the turn budget: " +
+             task->dump().substr(0, 300));
+  std::filesystem::remove(path);
+}
+
 // naim_result_part: each role reads the parts of the long results of its own
 // task; the office runs the tool itself.
 void ResultPartsOfOwnTask() {
@@ -531,6 +606,13 @@ void ResultPartsOfOwnTask() {
              middle.at("result").at("text").get<std::string>().size() == 5000 &&
              !middle.at("result").contains("next_offset"),
          "the last part is wrong: " + middle.dump().substr(0, 300));
+  // A part of a part reads the source action from the same place.
+  const auto nested = read(*first, {{"action_id", part.at("id")}, {"offset", 100}});
+  Expect(nested.at("result").at("action_id") == source_id &&
+             nested.at("result").at("offset") == 100 &&
+             nested.at("result").at("next_offset") ==
+                 100 + OfficeReflectionExecutor::kResultPartChars,
+         "a part of a part did not read the source: " + nested.dump().substr(0, 300));
   Expect(tools.calls.empty(), "the office called the controller for a result part");
   // Another task and a bad offset are refused.
   const auto other = read(*second, {{"action_id", source_id}});
@@ -546,6 +628,7 @@ int office_reflection_tests() {
   CatalogFollowsModules();
   OfficeActionsStayInTheOffice();
   ResultPartsOfOwnTask();
+  OnePartInEachTurn();
   AgentKeepsTaskDuringOfficeActions();
   SkillFixWaitsForTheJob();
   RegularGoals();

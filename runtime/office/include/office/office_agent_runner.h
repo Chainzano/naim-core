@@ -42,6 +42,11 @@ class OfficeAgentRunner final {
   // during this time, up to kOfficeActionWaitMs (less than a lease).
   static constexpr std::int64_t kOfficeActionWaitMs = 120000;
   static constexpr std::int64_t kOfficeActionPollMs = 250;
+  // The reason of a refused part when a turn reads more than one part.
+  static constexpr const char* kExtraPartReason = "Read one part in each turn.";
+  // The text of a part result that the prompt does not show again.
+  static constexpr const char* kOldPartText =
+      "Not shown again: you read this part in an earlier turn. Use your notes.";
 
  private:
   nlohmann::json BuildMessages(const nlohmann::json& task, const nlohmann::json& agent,
