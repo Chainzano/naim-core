@@ -94,9 +94,47 @@ DesiredStatePolicyService::DescribeUnsupportedControllerLocalRuntime(
   return std::nullopt;
 }
 
+void DesiredStatePolicyService::ValidateNodeGpuBackends(
+    naim::ControllerStore& store,
+    const naim::DesiredState& desired_state) const {
+  std::map<std::string, std::string> reported_backends;
+  for (const auto& observation : store.LoadHostObservations()) {
+    try {
+      if (const auto telemetry = runtime_support_.ParseGpuTelemetry(observation);
+          telemetry.has_value() && !telemetry->ReportedBackend().empty()) {
+        reported_backends[observation.node_name] = telemetry->ReportedBackend();
+      }
+    } catch (const std::exception&) {
+      // A host with unreadable telemetry is not checked.
+    }
+  }
+  for (const auto& instance : desired_state.instances) {
+    if ((instance.role != naim::InstanceRole::Worker &&
+         instance.role != naim::InstanceRole::Infer) ||
+        instance.node_name.empty()) {
+      continue;
+    }
+    const auto reported = reported_backends.find(instance.node_name);
+    const auto& expected =
+        naim::EffectiveNodeGpuBackend(desired_state.inference, instance.node_name);
+    // A CPU runtime runs on a hostd of any backend.
+    if (reported == reported_backends.end() || expected == "cpu") {
+      continue;
+    }
+    if (reported->second != expected) {
+      throw std::invalid_argument(
+          "'" + instance.name + "' needs GPU backend '" + expected +
+          "', but hostd on node '" + instance.node_name + "' runs '" +
+          reported->second + "'; set runtime.gpu_backend_by_node." +
+          instance.node_name);
+    }
+  }
+}
+
 void DesiredStatePolicyService::ValidateDesiredStateForControllerAdmission(
     naim::ControllerStore& store,
     const naim::DesiredState& desired_state) const {
+  ValidateNodeGpuBackends(store, desired_state);
   if (desired_state.bootstrap_model.has_value() &&
       desired_state.bootstrap_model->materialization_mode == "prepare_on_worker") {
     const auto& bootstrap_model = *desired_state.bootstrap_model;
@@ -510,6 +548,11 @@ DesiredStatePolicyService::SelectAutoPlacement(
       continue;
     }
     if (node.gpu_devices.empty()) {
+      continue;
+    }
+    // The worker image is the image of its requested node backend.
+    if (naim::EffectiveNodeGpuBackend(desired_state.inference, node.name) !=
+        naim::EffectiveNodeGpuBackend(desired_state.inference, worker.node_name)) {
       continue;
     }
 

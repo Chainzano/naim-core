@@ -528,6 +528,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.language_model_only) {
     runtime["language_model_only"] = true;
   }
+  if (!state_.inference.gpu_backend_by_node.empty()) {
+    runtime["gpu_backend_by_node"] = state_.inference.gpu_backend_by_node;
+  }
   value_["runtime"] = std::move(runtime);
 }
 
@@ -546,14 +549,32 @@ void DesiredStateV2Projector::ProjectNetwork() {
   value_["network"] = std::move(network);
 }
 
+// infer.image and worker.image are the images of the plane backend. A node of
+// another backend runs an image of backend_images, so the image comes from an
+// instance on a node of the plane backend. Without such an instance it is empty.
+std::string DesiredStateV2Projector::DefaultBackendImage(InstanceRole role) const {
+  for (const auto& instance : state_.instances) {
+    if (instance.role == role &&
+        EffectiveNodeGpuBackend(state_.inference, instance.node_name) ==
+            state_.inference.gpu_backend) {
+      return instance.image;
+    }
+  }
+  return {};
+}
+
 void DesiredStateV2Projector::ProjectInfer() {
   if (infer_instance_ == nullptr) {
     return;
   }
 
   nlohmann::json infer = nlohmann::json::object();
-  if (infer_instance_->image != kDefaultInferImage) {
-    infer["image"] = infer_instance_->image;
+  const std::string infer_image = DefaultBackendImage(InstanceRole::Infer);
+  if (!infer_image.empty() && infer_image != kDefaultInferImage) {
+    infer["image"] = infer_image;
+  }
+  if (!state_.inference.infer_backend_images.empty()) {
+    infer["backend_images"] = state_.inference.infer_backend_images;
   }
   const auto start =
       ProjectorSupport::ProjectServiceStart(*infer_instance_, std::string(kDefaultInferCommand));
@@ -588,8 +609,12 @@ void DesiredStateV2Projector::ProjectWorker() {
   }
 
   nlohmann::json worker = nlohmann::json::object();
-  if (!ProjectorSupport::IsDefaultWorkerImage(worker_instances_.front()->image)) {
-    worker["image"] = worker_instances_.front()->image;
+  const std::string worker_image = DefaultBackendImage(InstanceRole::Worker);
+  if (!worker_image.empty() && !ProjectorSupport::IsDefaultWorkerImage(worker_image)) {
+    worker["image"] = worker_image;
+  }
+  if (!state_.inference.worker_backend_images.empty()) {
+    worker["backend_images"] = state_.inference.worker_backend_images;
   }
   const auto start =
       ProjectorSupport::ProjectServiceStart(

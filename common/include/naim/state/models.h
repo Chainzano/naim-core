@@ -88,7 +88,6 @@ struct PlaneLinkSpec {
   std::string from_node;   // The node of the gateway infer.
   std::string to_node;     // The node of the replica.
   int port = 0;            // The gateway port of the replica.
-  std::string image;       // The infer image with naim-inferctl.
   // The link address of to_node (its address on the private network of the
   // hosts). The controller sets it only in host assignments.
   std::string to_address;
@@ -270,7 +269,37 @@ struct InferenceRuntimeSettings {
   int inference_healthcheck_interval_sec = 5;
   int rendezvous_port = 29500;
   std::string gpu_backend = "cuda";
+  // Nodes that run another GPU backend than gpu_backend (desired-state v2
+  // runtime.gpu_backend_by_node). A plane can mix CUDA, ROCm and Vulkan nodes.
+  std::map<std::string, std::string> gpu_backend_by_node;
+  // Infer and worker images of the backends in gpu_backend_by_node (v2
+  // infer.backend_images and worker.backend_images). Each backend has its own
+  // artifact set.
+  std::map<std::string, std::string> infer_backend_images;
+  std::map<std::string, std::string> worker_backend_images;
 };
+
+inline const std::string& EffectiveNodeGpuBackend(
+    const InferenceRuntimeSettings& inference,
+    const std::string& node_name) {
+  const auto it = inference.gpu_backend_by_node.find(node_name);
+  return it == inference.gpu_backend_by_node.end() ? inference.gpu_backend : it->second;
+}
+
+// The image of a node: default_image on a node of the plane backend, else the
+// image of the node backend.
+inline std::string NodeBackendImage(
+    const InferenceRuntimeSettings& inference,
+    const std::map<std::string, std::string>& backend_images,
+    const std::string& node_name,
+    const std::string& default_image) {
+  const auto& backend = EffectiveNodeGpuBackend(inference, node_name);
+  if (backend == inference.gpu_backend) {
+    return default_image;
+  }
+  const auto it = backend_images.find(backend);
+  return it == backend_images.end() ? default_image : it->second;
+}
 
 struct WorkerGroupMemberSpec {
   std::string name;

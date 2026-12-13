@@ -42,6 +42,11 @@ class HostdSystemTelemetryCollector final {
       const std::string& state_root) const;
 
  private:
+  // The GPU telemetry without the backend of the hostd build.
+  naim::GpuTelemetrySnapshot CollectBackendGpuTelemetry(
+      const naim::DesiredState& state,
+      const std::string& node_name,
+      const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const;
 
   void CollectBlockDeviceStats(
     naim::DiskTelemetryRecord& record,

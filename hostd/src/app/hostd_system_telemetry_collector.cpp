@@ -447,9 +447,30 @@ std::optional<std::array<double, 3>> ReadLoadAverage() {
   return load;
 }
 
+// The GPU backend of this hostd build. The controller checks it against the
+// backend that the desired state selects for the node.
+#if defined(NAIM_RUNTIME_CUDA)
+constexpr const char* kHostdGpuBackend = "cuda";
+#elif defined(NAIM_RUNTIME_VULKAN)
+constexpr const char* kHostdGpuBackend = "vulkan";
+#elif defined(NAIM_RUNTIME_ROCM)
+constexpr const char* kHostdGpuBackend = "rocm";
+#else
+constexpr const char* kHostdGpuBackend = "cpu";
+#endif
+
 }  // namespace
 
 naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
+    const naim::DesiredState& state,
+    const std::string& node_name,
+    const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
+  auto snapshot = CollectBackendGpuTelemetry(state, node_name, instance_statuses);
+  snapshot.backend = kHostdGpuBackend;
+  return snapshot;
+}
+
+naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectBackendGpuTelemetry(
   [[maybe_unused]] const naim::DesiredState& state,
   [[maybe_unused]] const std::string& node_name,
   [[maybe_unused]] const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {

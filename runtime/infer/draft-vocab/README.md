@@ -23,7 +23,22 @@ drafts.
 The speedups are in the `qwen4-strix-halo` branch of
 `https://github.com/sudoingX/llama.cpp` (Vulkan kernels and fusions for
 Qwen4). Stock llama.cpp ignores all switches below except
-`GGML_VK_MAX_NODES_PER_SUBMIT`. Build the Vulkan images with:
+`GGML_VK_MAX_NODES_PER_SUBMIT`, so a plane can also have CUDA or ROCm nodes.
+
+A release builds the Vulkan set with this branch
+(`scripts/ci/buildhost-build-push-vulkan.sh`) and publishes it in the release
+manifest as `infer-runtime-vulkan`, `worker-runtime-vulkan` and
+`hostd-vulkan`. A plane runs it on a node with:
+
+```json
+"runtime": {"gpu_backend": "cuda", "gpu_backend_by_node": {"gpu02": "vulkan"}},
+"infer": {"backend_images": {"vulkan": "<infer-runtime-vulkan of the release>"}},
+"worker": {"backend_images": {"vulkan": "<worker-runtime-vulkan of the release>"},
+           "gpu_devices": ["/dev/dri/renderD128"]}
+```
+
+The node must run `hostd-vulkan`: the controller refuses a Vulkan worker on a
+node whose hostd reports another backend. To build the set on a host:
 
 ```bash
 NAIM_ENABLE_VULKAN=ON NAIM_ENABLE_CUDA=OFF NAIM_ENABLE_ROCM=OFF NAIM_BACKEND_AUTO_DETECT=OFF \

@@ -701,7 +701,7 @@ void PlaneLinkGetsKeyAndAddress() {
   replica.plane_name = state.plane_name;
   replica.node_name = "hpc2";
   state.instances.push_back(replica);
-  state.plane_links.push_back({"infer-link-plane-b", "buildhost", "hpc2", 28694, "infer:dev", "", ""});
+  state.plane_links.push_back({"infer-link-plane-b", "buildhost", "hpc2", 28694, "", ""});
 
   auto assignment = MakeAssignment("hpc2", state.plane_name, "apply-node-state");
   assignment.desired_state_json = naim::SerializeDesiredStateJson(state);

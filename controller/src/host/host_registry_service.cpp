@@ -662,12 +662,48 @@ nlohmann::json HostRegistryService::StartManagedReleaseRolloutPayload(
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
+  // Each GPU backend has its own hostd build. images.hostd is the build of the
+  // release backend (manifest gpu_backend, default cuda). A host that reports
+  // another backend gets images.hostd-<backend>, or no update when the release
+  // has no such build. An older hostd reports no backend field; its telemetry
+  // source tells the backend. A host without GPU telemetry runs the release
+  // build and keeps it.
+  const std::string release_backend = manifest.value("gpu_backend", std::string("cuda"));
+  std::map<std::string, std::string> host_backends;
+  for (const auto& observation : store.LoadHostObservations()) {
+    if (observation.gpu_telemetry_json.empty()) {
+      continue;
+    }
+    try {
+      const auto backend =
+          naim::DeserializeGpuTelemetryJson(observation.gpu_telemetry_json).ReportedBackend();
+      if (!backend.empty()) {
+        host_backends[observation.node_name] = backend;
+      }
+    } catch (const std::exception&) {
+      // Unreadable telemetry: the host keeps the release backend below.
+    }
+  }
+
   std::vector<naim::HostAssignment> assignments;
   json targeted_nodes = json::array();
+  json skipped_nodes = json::array();
   json knowledge_vault_services = json::array();
   for (const auto& host : store.LoadRegisteredHosts(std::nullopt)) {
     if (host.registration_state != "registered" || host.session_state != "connected") {
       continue;
+    }
+    const auto backend_it = host_backends.find(host.node_name);
+    const std::string backend =
+        backend_it == host_backends.end() ? release_backend : backend_it->second;
+    std::string host_image = hostd_image;
+    if (backend != release_backend) {
+      const auto image_it = manifest.at("images").find("hostd-" + backend);
+      if (image_it == manifest.at("images").end() || !image_it->is_string()) {
+        skipped_nodes.push_back(json{{"node_name", host.node_name}, {"gpu_backend", backend}});
+        continue;
+      }
+      host_image = image_it->get<std::string>();
     }
     naim::HostAssignment assignment;
     assignment.node_name = host.node_name;
@@ -677,7 +713,7 @@ nlohmann::json HostRegistryService::StartManagedReleaseRolloutPayload(
     assignment.assignment_type = std::string(kHostdSelfUpdateAssignmentType);
     assignment.desired_state_json = json{
         {"release_tag", release_tag},
-        {"hostd_image", hostd_image},
+        {"hostd_image", host_image},
         {"notify_at", now},
         {"source_manifest_path", manifest_path},
     }.dump();
@@ -753,6 +789,7 @@ nlohmann::json HostRegistryService::StartManagedReleaseRolloutPayload(
           {"release_tag", release_tag},
           {"hostd_image", hostd_image},
           {"targeted_nodes", targeted_nodes},
+          {"skipped_nodes", skipped_nodes},
           {"knowledge_vault_services", knowledge_vault_services},
       }.dump(),
       "",
@@ -765,6 +802,7 @@ nlohmann::json HostRegistryService::StartManagedReleaseRolloutPayload(
       {"notify_at", now},
       {"targeted_nodes", targeted_nodes},
       {"targeted_count", targeted_nodes.size()},
+      {"skipped_nodes", skipped_nodes},
       {"managed_assignment_count", assignments.size()},
       {"knowledge_vault_services", knowledge_vault_services},
       {"knowledge_vault_apply_count", knowledge_vault_services.size()},
