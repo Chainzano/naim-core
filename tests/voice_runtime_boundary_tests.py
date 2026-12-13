@@ -133,6 +133,50 @@ class GuardRestoreTests(unittest.TestCase):
         with mock.patch.object(boundary.os, "fstat", return_value=private):
             self.assertEqual(boundary.read_rules(self.name, self.table), self.rules)
 
+    def test_record_removed_during_the_scan_is_skipped(self):
+        calls = []
+        with mock.patch.object(boundary, "admission_lock", return_value=mock.MagicMock()), \
+                mock.patch.object(boundary, "read_record", return_value=None), \
+                mock.patch.object(boundary, "run", side_effect=lambda args, **kwargs: calls.append(args)):
+            self.assertTrue(boundary.restore_guards())
+        self.assertEqual(calls, [])
+
+    def test_docker_network_without_stored_rules_gets_its_guard(self):
+        boundary.rules_path(self.name).unlink()
+        control = dict(network("c" * 64), Name="naim-synthetic-control-mesh-v1",
+                       Labels={boundary.PURPOSE_LABEL: "control"})
+        networks = {self.name: network(), control["Name"]: control}
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append((args, kwargs))
+            if args[-2:] == ["--format", "{{.Name}}"]:
+                return SimpleNamespace(stdout="\n".join(networks))
+            return SimpleNamespace(stdout="")
+        with mock.patch.object(boundary, "admission_lock", return_value=mock.MagicMock()), \
+                mock.patch.object(boundary, "restore_stored_guards"), \
+                mock.patch.object(boundary, "inspect_network", side_effect=networks.get), \
+                mock.patch.object(boundary, "has_table", return_value=False), \
+                mock.patch.object(boundary, "run", side_effect=run):
+            self.assertTrue(boundary.restore_guards(from_docker=True))
+        self.assertIn(([boundary.NFT, "-f", "-"], {"input": self.rules}), calls)
+        self.assertEqual(boundary.rules_path(self.name).read_text(), self.rules)
+        # A control mesh needs its controller address: the next plane start makes its guard.
+        self.assertFalse(boundary.rules_path(control["Name"]).exists())
+
+    def test_boot_restore_does_not_use_docker(self):
+        with mock.patch.object(boundary, "guard_docker_networks") as docker, \
+                mock.patch.object(boundary, "restore_stored_guards"):
+            boundary.restore_guards()
+        docker.assert_not_called()
+
+    def test_control_guard_has_the_accepted_shape(self):
+        control = dict(network(), Name="naim-synthetic-control-mesh-v1",
+                       IPAM={"Config": [{"Subnet": "10.9.0.0/24", "Gateway": "10.9.0.1"}]})
+        _, rules = boundary.network_guard(control, "host-gateway", 18080, purpose="control")
+        self.assertIsNotNone(boundary.GUARD_RULES.fullmatch(rules))
+        self.assertIsNone(boundary.GUARD_RULES.fullmatch(rules.replace("drop", "accept")))
+
     def test_removal_forgets_the_stored_rules(self):
         boundary.forget_network(self.name)
         self.assertFalse(boundary.record_path(self.name).exists())

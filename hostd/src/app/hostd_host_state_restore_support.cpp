@@ -6,6 +6,8 @@
 #include <iostream>
 #include <sstream>
 
+#include <sys/stat.h>
+
 namespace naim::hostd {
 
 HostdHostStateRestoreSupport::HostdHostStateRestoreSupport(
@@ -73,15 +75,17 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
       {"failures", nlohmann::json::array()},
   };
   const auto stamp = RestoreStamp();
-  std::vector<std::string> remounted;
+  std::vector<std::string> mounted;
   for (const auto& state : local_state_repository_.LoadAllLocalAppliedStates(state_root, node_name)) {
     for (const auto& disk : state.disks) {
       const std::string disk_key = disk.name + "@" + disk.node_name;
       try {
         const auto result = disk_runtime_support_.RestoreDiskAfterHostRestart(
             disk, storage_root, runtime_root, stamp);
+        if (result.runtime_state.runtime_state == "mounted") {
+          mounted.push_back(disk.host_path);
+        }
         if (result.remounted) {
-          remounted.push_back(disk.host_path);
           report["disks_remounted"] = report["disks_remounted"].get<int>() + 1;
           std::cout << "[hostd] mounted disk " << disk_key << " again at "
                     << disk.host_path << "\n";
@@ -103,16 +107,20 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
       }
     }
   }
-  if (const auto error = compose_runtime_support_.RestoreModelNetworkGuards(); error.has_value()) {
+  // Docker runs after the storage phase only: that phase must not start it.
+  const bool docker_runs = phase != HostStateRestorePhase::Storage;
+  if (const auto error = compose_runtime_support_.RestoreModelNetworkGuards(docker_runs);
+      error.has_value()) {
     report["failures"].push_back("model network guards: " + *error);
   }
-  if (phase != HostStateRestorePhase::Storage && !remounted.empty()) {
-    report["restarted_containers"] = RestartContainersUsing(remounted, report["failures"]);
+  if (docker_runs && !mounted.empty()) {
+    report["restarted_containers"] =
+        RestartContainersOnUnmountedView(mounted, report["failures"]);
   }
   return report;
 }
 
-std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersUsing(
+std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersOnUnmountedView(
     const std::vector<std::string>& mount_points,
     nlohmann::json& failures) const {
   const auto docker = command_support_.ResolvedDockerCommand();
@@ -131,7 +139,8 @@ std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersUsing(
   }
   const auto mounts = command_support_.RunCommandCapture(
       docker + " inspect --format " +
-          command_support_.ShellQuote("{{.Name}}{{range .Mounts}}|{{.Source}}{{end}}") +
+          command_support_.ShellQuote(
+              "{{.Name}}|{{.State.Pid}}{{range .Mounts}}|{{.Source}}>{{.Destination}}{{end}}") +
           id_arguments + " 2>/dev/null",
       &status);
   if (status != 0) {
@@ -143,17 +152,32 @@ std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersUsing(
   for (std::string line; std::getline(mount_lines, line);) {
     std::istringstream fields(line);
     std::string name;
+    std::string pid;
     std::getline(fields, name, '|');
-    bool uses_disk = false;
-    for (std::string source; std::getline(fields, source, '|') && !uses_disk;) {
+    std::getline(fields, pid, '|');
+    if (pid.empty() || pid == "0") continue;
+    bool stale_view = false;
+    for (std::string mount; std::getline(fields, mount, '|') && !stale_view;) {
+      const auto separator = mount.find('>');
+      if (separator == std::string::npos) continue;
+      const auto source = mount.substr(0, separator);
+      const auto destination = mount.substr(separator + 1);
       for (const auto& mount_point : mount_points) {
-        if (SourceUsesMountPoint(source, mount_point)) {
-          uses_disk = true;
-          break;
+        if (!SourceUsesMountPoint(source, mount_point)) continue;
+        // A bind made on the empty mount point shows another file system
+        // than the disk that is mounted there now.
+        struct stat host_view {};
+        struct stat container_view {};
+        if (::stat(source.c_str(), &host_view) == 0 &&
+            ::stat(("/proc/" + pid + "/root" + destination).c_str(), &container_view) == 0 &&
+            (host_view.st_dev != container_view.st_dev ||
+             host_view.st_ino != container_view.st_ino)) {
+          stale_view = true;
         }
+        break;
       }
     }
-    if (!uses_disk) continue;
+    if (!stale_view) continue;
     if (!name.empty() && name.front() == '/') name.erase(0, 1);
     if (command_support_.RunCommandOk(
             docker + " restart -t 30 " + command_support_.ShellQuote(name) + " >/dev/null 2>&1")) {

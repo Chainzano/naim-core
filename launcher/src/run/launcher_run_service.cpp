@@ -943,6 +943,8 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   // controller sends no new assignment for the same generation. hostd checks
   // them when it starts and then periodically (restore-host-state).
   constexpr std::chrono::seconds kHostStateCheckInterval(60);
+  // A remount can check a large file system first; the loop must not stop for longer.
+  constexpr std::chrono::minutes kHostStateRestoreTimeout(15);
   const auto build_restore_host_state_args = [&](const std::string& phase) {
     auto args = build_apply_args();
     args[1] = "restore-host-state";
@@ -950,8 +952,9 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     return args;
   };
   const auto run_restore_host_state = [&](const std::string& phase) {
-    const int restore_code =
-        process_runner_.RunCommand(build_restore_host_state_args(phase));
+    const int restore_code = process_runner_.RunCommand(
+        build_restore_host_state_args(phase),
+        std::chrono::duration_cast<std::chrono::milliseconds>(kHostStateRestoreTimeout));
     if (restore_code != 0) {
       std::cerr << "naim-node: hostd restore-host-state --phase " << phase
                 << " exit=" << restore_code << "\n";

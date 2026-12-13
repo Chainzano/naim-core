@@ -44,9 +44,9 @@ class HostdHostStateRestoreSupport final {
   static bool SourceUsesMountPoint(const std::string& source, const std::string& mount_point);
 
  private:
-  // A container started before its disk was mounted sees the empty mount
-  // point, so each running container that binds a remounted disk restarts.
-  std::vector<std::string> RestartContainersUsing(
+  // Restarts each running container that binds a path of a mounted disk but
+  // sees another file system there: it started before the disk was mounted.
+  std::vector<std::string> RestartContainersOnUnmountedView(
       const std::vector<std::string>& mount_points,
       nlohmann::json& failures) const;
   static std::string RestoreStamp();

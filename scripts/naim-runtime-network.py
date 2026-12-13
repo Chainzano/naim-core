@@ -433,8 +433,19 @@ def forget_network(name):
         path.unlink(missing_ok=True)
 
 
+# The only shape that network_guard makes: one table with one input chain on one bridge.
+GUARD_RULES = re.compile(
+    r"table inet (?P<table>naim_rt_[a-f0-9]{64}) \{\n"
+    r"  chain host_input \{\n"
+    r"    type filter hook input priority -20; policy accept;\n"
+    r'    iifname "(?P<bridge>[a-zA-Z0-9_-]{1,15})" ct direction reply ct state established,related accept\n'
+    r'(?:    iifname "(?P=bridge)" ip6? daddr [0-9a-fA-F.:]+ tcp dport [0-9]{1,5} accept\n)?'
+    r'    iifname "(?P=bridge)" drop\n'
+    r"  \}\n\}\n")
+
+
 def read_rules(name, table):
-    """Read the stored guard of a record. It must be private and only make its own table."""
+    """Read the stored guard of a record. It must be private and have the exact guard shape."""
     try:
         descriptor = os.open(rules_path(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -444,15 +455,14 @@ def read_rules(name, table):
         if not stat.S_ISREG(state.st_mode) or state.st_uid != 0 or state.st_mode & 0o077 or state.st_size > 4096:
             raise ValueError("runtime guard rules are not private")
         rules = stream.read()
-    if not rules.startswith(f"table inet {table} {{\n") or rules.count("table ") != 1:
+    match = GUARD_RULES.fullmatch(rules)
+    if match is None or match["table"] != table:
         raise ValueError("runtime guard rules do not match their record")
     return rules
 
 
-def restore_guards():
-    """Install again the guards that a host restart removed. It needs no Docker."""
-    failures = 0
-    restored = 0
+def restore_stored_guards(result):
+    """Install the stored guards that a host restart removed. It needs no Docker."""
     for path in sorted(STATE.glob("*.json")) if STATE.is_dir() else []:
         try:
             with open(path, encoding="utf-8") as stream:
@@ -461,17 +471,57 @@ def restore_guards():
                 raise ValueError("runtime guard record has a wrong name")
             with admission_lock(name):
                 row = read_record(name)
+                if row is None:
+                    continue  # The network was removed after the directory scan.
                 table = "naim_rt_" + row["id"]
                 rules = read_rules(name, table)
                 if rules is None or has_table(table):
                     continue
                 run([NFT, "-f", "-"], input=rules)
-                restored += 1
-        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
-            failures += 1
+                result["restored"] += 1
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+            result["failed"] += 1
             print(f"runtime guard restore failed for {path.name}: {error}", file=sys.stderr)
-    print(json.dumps({"restored": restored, "failed": failures}))
-    return failures == 0
+
+
+def guard_docker_networks(result):
+    """Give a guard to each model network of Docker that has none and no stored rules.
+
+    Networks made before the guard rules were stored lose their guard at a host restart. A control
+    mesh needs its controller address, so it gets its guard at the next plane start.
+    """
+    names = run(DOCKER + ["network", "ls", "--filter", "label=" + PURPOSE_LABEL,
+                          "--format", "{{.Name}}"]).stdout.split()
+    for name in names:
+        try:
+            network = inspect_network(name)
+            purpose = (network.get("Labels") or {}).get(PURPOSE_LABEL, "")
+            with admission_lock(name):
+                if rules_path(name).exists():
+                    continue
+                if purpose == "control":
+                    result["missing_rules"] += 1
+                    continue
+                table, rules = network_guard(network, purpose=purpose)
+                if not has_table(table):
+                    run([NFT, "-f", "-"], input=rules)
+                    result["restored"] += 1
+                store_record(network, purpose)
+                store_rules(name, rules)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError,
+                subprocess.CalledProcessError) as error:
+            result["failed"] += 1
+            print(f"runtime guard restore failed for {name}: {error}", file=sys.stderr)
+
+
+def restore_guards(from_docker=False):
+    """Install again the guards that a host restart removed."""
+    result = {"restored": 0, "failed": 0, "missing_rules": 0}
+    restore_stored_guards(result)
+    if from_docker:
+        guard_docker_networks(result)
+    print(json.dumps(result))
+    return result["failed"] == 0
 
 
 def network_exists(identifier):
@@ -635,6 +685,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("network", nargs="?")
     parser.add_argument("--restore-guards", action="store_true")
+    # Docker must run: the boot phase before docker.service must not start it through its socket.
+    parser.add_argument("--from-docker", action="store_true")
     parser.add_argument("--purpose", choices=("serving", "control", "voice-model", "inference-model"), default="serving")
     parser.add_argument("--controller-host")
     parser.add_argument("--controller-port", type=int)
@@ -651,7 +703,7 @@ def main():
     if args.restore_guards:
         if args.network or args.ensure or args.remove or args.prepare_model_state:
             raise ValueError("guard restore takes no other operation")
-        raise SystemExit(0 if restore_guards() else 1)
+        raise SystemExit(0 if restore_guards(args.from_docker) else 1)
     if not args.network or not re.fullmatch(r"naim-[a-zA-Z0-9_-]+-(?:private-mesh-v1|control-mesh-v1|voice-model-private-mesh-v1|inference-model-private-mesh-v1)", args.network):
         raise ValueError("unmanaged runtime network")
     with admission_lock(args.network):

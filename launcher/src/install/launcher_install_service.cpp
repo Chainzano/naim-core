@@ -649,12 +649,13 @@ std::string LauncherInstallService::RenderHostStateRestoreUnit(
   std::ostringstream out;
   out << "[Unit]\n";
   out << "Description=Naim Node Host State Restore\n";
-  out << "After=local-fs.target\n";
+  // After nftables.service: a ruleset load with "flush ruleset" removes the guards.
+  out << "After=local-fs.target nftables.service\n";
   out << "Before=docker.service naim-node-hostd.service\n\n";
   out << "[Service]\n";
   out << "Type=oneshot\n";
   out << "RemainAfterExit=yes\n";
-  out << "TimeoutStartSec=600\n";
+  out << "TimeoutStartSec=1800\n";
   out << "ExecStart=" << (options.binary_path.parent_path() / "naim-hostd").string()
       << " restore-host-state --phase storage"
       << " --node " << options.node_name
