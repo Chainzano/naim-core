@@ -1540,7 +1540,7 @@ void DesiredStateV2Renderer::RenderVoiceModuleInstance() {
   const auto voice_gpu_host = gpu_enabled ? SelectVoiceGpuHost(state_) : std::nullopt;
   if (gpu_enabled && !voice_gpu_host.has_value()) {
     throw std::runtime_error(
-        "desired-state v2 resources.voice_module requires at least one worker with gpu_device");
+        "desired-state v2 resources.voice_module requires a worker with gpu_device on a node of runtime.gpu_backend");
   }
   InstanceSpec voice;
   voice.name = BuildVoiceModuleInstanceName();
@@ -1666,7 +1666,7 @@ void DesiredStateV2Renderer::RenderVoiceMakerInstance() {
   const auto voice_gpu_host = gpu_enabled ? SelectVoiceGpuHost(state_) : std::nullopt;
   if (gpu_enabled && !voice_gpu_host.has_value()) {
     throw std::runtime_error(
-        "desired-state v2 resources.voice_maker requires at least one worker with gpu_device");
+        "desired-state v2 resources.voice_maker requires a worker with gpu_device on a node of runtime.gpu_backend");
   }
   InstanceSpec voice;
   voice.name = BuildVoiceMakerInstanceName();
