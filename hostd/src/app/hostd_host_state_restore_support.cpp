@@ -1,8 +1,10 @@
 #include "app/hostd_host_state_restore_support.h"
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 
@@ -86,6 +88,7 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
   };
   const auto stamp = RestoreStamp();
   std::vector<std::string> mounted;
+  std::vector<std::string> remounted;
   for (const auto& state : local_state_repository_.LoadAllLocalAppliedStates(state_root, node_name)) {
     for (const auto& disk : state.disks) {
       const std::string disk_key = disk.name + "@" + disk.node_name;
@@ -96,6 +99,7 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
           mounted.push_back(disk.host_path);
         }
         if (result.remounted) {
+          remounted.push_back(disk.host_path);
           report["disks_remounted"] = report["disks_remounted"].get<int>() + 1;
           std::cout << "[hostd] mounted disk " << disk_key << " again at "
                     << disk.host_path << "\n";
@@ -125,13 +129,14 @@ nlohmann::json HostdHostStateRestoreSupport::Restore(
   }
   if (docker_runs && !mounted.empty()) {
     report["restarted_containers"] =
-        RestartContainersOnUnmountedView(mounted, report["failures"]);
+        RestartContainersOnUnmountedView(mounted, remounted, report["failures"]);
   }
   return report;
 }
 
 std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersOnUnmountedView(
     const std::vector<std::string>& mount_points,
+    const std::vector<std::string>& remounted_points,
     nlohmann::json& failures) const {
   const auto docker = command_support_.ResolvedDockerCommand();
   int status = 0;
@@ -166,6 +171,8 @@ std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersOnUnmoun
     std::getline(fields, name, '|');
     std::getline(fields, pid, '|');
     if (pid.empty() || pid == "0") continue;
+    const std::string container_root = "/proc/" + pid + "/root";
+    const bool view_readable = std::filesystem::exists(container_root);
     bool stale_view = false;
     for (std::string mount; std::getline(fields, mount, '|') && !stale_view;) {
       const auto separator = mount.find('>');
@@ -174,7 +181,10 @@ std::vector<std::string> HostdHostStateRestoreSupport::RestartContainersOnUnmoun
       const auto destination = mount.substr(separator + 1);
       for (const auto& mount_point : mount_points) {
         if (!SourceUsesMountPoint(source, mount_point)) continue;
-        stale_view = PathsShowDifferentDirectories(source, "/proc/" + pid + "/root" + destination);
+        stale_view = view_readable
+                         ? PathsShowDifferentDirectories(source, container_root + destination)
+                         : std::find(remounted_points.begin(), remounted_points.end(),
+                                     mount_point) != remounted_points.end();
         break;
       }
     }

@@ -50,8 +50,12 @@ class HostdHostStateRestoreSupport final {
  private:
   // Restarts each running container that binds a path of a mounted disk but
   // sees another file system there: it started before the disk was mounted.
+  // A hostd in a container without the host PID namespace cannot read the
+  // view of a container. Then it restarts the containers of the disks that
+  // this run mounted again.
   std::vector<std::string> RestartContainersOnUnmountedView(
       const std::vector<std::string>& mount_points,
+      const std::vector<std::string>& remounted_points,
       nlohmann::json& failures) const;
   static std::string RestoreStamp();
 
