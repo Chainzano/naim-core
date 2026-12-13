@@ -1901,6 +1901,31 @@ void ActionResultsBudget() {
   Expect(cut.dump().size() < OfficeAgentRunner::kActionResultsChars + 2000,
          "the action results are over the budget");
 
+  // A part that the agent read is not cut again and has no next part to read.
+  const auto part = [](const std::string& id, int offset) {
+    return json{{"id", id},
+                {"tool", "naim_result_part"},
+                {"arguments", {{"action_id", "s-1"}, {"offset", offset}}},
+                {"state", "done"},
+                {"reason", ""},
+                {"result",
+                 {{"ok", true},
+                  {"action_id", "s-1"},
+                  {"offset", offset},
+                  {"result_chars", 30000},
+                  {"next_offset", offset + 6000},
+                  {"text", std::string(6000, 'p')}}}};
+  };
+  const auto parts =
+      OfficeAgentRunner::ActionResults(json::array({part("p-1", 0), part("p-2", 6000)}));
+  Expect(parts.at(1).at("result").at("text").get<std::string>().size() == 6000,
+         "the newest part is not in full");
+  Expect(parts.at(0).at("result").at("text") == OfficeAgentRunner::kOldPartText &&
+             parts.at(0).at("result").at("offset") == 0 &&
+             !parts.at(0).contains("next_offset") && !parts.at(0).contains("result_chars") &&
+             !parts.at(0).at("result").contains("next_offset"),
+         "an old part was offered for a new read: " + parts.at(0).dump());
+
   // The prompt keeps the newest turns.
   json history = json::array();
   for (int index = 0; index < 40; ++index) {

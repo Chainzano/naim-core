@@ -96,20 +96,34 @@ json OfficeReflectionExecutor::ResultPart(const json& result, std::size_t offset
 void OfficeReflectionExecutor::RunResultPart(const json& action) {
   const auto id = action.at("id").get<std::string>();
   const auto arguments = action.value("arguments", json::object());
-  const auto source_id =
+  auto source_id =
       arguments.is_object() ? arguments.value("action_id", std::string()) : std::string();
   const auto offset = arguments.is_object() ? arguments.value("offset", json(0)) : json(0);
   if (!offset.is_number_integer() || offset.get<long long>() < 0) {
     Fail(id, "The offset must be an integer of 0 or more.");
     return;
   }
-  const auto source = source_id.empty() ? std::nullopt : store_.Action(source_id);
+  auto source = source_id.empty() ? std::nullopt : store_.Action(source_id);
+  auto start = offset.get<std::size_t>();
+  // A part of a part is a part of the source action from the same place.
+  for (int depth = 0; depth < kMaxPartDepth && source &&
+                      source->at("tool") == OfficeReflectionCatalog::kResultPartTool &&
+                      source->at("task_id") == action.at("task_id");
+       ++depth) {
+    const auto part = source->value("result", json());
+    if (!part.is_object() || !part.value("action_id", json()).is_string()) {
+      break;
+    }
+    start += part.value("offset", std::size_t{0});
+    source_id = part.at("action_id").get<std::string>();
+    source = store_.Action(source_id);
+  }
   // An agent reads only the results of its own task.
   if (!source || source->at("task_id") != action.at("task_id")) {
     Fail(id, "The task has no action '" + source_id + "'.");
     return;
   }
-  auto answer = ResultPart(source->value("result", json()), offset.get<std::size_t>());
+  auto answer = ResultPart(source->value("result", json()), start);
   answer["action_id"] = source_id;
   store_.CompleteAction(id, true, answer, "office");
 }

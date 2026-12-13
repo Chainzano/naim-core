@@ -37,6 +37,8 @@ class OfficeReflectionExecutor final {
   static constexpr std::int64_t kRetryMs = 60000;
   // The largest part of naim_result_part, in bytes.
   static constexpr std::size_t kResultPartChars = 6000;
+  // The parts of parts that naim_result_part follows to the source action.
+  static constexpr int kMaxPartDepth = 4;
 
   // The part of a stored action result from `offset`: the text, its size and
   // the offset of the next part. A part starts at the first byte of a character.

@@ -66,9 +66,19 @@ json OfficeAgentRunner::ActionResults(const json& actions) {
                {"arguments", action.at("arguments")},
                {"state", action.at("state")},
                {"reason", action.at("reason")}};
+    const bool part = action.at("tool") == OfficeReflectionCatalog::kResultPartTool &&
+                      result.is_object() && result.contains("text");
     if (text.size() <= limit) {
       entry["result"] = result;
       remaining -= text.size();
+    } else if (part) {
+      // A part that the agent read is not cut again and is not offered for
+      // a new read: the agent keeps its notes in its turns. The newest part
+      // gives the next offset.
+      result["text"] = kOldPartText;
+      result.erase("next_offset");
+      remaining -= std::min(remaining, result.dump().size());
+      entry["result"] = std::move(result);
     } else if (limit < kMinResultChars) {
       entry["result"] = "The result is omitted: it is old. Read it with naim_result_part.";
       entry["result_chars"] = text.size();
@@ -133,7 +143,9 @@ json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const
       "- Use only your tools. The result of an action comes in a later turn.\n"
       "- A long result shows only its first part: `result_chars` is its size and `next_offset` "
       "the start of the next part. Read the next part with the tool naim_result_part, one part "
-      "in each turn. Do not run the action again to see its result.\n"
+      "in each turn. Write what you find in each part in `thought`: the text of an older part "
+      "is not shown again. Do not read a part again and do not run the action again to see "
+      "its result.\n"
       "- When the task is complete, give status \"done\" and the complete result in the "
       "language of the goal. Do not stop with a plan when you can give the result.\n"
       "\nYour tools:\n" +
@@ -281,6 +293,7 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
     json taken = json::array();
     bool waits_for_action = false;
     bool office_only = true;
+    int parts = 0;
     count = 0;
     for (const auto& action : turn.value("actions", json::array())) {
       if (!action.is_object() || ++count > kMaxActionsPerTurn) {
@@ -288,7 +301,14 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
       }
       const auto tool = AsText(action.value("tool", json()));
       const auto arguments = action.value("arguments", json::object());
-      const auto decision = policy_.Decide(role->value("tools", json::array()), tool, arguments);
+      auto decision = policy_.Decide(role->value("tools", json::array()), tool, arguments);
+      // The prompt keeps the newest part in full only when the agent reads
+      // one part in each turn.
+      if (tool == OfficeReflectionCatalog::kResultPartTool && decision.state != "refused" &&
+          ++parts > 1) {
+        decision.state = "refused";
+        decision.reason = kExtraPartReason;
+      }
       const auto record = store_.CreateAction(*task, agent_id, tool, decision.effect, arguments,
                                               decision.state, decision.reason, decision.policy);
       if (record.is_null()) {
@@ -314,11 +334,13 @@ void OfficeAgentRunner::Run(const OfficeLease& lease) {
                       {"actions", taken},
                       {"status", status}};
     // A turn that only reads parts of results does not use the turn budget.
+    // The office refuses the extra parts of a turn; the first part is read.
     const bool part_read =
-        !taken.empty() && sent.empty() && status == "continue" &&
+        parts > 0 && sent.empty() && status == "continue" &&
         std::all_of(taken.begin(), taken.end(), [](const json& item) {
           return item.at("tool") == OfficeReflectionCatalog::kResultPartTool &&
-                 item.at("state") == "approved";
+                 (item.at("state") == "approved" ||
+                  item.at("reason") == kExtraPartReason);
         });
     if (!store_.RecordTurn(task_id, lease_id, record, part_read)) {
       return;
