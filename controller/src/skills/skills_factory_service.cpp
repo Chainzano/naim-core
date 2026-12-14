@@ -703,6 +703,8 @@ void SkillsFactoryService::SyncPlanes(naim::ControllerStore& store) const {
   // attached skills reads its catalog again.
   for (const auto& desired_state : store.LoadDesiredStates()) {
     if (desired_state.skills && !desired_state.skills->factory_skill_ids.empty()) {
+      // A grant allows one package: the grants of an old package end here.
+      PlaneSkillEgressGrantService().RevokeOldPackages(store.db_path(), desired_state.plane_name);
       plane_mutation_service_.SyncSkillsRuntime(store.db_path(), desired_state);
     }
   }

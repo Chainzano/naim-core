@@ -183,6 +183,8 @@ json PlaneSkillEgressGrantService::Add(const std::string &db_path,
     (void)RevokeInBroker(db_path, plane_name, old.authorization_json, old.expires_at_ms,
                          &error_code);
   }
+  // A grant of an earlier package of any owner ends with the new grant.
+  RevokeOldPackages(db_path, plane_name);
   for (const auto &stored : store.LoadSkillEgressGrants(plane_name, skill_id)) {
     if (stored.grant_id == grant.grant_id) return GrantJson(stored, NowEpochMs());
   }
@@ -232,6 +234,32 @@ void PlaneSkillEgressGrantService::RevokeSkill(const std::string &db_path,
     std::string error_code;
     (void)RevokeInBroker(db_path, plane_name, grant.authorization_json, grant.expires_at_ms,
                          &error_code);
+  }
+}
+
+void PlaneSkillEgressGrantService::RevokeOldPackages(const std::string &db_path,
+                                                     const std::string &plane_name) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto desired_state = store.LoadDesiredState(plane_name);
+  if (!desired_state.has_value() || !desired_state->skills.has_value()) return;
+  for (const auto &skill_id : desired_state->skills->factory_skill_ids) {
+    const auto records = store.LoadPlaneSkillCatalog(plane_name, {skill_id});
+    // A skill with no current version keeps no grant.
+    const std::string current =
+        !records.empty() && records.front().current.has_value()
+            ? records.front().current->package_sha256
+            : std::string{};
+    for (const auto &grant : store.LoadSkillEgressGrants(plane_name, skill_id)) {
+      if (!grant.revoked_at.empty() || grant.expires_at_ms <= NowEpochMs() ||
+          grant.package_sha256 == current) {
+        continue;
+      }
+      store.RevokeSkillEgressGrant(plane_name, skill_id, grant.grant_id);
+      std::string error_code;
+      (void)RevokeInBroker(db_path, plane_name, grant.authorization_json, grant.expires_at_ms,
+                           &error_code);
+    }
   }
 }
 

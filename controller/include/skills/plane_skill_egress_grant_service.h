@@ -40,6 +40,12 @@ public:
                         const std::string &skill_id, const std::string &grant_id,
                         const std::string &owner) const;
 
+  // Revokes the active grants of the skills of the plane that name another
+  // package than the current version, in the controller and in the outbound
+  // broker. A grant allows one package: after a new or a revoked version an
+  // old grant cannot run and must not stay active out of the owner's view.
+  void RevokeOldPackages(const std::string &db_path, const std::string &plane_name) const;
+
   // The egress_authorization of one public read with the stored grant
   // {"meshApproval": <signed envelope>}: {skillGrant: <the stored grant>,
   // skillId, packageSha256}. The outbound broker checks the signed envelope.
