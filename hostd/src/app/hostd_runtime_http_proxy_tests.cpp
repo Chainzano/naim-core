@@ -456,7 +456,20 @@ void TestRuntimeFailureEventHasRequestScope() {
   assignment.desired_state_json = R"({"policy":null,"path":17,"method":[]})";
   Expect(Service::FailureEventMessage(assignment, "invalid fields").find("invalid fields") != std::string::npos,
          "invalid request fields prevented failure reporting");
+  std::string not_applied;
+  try {
+    naim::hostd::HostdRuntimeHttpProxy::WithPlaneRuntimeToken(
+        {}, std::nullopt, naim::InstanceRole::Office);
+  } catch (const std::exception& error) {
+    not_applied = error.what();
+  }
+  Expect(Service::FailureEventSeverity(assignment, not_applied) == "warning",
+         "a request to a service that is not applied was an error: " + not_applied);
+  Expect(Service::FailureEventSeverity(assignment, "failed to connect") == "error",
+         "a failed request to an applied service was not an error");
   assignment.assignment_type = "apply-node-state";
+  Expect(Service::FailureEventSeverity(assignment, not_applied) == "error",
+         "a failed host assignment was not an error");
   Expect(Service::FailureEventCategory(assignment) == "host-assignment" &&
              Service::FailureEventMessage(assignment, "deployment failed") ==
                  "deployment failed",

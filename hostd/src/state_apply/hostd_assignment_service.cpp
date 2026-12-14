@@ -1196,7 +1196,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               {"max_attempts", assignment->max_attempts},
           },
           assignment->plane_name, node_name, "", assignment->id, std::nullopt,
-          "error");
+          FailureEventSeverity(*assignment, error_message));
     });
     throw;
   }
