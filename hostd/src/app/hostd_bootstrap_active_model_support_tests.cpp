@@ -101,6 +101,30 @@ int hostd_bootstrap_active_model_support_tests() {
   Expect(!support.PreparedModelSeed(state, "node-a").has_value(),
          "a new bootstrap attempt must not reuse a stale receipt");
 
+  // A node that is not the source node of a referenced model runs the copy in
+  // its plane-shared disk, which the planner mounts at local_path.
+  auto copy_state = BuildState((temp_root / "shared").string());
+  copy_state.inference.runtime_engine = "llama.cpp";
+  copy_state.bootstrap_model->materialization_mode = "reference";
+  copy_state.bootstrap_model->local_path = "/models/source/model.gguf";
+  copy_state.bootstrap_model->source_node_name = "source-node";
+  support.PrepareBootstrapActiveModel(
+    copy_state,
+    "node-a",
+    (temp_root / "shared" / "models" / "gguf" / "model.gguf").string());
+  Expect(support.PreparedModelSeed(copy_state, "node-a").value().find(
+             "\"runtime_model_path\": \"/models/source/model.gguf\"") != std::string::npos,
+         "the copy of a referenced model must be read at local_path");
+  copy_state.bootstrap_model->source_node_name = "node-a";
+  support.PrepareBootstrapActiveModel(
+    copy_state,
+    "node-a",
+    (temp_root / "shared" / "models" / "gguf" / "model.gguf").string());
+  Expect(support.PreparedModelSeed(copy_state, "node-a").value().find(
+             "\"runtime_model_path\": \"/workspace/shared/models/gguf/model.gguf\"") !=
+             std::string::npos,
+         "the source node keeps the shared-disk runtime path of a shared-disk target");
+
   auto vllm_state = BuildState((temp_root / "shared").string());
   vllm_state.inference.runtime_engine = "vllm";
   vllm_state.inference.kv_cache_dtype = "turboquant_k8v4";

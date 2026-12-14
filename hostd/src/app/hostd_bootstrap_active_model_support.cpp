@@ -69,10 +69,26 @@ void HostdBootstrapActiveModelSupport::PrepareBootstrapActiveModel(
     const std::string& target_host_path,
     const std::optional<std::string>& runtime_model_path_override) const {
   const auto& bootstrap_model = *state.bootstrap_model;
+  // In reference mode a node that is not the source node runs the copy in its
+  // plane-shared disk. The planner mounts that copy at local_path
+  // (BuildDirectModelCacheVolume), so the runtime reads it at local_path.
+  const bool copy_of_reference =
+      (state.inference.runtime_engine == "llama.cpp" ||
+       state.inference.runtime_engine == "vllm") &&
+      bootstrap_model.materialization_mode == "reference" &&
+      bootstrap_model.local_path.has_value() &&
+      fs::path(*bootstrap_model.local_path).is_absolute() &&
+      bootstrap_model.source_node_name.has_value() &&
+      !bootstrap_model.source_node_name->empty() &&
+      *bootstrap_model.source_node_name != node_name &&
+      fs::path(target_host_path).filename() ==
+          (bootstrap_model.target_filename.has_value() && !bootstrap_model.target_filename->empty()
+               ? fs::path(*bootstrap_model.target_filename)
+               : fs::path(*bootstrap_model.local_path).filename());
   const std::string runtime_model_path =
-      runtime_model_path_override.has_value()
-          ? *runtime_model_path_override
-          : BootstrapRuntimeModelPath(state, target_host_path);
+      runtime_model_path_override.has_value() ? *runtime_model_path_override
+      : copy_of_reference                     ? *bootstrap_model.local_path
+                                              : BootstrapRuntimeModelPath(state, target_host_path);
   std::vector<std::string> llama_args;
   std::optional<std::string> active_cache_type_k;
   std::optional<std::string> active_cache_type_v;
