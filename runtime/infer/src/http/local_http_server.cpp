@@ -154,13 +154,22 @@ void LocalHttpServer::HandleClient(int client_fd) {
       const auto fallback_upstream =
           upstream.has_value() ? upstream : ResolveStaticReplicaUpstream(config_);
       bool proxied = false;
+      std::string timings;
       try {
         proxied = fallback_upstream.has_value() &&
                   runtime_support::ProxyHttpRequest(
-                      config_, client_fd, request_data, *fallback_upstream);
+                      config_, client_fd, request_data, *fallback_upstream,
+                      lease.empty() ? nullptr : &timings);
       } catch (...) {
         affinity_router_.Release(lease);
         throw;
+      }
+      // The measured prompt speed of the replica sets the cost of the next
+      // routing decisions.
+      if (const auto timing = timings.empty()
+                                  ? std::nullopt
+                                  : ReplicaAffinityRouter::ParseTimings(timings)) {
+        affinity_router_.Observe(lease, request.body.size(), *timing);
       }
       affinity_router_.Release(lease);
       if (!proxied) {

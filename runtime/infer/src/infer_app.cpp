@@ -1183,11 +1183,28 @@ std::optional<SimpleResponse> ParseUpstreamResponse(const std::string& response)
   };
 }
 
+// The timings object of the last chunk of a llama-server chat stream, or "".
+std::string StreamTimings(const std::string& tail) {
+  const auto at = tail.rfind("\"timings\":");
+  if (at == std::string::npos) {
+    return {};
+  }
+  const auto begin = tail.rfind("data: ", at);
+  const auto end = tail.find('\n', at);
+  if (begin == std::string::npos || end == std::string::npos) {
+    return {};
+  }
+  const auto chunk = json::parse(tail.substr(begin + 6, end - begin - 6), nullptr, false);
+  return chunk.is_object() && chunk.contains("timings") ? chunk.at("timings").dump()
+                                                        : std::string{};
+}
+
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,
     const std::string& request_data,
-    const UpstreamTarget& upstream) {
+    const UpstreamTarget& upstream,
+    std::string* timings_json) {
   HttpRequest request =
       naim::infer::runtime_support::ParseHttpRequest(request_data);
   // The interaction layer sets this flag only for a requested reasoning trace
@@ -1267,6 +1284,9 @@ bool ProxyHttpRequest(
     if (response->content_type.starts_with("application/json")) {
       try {
         json payload = json::parse(response->body);
+        if (timings_json != nullptr && payload.contains("timings")) {
+          *timings_json = payload.at("timings").dump();
+        }
         naim::runtime::ModelAdapter::SanitizeChatCompletionPayload(
             &payload,
             naim::runtime::ModelAdapter::IdentityFromActiveModelJson(
@@ -1301,6 +1321,7 @@ bool ProxyHttpRequest(
 
   std::array<char, 8192> buffer{};
   bool received_any_response = false;
+  std::string stream_tail;
   int watched_client_fd = client_fd;
   while (true) {
     if (!WaitForUpstreamWhileClientConnected(upstream_fd, &watched_client_fd)) {
@@ -1323,6 +1344,13 @@ bool ProxyHttpRequest(
       break;
     }
     received_any_response = true;
+    if (timings_json != nullptr) {
+      // The last stream chunk has the timings; keep a bounded tail.
+      stream_tail.append(buffer.data(), static_cast<std::size_t>(read_count));
+      if (stream_tail.size() > 65536) {
+        stream_tail.erase(0, stream_tail.size() - 32768);
+      }
+    }
     if (!SendAll(client_fd, std::string(buffer.data(), static_cast<std::size_t>(read_count)))) {
       std::cerr << "[naim-infer] proxy send-to-client failed upstream="
                 << upstream.host << ":" << upstream.port << std::endl;
@@ -1334,6 +1362,9 @@ bool ProxyHttpRequest(
 
   shutdown(upstream_fd, SHUT_RDWR);
   close(upstream_fd);
+  if (timings_json != nullptr) {
+    *timings_json = StreamTimings(stream_tail);
+  }
   if (!received_any_response) {
     const std::size_t line_end = request_data.find("\r\n");
     const std::string request_line =
@@ -1895,8 +1926,9 @@ bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,
     const std::string& request_data,
-    const UpstreamTarget& upstream) {
-  return ::ProxyHttpRequest(config, client_fd, request_data, upstream);
+    const UpstreamTarget& upstream,
+    std::string* timings_json) {
+  return ::ProxyHttpRequest(config, client_fd, request_data, upstream, timings_json);
 }
 
 std::optional<SimpleResponse> ForwardHttpRequest(

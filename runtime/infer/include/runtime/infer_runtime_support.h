@@ -18,11 +18,14 @@ std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& 
 // The replica upstreams that answer /health (all of them when none answers).
 std::vector<std::string> RoutableReplicaUpstreams(const RuntimeConfig& config);
 UpstreamTarget ParseUpstreamUrl(const std::string& url);
+// timings_json, when set, gets the llama-server timings object of a chat
+// response (empty when the response has none).
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,
     const std::string& request_data,
-    const UpstreamTarget& upstream);
+    const UpstreamTarget& upstream,
+    std::string* timings_json = nullptr);
 // A valid client_fd is watched while the upstream works. When that client
 // closes, the upstream connection closes and the result is empty.
 std::optional<SimpleResponse> ForwardHttpRequest(
