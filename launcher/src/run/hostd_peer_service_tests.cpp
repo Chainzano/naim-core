@@ -1,4 +1,9 @@
+#include "app/hostd_command_support.h"
+#include "app/hostd_peer_image_support.h"
+#include "backend/hostd_backend.h"
+#include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
+#include "run/hostd_peer_image_catalog.h"
 #include "run/hostd_peer_service.h"
 
 #include <chrono>
@@ -6,6 +11,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -508,6 +515,297 @@ void TestScopedFileTransfers() {
   service.Stop();
 }
 
+
+// Docker for the image tests. Each host has its own state folder
+// (NAIM_FAKE_DOCKER_STATE). `save` writes a tar with a manifest.json that
+// names the image (and the name in extra-<image>, if that file is there);
+// `load` gives each name in it the content text ContentText(<name>).
+constexpr const char* kFakeDocker = R"SH(#!/bin/bash
+state="${NAIM_FAKE_DOCKER_STATE:?}"
+key() { printf '%s' "$1" | tr '/:' '__'; }
+case "$1" in
+  version) exit 0 ;;
+  save) dir=$(mktemp -d); printf 'layer of %s' "$2" >"$dir/layer.tar"
+        tags="\"$2\""; extra="$state/extra-$(key "$2")"
+        [ -f "$extra" ] && tags="$tags,\"$(cat "$extra")\""
+        printf '[{"Config":"layer.tar","RepoTags":[%s],"Layers":["layer.tar"]}]' "$tags" \
+          >"$dir/manifest.json"
+        tar -C "$dir" -cf - layer.tar manifest.json; status=$?; rm -rf "$dir"; exit $status ;;
+  load) dir=$(mktemp -d)
+        if ! tar -C "$dir" -xf - 2>/dev/null || [ ! -f "$dir/manifest.json" ]; then
+          rm -rf "$dir"; exit 1
+        fi
+        for tag in $(grep -o 'chainzano[.]com/naim/[^"]*' "$dir/manifest.json"); do
+          printf 'linux/amd64 ["%s"]\n' "$tag" >"$state/id-$(key "$tag")"
+        done
+        rm -rf "$dir"; exit 0 ;;
+  pull) exit 1 ;;
+esac
+if [ "$1 $2" = "image ls" ]; then cat "$state/images" 2>/dev/null; exit 0; fi
+if [ "$1 $2" = "image rm" ]; then rm -f "$state/id-$(key "${@: -1}")"; exit 0; fi
+if [ "$1 $2" = "image inspect" ]; then
+  file="$state/id-$(key "${@: -1}")"; [ -f "$file" ] && cat "$file" && exit 0; exit 1
+fi
+exit 1
+)SH";
+
+std::string ContentText(const std::string& image) {
+  return "linux/amd64 [\"" + image + "\"]";
+}
+
+std::string FakeDockerKey(std::string image) {
+  for (char& ch : image) {
+    if (ch == '/' || ch == ':') ch = '_';
+  }
+  return image;
+}
+
+class ImageTicketBackend final : public naim::hostd::HostdBackend {
+ public:
+  explicit ImageTicketBackend(std::string endpoint) : endpoint_(std::move(endpoint)) {}
+  std::map<std::string, std::string> tickets;  // image -> ticket id
+  std::vector<std::string> requests;
+
+  nlohmann::json RequestImageTransferTicket(const std::string& requester,
+                                            const std::string& source,
+                                            const std::string& image) override {
+    requests.push_back(requester + ">" + source + ">" + image);
+    const auto ticket = tickets.find(image);
+    if (ticket == tickets.end()) return {{"status", "not_available"}};
+    return {{"status", "issued"}, {"ticket_id", ticket->second},
+            {"source_endpoint", endpoint_}};
+  }
+  std::optional<naim::HostAssignment> ClaimNextHostAssignment(
+      const std::string&, bool, bool, bool) override { return std::nullopt; }
+  bool TransitionClaimedHostAssignment(int, naim::HostAssignmentStatus,
+                                       const std::string&) override { return false; }
+  bool UpdateHostAssignmentProgress(int, const nlohmann::json&) override { return true; }
+  nlohmann::json RequestModelArtifactChunk(const std::string&, const std::string&,
+                                           const std::string&, std::uintmax_t,
+                                           std::uintmax_t) override { return {}; }
+  nlohmann::json LoadModelArtifactChunk(const std::string&, int) override { return {}; }
+  nlohmann::json RequestModelArtifactManifest(const std::string&, const std::string&,
+                                              const std::vector<std::string>&) override {
+    return {};
+  }
+  nlohmann::json LoadModelArtifactManifest(const std::string&, int) override { return {}; }
+  nlohmann::json RequestFileTransferTicket(const std::string&, const std::string&,
+                                           const std::vector<std::string>&) override {
+    return {};
+  }
+  nlohmann::json ValidateFileTransferTicket(const std::string&, const std::string&) override {
+    return {};
+  }
+  nlohmann::json RequestFileUploadTicket(const std::string&, const std::string&,
+                                         const std::string&, const std::string&,
+                                         std::uintmax_t, bool) override { return {}; }
+  nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {
+    return {};
+  }
+  void UpsertHostObservation(const naim::HostObservation&) override {}
+  void UpsertHostTelemetry(const naim::HostTelemetryFrame&) override {}
+  void AppendEvent(const naim::EventRecord&) override {}
+  void UpsertDiskRuntimeState(const naim::DiskRuntimeState&) override {}
+  std::optional<naim::DiskRuntimeState> LoadDiskRuntimeState(const std::string&,
+                                                             const std::string&) override {
+    return std::nullopt;
+  }
+
+ private:
+  std::string endpoint_;
+};
+
+void TestPeerImageCatalog() {
+  using Catalog = naim::launcher::HostdPeerImageCatalog;
+  Catalog catalog;
+  const auto now = std::chrono::steady_clock::now();
+  Expect(!catalog.NeedsAnnouncement("b", now),
+         "a host without images must announce nothing");
+  Expect(catalog.SetLocalImages({"registry.example.org/naim/hostd:abcdef0"}) &&
+             !catalog.SetLocalImages({"registry.example.org/naim/hostd:abcdef0"}),
+         "only a changed local set is an update");
+  std::uint64_t version = 0;
+  catalog.LocalImages(&version);
+  Expect(catalog.NeedsAnnouncement("b", now), "a new peer must get the local set");
+  catalog.MarkAnnounced("b", version, now);
+  Expect(!catalog.NeedsAnnouncement("b", now + 1min),
+         "an announced set must not go again at once");
+  Expect(catalog.NeedsAnnouncement("b", now + Catalog::kReannounceInterval),
+         "the set must go again after the interval");
+  catalog.SetLocalImages({"registry.example.org/naim/hostd:abcdef0", "registry.example.org/naim/hostd:abcdef1"});
+  Expect(catalog.NeedsAnnouncement("b", now + 1min), "a new image must go to the peers at once");
+  catalog.MarkAnnounced("b", version + 1, now);
+  catalog.ForgetPeer("b");
+  Expect(catalog.NeedsAnnouncement("b", now), "a restarted peer must get the set again");
+  catalog.SetPeerImages("c", {"registry.example.org/naim/x:abcdef0", "registry.example.org/naim/x:latest",
+                              "registry.example.org/naim/x:abcdef0"});
+  Expect(catalog.PeerImages("c") == std::vector<std::string>{"registry.example.org/naim/x:abcdef0"},
+         "peer images must keep only unique transferable references");
+}
+
+void TestPeerImageTransfer() {
+  TemporaryDirectory temporary;
+  const auto bin = temporary.path() / "bin";
+  const auto source_docker = temporary.path() / "source-docker";
+  const auto target_docker = temporary.path() / "target-docker";
+  for (const auto& path : {bin, source_docker, target_docker}) {
+    std::filesystem::create_directories(path);
+  }
+  std::ofstream(bin / "docker") << kFakeDocker;
+  std::filesystem::permissions(bin / "docker", std::filesystem::perms::owner_all);
+
+  const std::string image =
+      "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
+  const std::string other = "registry.example.org/naim/infer-runtime:f4a823e-arm64";
+  const std::string forged = "registry.example.org/naim/web-ui:f4a823e-arm64";
+  // The source of `retag` adds the name of `victim` to its archive.
+  const std::string retag = "registry.example.org/naim/voice-module:f4a823e-arm64";
+  const std::string victim = "registry.example.org/naim/controller:f4a823e-arm64";
+  std::ofstream(source_docker / "images")
+      << image << "\n" << other << "\n" << forged << "\nregistry.example.org/naim/hostd:latest\n";
+  std::ofstream(source_docker / ("id-" + FakeDockerKey(image))) << ContentText(image) << "\n";
+  std::ofstream(source_docker / ("id-" + FakeDockerKey(forged))) << ContentText("x") << "\n";
+  std::ofstream(source_docker / ("id-" + FakeDockerKey(retag))) << ContentText(retag) << "\n";
+  std::ofstream(source_docker / ("extra-" + FakeDockerKey(retag))) << victim;
+  std::filesystem::create_directories(target_docker);
+  std::ofstream(target_docker / ("id-" + FakeDockerKey(victim))) << "victim content\n";
+
+  const int source_port = ReservePort(SOCK_STREAM);
+  const int target_port = ReservePort(SOCK_STREAM);
+  const auto make_options = [&](const std::string& name) {
+    naim::launcher::HostdRunOptions options;
+    options.controller_url = "http://127.0.0.1:1";
+    options.node_name = name;
+    options.state_root = temporary.path() / (name + "-state");
+    options.storage_root = (temporary.path() / (name + "-storage")).string();
+    std::filesystem::create_directories(options.storage_root);
+    return options;
+  };
+  ScopedEnvironment bind("NAIM_HOSTD_PEER_BIND_ADDRESS", "127.0.0.1");
+  ScopedEnvironment advertise("NAIM_HOSTD_PEER_ADVERTISE_ADDRESS", "127.0.0.1");
+  ScopedEnvironment mode("NAIM_HOSTD_DISCOVERY_MODE", "udp-unicast");
+  ScopedEnvironment peers("NAIM_HOSTD_DISCOVERY_PEERS", "127.0.0.1");
+  std::optional<naim::launcher::HostdPeerService> source;
+  std::optional<naim::launcher::HostdPeerService> target;
+  {
+    ScopedEnvironment port("NAIM_HOSTD_PEER_PORT", std::to_string(source_port));
+    ScopedEnvironment discovery("NAIM_HOSTD_DISCOVERY_PORT", std::to_string(ReservePort(SOCK_DGRAM)));
+    ScopedEnvironment docker("NAIM_HOSTD_PEER_DOCKER",
+                             "NAIM_FAKE_DOCKER_STATE='" + source_docker.string() + "' '" +
+                                 (bin / "docker").string() + "'");
+    source.emplace(make_options("source"));
+  }
+  {
+    ScopedEnvironment port("NAIM_HOSTD_PEER_PORT", std::to_string(target_port));
+    ScopedEnvironment discovery("NAIM_HOSTD_DISCOVERY_PORT", std::to_string(ReservePort(SOCK_DGRAM)));
+    ScopedEnvironment docker("NAIM_HOSTD_PEER_DOCKER", "false");
+    target.emplace(make_options("target"));
+  }
+  source->Start();
+  target->Start();
+  WaitForListener(source_port);
+  WaitForListener(target_port);
+  const auto post = [](const int port, const std::string& path, const std::string& body) {
+    const int socket = Connect(port);
+    Expect(socket >= 0, "image test could not connect");
+    SendText(socket, "POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: "
+                     "application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                     "\r\n\r\n" + body);
+    const auto response = ReadResponse(socket);
+    close(socket);
+    return response;
+  };
+
+  // A new image set goes to each known peer; the peer lists it in its state.
+  target->RecordPeerForTesting("source", "127.0.0.1");
+  source->RecordPeerForTesting("target", "127.0.0.1",
+                               "http://127.0.0.1:" + std::to_string(target_port));
+  source->ScanLocalImagesForTesting();
+  target->FlushPeerStateForTesting();
+  const auto target_state = ReadStateFile(temporary.path() / "target-state" / "peer-discovery.json");
+  nlohmann::json announced;
+  for (const auto& peer : target_state.at("peers")) {
+    if (peer.at("peer_node_name") == "source") announced = peer.at("images");
+  }
+  Expect(announced == nlohmann::json::array({image, other, forged}),
+         "the peer did not record the announced release images only: " + announced.dump());
+  Expect(post(target_port, "/peer/v1/images/announce",
+              nlohmann::json{{"node_name", "stranger"}, {"images", {image}}}.dump())
+                 .find(" 403 ") != std::string::npos,
+         "an unknown host could announce images");
+
+  // The source streams an image only for a ticket of that image.
+  source->AuthorizeImageForTesting("ticket-image", image);
+  source->AuthorizeImageForTesting("ticket-forged", forged);
+  source->AuthorizeImageForTesting("ticket-other", other);
+  const auto exported = post(source_port, "/peer/v1/images/export",
+                             nlohmann::json{{"ticket_id", "ticket-image"}, {"image", image}}.dump());
+  Expect(exported.find(" 200 ") != std::string::npos &&
+             exported.find("X-Naim-Image-Content: " +
+                           naim::PeerImagePolicy::ContentId(ContentText(image))) !=
+                 std::string::npos &&
+             exported.find("\"RepoTags\":[\"" + image + "\"]") != std::string::npos,
+         "the source did not stream the image: " + exported.substr(0, 300));
+  Expect(post(source_port, "/peer/v1/images/export",
+              nlohmann::json{{"ticket_id", "ticket-image"}, {"image", other}}.dump())
+                 .find(" 403 ") != std::string::npos,
+         "a ticket of one image exported another image");
+  Expect(post(source_port, "/peer/v1/images/export",
+              nlohmann::json{{"ticket_id", "ticket-other"}, {"image", other}}.dump())
+                 .find(" 404 ") != std::string::npos,
+         "an image that the source does not have was not refused");
+
+  // The target loads the image from the source and checks its id.
+  const auto state_root = temporary.path() / "requester-state";
+  std::filesystem::create_directories(state_root);
+  std::ofstream(state_root / "peer-discovery.json")
+      << nlohmann::json{{"peers",
+                         {{{"peer_node_name", "far"}, {"tcp_reachable", true}, {"rtt_ms", 9},
+                           {"images", {image}}},
+                          {{"peer_node_name", "source"}, {"tcp_reachable", true}, {"rtt_ms", 1},
+                           {"images", {image, forged}}},
+                          {{"peer_node_name", "down"}, {"tcp_reachable", false},
+                           {"images", {image}}}}}}
+             .dump();
+  Expect(naim::hostd::HostdPeerImageSupport::PeersWithImage(
+             nlohmann::json::parse(std::ifstream(state_root / "peer-discovery.json")), image) ==
+             std::vector<std::string>{"source", "far"},
+         "peers with the image must be reachable and nearest first");
+  ScopedEnvironment path("PATH", bin.string() + ":" + std::string(std::getenv("PATH")));
+  ScopedEnvironment target_state_env("NAIM_FAKE_DOCKER_STATE", target_docker.string());
+  ImageTicketBackend backend("http://127.0.0.1:" + std::to_string(source_port));
+  backend.tickets = {{image, "ticket-image"}, {forged, "ticket-forged"}, {retag, "ticket-retag"}};
+  source->AuthorizeImageForTesting("ticket-retag", retag);
+  const naim::hostd::HostdCommandSupport commands;
+  const naim::hostd::HostdPeerImageSupport support(commands);
+  const naim::hostd::HostdPeerImageSupport::Source peer_source{&backend, "target", state_root};
+  Expect(support.LoadFromPeers(image, peer_source, 0s) &&
+             std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(image))),
+         "the image did not load from the nearest peer");
+  Expect(backend.requests.front() == "target>source>" + image,
+         "the nearest peer was not asked first");
+  Expect(!support.LoadFromPeers(forged, peer_source, 0s) &&
+             !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(forged))),
+         "an image with other content than the source reported was kept");
+  std::ofstream(state_root / "peer-discovery.json")
+      << nlohmann::json{{"peers",
+                         {{{"peer_node_name", "source"}, {"tcp_reachable", true}, {"rtt_ms", 1},
+                           {"images", {retag}}}}}}
+             .dump();
+  Expect(!support.LoadFromPeers(retag, peer_source, 0s) &&
+             !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(retag))),
+         "an archive that names another image was loaded");
+  {
+    std::ifstream victim_file(target_docker / ("id-" + FakeDockerKey(victim)));
+    std::string victim_content;
+    std::getline(victim_file, victim_content);
+    Expect(victim_content == "victim content", "an archive from a peer replaced another local tag");
+  }
+  Expect(!support.LoadFromPeers("registry.example.org/naim/hostd:latest", peer_source, 0s),
+         "a mutable tag was loaded from a peer");
+  source->Stop();
+  target->Stop();
+}
 #endif
 
 }  // namespace
@@ -518,6 +816,8 @@ int hostd_peer_service_tests() {
   TestPeerConfiguration();
   TestShutdownAfterStateWriteFailure();
   TestScopedFileTransfers();
+  TestPeerImageCatalog();
+  TestPeerImageTransfer();
   std::cout << "ok: hostd-peer-resource-bounds\n";
 #else
   std::cout << "ok: hostd-peer-resource-bounds-skipped-on-windows\n";

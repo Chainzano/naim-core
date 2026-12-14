@@ -1,0 +1,57 @@
+#pragma once
+
+#include <chrono>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "app/hostd_command_support.h"
+#include "backend/hostd_backend.h"
+
+namespace naim::hostd {
+
+// Loads a NAIM release image from a peer host over the LAN. A host that gets
+// a new image announces it to its peers (HostdPeerService); the peer
+// discovery state of this host lists the announced images. The controller
+// issues a ticket for one image of one source, and the source streams
+// `docker save` into `docker load` here.
+class HostdPeerImageSupport final {
+ public:
+  // The controller session and the peer discovery state of this host.
+  struct Source {
+    HostdBackend* backend = nullptr;
+    std::string node_name;
+    std::filesystem::path state_root;
+  };
+
+  static constexpr std::chrono::seconds kRetryInterval{10};
+
+  explicit HostdPeerImageSupport(const HostdCommandSupport& command_support);
+
+  // Tries the peers that announced the image. With a wait, tries again until
+  // a peer announces it or the wait ends. True when the image is here.
+  bool LoadFromPeers(
+      const std::string& image,
+      const Source& source,
+      std::chrono::seconds wait) const;
+  // The peers that announced the image and are reachable, nearest first.
+  static std::vector<std::string> PeersWithImage(
+      const nlohmann::json& peer_state, const std::string& image);
+
+ private:
+  bool LoadFromPeer(
+      const std::string& image,
+      const Source& source,
+      const std::string& peer_node_name) const;
+  // Streams the download into `docker load` through HostdImageArchiveFilter.
+  // Empty on success, else the reason of the failure.
+  std::string StreamIntoDockerLoad(const std::string& curl_command, const std::string& image) const;
+  nlohmann::json ReadPeerState(const std::filesystem::path& state_root) const;
+  std::string LocalContentId(const std::string& image) const;
+
+  const HostdCommandSupport& command_support_;
+};
+
+}  // namespace naim::hostd

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <set>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "app/hostd_command_support.h"
+#include "app/hostd_peer_image_support.h"
 #include "app/hostd_repo_root_support.h"
 #include "cli/hostd_command_line.h"
 #include "naim/planning/execution_plan.h"
@@ -15,7 +17,9 @@ namespace naim::hostd {
 
 class HostdComposeRuntimeSupport final {
  public:
-  explicit HostdComposeRuntimeSupport(const HostdCommandSupport& command_support);
+  HostdComposeRuntimeSupport(
+      const HostdCommandSupport& command_support,
+      const HostdPeerImageSupport& peer_image_support);
 
   static std::string EffectiveComposeSubcommand(const std::string& subcommand);
   std::string PlaneMeshNetworkName(const std::string& plane_name) const;
@@ -32,9 +36,18 @@ class HostdComposeRuntimeSupport final {
       const std::string& compose_file_path,
       const std::string& subcommand,
       ComposeMode compose_mode) const;
+  // A missing image comes from a peer that announced it, else from the
+  // registry, else from a peer that announces it during kPeerImageWait.
+  // Without a peer source only the registry is used.
   void EnsureComposeImagesAvailable(
       const naim::NodeComposePlan& compose_plan,
-      ComposeMode compose_mode) const;
+      ComposeMode compose_mode,
+      const HostdPeerImageSupport::Source* peer_source = nullptr) const;
+  // With a registry config, the registry pull uses that DOCKER_CONFIG.
+  void EnsureImageAvailable(
+      const std::string& image,
+      const HostdPeerImageSupport::Source* peer_source,
+      const std::optional<std::filesystem::path>& registry_config_dir = std::nullopt) const;
   // Delegates the cgroup of each running skill-runner container to its
   // service user, so the runner can create the call cgroups. Run it after
   // `compose up`. A failure is logged and does not fail the apply; the
@@ -77,9 +90,10 @@ class HostdComposeRuntimeSupport final {
   void BuildNaimRuntimeImage(
       const std::filesystem::path& repo_root,
       const std::string& image) const;
-  void EnsureRuntimeImageAvailable(const std::string& image) const;
+  static constexpr std::chrono::seconds kPeerImageWait{300};
 
   const HostdCommandSupport& command_support_;
+  const HostdPeerImageSupport& peer_image_support_;
   HostdRepoRootSupport repo_root_support_;
 };
 

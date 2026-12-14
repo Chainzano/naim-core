@@ -27,6 +27,7 @@
 #include "model/model_library_service.h"
 
 #include "naim/core/host_protocol_limits.h"
+#include "naim/runtime/peer_image_policy.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/models.h"
@@ -46,6 +47,8 @@ constexpr std::uintmax_t kMaxModelArtifactChunkBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr std::uintmax_t kMaxPeerTransferChunkBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr int kPeerLinkFreshSeconds = 120;
 constexpr int kTransferTicketTtlSeconds = 7200;
+// One image goes in one stream; a slow LAN sends 10 GB in less than 30 minutes.
+constexpr int kImageTransferTicketTtlSeconds = 1800;
 
 std::string AssignmentJobId(const naim::HostAssignment& assignment) {
   const json payload = json::parse(assignment.desired_state_json, nullptr, false);
@@ -419,6 +422,22 @@ bool PathBelongsToRoot(
          relative_text.rfind("..\\", 0) != 0;
 }
 
+// The LAN endpoint of the source when both hosts see a direct peer link.
+std::optional<std::string> DirectPeerEndpoint(
+    const HostdHttpSupport& support,
+    naim::ControllerStore& store,
+    const std::string& requester_node_name,
+    const std::string& source_node_name) {
+  const auto forward_links = store.LoadHostPeerLinks(requester_node_name, source_node_name);
+  const auto reverse_links = store.LoadHostPeerLinks(source_node_name, requester_node_name);
+  if (forward_links.empty()) return std::nullopt;
+  const std::optional<naim::HostPeerLinkRecord> reverse =
+      reverse_links.empty() ? std::nullopt
+                            : std::optional<naim::HostPeerLinkRecord>(reverse_links.front());
+  if (PeerLinkState(support, forward_links.front(), reverse) != "direct") return std::nullopt;
+  return forward_links.front().peer_endpoint;
+}
+
 bool HostAllowsModelArtifactSource(
     const HostdHttpSupport& support,
     const naim::RegisteredHostRecord& host) {
@@ -675,6 +694,9 @@ std::optional<HttpResponse> HostdHttpService::HandleRequest(
   }
   if (request.path == "/api/v1/hostd/file-transfer-tickets/validate") {
     return HandleFileTransferTicketValidate(db_path, request);
+  }
+  if (request.path == "/api/v1/hostd/image-transfer-tickets") {
+    return HandleImageTransferTickets(db_path, request);
   }
   if (request.path == "/api/v1/hostd/controller-checks/exchange")
     return HandleControllerCheckExchange(db_path, request);
@@ -1116,18 +1138,9 @@ HttpResponse HostdHttpService::HandleFileTransferTickets(
           json{{"status", "bad_request"},
                {"message", "source_paths must not be empty"}});
     }
-    const auto forward_links =
-        context.store().LoadHostPeerLinks(requester_node_name, source_node_name);
-    const auto reverse_links =
-        context.store().LoadHostPeerLinks(source_node_name, requester_node_name);
-    std::optional<naim::HostPeerLinkRecord> forward =
-        forward_links.empty() ? std::nullopt
-                              : std::optional<naim::HostPeerLinkRecord>(forward_links.front());
-    std::optional<naim::HostPeerLinkRecord> reverse =
-        reverse_links.empty() ? std::nullopt
-                              : std::optional<naim::HostPeerLinkRecord>(reverse_links.front());
-    if (!forward.has_value() ||
-        PeerLinkState(support_, *forward, reverse) != "direct") {
+    const auto source_endpoint = DirectPeerEndpoint(
+        support_, context.store(), requester_node_name, source_node_name);
+    if (!source_endpoint.has_value()) {
       return context.EncryptedResponse(
           &host,
           "file-transfer-tickets/create",
@@ -1156,9 +1169,77 @@ HttpResponse HostdHttpService::HandleFileTransferTickets(
              {"source_node_name", ticket.source_node_name},
              {"requester_node_name", ticket.requester_node_name},
              {"source_paths", source_paths},
-             {"source_endpoint", forward->peer_endpoint},
+             {"source_endpoint", *source_endpoint},
              {"expires_at", ticket.expires_at},
              {"max_chunk_bytes", ticket.max_chunk_bytes}});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(
+        500,
+        json{{"status", "internal_error"},
+             {"message", error.what()},
+             {"path", request.path}},
+        {});
+  }
+}
+
+HttpResponse HostdHttpService::HandleImageTransferTickets(
+    const std::string& db_path,
+    const HttpRequest& request) const {
+  if (request.method != "POST") {
+    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+  }
+  try {
+    HostdRequestContext context(support_, db_path);
+    const auto authenticated = context.Authenticate(request);
+    if (!authenticated.has_value()) {
+      return context.Json(
+          403,
+          json{{"status", "forbidden"},
+               {"message", "invalid or missing host session"}});
+    }
+    auto host = *authenticated;
+    const json body =
+        context.ParseEncryptedBody(request, &host, "image-transfer-tickets/create");
+    const std::string source_node_name = body.value("source_node_name", std::string{});
+    const std::string image = body.value("image", std::string{});
+    const auto source = source_node_name.empty() || source_node_name == host.node_name
+                            ? std::nullopt
+                            : context.store().LoadRegisteredHost(source_node_name);
+    if (!source.has_value() || source->registration_state != "registered" ||
+        source->session_state != "connected" || !naim::PeerImagePolicy::IsTransferable(image)) {
+      return context.Json(
+          400,
+          json{{"status", "bad_request"},
+               {"message",
+                "Select a NAIM release image on another connected host."}});
+    }
+    const auto source_endpoint = DirectPeerEndpoint(
+        support_, context.store(), host.node_name, source_node_name);
+    if (!source_endpoint.has_value()) {
+      return context.EncryptedResponse(
+          &host,
+          "image-transfer-tickets/create",
+          json{{"service", "naim-controller"},
+               {"status", "not_available"},
+               {"message", "source node is not directly reachable over LAN"}});
+    }
+    naim::FileTransferTicketRecord ticket;
+    ticket.ticket_id = naim::RandomTokenBase64(32);
+    ticket.source_node_name = source_node_name;
+    ticket.requester_node_name = host.node_name;
+    ticket.source_paths_json = json::array({naim::PeerImagePolicy::TicketEntry(image)}).dump();
+    ticket.expires_at = support_.sql_timestamp_after_seconds(kImageTransferTicketTtlSeconds);
+    context.store().InsertFileTransferTicket(ticket);
+    return context.EncryptedResponse(
+        &host, "image-transfer-tickets/create",
+        json{{"service", "naim-controller"},
+             {"status", "issued"},
+             {"ticket_id", ticket.ticket_id},
+             {"source_node_name", ticket.source_node_name},
+             {"requester_node_name", ticket.requester_node_name},
+             {"image", image},
+             {"source_endpoint", *source_endpoint},
+             {"expires_at", ticket.expires_at}});
   } catch (const std::exception& error) {
     return support_.build_json_response(
         500,
@@ -1285,18 +1366,9 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
           json{{"status", "bad_request"},
                {"message", "invalid uploader, target, path, sha256, or size"}});
     }
-    const auto forward_links =
-        context.store().LoadHostPeerLinks(uploader_node_name, target_node_name);
-    const auto reverse_links =
-        context.store().LoadHostPeerLinks(target_node_name, uploader_node_name);
-    std::optional<naim::HostPeerLinkRecord> forward =
-        forward_links.empty() ? std::nullopt
-                              : std::optional<naim::HostPeerLinkRecord>(forward_links.front());
-    std::optional<naim::HostPeerLinkRecord> reverse =
-        reverse_links.empty() ? std::nullopt
-                              : std::optional<naim::HostPeerLinkRecord>(reverse_links.front());
-    if (!forward.has_value() ||
-        PeerLinkState(support_, *forward, reverse) != "direct") {
+    const auto target_endpoint = DirectPeerEndpoint(
+        support_, context.store(), uploader_node_name, target_node_name);
+    if (!target_endpoint.has_value()) {
       return context.EncryptedResponse(
           &host,
           "file-upload-tickets/create",
@@ -1324,7 +1396,7 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
              {"target_node_name", ticket.target_node_name},
              {"uploader_node_name", ticket.uploader_node_name},
              {"target_relative_path", ticket.target_relative_path},
-             {"target_endpoint", forward->peer_endpoint},
+             {"target_endpoint", *target_endpoint},
              {"sha256", ticket.sha256},
              {"purpose", ticket.purpose},
              {"size_bytes", ticket.size_bytes},

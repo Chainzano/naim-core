@@ -132,6 +132,7 @@ class IHostdAssignmentSupport {
       const std::string& node_name,
       const std::optional<std::string>& host_private_key_path,
       const std::optional<std::string>& hostd_compose_file,
+      const std::string& state_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const = 0;
   virtual void ShowDemoOps(

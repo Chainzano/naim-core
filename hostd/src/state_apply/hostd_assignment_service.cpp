@@ -972,6 +972,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           node_name,
           host_private_key_path,
           hostd_compose_file,
+          state_root,
           backend.get(),
           assignment->id);
       backend->TransitionClaimedHostAssignment(

@@ -88,7 +88,9 @@ HostdSelfUpdatePlan HostdSelfUpdateSupport::BuildPlan(
             " " + command_support_.ShellQuote(PathString(request.compose_file)) +
             " >/dev/null\n"
             "sleep 2\n"
-            "docker compose -f " + command_support_.ShellQuote(PathString(request.compose_file)) +
+            "docker image inspect " + command_support_.ShellQuote(request.hostd_image) +
+            " >/dev/null 2>&1 || docker compose -f " +
+            command_support_.ShellQuote(PathString(request.compose_file)) +
             " pull naim-hostd\n"
             "docker compose -f " + command_support_.ShellQuote(PathString(request.compose_file)) +
             " up -d --remove-orphans --force-recreate naim-hostd\n";

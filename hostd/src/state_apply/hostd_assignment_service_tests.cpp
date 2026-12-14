@@ -423,7 +423,8 @@ public:
   }
   void ExecuteHostSelfUpdate(const nlohmann::json &, const std::string &,
                              const std::optional<std::string> &,
-                             const std::optional<std::string> &, HostdBackend *,
+                             const std::optional<std::string> &,
+                             const std::string &, HostdBackend *,
                              const std::optional<int> &) const override {
     throw std::runtime_error(
         "Unexpected support operation: ExecuteHostSelfUpdate");

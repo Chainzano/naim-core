@@ -82,6 +82,15 @@ class HostdBackend {
       const std::string& target_node_name,
       const std::string& ticket_id) = 0;
   virtual std::string RegisteredStorageRoot() const { return {}; }
+  // A ticket for one NAIM release image of a peer (peer image transfer).
+  // Only a controller session can issue it.
+  virtual nlohmann::json RequestImageTransferTicket(
+      const std::string& /*requester_node_name*/,
+      const std::string& /*source_node_name*/,
+      const std::string& /*image*/) {
+    return nlohmann::json{{"status", "not_available"},
+                          {"message", "Peer image transfer requires a controller session."}};
+  }
   virtual nlohmann::json
   RequestFileBatchDownloadTicket(const std::string &node,
                                  const std::string &source,

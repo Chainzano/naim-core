@@ -96,7 +96,8 @@ HostdAppAssignmentSupport::HostdAppAssignmentSupport()
           runtime_telemetry_support_),
       command_support_(),
       file_support_(),
-      compose_runtime_support_(command_support_),
+      peer_image_support_(command_support_),
+      compose_runtime_support_(command_support_, peer_image_support_),
       disk_runtime_support_(command_support_, path_support_, file_support_),
       apply_plan_support_(
           command_support_,
@@ -2350,6 +2351,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
     const std::string& node_name,
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& hostd_compose_file,
+    const std::string& state_root,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
   if (backend == nullptr || !assignment_id.has_value()) {
@@ -2377,6 +2379,15 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
       payload.contains("registry_config_dir") && payload.at("registry_config_dir").is_string()
           ? std::filesystem::path(payload.at("registry_config_dir").get<std::string>())
           : hostd_root / "install-state" / "registry-docker";
+  // The image is here before the helper starts: from a peer that announced
+  // it, or from the registry. The helper then pulls only a missing image.
+  const HostdPeerImageSupport::Source peer_images{backend, node_name, state_root};
+  compose_runtime_support_.EnsureImageAvailable(
+      hostd_image,
+      &peer_images,
+      std::filesystem::exists(registry_config_dir / "config.json")
+          ? std::optional<std::filesystem::path>(registry_config_dir)
+          : std::nullopt);
   const std::filesystem::path update_script =
       hostd_root / "install-state" / "hostd-self-update.sh";
   const std::filesystem::path update_log =

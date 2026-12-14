@@ -1,0 +1,302 @@
+#include "app/hostd_peer_image_support.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <sstream>
+#include <thread>
+#include <utility>
+
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
+#endif
+
+#include "app/hostd_image_archive_filter.h"
+#include "naim/runtime/peer_image_policy.h"
+
+namespace naim::hostd {
+namespace {
+
+constexpr std::size_t kStreamBlockBytes = 1024U * 1024U;
+
+}  // namespace
+
+HostdPeerImageSupport::HostdPeerImageSupport(const HostdCommandSupport& command_support)
+    : command_support_(command_support) {}
+
+bool HostdPeerImageSupport::LoadFromPeers(
+    const std::string& image,
+    const Source& source,
+    const std::chrono::seconds wait) const {
+  if (source.backend == nullptr || !naim::PeerImagePolicy::IsTransferable(image)) {
+    return false;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + wait;
+  bool waiting_reported = false;
+  while (true) {
+    for (const auto& peer : PeersWithImage(ReadPeerState(source.state_root), image)) {
+      if (LoadFromPeer(image, source, peer)) {
+        return true;
+      }
+    }
+    if (std::chrono::steady_clock::now() + kRetryInterval > deadline) {
+      return false;
+    }
+    if (!waiting_reported) {
+      std::cout << "peer_image_wait image=" << image << " seconds=" << wait.count() << "\n";
+      waiting_reported = true;
+    }
+    std::this_thread::sleep_for(kRetryInterval);
+  }
+}
+
+std::vector<std::string> HostdPeerImageSupport::PeersWithImage(
+    const nlohmann::json& peer_state, const std::string& image) {
+  std::vector<std::pair<int, std::string>> peers;
+  if (!peer_state.is_object() || !peer_state.contains("peers") ||
+      !peer_state.at("peers").is_array()) {
+    return {};
+  }
+  for (const auto& peer : peer_state.at("peers")) {
+    if (!peer.is_object() || !peer.value("tcp_reachable", false) ||
+        !peer.contains("images") || !peer.at("images").is_array()) {
+      continue;
+    }
+    const auto& images = peer.at("images");
+    const bool has_image = std::any_of(images.begin(), images.end(), [&](const auto& value) {
+      return value.is_string() && value.template get<std::string>() == image;
+    });
+    const std::string name = peer.value("peer_node_name", std::string{});
+    if (has_image && !name.empty()) {
+      // A peer without a measured round trip goes last.
+      const auto rtt = peer.find("rtt_ms");
+      peers.emplace_back(
+          rtt != peer.end() && rtt->is_number_integer() && rtt->get<int>() > 0
+              ? rtt->get<int>()
+              : std::numeric_limits<int>::max(),
+          name);
+    }
+  }
+  std::sort(peers.begin(), peers.end());
+  std::vector<std::string> names;
+  names.reserve(peers.size());
+  for (auto& [_, name] : peers) names.push_back(std::move(name));
+  return names;
+}
+
+nlohmann::json HostdPeerImageSupport::ReadPeerState(
+    const std::filesystem::path& state_root) const {
+  std::ifstream input(state_root / "peer-discovery.json");
+  if (!input.is_open()) {
+    return nlohmann::json::object();
+  }
+  const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  const auto parsed = nlohmann::json::parse(text, nullptr, false);
+  return parsed.is_discarded() ? nlohmann::json::object() : parsed;
+}
+
+std::string HostdPeerImageSupport::LocalContentId(const std::string& image) const {
+  int status = 0;
+  const std::string output = command_support_.RunCommandCapture(
+      command_support_.ResolvedDockerCommand() + " image inspect --format " +
+          command_support_.ShellQuote(std::string(naim::PeerImagePolicy::kContentInspectFormat)) +
+          " " + command_support_.ShellQuote(image) + " 2>/dev/null",
+      &status);
+  return status == 0 ? naim::PeerImagePolicy::ContentId(output) : std::string{};
+}
+
+bool HostdPeerImageSupport::LoadFromPeer(
+    const std::string& image,
+    const Source& source,
+    const std::string& peer_node_name) const {
+#if defined(_WIN32)
+  (void)image;
+  (void)source;
+  (void)peer_node_name;
+  return false;
+#else
+  nlohmann::json ticket;
+  try {
+    ticket = source.backend->RequestImageTransferTicket(source.node_name, peer_node_name, image);
+  } catch (const std::exception& error) {
+    std::cerr << "peer_image_ticket_failed image=" << image << " source=" << peer_node_name
+              << " error=" << error.what() << "\n";
+    return false;
+  }
+  const auto text = [&ticket](const char* key) {
+    const auto found = ticket.is_object() ? ticket.find(key) : ticket.end();
+    return ticket.is_object() && found != ticket.end() && found->is_string()
+               ? found->get<std::string>()
+               : std::string{};
+  };
+  const std::string endpoint = text("source_endpoint");
+  const std::string ticket_id = text("ticket_id");
+  if (text("status") != "issued" || endpoint.empty() || ticket_id.empty()) {
+    std::cerr << "peer_image_ticket_refused image=" << image << " source=" << peer_node_name
+              << " status=" << text("status") << "\n";
+    return false;
+  }
+
+  // The ticket goes in a private file, not on a command line.
+  std::string directory_template =
+      (std::filesystem::temp_directory_path() / "naim-peer-image-XXXXXX").string();
+  if (mkdtemp(directory_template.data()) == nullptr) {
+    return false;
+  }
+  const std::filesystem::path directory(directory_template);
+  const auto started = std::chrono::steady_clock::now();
+  std::string expected_content;
+  std::string failure;
+  try {
+    const auto request_path = directory / "request.json";
+    const auto headers_path = directory / "headers.txt";
+    {
+      std::ofstream request(request_path, std::ios::trunc);
+      request << nlohmann::json{{"ticket_id", ticket_id}, {"image", image}}.dump();
+    }
+    const char* curl_override = std::getenv("NAIM_CURL_PATH");
+    const std::string curl = curl_override != nullptr && *curl_override != '\0'
+                                 ? std::string(curl_override)
+                                 : std::string("curl");
+    const std::string curl_command =
+        command_support_.ShellQuote(curl) +
+        // A source that sends less than 64 KiB/s for 2 minutes has stopped.
+        " -fsS --connect-timeout 10 --speed-limit 65536 --speed-time 120 -D " +
+        command_support_.ShellQuote(headers_path.string()) +
+        " -H 'Content-Type: application/json' --data-binary @" +
+        command_support_.ShellQuote(request_path.string()) + " " +
+        command_support_.ShellQuote(endpoint + "/peer/v1/images/export") + " 2>/dev/null";
+    failure = StreamIntoDockerLoad(curl_command, image);
+    std::ifstream headers(headers_path);
+    for (std::string line; std::getline(headers, line);) {
+      std::string lower = line;
+      std::transform(lower.begin(), lower.end(), lower.begin(),
+                     [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+      if (lower.starts_with("x-naim-image-content:")) {
+        expected_content = command_support_.Trim(line.substr(line.find(':') + 1));
+      }
+    }
+  } catch (const std::exception& error) {
+    failure = error.what();
+  }
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+
+  // A cut stream or a refused archive gives no image; the content check
+  // catches any other difference from the image of the source.
+  const std::string loaded_content = failure.empty() ? LocalContentId(image) : std::string{};
+  if (failure.empty() && (expected_content.empty() || loaded_content != expected_content)) {
+    failure = "content differs from the source";
+    if (!loaded_content.empty()) {
+      command_support_.RunCommandOk(command_support_.ResolvedDockerCommand() + " image rm " +
+                                    command_support_.ShellQuote(image) + " >/dev/null 2>&1");
+    }
+  }
+  if (!failure.empty()) {
+    std::cerr << "peer_image_load_failed image=" << image << " source=" << peer_node_name
+              << " reason=" << failure << " expected_content=" << expected_content
+              << " loaded_content=" << loaded_content << "\n";
+    return false;
+  }
+  const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::steady_clock::now() - started)
+                           .count();
+  std::cout << "peer_image_loaded image=" << image << " source=" << peer_node_name
+            << " seconds=" << seconds << "\n";
+  return true;
+#endif
+}
+
+std::string HostdPeerImageSupport::StreamIntoDockerLoad(
+    const std::string& curl_command, const std::string& image) const {
+#if defined(_WIN32)
+  (void)curl_command;
+  (void)image;
+  return "not supported";
+#else
+  // `docker load` reads from a socket: a send to a stopped `docker load`
+  // gives EPIPE (MSG_NOSIGNAL), not SIGPIPE in Hostd.
+  int sockets[2] = {-1, -1};
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+    return "socketpair failed";
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  std::string shell = "/bin/sh";
+  std::string flag = "-c";
+  std::string load_command = command_support_.ResolvedDockerCommand() + " load -q";
+  char* arguments[] = {shell.data(), flag.data(), load_command.data(), nullptr};
+  pid_t load_pid = -1;
+  const int spawned =
+      posix_spawn(&load_pid, shell.c_str(), &actions, nullptr, arguments, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(sockets[1]);
+  if (spawned != 0) {
+    close(sockets[0]);
+    return "docker load did not start";
+  }
+
+  std::string failure;
+  FILE* download = popen(curl_command.c_str(), "r");
+  if (download == nullptr) {
+    failure = "curl did not start";
+  } else {
+    HostdImageArchiveFilter filter(image);
+    std::string block(kStreamBlockBytes, '\0');
+    std::string forward;
+    std::size_t count = 0;
+    while (failure.empty() && (count = fread(block.data(), 1, block.size(), download)) > 0) {
+      forward.clear();
+      if (!filter.Feed(std::string_view(block.data(), count), &forward)) {
+        failure = "archive refused: " + filter.error();
+        break;
+      }
+      std::size_t offset = 0;
+      while (offset < forward.size()) {
+        const ssize_t sent =
+            send(sockets[0], forward.data() + offset, forward.size() - offset, MSG_NOSIGNAL);
+        if (sent <= 0) {
+          failure = "docker load stopped";
+          break;
+        }
+        offset += static_cast<std::size_t>(sent);
+      }
+    }
+    if (failure.empty() && !filter.Complete()) {
+      failure = "archive is cut";
+    }
+    // After a refusal `docker load` gets a cut archive and applies no name.
+    close(sockets[0]);
+    sockets[0] = -1;
+    const int download_status = pclose(download);
+    if (failure.empty() &&
+        (download_status == -1 || !WIFEXITED(download_status) || WEXITSTATUS(download_status) != 0)) {
+      failure = "download failed";
+    }
+  }
+  if (sockets[0] >= 0) close(sockets[0]);
+  int load_status = 0;
+  while (waitpid(load_pid, &load_status, 0) < 0 && errno == EINTR) {
+  }
+  if (failure.empty() && (!WIFEXITED(load_status) || WEXITSTATUS(load_status) != 0)) {
+    failure = "docker load failed";
+  }
+  return failure;
+#endif
+}
+
+}  // namespace naim::hostd

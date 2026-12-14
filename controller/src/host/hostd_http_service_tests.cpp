@@ -797,6 +797,78 @@ void TestStorageRelativeTransferTicket() {
          "a disconnected source obtained a storage transfer ticket");
 }
 
+void TestImageTransferTicket() {
+  const auto db = MakeTempDbPath("image-transfer");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "gpu02";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  auto source = host;
+  source.node_name = "gpu01";
+  store.UpsertRegisteredHost(source);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token =
+      OpenSession(service, db, host.node_name, keys.private_key_base64, "image requester");
+  OpenSession(service, db, source.node_name, keys.private_key_base64, "image source");
+  std::uint64_t sequence = 0;
+  const auto request = [&](const std::string &source_node, const std::string &image) {
+    return Send(service, db,
+                EncryptedHostRequest("/api/v1/hostd/image-transfer-tickets",
+                                     host.node_name, token,
+                                     "image-transfer-tickets/create", ++sequence,
+                                     {{"source_node_name", source_node},
+                                      {"image", image}}));
+  };
+  const std::string image =
+      "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
+  Expect(DecryptResponse(request(source.node_name, image), host.node_name, token,
+                         "image-transfer-tickets/create")
+                 .at("status") == "not_available",
+         "an image ticket was issued without a direct peer link");
+  naim::HostPeerLinkRecord link;
+  link.observer_node_name = host.node_name;
+  link.peer_node_name = source.node_name;
+  link.peer_endpoint = "http://192.168.0.10:29999";
+  link.tcp_reachable = true;
+  link.last_probe_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertHostPeerLink(link);
+  std::swap(link.observer_node_name, link.peer_node_name);
+  store.UpsertHostPeerLink(link);
+  const auto issued = DecryptResponse(request(source.node_name, image), host.node_name,
+                                      token, "image-transfer-tickets/create");
+  Expect(issued.at("status") == "issued" &&
+             issued.at("source_endpoint") == "http://192.168.0.10:29999",
+         "a direct peer did not get an image ticket");
+  const auto record = store.LoadFileTransferTicket(issued.at("ticket_id"));
+  Expect(record && record->source_node_name == source.node_name &&
+             json::parse(record->source_paths_json) ==
+                 json::array({"naim-image:" + image}),
+         "the image ticket did not bind only the requested image");
+  for (const auto &bad :
+       {"registry.example.org/naim/hostd:latest", "docker.io/library/busybox:f4a823e",
+        "/var/lib/naim/secret"})
+    Expect(request(source.node_name, bad).status_code == 400,
+           "a mutable or foreign image obtained an image ticket");
+  Expect(request(host.node_name, image).status_code == 400 &&
+             request("unknown-node", image).status_code == 400,
+         "an image ticket was issued for the requester itself or an unknown host");
+  auto offline = source;
+  offline.node_name = "offline-node";
+  store.UpsertRegisteredHost(offline);
+  link.observer_node_name = host.node_name;
+  link.peer_node_name = offline.node_name;
+  store.UpsertHostPeerLink(link);
+  std::swap(link.observer_node_name, link.peer_node_name);
+  store.UpsertHostPeerLink(link);
+  Expect(request(offline.node_name, image).status_code == 400,
+         "an image ticket was issued for a host without a session");
+}
+
 void TestExpiredTicketsAreRemoved() {
   const auto db = MakeTempDbPath("expired-tickets");
   naim::ControllerStore store(db);
@@ -1111,6 +1183,7 @@ int hostd_http_service_tests() {
   TestModelDownloadStopIsKept();
   TestExpiredTicketsAreRemoved();
   TestStorageRelativeTransferTicket();
+  TestImageTransferTicket();
   TestTrainingBudgetRequiresClaimedBoundEncryptedSession();
   TestLongPollResponseUsesOriginalSessionToken();
   std::cout << "ok: long-poll-response-uses-original-session-token\n";

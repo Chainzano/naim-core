@@ -55,6 +55,10 @@ public:
       const std::string &requester_node_name,
       const std::string &source_node_name,
       const std::vector<std::string> &source_paths) override;
+  nlohmann::json RequestImageTransferTicket(
+      const std::string &requester_node_name,
+      const std::string &source_node_name,
+      const std::string &image) override;
   nlohmann::json
   ValidateFileTransferTicket(const std::string &source_node_name,
                              const std::string &ticket_id) override;
