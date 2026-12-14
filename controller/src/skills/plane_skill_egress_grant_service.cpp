@@ -235,6 +235,17 @@ void PlaneSkillEgressGrantService::RevokeSkill(const std::string &db_path,
   }
 }
 
+json PlaneSkillEgressGrantService::ReadAuthorization(const std::string &authorization_json,
+                                                    const std::string &skill_id,
+                                                    const std::string &package_sha256) const {
+  const auto stored = json::parse(authorization_json, nullptr, false);
+  if (!stored.is_object() || stored.size() != 1 || !stored.contains("meshApproval") ||
+      !stored.at("meshApproval").is_object()) {
+    return nullptr;
+  }
+  return json{{"skillGrant", stored}, {"skillId", skill_id}, {"packageSha256", package_sha256}};
+}
+
 bool PlaneSkillEgressGrantService::RevokeInBroker(const std::string &db_path,
                                                   const std::string &plane_name,
                                                   const std::string &authorization_json,

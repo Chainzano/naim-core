@@ -40,6 +40,14 @@ public:
                         const std::string &skill_id, const std::string &grant_id,
                         const std::string &owner) const;
 
+  // The egress_authorization of one public read with the stored grant
+  // {"meshApproval": <signed envelope>}: {skillGrant: <the stored grant>,
+  // skillId, packageSha256}. The outbound broker checks the signed envelope.
+  // Null for a stored grant without its envelope.
+  nlohmann::json ReadAuthorization(const std::string &authorization_json,
+                                   const std::string &skill_id,
+                                   const std::string &package_sha256) const;
+
   // Revokes every active grant of the skill on the plane, in the controller
   // and in the outbound broker (before a skill delete). A failed broker call
   // does not stop the delete: the controller no longer sends the grant.

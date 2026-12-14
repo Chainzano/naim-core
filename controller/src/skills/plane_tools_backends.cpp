@@ -21,6 +21,7 @@
 #include "naim/knowledge/knowledge_types.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "skills/plane_skill_egress_grant_service.h"
 #include "skills/plane_skill_runner_client.h"
 
 namespace naim::controller {
@@ -540,15 +541,12 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
                                              scope.package_sha256, NowEpochMs());
   }
   if (!grant) throw PlaneCtxError("egress_grant_required", Receipt(op, url, "error", 0));
-  const auto authorization = json::parse(grant->authorization_json, nullptr, false);
-  if (!authorization.is_object() || !authorization.contains("meshApproval")) {
+  const auto authorization = PlaneSkillEgressGrantService().ReadAuthorization(
+      grant->authorization_json, scope.skill_id, scope.package_sha256);
+  if (authorization.is_null()) {
     throw PlaneCtxError("egress_grant_required", Receipt(op, url, "error", 0));
   }
-  const json request{{"url", url},
-                     {"egress_authorization",
-                      json{{"skillGrant", authorization.at("meshApproval")},
-                           {"skillId", scope.skill_id},
-                           {"packageSha256", scope.package_sha256}}}};
+  const json request{{"url", url}, {"egress_authorization", authorization}};
   std::string error_code;
   std::string error_message;
   const auto response = browsing.ProxyPlaneBrowsingRequest(
