@@ -23,6 +23,10 @@ struct ReplicaTopology {
   std::vector<std::string> ready_replica_base_urls;
 };
 
-ReplicaTopology InspectReplicaTopology(const RuntimeConfig& config);
+// A llama.cpp replica (no replica upstreams) is one replica group and one API
+// endpoint: its own llama-server. Its readiness is local_inference_ready.
+ReplicaTopology InspectReplicaTopology(
+    const RuntimeConfig& config,
+    bool local_inference_ready = false);
 
 }  // namespace naim::infer::replica_support

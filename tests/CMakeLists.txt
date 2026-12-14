@@ -62,15 +62,17 @@ if(NAIM_ENABLE_TESTS)
   if(NAIM_ENABLE_LLAMA_RUNTIME)
     target_link_libraries(naim-tests PRIVATE naim-infer-runtime)
   else()
-    # Without the llama runtime the prewarm/vLLM units are compiled straight
-    # into the test binary (they do not use llama symbols).
+    # Without the llama runtime the prewarm, replica and vLLM units are compiled
+    # straight into the test binary (they do not use llama symbols).
     target_include_directories(naim-tests PRIVATE
       "${CMAKE_SOURCE_DIR}/runtime/infer/include")
     target_sources(
       naim-tests
       PRIVATE
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/gpu_memory_preflight.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_control_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_prewarm_profile.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_replica_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"
     )

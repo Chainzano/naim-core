@@ -636,7 +636,7 @@ naim::RuntimeStatus BuildRuntimeStatus(
   const json registry = LoadRegistry(config);
   const json active_model = LoadActiveModel(config);
   const json gateway_plan = LoadGatewayPlan(config);
-  const auto topology = replica_support::InspectReplicaTopology(config);
+  const auto topology = replica_support::InspectReplicaTopology(config, inference_ready);
   naim::RuntimeStatus status;
   status.plane_name = config.plane_name;
   status.control_root = config.control_root;
