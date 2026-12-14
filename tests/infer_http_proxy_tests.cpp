@@ -1,5 +1,6 @@
 #include "runtime/infer_control_support.h"
 #include "runtime/infer_runtime_support.h"
+#include "runtime/replica_affinity_router.h"
 
 #include <arpa/inet.h>
 #include <poll.h>
@@ -169,8 +170,11 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
       "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
       "\r\nConnection: close\r\n\r\n" + body;
   const std::string response_body = stream
-      ? "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"
-      : R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})";
+      ? "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+        "data: {\"choices\":[],\"timings\":{\"cache_n\":20,\"prompt_n\":300,"
+        "\"prompt_ms\":150.5,\"predicted_ms\":40.0}}\n\ndata: [DONE]\n\n"
+      : R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],)"
+        R"("timings":{"cache_n":20,"prompt_n":300,"prompt_ms":150.5,"predicted_ms":40.0}})";
   const std::string content_type = stream ? "text/event-stream" : "application/json";
 
   int pair[2];
@@ -217,9 +221,11 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
 
   // Exercise the production function and both forwarding branches, not a copy
   // of its adaptation logic. The parent process enforces a hard case deadline.
+  std::string timings;
   const bool proxied = naim::infer::runtime_support::ProxyHttpRequest(
       config, proxy_client.get(), request,
-      naim::infer::UpstreamTarget{"127.0.0.1", ntohs(address.sin_port)});
+      naim::infer::UpstreamTarget{"127.0.0.1", ntohs(address.sin_port)},
+      &timings);
   shutdown(proxy_client.get(), SHUT_WR);
   mock.join();
   if (server_error) std::rethrow_exception(server_error);
@@ -232,6 +238,12 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
           "return a typed context rejection");
     return;
   }
+  // The replica router measures the prompt speed of each replica from these
+  // llama-server timings, in both forwarding branches.
+  const auto timing = naim::infer::ReplicaAffinityRouter::ParseTimings(timings);
+  Check(timing && timing->prompt_tokens == 300 && timing->cached_tokens == 20 &&
+            timing->prompt_ms > 150,
+        "proxy must return the llama-server timings of the response");
   payload.erase("__naim_max_prompt_tokens");
   if (llama_isolated) payload["cache_prompt"] = false;
   const auto forwarded = naim::infer::runtime_support::ParseHttpRequest(captured);
