@@ -20,6 +20,7 @@ from typing import Any, TextIO
 
 from ._context import Context, ContextError
 from ._skill import Result, Skill, declared_effects
+from . import testing
 
 REPORT_LIMIT = 8000
 
@@ -137,6 +138,8 @@ def _run(start: dict[str, Any], channel: PipeChannel) -> None:
 
 def _test(start: dict[str, Any], channel: PipeChannel) -> None:
     load_chain(start["chain"])
+    # Test pages answer only the declared public reads of the version.
+    testing.declare_egress(start["chain"][-1].get("egress", []))
     name = start["chain"][-1]["name"]
     tests = Path(start["packageRoot"]) / "skills" / name / "tests"
     loader = unittest.TestLoader()

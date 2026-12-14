@@ -1,0 +1,206 @@
+#include "skills/plane_skill_egress_grant_service.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
+#include "browsing/plane_browsing_service.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
+#include "skills/plane_skill_catalog_service.h"
+
+namespace naim::controller {
+
+namespace {
+
+using nlohmann::json;
+
+constexpr std::int64_t kMaxGrantMs = 366LL * 24 * 60 * 60 * 1000;
+constexpr std::size_t kMaxEnvelopeBytes = 64 * 1024;
+constexpr int kRevokeTimeoutMs = 10000;
+
+std::int64_t NowEpochMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+void Invalid(const std::string &message) { throw std::invalid_argument(message); }
+
+const json &Field(const json &object, const char *name) {
+  if (!object.is_object() || !object.contains(name)) {
+    Invalid(std::string("the grant has no ") + name);
+  }
+  return object.at(name);
+}
+
+std::string Text(const json &object, const char *name, std::size_t max_bytes) {
+  const auto &value = Field(object, name);
+  if (!value.is_string() || value.get_ref<const std::string &>().empty() ||
+      value.get_ref<const std::string &>().size() > max_bytes) {
+    Invalid(std::string("the grant field ") + name + " is not a valid string");
+  }
+  return value.get<std::string>();
+}
+
+std::int64_t Integer(const json &object, const char *name) {
+  const auto &value = Field(object, name);
+  if (!value.is_number_integer()) {
+    Invalid(std::string("the grant field ") + name + " is not an integer");
+  }
+  return value.get<std::int64_t>();
+}
+
+json GrantJson(const naim::SkillEgressGrantRecord &grant, std::int64_t now_ms) {
+  const auto egress = json::parse(grant.egress_json, nullptr, false);
+  return json{{"grant_id", grant.grant_id},
+              {"skill_id", grant.skill_id},
+              {"package_sha256", grant.package_sha256},
+              {"egress", egress.is_discarded() ? json::array() : egress},
+              {"issuer_device_id", grant.issuer_device_id},
+              {"expires_at_ms", grant.expires_at_ms},
+              {"created_at", grant.created_at},
+              {"revoked_at", grant.revoked_at},
+              {"active", grant.revoked_at.empty() && grant.expires_at_ms > now_ms}};
+}
+
+// The current version of an attached skill.
+naim::SkillVersionRecord CurrentVersion(naim::ControllerStore &store,
+                                        const std::string &plane_name,
+                                        const std::string &skill_id) {
+  const auto desired_state = store.LoadDesiredState(plane_name);
+  if (!desired_state.has_value()) {
+    throw PlaneSkillCatalogService::NotFound("plane '" + plane_name + "' not found");
+  }
+  const auto &ids = desired_state->skills.has_value()
+                        ? desired_state->skills->factory_skill_ids
+                        : std::vector<std::string>{};
+  if (std::find(ids.begin(), ids.end(), skill_id) == ids.end()) {
+    throw PlaneSkillCatalogService::NotFound("skill '" + skill_id +
+                                             "' is not attached to plane '" + plane_name + "'");
+  }
+  const auto records = store.LoadPlaneSkillCatalog(plane_name, {skill_id});
+  if (records.empty() || !records.front().current.has_value()) {
+    throw PlaneSkillCatalogService::NotFound("skill '" + skill_id + "' has no current version");
+  }
+  return *records.front().current;
+}
+
+} // namespace
+
+json PlaneSkillEgressGrantService::List(const std::string &db_path,
+                                        const std::string &plane_name,
+                                        const std::string &skill_id) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  CurrentVersion(store, plane_name, skill_id);
+  const auto now_ms = NowEpochMs();
+  json grants = json::array();
+  for (const auto &grant : store.LoadSkillEgressGrants(plane_name, skill_id)) {
+    grants.push_back(GrantJson(grant, now_ms));
+  }
+  return json{{"grants", std::move(grants)}};
+}
+
+json PlaneSkillEgressGrantService::Add(const std::string &db_path,
+                                       const std::string &plane_name,
+                                       const std::string &skill_id,
+                                       const json &payload) const {
+  if (!payload.is_object() || payload.size() != 1 || !payload.contains("meshApproval") ||
+      !payload.at("meshApproval").is_object()) {
+    Invalid("the body is {\"meshApproval\": <the signed device envelope>}");
+  }
+  const auto &proof = payload.at("meshApproval");
+  if (proof.dump().size() > kMaxEnvelopeBytes) Invalid("the grant envelope is too large");
+  const auto issuer = Text(proof, "sourceDeviceId", 256);
+  const auto created_ms = Integer(proof, "createdAtEpochMs");
+  const auto &release = Field(Field(Field(proof, "payload"), "approval"), "egressRelease");
+  if (Text(release, "plane", 256) != plane_name) Invalid("the grant names another plane");
+  const auto nonce = Text(release, "nonce", 256);
+  const auto &operations = Field(release, "operations");
+  if (!operations.is_array() || operations.size() != 1) {
+    Invalid("a grant has exactly one operation");
+  }
+  const auto &operation = operations.front();
+  if (Text(operation, "kind", 64) != "skill.egress_grant") {
+    Invalid("the grant operation kind is not skill.egress_grant");
+  }
+  if (Text(operation, "skillId", 256) != skill_id) Invalid("the grant names another skill");
+
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto version = CurrentVersion(store, plane_name, skill_id);
+  const auto declared = json::parse(version.egress_json, nullptr, false);
+  if (!declared.is_array() || declared.empty()) {
+    Invalid("the current version declares no egress");
+  }
+  if (Text(operation, "packageSha256", 64) != version.package_sha256) {
+    Invalid("the grant names another package than the current version");
+  }
+  if (Field(operation, "egress") != declared) {
+    Invalid("the grant templates are not the declared egress of the current version");
+  }
+  const auto expires_ms = Integer(operation, "expiresAtEpochMs");
+  if (expires_ms <= NowEpochMs() || expires_ms <= created_ms ||
+      expires_ms > created_ms + kMaxGrantMs) {
+    Invalid("the grant expiry is not in its allowed window");
+  }
+  naim::SkillEgressGrantRecord grant;
+  grant.plane_name = plane_name;
+  grant.skill_id = skill_id;
+  grant.package_sha256 = version.package_sha256;
+  grant.grant_id = naim::ComputeSha256Hex(json::array({issuer, nonce}).dump());
+  grant.authorization_json = json{{"meshApproval", proof}}.dump();
+  grant.egress_json = declared.dump();
+  grant.issuer_device_id = issuer;
+  grant.expires_at_ms = expires_ms;
+  store.InsertSkillEgressGrant(grant);
+  for (const auto &stored : store.LoadSkillEgressGrants(plane_name, skill_id)) {
+    if (stored.grant_id == grant.grant_id) return GrantJson(stored, NowEpochMs());
+  }
+  throw std::runtime_error("the grant was not stored");
+}
+
+json PlaneSkillEgressGrantService::Revoke(const std::string &db_path,
+                                          const std::string &plane_name,
+                                          const std::string &skill_id,
+                                          const std::string &grant_id) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  std::optional<naim::SkillEgressGrantRecord> grant;
+  for (auto &stored : store.LoadSkillEgressGrants(plane_name, skill_id)) {
+    if (stored.grant_id == grant_id) grant = std::move(stored);
+  }
+  if (!grant.has_value()) {
+    throw PlaneSkillCatalogService::NotFound("grant '" + grant_id + "' not found");
+  }
+  const bool revoked = store.RevokeSkillEgressGrant(plane_name, skill_id, grant_id);
+  // The broker keeps a revocation until the grant expires. A grant that was
+  // already revoked here is revoked in the broker again: the call is safe to
+  // repeat after a failed broker call.
+  bool broker_revoked = false;
+  std::string error_code;
+  const auto desired_state = store.LoadDesiredState(plane_name);
+  const PlaneBrowsingService browsing;
+  if (desired_state.has_value() && browsing.IsEnabled(*desired_state) &&
+      grant->expires_at_ms > NowEpochMs()) {
+    const auto authorization = json::parse(grant->authorization_json, nullptr, false);
+    std::string error_message;
+    const auto response = browsing.ProxyPlaneBrowsingRequest(
+        db_path, *desired_state, "POST", "/revoke",
+        json{{"egress_authorization", authorization}}.dump(), &error_code, &error_message,
+        kRevokeTimeoutMs);
+    broker_revoked = response.has_value() && response->status_code == 200;
+    if (response.has_value() && !broker_revoked) error_code = "broker_revoke_failed";
+  }
+  return json{{"grant_id", grant_id},
+              {"revoked", true},
+              {"was_active", revoked},
+              {"broker_revoked", broker_revoked},
+              {"broker_error", error_code}};
+}
+
+} // namespace naim::controller

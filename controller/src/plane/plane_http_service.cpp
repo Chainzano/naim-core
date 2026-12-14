@@ -19,6 +19,7 @@
 #include "office/plane_reflection_service.h"
 #include "office/vault_reflection_knowledge_transport.h"
 #include "skills/plane_skill_catalog_service.h"
+#include "skills/plane_skill_egress_grant_service.h"
 #include "skills/plane_skills_service.h"
 #include "voice/plane_voice_service.h"
 
@@ -506,6 +507,35 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
                 db_path, plane_name, sha256);
             response.headers["Cache-Control"] = "no-store";
             return response;
+          }
+          // <skill>/egress-grants and <skill>/egress-grants/<grant id>.
+          constexpr std::string_view kGrants = "/egress-grants";
+          if (const auto at = normalized_suffix.find(kGrants);
+              at != std::string::npos && at > 0) {
+            const std::string skill_id = normalized_suffix.substr(0, at);
+            const std::string rest = normalized_suffix.substr(at + kGrants.size());
+            const naim::controller::PlaneSkillEgressGrantService grants;
+            if (skill_id.find('/') == std::string::npos) {
+              if (rest.empty() && request.method == "GET") {
+                return support_.build_json_response(
+                    200, grants.List(db_path, plane_name, skill_id), {});
+              }
+              if (rest.empty() && request.method == "POST") {
+                return support_.build_json_response(
+                    200,
+                    grants.Add(db_path, plane_name, skill_id,
+                               support_.parse_json_request_body(request)),
+                    {});
+              }
+              if (rest.size() == 65 && rest.front() == '/' &&
+                  request.method == "DELETE") {
+                return support_.build_json_response(
+                    200, grants.Revoke(db_path, plane_name, skill_id, rest.substr(1)),
+                    {});
+              }
+            }
+            return support_.build_json_response(
+                405, json{{"status", "method_not_allowed"}}, {});
           }
           constexpr std::string_view kAttachSuffix = "/attach";
           if (normalized_suffix.ends_with(kAttachSuffix)) {

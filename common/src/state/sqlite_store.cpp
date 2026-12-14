@@ -484,6 +484,25 @@ CREATE TABLE IF NOT EXISTS skill_data_keys (
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
 );
 
+-- Device grants for the declared public reads of program skill packages
+-- (see SkillEgressGrantRecord). expires_at_ms is in epoch milliseconds.
+CREATE TABLE IF NOT EXISTS skill_egress_grants (
+    grant_id TEXT PRIMARY KEY,
+    plane_name TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    package_sha256 TEXT NOT NULL,
+    authorization_json TEXT NOT NULL,
+    egress_json TEXT NOT NULL,
+    issuer_device_id TEXT NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_egress_grants_skill
+    ON skill_egress_grants(plane_name, skill_id, package_sha256);
+
 -- Skill versions that one model does not use (see SkillModelBlockRecord).
 CREATE TABLE IF NOT EXISTS skill_model_blocks (
     model_plane TEXT NOT NULL,

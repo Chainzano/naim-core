@@ -193,6 +193,7 @@ constexpr const char* kProgramRules = R"rules(skill_draft fields:
 - inputSchema and outputSchema: JSON Schema objects with "type": "object". The data of the result must match outputSchema.
 - effects: the effects that the code uses: none, read, write, network, device. A child declares all effects of its parent.
 - ctxGroups: the ctx groups that the code uses: files, devices, ui, knowledge, http, service; [] when the code uses only ctx.now and ctx.random. A child declares all groups of its parent. The controller runs a skill with files, devices or ui on the device of the user when the device can run it.
+- egress: only with ctx.http (effect network, group http), and then required: the public GET URLs that the code reads, 1 to 4 templates [{"method": "GET", "url": "https://<exact host>/<path>?<query>", "args": {"<name>": {"maxChars": 1..200}}}]. A place {name} fills one whole path part or one whole query value; the code puts there only words (letters, digits, spaces, - . , '), encoded with urllib.parse.quote(value, safe=""). Example: [{"method": "GET", "url": "https://wttr.in/{place}?format=j1", "args": {"place": {"maxChars": 100}}}]. The owner approves these reads once on a device; other URLs stay closed, and the tests may read only URLs that match a template.
 - extends: {"skillId", "version"} of the parent, or no field.
 - files: [{"path", "content"}]: the module of the entrypoint and at least one test file "tests/test_<name>.py" with unittest tests.
 
@@ -504,7 +505,8 @@ json PlaneToolsLoop::DraftSkill(const json& arguments) {
   if (!authoring.job_id.empty()) author["jobId"] = authoring.job_id;
   json payload{{"kind", "program"}, {"package", {{"files", files}}}, {"author", author}};
   for (const auto* key :
-       {"usage", "entrypoint", "inputSchema", "outputSchema", "effects", "ctxGroups", "limits"}) {
+       {"usage", "entrypoint", "inputSchema", "outputSchema", "effects", "ctxGroups", "limits",
+        "egress"}) {
     if (arguments.contains(key)) payload[key] = arguments.at(key);
   }
   if (!extends.is_null()) payload["extends"] = extends;

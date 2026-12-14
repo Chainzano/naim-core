@@ -93,6 +93,9 @@ struct PlaneToolsScope {
   // The plane that runs the model of this request. A violation and
   // skill_revoke block a version only for this model.
   std::string model_plane;
+  // The package of the called version: a public read sends the device grant
+  // of this package.
+  std::string package_sha256;
 };
 
 // The result of one controller context operation and its receipt.

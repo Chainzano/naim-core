@@ -67,6 +67,9 @@ class Broker:
             self.db.close()
             raise ValueError("unsupported_public_research_state_schema")
         self.db.execute("CREATE TABLE IF NOT EXISTS revoked (release TEXT PRIMARY KEY, expires REAL)")
+        # Reads of each skill egress grant in the last hour, for its rate limit.
+        self.db.execute("CREATE TABLE IF NOT EXISTS grant_calls (release TEXT NOT NULL, at REAL NOT NULL)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS grant_calls_release ON grant_calls (release, at)")
         self.db.commit()
         self.lock = threading.Lock()
         self.active_readers = {}
@@ -93,6 +96,7 @@ class Broker:
     def execute(self, payload):
         release = {}
         kind = "unknown"
+        skill_grant = False
         try:
             if not isinstance(payload, dict) or set(payload) != {"authorization", "operation"}:
                 raise Denied("invalid_request")
@@ -119,6 +123,18 @@ class Broker:
                     raise Denied("invalid_public_reference")
                 release = json.loads(row[0])
                 self.policy.validate_authority(release)
+            elif isinstance(authorization, dict) and set(authorization) == {"skillGrant", "skillId", "packageSha256"}:
+                # A long-lived grant of one skill package. It authorizes only a
+                # GET whose URL matches a declared template, with no redirect.
+                if (not isinstance(operation, dict) or set(operation) != {"kind", "url"} or
+                        operation.get("kind") != "public.fetch"):
+                    raise Denied("invalid_skill_grant_operation")
+                release, templates = self.policy.verify_skill_grant(
+                    authorization["skillGrant"], authorization["skillId"], authorization["packageSha256"])
+                public_url(operation["url"])
+                if not any(template.matches(operation["url"]) for template in templates):
+                    raise Denied("egress_not_declared")
+                skill_grant = True
             else:
                 research = isinstance(operation, dict) and operation.get("kind") == "public.research"
                 # Existing public contexts can be reopened for their original
@@ -136,11 +152,13 @@ class Broker:
                                             (release["releaseId"], time.time())).fetchone()
             if cancelled:
                 raise Denied("release_cancelled")
-            kind = operation["kind"]
+            if skill_grant:
+                self.count_grant_call(release)
+            kind = "skill.fetch" if skill_grant else operation["kind"]
             if kind == "public.research":
                 result = self.begin_research(release)
-            elif kind == "public.fetch":
-                document = self.read(operation["url"], release)
+            elif kind in {"public.fetch", "skill.fetch"}:
+                document = self.read(operation["url"], release, redirects=not skill_grant)
                 result = {"url": document.url, "contentType": document.content_type,
                           "bodyBase64": base64.b64encode(document.body).decode("ascii"),
                           "sha256": digest(document.body)}
@@ -165,6 +183,16 @@ class Broker:
         except Denied as failure:
             self.audit(release, kind, str(failure))
             raise
+
+    def count_grant_call(self, release):
+        now = time.time()
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM grant_calls WHERE at < ?", (now - 3600,))
+            used = self.db.execute("SELECT count(*) FROM grant_calls WHERE release=?",
+                                   (release["releaseId"],)).fetchone()[0]
+            if used >= release["ratePerHour"]:
+                raise Denied("skill_grant_rate_limited")
+            self.db.execute("INSERT INTO grant_calls VALUES (?,?)", (release["releaseId"], now))
 
     def begin_research(self, release):
         # This bearer stays only in the trusted public executor. It must never
@@ -227,10 +255,20 @@ class Broker:
                 operation = operations[0]
             except (KeyError, IndexError, TypeError) as failure:
                 raise Denied("invalid_release") from failure
-            release = self.policy.verify(authorization, operation, max_age=900)
+            if isinstance(operation, dict) and operation.get("kind") == "skill.egress_grant":
+                try:
+                    release, _ = self.policy.verify_skill_grant(authorization)
+                except Denied as failure:
+                    if str(failure) == "skill_grant_expired":
+                        return {"revoked": True}
+                    raise
+            else:
+                release = self.policy.verify(authorization, operation, max_age=900)
+        # A grant stays revoked until its own expiry; a call release for 900 s.
+        until = release["expiresAt"] if "skillId" in release else release["issuedAt"] + 900
         with self.lock:
             self.db.execute("DELETE FROM revoked WHERE expires < ?", (time.time(),))
-            self.db.execute("INSERT OR REPLACE INTO revoked VALUES (?,?)", (release["releaseId"], release["issuedAt"] + 900))
+            self.db.execute("INSERT OR REPLACE INTO revoked VALUES (?,?)", (release["releaseId"], until))
             self.db.commit()
             readers = tuple(self.active_readers.get(release["releaseId"], ()))
         # The fixed reader does not execute model code or spawn descendants.
@@ -250,7 +288,7 @@ class Broker:
                                (release["releaseId"], time.time())).fetchone():
                 raise Denied("release_cancelled")
 
-    def read(self, url, release):
+    def read(self, url, release, redirects=True):
         def register(process):
             with self.lock:
                 if self.db.execute("SELECT 1 FROM revoked WHERE release=? AND expires>?",
@@ -266,7 +304,8 @@ class Broker:
             return unregister
         self.assert_active(release)
         try:
-            document = self.reader.get(url, control=register)
+            document = (self.reader.get(url, control=register) if redirects else
+                        self.reader.get(url, control=register, redirects=False))
         except Exception:
             self.assert_active(release)
             raise

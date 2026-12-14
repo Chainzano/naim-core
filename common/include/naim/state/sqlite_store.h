@@ -507,6 +507,9 @@ struct SkillVersionRecord {
   // has no groups (stored before the field) is not admitted.
   std::optional<std::vector<std::string>> ctx_groups;
   std::string limits_json = "{}";
+  // Program only: the public GET templates that the code reads
+  // ([{method, url, args}]). A read needs a device grant for them.
+  std::string egress_json = "[]";
   std::vector<SkillPackageFileRecord> package_files;
   std::string package_sha256;
   std::string tests_json = "{}";
@@ -593,6 +596,26 @@ struct SkillDataKeyRecord {
   // Epoch milliseconds; 0: the key does not expire.
   std::int64_t expires_at = 0;
   std::string updated_at;
+};
+
+// A device grant for the declared public reads of one program skill package.
+// The outbound broker checks the signature and the URL of each read; the
+// controller keeps the grant and sends it with each read of that package.
+struct SkillEgressGrantRecord {
+  std::string plane_name;
+  std::string skill_id;
+  std::string package_sha256;
+  // sha256 of [issuer device, release nonce]: the release id of the broker.
+  std::string grant_id;
+  // {"meshApproval": <the signed device envelope>}.
+  std::string authorization_json = "{}";
+  // The signed egress templates.
+  std::string egress_json = "[]";
+  std::string issuer_device_id;
+  std::int64_t expires_at_ms = 0;
+  std::string created_at;
+  // Empty while the grant is active.
+  std::string revoked_at;
 };
 
 // A skill version that one model does not use: a run of this model broke the
@@ -1004,6 +1027,23 @@ public:
                           const std::string &owner_key,
                           const std::string &root_skill_id,
                           const std::string &key_sha256);
+  // Stores a new grant. An earlier active grant of the same plane, skill and
+  // package is revoked in the same transaction.
+  void InsertSkillEgressGrant(const SkillEgressGrantRecord &grant);
+  // The grants of a skill on a plane, newest first, also revoked ones.
+  std::vector<SkillEgressGrantRecord>
+  LoadSkillEgressGrants(const std::string &plane_name,
+                        const std::string &skill_id) const;
+  // The active grant of a package: not revoked and not expired at `now_ms`.
+  std::optional<SkillEgressGrantRecord>
+  LoadActiveSkillEgressGrant(const std::string &plane_name,
+                             const std::string &skill_id,
+                             const std::string &package_sha256,
+                             std::int64_t now_ms) const;
+  // Marks one active grant revoked; false when there is no such grant.
+  bool RevokeSkillEgressGrant(const std::string &plane_name,
+                              const std::string &skill_id,
+                              const std::string &grant_id);
   // Keeps the first reason when the model already blocks the version.
   void BlockSkillVersionForModel(const SkillModelBlockRecord &block);
   // The blocks of one model, of one skill, or of one model and one skill.

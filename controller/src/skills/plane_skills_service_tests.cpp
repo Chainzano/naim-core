@@ -31,6 +31,7 @@
 #include "naim/security/crypto_utils.h"
 #include "plane/plane_mutation_service.h"
 #include "skills/plane_skill_catalog_service.h"
+#include "skills/plane_skill_egress_grant_service.h"
 #include "skills/plane_skills_service.h"
 
 namespace {
@@ -3113,6 +3114,128 @@ int plane_skills_service_tests() {
         item.at("session_ids").empty() && item.at("chain").empty(),
       "plane catalog should show the blocked reason and the current version");
     std::cout << "ok: plane-skill-catalog-blocked-skill" << '\n';
+  }
+
+  {
+    // Device grants for the declared public reads of a program package.
+    const std::string db_path = MakeTempDbPath();
+    fs::remove(db_path);
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    store.ReplaceDesiredState(BuildStoredDesiredState("grant-plane", {"weather-now"}), 1);
+    const json egress = json::array(
+      {{{"method", "GET"},
+        {"url", "https://wttr.in/{place}?format=j1"},
+        {"args", {{"place", {{"maxChars", 100}}}}}}});
+    const std::string content = R"({"files":[{"path":"skill.py","contentBase64":"d2VhdGhlcg=="}]})";
+    naim::SkillPackageBlob blob{naim::ComputeSha256Hex(content), content};
+    naim::SkillsFactorySkillRecord skill;
+    skill.id = "weather-now";
+    skill.name = "Weather now";
+    skill.current_version = 1;
+    naim::SkillVersionRecord version;
+    version.skill_id = "weather-now";
+    version.version = 1;
+    version.kind = "program";
+    version.usage = "## When to use\nTest.";
+    version.entrypoint = "skill:Skill";
+    version.effects = {"network"};
+    version.ctx_groups = std::vector<std::string>{"http"};
+    version.egress_json = egress.dump();
+    version.package_files = {{"skill.py", naim::ComputeSha256Hex("x"), 1}};
+    version.package_sha256 = blob.sha256;
+    version.review_status = "approved";
+    store.SaveSkillsFactorySkill(skill, {version}, {blob});
+
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+    const auto envelope = [&](const std::string& nonce, const json& operation_patch) {
+      json operation{{"kind", "skill.egress_grant"},
+                     {"skillId", "weather-now"},
+                     {"packageSha256", blob.sha256},
+                     {"egress", egress},
+                     {"expiresAtEpochMs", now_ms + 30LL * 24 * 3600 * 1000},
+                     {"ratePerHour", 60}};
+      operation.merge_patch(operation_patch);
+      return json{{"meshApproval",
+                   {{"sourceDeviceId", "tablet"},
+                    {"createdAtEpochMs", now_ms},
+                    {"signature", "c2ln"},
+                    {"payload",
+                     {{"approved", true},
+                      {"approval",
+                       {{"type", "native_tool"},
+                        {"egressRelease",
+                         {{"version", 1},
+                          {"principal", "owner"},
+                          {"plane", "grant-plane"},
+                          {"task", "skill"},
+                          {"nonce", nonce},
+                          {"operations", json::array({operation})}}}}}}}}}};
+    };
+    const naim::controller::PlaneSkillEgressGrantService grants;
+    naim::controller::PlaneSkillCatalogService catalog(
+      naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
+      {});
+    Expect(catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now").at("egress_grant")
+             .is_null(),
+           "a skill with egress and no grant shows a null grant");
+    const auto refused = [&](const json& body, const std::string& message) {
+      bool thrown = false;
+      try {
+        (void)grants.Add(db_path, "grant-plane", "weather-now", body);
+      } catch (const std::invalid_argument&) {
+        thrown = true;
+      }
+      Expect(thrown, message);
+    };
+    refused(json{{"meshApproval", "x"}}, "a grant body is a signed envelope object");
+    refused(envelope("n1", {{"skillId", "other"}}), "a grant for another skill is refused");
+    refused(envelope("n1", {{"packageSha256", std::string(64, 'f')}}),
+            "a grant for another package is refused");
+    refused(envelope("n1", {{"egress", json::array()}}),
+            "a grant with other templates is refused");
+    refused(envelope("n1", {{"kind", "public.fetch"}}), "a grant has the grant kind");
+    refused(envelope("n1", {{"expiresAtEpochMs", now_ms - 1}}), "an expired grant is refused");
+    refused(envelope("n1", {{"expiresAtEpochMs", now_ms + 400LL * 24 * 3600 * 1000}}),
+            "a grant for more than 366 days is refused");
+    auto other_plane = envelope("n1", json::object());
+    other_plane["meshApproval"]["payload"]["approval"]["egressRelease"]["plane"] = "x";
+    refused(other_plane, "a grant for another plane is refused");
+
+    const auto first = grants.Add(db_path, "grant-plane", "weather-now", envelope("n1", json::object()));
+    Expect(first.at("active") == true && first.at("issuer_device_id") == "tablet" &&
+             first.at("egress") == egress,
+           "a valid grant is stored as the active grant");
+    Expect(catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now")
+               .at("egress_grant")
+               .at("grant_id") == first.at("grant_id"),
+           "the skill shows its active grant");
+    const auto second = grants.Add(db_path, "grant-plane", "weather-now", envelope("n2", json::object()));
+    const auto listed = grants.List(db_path, "grant-plane", "weather-now").at("grants");
+    int active = 0;
+    for (const auto& item : listed) active += item.at("active").get<bool>() ? 1 : 0;
+    Expect(listed.size() == 2 && active == 1 &&
+             catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now")
+                 .at("egress_grant")
+                 .at("grant_id") == second.at("grant_id"),
+           "a new grant replaces the active grant of the package");
+    const auto revoked = grants.Revoke(db_path, "grant-plane", "weather-now",
+                                       second.at("grant_id").get<std::string>());
+    Expect(revoked.at("revoked") == true && revoked.at("was_active") == true &&
+             catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now")
+                 .at("egress_grant")
+                 .is_null(),
+           "a revoked grant is no longer the active grant");
+    bool unknown = false;
+    try {
+      (void)grants.Revoke(db_path, "grant-plane", "weather-now", std::string(64, '0'));
+    } catch (const naim::controller::PlaneSkillCatalogService::NotFound&) {
+      unknown = true;
+    }
+    Expect(unknown, "an unknown grant is not found");
+    std::cout << "ok: plane-skill-egress-grants" << '\n';
   }
 
   return 0;

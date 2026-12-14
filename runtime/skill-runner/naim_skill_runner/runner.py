@@ -93,12 +93,16 @@ class SkillPackage:
     directory: Path
     # The context groups that the version declares (`ctxGroups`).
     ctx_groups: frozenset[str] = frozenset()
+    # The declared public GET templates (`egress`). Skill tests answer only
+    # the URLs that match them.
+    egress: tuple[Any, ...] = ()
 
     def start_record(self) -> dict[str, Any]:
         return {"skillId": self.skill_id, "version": self.version,
                 "name": module_name(self.skill_id),
                 "entrypoint": self.entrypoint,
-                "effects": sorted(self.effects)}
+                "effects": sorted(self.effects),
+                "egress": list(self.egress)}
 
 
 @dataclass(frozen=True)

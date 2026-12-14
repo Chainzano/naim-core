@@ -298,6 +298,13 @@ class SocketTransportTests(unittest.TestCase):
         self.assertEqual(len(self.connections), 1)
         self.assertEqual(len(self.server.hits), 1)
 
+    def test_redirect_is_refused_for_an_exact_skill_grant_read(self):
+        reader = PinnedReader(resolver=self.resolve, connect=self.reader.connect, redirects=False)
+        with self.assertRaisesRegex(Denied, "redirect_refused"):
+            reader.get("http://example.com/redirect-public")
+        self.assertEqual(self.resolutions, ["example.com"])
+        self.assertEqual(len(self.server.hits), 1)
+
     def test_public_redirect_revalidates_dns_each_hop(self):
         self.assertEqual(self.reader.get("http://example.com/redirect-public").url, "http://next.example.com/ok")
         self.assertEqual(self.resolutions, ["example.com", "next.example.com"])

@@ -328,14 +328,65 @@ void TestProgramValidation() {
     refused(wrong, "ctxGroups are unique files, devices, ui, knowledge or http");
   }
 
+  // egress: the public GET templates of a program with ctx.http.
+  const json weather{{"method", "GET"},
+                     {"url", "https://wttr.in/{place}?format=j1"},
+                     {"args", {{"place", {{"maxChars", 100}}}}}};
+  auto web = ProgramVersion("CsvReportSkill", {"network"}, std::nullopt, {"http"});
+  refused(web, "a program in the http group declares egress");
+  auto declared = web;
+  declared["egress"] = json::array({weather});
+  auto no_network = declared;
+  no_network["effects"] = {"read"};
+  refused(no_network, "egress needs the effect network");
+  auto no_http = payload;
+  no_http["egress"] = json::array({weather});
+  refused(no_http, "egress needs the ctx group http");
+  for (const auto& url :
+       {"http://wttr.in/{place}", "https://wttr.in/x{place}", "https://WTTR.in/{place}",
+        "https://user@wttr.in/{place}", "https://wttr.in/{place}#top",
+        "https://wttr.in/{place}/{place}", "https://wttr.in/{other}", "https://{place}.in/",
+        "https://wttr.in/{place}?q={place2}", "https://wttr.in/{Place}"}) {
+    auto wrong = declared;
+    wrong["egress"][0]["url"] = url;
+    refused(wrong, std::string("an invalid egress URL is refused: ") + url);
+  }
+  for (const auto& args : {json::object(), json{{"place", {{"maxChars", 0}}}},
+                           json{{"place", {{"maxChars", 201}}}},
+                           json{{"place", {{"maxChars", 10}}}, {"extra", {{"maxChars", 10}}}}}) {
+    auto wrong = declared;
+    wrong["egress"][0]["args"] = args;
+    refused(wrong, "the egress args name the places with maxChars 1 to 200");
+  }
+  auto post = declared;
+  post["egress"][0]["method"] = "POST";
+  refused(post, "egress reads only with GET");
+  auto many = declared;
+  many["egress"] = json::array({weather, weather, weather, weather, weather});
+  refused(many, "at most 4 egress templates");
+  const auto web_version = service.CreateVersion(fixture.db_path, "csv-report", declared);
+  Expect(web_version.at("egress") == json::array({weather}), "the version JSON has egress");
+  {
+    naim::ControllerStore web_store(fixture.db_path);
+    web_store.Initialize();
+    const auto stored = web_store.LoadSkillVersion("csv-report", web_version.at("version").get<int>());
+    Expect(stored.has_value() && json::parse(stored->egress_json) == json::array({weather}),
+           "the egress templates are stored");
+    const auto web_chain = naim::controller::BuildSkillRunnerChain(web_store, *stored);
+    Expect(web_chain.back().at("egress") == json::array({weather}),
+           "the runner chain carries the egress templates");
+  }
+
   const auto version = service.CreateVersion(fixture.db_path, "csv-report", payload);
   Expect(version.at("ctxGroups") == json::array({"files"}), "the version JSON has ctxGroups");
+  Expect(version.at("egress") == json::array(), "a program without ctx.http has no egress");
   Expect(version.at("runtime").at("libraries") == "naim-skill-libs-2026.11" &&
              version.at("limits").at("ctx_calls") == 50 &&
              version.at("package").at("files").size() == 2 &&
              version.at("package").at("sha256").get<std::string>().size() == 64,
          "a program version gets the platform runtime, default limits and package hashes");
-  const auto package = service.BuildPackagePayload(fixture.db_path, "csv-report", 2);
+  const auto package = service.BuildPackagePayload(fixture.db_path, "csv-report",
+                                                   version.at("version").get<int>());
   Expect(package.at("files")[0].at("path") == "skill.py" &&
              package.at("sha256") == version.at("package").at("sha256"),
          "the package payload has the files");

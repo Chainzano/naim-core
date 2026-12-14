@@ -117,9 +117,13 @@ def write_chain(chain: object, root: Path) -> list[SkillPackage]:
                 raise RequestError("A package file path repeats")
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             path.write_bytes(content)
+        egress = item.get("egress", [])
+        if not isinstance(egress, list) or len(egress) > 4 or not all(
+                isinstance(template, dict) for template in egress):
+            raise RequestError("Invalid package egress")
         packages.append(SkillPackage(skill_id, version, entrypoint,
                                      frozenset(effects), directory,
-                                     frozenset(groups)))
+                                     frozenset(groups), tuple(egress)))
     return packages
 
 

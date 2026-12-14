@@ -52,7 +52,8 @@ def _chain(request: dict[str, Any]) -> list[SkillPackage]:
                          entrypoint=item["entrypoint"],
                          effects=frozenset(item["effects"]),
                          directory=Path(item["directory"]),
-                         ctx_groups=frozenset(item["ctxGroups"]))
+                         ctx_groups=frozenset(item["ctxGroups"]),
+                         egress=tuple(item.get("egress", [])))
             for item in request["chain"]]
 
 

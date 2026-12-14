@@ -197,7 +197,10 @@ json SkillRunnerPackage(const naim::SkillVersionRecord& version) {
               {"version", version.version},
               {"entrypoint", version.entrypoint},
               {"effects", version.effects},
-              {"ctxGroups", version.ctx_groups.value_or(std::vector<std::string>{})}};
+              {"ctxGroups", version.ctx_groups.value_or(std::vector<std::string>{})},
+              {"egress", json::parse(version.egress_json, nullptr, false).is_array()
+                             ? json::parse(version.egress_json)
+                             : json::array()}};
 }
 
 json BuildSkillRunnerChain(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {

@@ -157,7 +157,8 @@ class ReleasePolicy:
             raise Denied("invalid_authority")
 
 
-    def verify(self, envelope: dict, operation: dict, *, max_age=120) -> dict:
+    def signed_release(self, envelope: dict):
+        """Check the device proof of a release; return the issuer, proof and release."""
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -216,6 +217,17 @@ class ReleasePolicy:
                     raise ValueError
             except (ValueError, TypeError, KeyError) as failure:
                 raise Denied("invalid_native_approval") from failure
+        return issuer_id, issuer, proof, release
+
+    def release_fields(self, release: dict, issuer: Issuer) -> None:
+        if (type(release["version"]) is not int or release["version"] != 1 or release["principal"] != issuer.principal or
+                release["plane"] != issuer.plane or not isinstance(release["task"], str) or
+                not release["task"] or len(release["task"]) > 256 or
+                not isinstance(release["nonce"], str) or not re.fullmatch(r"[a-f0-9]{32,64}", release["nonce"])):
+            raise Denied("invalid_authority")
+
+    def verify(self, envelope: dict, operation: dict, *, max_age=120) -> dict:
+        issuer_id, issuer, proof, release = self.signed_release(envelope)
         if not isinstance(release["operations"], list) or not 1 <= len(release["operations"]) <= 16:
             raise Denied("invalid_release")
         if operation not in release["operations"]:
@@ -229,11 +241,7 @@ class ReleasePolicy:
         now = self.clock()
         if not issued - 5 <= now < issued + max_age:
             raise Denied("expired_release")
-        if (type(release["version"]) is not int or release["version"] != 1 or release["principal"] != issuer.principal or
-                release["plane"] != issuer.plane or not isinstance(release["task"], str) or
-                not release["task"] or len(release["task"]) > 256 or
-                not isinstance(release["nonce"], str) or not re.fullmatch(r"[a-f0-9]{32,64}", release["nonce"])):
-            raise Denied("invalid_authority")
+        self.release_fields(release, issuer)
         # No model source label is accepted as permission. The actual device
         # signature authorizes exactly the operations shown in its consent UI.
         return {"issuer": issuer_id, "principal": issuer.principal, "plane": issuer.plane,
@@ -241,6 +249,47 @@ class ReleasePolicy:
                 "issuedAt": issued, "expiresAt": issued + 120, "operation": operation,
                 "enrollment": self.enrollment_fingerprint(issuer),
                 "releaseId": digest(canonical([issuer_id, release["nonce"]]))}
+
+    def verify_skill_grant(self, envelope: dict, skill_id=None, package_sha256=None) -> tuple[dict, list]:
+        """Verify a skill egress grant and return its authority and templates.
+
+        A grant is one device-signed release with exactly one operation of
+        kind skill.egress_grant. It does not expire after 120 s: it stays
+        valid until its own signed expiry, at most 366 days, or a revocation.
+        """
+        from skill_grant import GRANT_KIND, MAX_GRANT_SECONDS, validate_grant_operation
+
+        issuer_id, issuer, proof, release = self.signed_release(envelope)
+        operations = release["operations"]
+        if (not isinstance(operations, list) or len(operations) != 1 or
+                not isinstance(operations[0], dict) or operations[0].get("kind") != GRANT_KIND):
+            raise Denied("invalid_skill_grant")
+        operation = operations[0]
+        templates = validate_grant_operation(operation)
+        if "public.fetch" not in issuer.operations:
+            raise Denied("operation_not_allowed")
+        timestamp = proof.get("createdAtEpochMs")
+        if type(timestamp) is not int:
+            raise Denied("invalid_device_proof")
+        issued = timestamp / 1000
+        expires = operation["expiresAtEpochMs"] / 1000
+        now = self.clock()
+        if not issued - 5 <= now or not issued < expires <= issued + MAX_GRANT_SECONDS:
+            raise Denied("invalid_skill_grant")
+        if now >= expires:
+            raise Denied("skill_grant_expired")
+        self.release_fields(release, issuer)
+        if ((skill_id is not None and operation["skillId"] != skill_id) or
+                (package_sha256 is not None and operation["packageSha256"] != package_sha256)):
+            raise Denied("skill_grant_mismatch")
+        authority = {"issuer": issuer_id, "principal": issuer.principal, "plane": issuer.plane,
+                     "task": release["task"], "target": issuer.target, "nonce": release["nonce"],
+                     "issuedAt": issued, "expiresAt": expires, "operation": {"kind": "public.fetch"},
+                     "enrollment": self.enrollment_fingerprint(issuer),
+                     "releaseId": digest(canonical([issuer_id, release["nonce"]])),
+                     "skillId": operation["skillId"], "packageSha256": operation["packageSha256"],
+                     "ratePerHour": operation["ratePerHour"]}
+        return authority, templates
 
     @staticmethod
     def validate_operation(operation: dict, allowed: frozenset[str]) -> None:

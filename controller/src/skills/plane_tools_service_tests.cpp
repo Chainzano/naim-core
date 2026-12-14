@@ -883,6 +883,52 @@ void TestStoredKnowledgeScope() {
          "a dot-only block id is rejected");
   Expect(error_of("http.get", {{"url", "https://example.com"}}) == "not_supported",
          "http.get needs WebGateway browsing");
+  // With browsing, a public read needs the active device grant of the
+  // called package; a revoked or expired grant is not sent.
+  scope.desired_state.browsing = naim::BrowsingSettings{};
+  scope.desired_state.browsing->enabled = true;
+  scope.package_sha256 = std::string(64, 'a');
+  Expect(error_of("http.get", {{"url", "https://wttr.in/Gdansk?format=j1"}}) ==
+             "egress_grant_required",
+         "http.get without a device grant is refused before the WebGateway");
+  {
+    naim::ControllerStore grants(world.db_path);
+    grants.Initialize();
+    naim::SkillEgressGrantRecord grant;
+    grant.plane_name = scope.desired_state.plane_name;
+    grant.skill_id = scope.skill_id;
+    grant.package_sha256 = scope.package_sha256;
+    grant.grant_id = std::string(64, '1');
+    grant.authorization_json = json{{"meshApproval", {{"sourceDeviceId", "tablet"}}}}.dump();
+    grant.issuer_device_id = "tablet";
+    grant.expires_at_ms = 1;
+    grants.InsertSkillEgressGrant(grant);
+    Expect(error_of("http.get", {{"url", "https://wttr.in/Gdansk?format=j1"}}) ==
+               "egress_grant_required",
+           "an expired grant is not sent");
+    grant.grant_id = std::string(64, '2');
+    grant.expires_at_ms = 4102444800000;
+    grants.InsertSkillEgressGrant(grant);
+    Expect(grants.LoadActiveSkillEgressGrant(grant.plane_name, grant.skill_id,
+                                             grant.package_sha256, 0)
+                   ->grant_id == grant.grant_id,
+           "the new grant is the active grant of the package");
+    Expect(error_of("http.get", {{"url", "https://wttr.in/Gdansk?format=j1"}}) !=
+               "egress_grant_required",
+           "http.get sends an active grant to the WebGateway");
+    Expect(grants.RevokeSkillEgressGrant(grant.plane_name, grant.skill_id, grant.grant_id) &&
+               !grants.RevokeSkillEgressGrant(grant.plane_name, grant.skill_id, grant.grant_id),
+           "a grant is revoked once");
+    Expect(error_of("http.get", {{"url", "https://wttr.in/Gdansk?format=j1"}}) ==
+               "egress_grant_required",
+           "a revoked grant is not sent");
+    grant.grant_id = std::string(64, '3');
+    grant.package_sha256 = std::string(64, 'b');
+    grants.InsertSkillEgressGrant(grant);
+    Expect(error_of("http.get", {{"url", "https://wttr.in/Gdansk?format=j1"}}) ==
+               "egress_grant_required",
+           "the grant of another package is not sent");
+  }
   std::cout << "ok: plane-tools-stored-knowledge-scope" << '\n';
 }
 

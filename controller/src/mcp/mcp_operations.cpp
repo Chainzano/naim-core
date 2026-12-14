@@ -258,6 +258,12 @@ Json Op(const char *id, const char *module, const char *method,
             "ui, knowledge, http. A child declares the groups of its parent.",
             false);
       fields["ctxGroups"]["items"] = {{"type", "string"}};
+      field("egress", "array",
+            "Program with ctx.http only: the public GET templates "
+            "[{method: GET, url: https://host/path/{arg}?q={arg}, args: "
+            "{arg: {maxChars}}}] that the code reads.",
+            false);
+      fields["egress"]["items"] = {{"type", "object"}};
       field("limits", "object",
             "Program only: timeout_ms, memory_mb, output_kb, ctx_calls.",
             false);
