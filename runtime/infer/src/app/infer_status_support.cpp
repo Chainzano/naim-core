@@ -207,7 +207,7 @@ naim::RuntimeStatus BuildRuntimeStatus(
   const json registry = LoadRegistry(config);
   const json active_model = LoadActiveModel(config);
   const json gateway_plan = LoadGatewayPlan(config);
-  const auto topology = replica_support::InspectReplicaTopology(config);
+  const auto topology = replica_support::InspectReplicaTopology(config, inference_ready);
   naim::RuntimeStatus status;
   status.plane_name = config.plane_name;
   status.control_root = config.control_root;
@@ -555,7 +555,10 @@ int RunDoctor(const RuntimeConfig& config, const std::string& checks) {
   if (selected.count("topology") > 0) {
     std::cout << "[doctor topology]\n";
     const json observed_worker_group = LoadWorkerGroupStatus(config);
-    const auto topology = replica_support::InspectReplicaTopology(config);
+    const auto saved_status =
+        naim::LoadRuntimeStatusJson(BuildControlPaths(config).runtime_status_path.string());
+    const auto topology = replica_support::InspectReplicaTopology(
+        config, saved_status.has_value() && saved_status->inference_ready);
     const int expected_workers =
         config.worker_group.value(
             "expected_workers",

@@ -1,4 +1,5 @@
 #include "runtime/infer_readiness_policy.h"
+#include "runtime/infer_replica_support.h"
 #include "runtime/llama_prompt_cache_policy.h"
 #include "runtime/vllm_launch_argument_builder.h"
 
@@ -36,6 +37,44 @@ void LlamaGatewayRequiresReplicaTopology() {
              config, "llama-gateway"),
          "the llama.cpp gateway should gate status on replica topology");
   std::cout << "ok: infer-readiness-llama-gateway\n";
+}
+
+void LlamaReplicaTopologyFollowsLocalInference() {
+  naim::infer::RuntimeConfig config;
+  config.runtime_engine = "llama.cpp";
+  config.control_root = "/nonexistent/naim-control";
+  config.worker_group = {
+      {"expected_workers", 1},
+      {"members", nlohmann::json::array({{{"name", "worker-plane-b"}, {"enabled", true}}})},
+  };
+
+  const auto ready = naim::infer::replica_support::InspectReplicaTopology(config, true);
+  Expect(ready.replica_groups_expected == 1 && ready.replica_groups_ready == 1 &&
+             ready.replica_groups_degraded == 0,
+         "a ready llama.cpp replica must report one ready replica group");
+  Expect(ready.api_endpoints_expected == 1 && ready.api_endpoints_ready == 1,
+         "a ready llama.cpp replica must report its llama-server as one ready endpoint");
+  Expect(ready.degraded_reasons.empty(), "a ready llama.cpp replica must have no degraded reason");
+
+  const auto starting = naim::infer::replica_support::InspectReplicaTopology(config, false);
+  Expect(starting.replica_groups_ready == 0 && starting.replica_groups_degraded == 1 &&
+             starting.api_endpoints_expected == 1 && starting.api_endpoints_ready == 0,
+         "a llama.cpp replica without inference must report one degraded replica group");
+  Expect(starting.degraded_reasons == std::vector<std::string>{"no_ready_replicas"},
+         "a llama.cpp replica without inference must give the no_ready_replicas reason");
+  std::cout << "ok: infer-topology-llama-replica\n";
+}
+
+void LlamaGatewayTopologyCountsUpstreams() {
+  naim::infer::RuntimeConfig config;
+  config.runtime_engine = "llama.cpp";
+  config.replica_upstreams = {"http://infer-a:18285", "http://infer-b:18286"};
+
+  const auto topology = naim::infer::replica_support::InspectReplicaTopology(config, false);
+  Expect(topology.replica_groups_expected == 2 && topology.replica_groups_ready == 2 &&
+             topology.api_endpoints_expected == 2 && topology.api_endpoints_ready == 2,
+         "the llama.cpp gateway must count its replica upstreams");
+  std::cout << "ok: infer-topology-llama-gateway\n";
 }
 
 void LocalRuntimeRequiresReplicaTopologyByDefault() {
@@ -286,6 +325,8 @@ void UpstreamHealthWatchStopsAfterFailuresInARow() {
 int infer_readiness_policy_tests() {
   LlamaReplicaDoesNotRequireReplicaTopology();
   LlamaGatewayRequiresReplicaTopology();
+  LlamaReplicaTopologyFollowsLocalInference();
+  LlamaGatewayTopologyCountsUpstreams();
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
