@@ -124,8 +124,9 @@ std::map<std::string, std::string> HostdRuntimeHttpProxy::WithPlaneRuntimeToken(
       }
     }
   }
-  throw std::runtime_error("the runtime proxy has no applied " + std::string(naim::ToString(role)) +
-                           " token on this node");
+  throw std::runtime_error("the runtime proxy has no token: the " +
+                           std::string(naim::ToString(role)) + " " +
+                           std::string(naim::core::kRuntimeTargetNotApplied));
 }
 
 HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(

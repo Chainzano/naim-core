@@ -191,6 +191,17 @@ class HostdAssignmentService {
            path.substr(0, path.find('?')) + " on " + assignment.node_name +
            " failed: " + error_message;
   }
+  // A runtime request to a service that is not applied on the node (its plane
+  // stops, starts or is applied) is a warning, not an incident: the email
+  // notifications send errors.
+  static std::string FailureEventSeverity(
+      const naim::HostAssignment &assignment, const std::string &error_message) {
+    return naim::core::IsRuntimeRequestAssignment(assignment.assignment_type) &&
+                   error_message.find(naim::core::kRuntimeTargetNotApplied) !=
+                       std::string::npos
+               ? "warning"
+               : "error";
+  }
   HostdAssignmentService(
       const IHostdBackendFactory& backend_factory,
       const IHostdAssignmentSupport& support,
