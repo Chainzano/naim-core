@@ -1053,10 +1053,13 @@ void HostdPeerService::RecordPeer(PeerRecord peer) {
 
 #if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
 void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name,
-                                            const std::string& remote_address) {
+                                            const std::string& remote_address,
+                                            const std::string& peer_endpoint) {
   PeerRecord peer;
   peer.peer_node_name = peer_node_name;
   peer.remote_address = remote_address;
+  peer.peer_endpoint = peer_endpoint;
+  peer.tcp_reachable = !peer_endpoint.empty();
   peer.last_seen_at = CurrentTimestamp();
   RecordPeer(std::move(peer));
 }

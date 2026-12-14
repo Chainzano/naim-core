@@ -39,8 +39,10 @@ class HostdPeerService final {
   void Start();
   void Stop();
 #if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
+  // A peer with an endpoint counts as reachable over TCP.
   void RecordPeerForTesting(const std::string& peer_node_name,
-                            const std::string& remote_address = {});
+                            const std::string& remote_address = {},
+                            const std::string& peer_endpoint = {});
   void AuthorizeImageForTesting(const std::string& ticket_id, const std::string& image);
   void ScanLocalImagesForTesting();
   void FlushPeerStateForTesting();
