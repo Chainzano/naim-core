@@ -1880,6 +1880,17 @@ std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& 
   return ::ResolveRuntimeUpstreamTarget(config);
 }
 
+std::vector<std::string> RoutableReplicaUpstreams(const RuntimeConfig& config) {
+  if (config.replica_upstreams.empty()) {
+    return {};
+  }
+  return ReplicaHealth::For(config.replica_upstreams).Routable();
+}
+
+UpstreamTarget ParseUpstreamUrl(const std::string& url) {
+  return ::ParseHttpUrl(url);
+}
+
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,

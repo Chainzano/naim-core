@@ -74,6 +74,7 @@ if(NAIM_ENABLE_TESTS)
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_prewarm_profile.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/infer_replica_support.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/llama_prompt_cache_policy.cpp"
+        "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/replica_affinity_router.cpp"
         "${CMAKE_SOURCE_DIR}/runtime/infer/src/runtime/vllm_launch_argument_builder.cpp"
     )
   endif()

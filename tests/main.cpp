@@ -144,6 +144,7 @@ int hostd_disk_runtime_support_tests();
 int hostd_host_state_restore_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
+int replica_affinity_router_tests();
 int infer_prewarm_profile_tests();
 int gpu_memory_preflight_tests();
 int plane_link_relay_tests();
@@ -244,6 +245,7 @@ int main(int argc, char** argv) {
         {"controller_language_support_tests",
          controller_language_support_tests},
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
+        {"replica_affinity_router_tests", replica_affinity_router_tests},
         {"auth_http_service_tests", auth_http_service_tests},
         {"access_model_tests", access_model_tests},
         {"login_link_http_service_tests", login_link_http_service_tests},
@@ -567,6 +569,7 @@ int main(int argc, char** argv) {
     email_notifications_tests();
     task_delegation_tests();
     infer_readiness_policy_tests();
+    replica_affinity_router_tests();
     infer_prewarm_profile_tests();
     gpu_memory_preflight_tests();
     plane_link_relay_tests();

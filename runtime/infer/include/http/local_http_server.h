@@ -10,6 +10,7 @@
 #include "platform/infer_signal_service.h"
 #include "runtime/infer_runtime_types.h"
 #include "runtime/llama_library_engine.h"
+#include "runtime/replica_affinity_router.h"
 
 namespace naim::infer {
 
@@ -47,6 +48,7 @@ class LocalHttpServer final {
   std::thread worker_;
   std::atomic<bool> running_{false};
   naim::core::ActiveConnectionLimiter connection_limiter_{64};
+  ReplicaAffinityRouter affinity_router_;
   int listen_fd_ = -1;
 };
 
