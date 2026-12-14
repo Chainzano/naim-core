@@ -40,7 +40,8 @@ class HostdDesiredStateApplyPlanSupport final {
       const std::optional<std::string>& runtime_root,
       ComposeMode compose_mode,
       HostdBackend* backend,
-      const ProgressPublisher& publish_progress) const;
+      const ProgressPublisher& publish_progress,
+      const HostdPeerImageSupport::Source* peer_images = nullptr) const;
 
   static std::vector<std::string> AppImageUpdateTargets(
       const DesiredState& current, const DesiredState& desired);
@@ -49,7 +50,8 @@ class HostdDesiredStateApplyPlanSupport final {
       const NodeComposePlan& compose_plan,
       const std::string& compose_file_path,
       const std::vector<std::string>& targets,
-      ComposeMode compose_mode) const;
+      ComposeMode compose_mode,
+      const HostdPeerImageSupport::Source* peer_images = nullptr) const;
 
   void PrepareModelState(const NodeComposePlan& compose_plan, ComposeMode compose_mode) const;
 

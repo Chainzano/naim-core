@@ -170,6 +170,7 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                            "/api/v1/hostd/peer-links",
                            "/api/v1/hostd/file-transfer-tickets",
                            "/api/v1/hostd/file-transfer-tickets/validate",
+                           "/api/v1/hostd/image-transfer-tickets",
                            "/api/v1/hostd/file-upload-tickets",
                            "/api/v1/hostd/file-upload-tickets/validate",
                            "/api/v1/hostd/hosts/<node>/revoke",

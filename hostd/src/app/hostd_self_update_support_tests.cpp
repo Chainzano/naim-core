@@ -44,8 +44,10 @@ int hostd_self_update_support_tests() {
     Contains(plan.script_content, "export DOCKER_CONFIG='/opt/naim/hostd/install-state/registry-docker'"),
     "script should export registry config when available");
   Expect(
-    Contains(plan.script_content, "docker compose -f '/opt/naim/hostd/docker-compose.yml' pull naim-hostd"),
-    "script should pull the hostd service image");
+    Contains(plan.script_content,
+             "docker image inspect 'registry.example.org/naim/hostd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
+             " >/dev/null 2>&1 || docker compose -f '/opt/naim/hostd/docker-compose.yml' pull naim-hostd"),
+    "script should pull the hostd service image only when it is missing");
   Expect(
     Contains(
       plan.script_content,

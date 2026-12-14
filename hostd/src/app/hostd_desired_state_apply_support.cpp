@@ -1507,11 +1507,13 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
         kRuntimeReadyTimeout);
   };
 
+  const HostdPeerImageSupport::Source peer_images{backend, node_name, state_root};
   const auto app_image_targets = current_local_state.has_value()
       ? HostdDesiredStateApplyPlanSupport::AppImageUpdateTargets(*current_local_state, desired_node_state)
       : std::vector<std::string>{};
   if (!app_image_targets.empty() && apply_plan_support_.ApplyAppImageUpdates(
-          compose_plan, execution_plan.compose_file_path, app_image_targets, compose_mode)) {
+          compose_plan, execution_plan.compose_file_path, app_image_targets, compose_mode,
+          &peer_images)) {
     local_state_repository_.SaveLocalAppliedState(state_root, node_name, desired_node_state, plane_name);
     if (desired_generation.has_value())
       local_state_repository_.SaveLocalAppliedGeneration(state_root, node_name, *desired_generation, plane_name);
@@ -1657,7 +1659,8 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
       runtime_root,
       compose_mode,
       backend,
-      maybe_publish_progress);
+      maybe_publish_progress,
+      &peer_images);
   if (desired_node_state.instances.empty()) {
     maybe_publish_progress(
         "stopping-runtime",

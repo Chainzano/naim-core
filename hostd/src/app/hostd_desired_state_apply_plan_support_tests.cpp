@@ -45,7 +45,8 @@ int hostd_desired_state_apply_plan_support_tests() {
   const naim::hostd::HostdCommandSupport command_support;
   const naim::hostd::HostdDesiredStatePathSupport path_support;
   const naim::hostd::HostdFileSupport file_support;
-  const naim::hostd::HostdComposeRuntimeSupport compose_support(command_support);
+  const naim::hostd::HostdPeerImageSupport peer_images(command_support);
+  const naim::hostd::HostdComposeRuntimeSupport compose_support(command_support, peer_images);
   const naim::hostd::HostdDiskRuntimeSupport disk_support(
     command_support,
     path_support,

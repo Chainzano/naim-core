@@ -145,8 +145,9 @@ void HostdComposeRuntimeSupport::DelegateSkillRunnerCgroups(
 }
 
 HostdComposeRuntimeSupport::HostdComposeRuntimeSupport(
-    const HostdCommandSupport& command_support)
-    : command_support_(command_support) {}
+    const HostdCommandSupport& command_support,
+    const HostdPeerImageSupport& peer_image_support)
+    : command_support_(command_support), peer_image_support_(peer_image_support) {}
 
 std::string HostdComposeRuntimeSupport::EffectiveComposeSubcommand(
     const std::string& subcommand) {
@@ -453,7 +454,9 @@ void HostdComposeRuntimeSupport::BuildNaimRuntimeImage(
   throw std::runtime_error("unsupported auto-build image '" + image + "'");
 }
 
-void HostdComposeRuntimeSupport::EnsureRuntimeImageAvailable(const std::string& image) const {
+void HostdComposeRuntimeSupport::EnsureImageAvailable(
+    const std::string& image,
+    const HostdPeerImageSupport::Source* peer_source) const {
   static std::set<std::string> ensured_images;
   if (image.empty()) {
     return;
@@ -474,11 +477,18 @@ void HostdComposeRuntimeSupport::EnsureRuntimeImageAvailable(const std::string& 
     return;
   }
 
-  if (!command_support_.RunCommandOk(
+  const bool loaded =
+      (peer_source != nullptr &&
+       peer_image_support_.LoadFromPeers(image, *peer_source, std::chrono::seconds(0))) ||
+      command_support_.RunCommandOk(
           command_support_.ResolvedDockerCommand() + " pull " +
-          command_support_.ShellQuote(image))) {
+          command_support_.ShellQuote(image)) ||
+      (peer_source != nullptr &&
+       peer_image_support_.LoadFromPeers(image, *peer_source, kPeerImageWait));
+  if (!loaded) {
     throw std::runtime_error(
-        "required runtime image is unavailable locally and auto-build/pull failed: " + image);
+        "required runtime image is unavailable locally, from peers and from the registry: " +
+        image);
   }
   if (!DockerImageExists(image)) {
     throw std::runtime_error("required runtime image is still unavailable after pull: " + image);
@@ -488,7 +498,8 @@ void HostdComposeRuntimeSupport::EnsureRuntimeImageAvailable(const std::string& 
 
 void HostdComposeRuntimeSupport::EnsureComposeImagesAvailable(
     const naim::NodeComposePlan& compose_plan,
-    ComposeMode compose_mode) const {
+    ComposeMode compose_mode,
+    const HostdPeerImageSupport::Source* peer_source) const {
   if (compose_mode != ComposeMode::Exec) {
     return;
   }
@@ -499,7 +510,7 @@ void HostdComposeRuntimeSupport::EnsureComposeImagesAvailable(
     }
   }
   for (const auto& image : images) {
-    EnsureRuntimeImageAvailable(image);
+    EnsureImageAvailable(image, peer_source);
   }
 }
 

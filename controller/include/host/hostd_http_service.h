@@ -34,6 +34,11 @@ class HostdHttpService {
   HttpResponse HandleFileTransferTicketValidate(
       const std::string& db_path,
       const HttpRequest& request) const;
+  // Issues a ticket for one NAIM release image of another host (peer image
+  // transfer). The source checks it with the file ticket validation.
+  HttpResponse HandleImageTransferTickets(
+      const std::string& db_path,
+      const HttpRequest& request) const;
   HttpResponse HandleTrainingUploadExchange(
       const std::string& db_path, const HttpRequest& request) const;
   HttpResponse HandleControllerCheckExchange(const std::string &db_path,

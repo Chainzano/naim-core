@@ -310,6 +310,19 @@ nlohmann::json HttpHostdBackend::RequestFileTransferTicket(
       "file-transfer-tickets/create");
 }
 
+nlohmann::json HttpHostdBackend::RequestImageTransferTicket(
+    const std::string &requester_node_name, const std::string &source_node_name,
+    const std::string &image) {
+  EnsureSession(requester_node_name, "requesting LAN image transfer ticket");
+  return SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/image-transfer-tickets",
+      nlohmann::json{
+          {"source_node_name", source_node_name},
+          {"image", image},
+      },
+      "image-transfer-tickets/create");
+}
+
 nlohmann::json HttpHostdBackend::ValidateFileTransferTicket(
     const std::string &source_node_name, const std::string &ticket_id) {
   EnsureSession(source_node_name, "validating LAN file transfer ticket");

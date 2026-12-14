@@ -178,7 +178,8 @@ int hostd_desired_state_apply_support_tests() {
     runtime_telemetry_support);
   const naim::hostd::HostdFileSupport file_support;
   const naim::hostd::HostdReportingSupport reporting_support;
-  const naim::hostd::HostdComposeRuntimeSupport compose_support(command_support);
+  const naim::hostd::HostdPeerImageSupport peer_images(command_support);
+  const naim::hostd::HostdComposeRuntimeSupport compose_support(command_support, peer_images);
   const naim::hostd::HostdDesiredStateDisplaySupport display_support(path_support);
   const naim::hostd::HostdDiskRuntimeSupport disk_support(
     command_support,

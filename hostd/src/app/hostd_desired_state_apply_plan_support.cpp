@@ -53,7 +53,8 @@ bool HostdDesiredStateApplyPlanSupport::ApplyAppImageUpdates(
     const NodeComposePlan& compose_plan,
     const std::string& compose_file_path,
     const std::vector<std::string>& targets,
-    ComposeMode compose_mode) const {
+    ComposeMode compose_mode,
+    const HostdPeerImageSupport::Source* peer_images) const {
   if (targets.empty()) throw std::invalid_argument("app image update needs exact targets");
   const std::set<std::string> selected(targets.begin(), targets.end());
   if (selected.size() != targets.size()) throw std::invalid_argument("duplicate app image update target");
@@ -85,7 +86,7 @@ bool HostdDesiredStateApplyPlanSupport::ApplyAppImageUpdates(
   for (auto& service : app_plan.services) service.depends_on.clear();
   app_plan.model_control_seeds.clear();
   file_support_.WriteTextFile(app_file.string(), RenderComposeYaml(app_plan));
-  compose_runtime_support_.EnsureComposeImagesAvailable(app_plan, compose_mode);
+  compose_runtime_support_.EnsureComposeImagesAvailable(app_plan, compose_mode, peer_images);
   std::string command = "up -d --wait --wait-timeout 120 --no-deps";
   for (const auto& target : targets) command += " " + command_support_.ShellQuote(target);
   // No model service is selected, no dependency is started, and no orphan is removed.
@@ -108,7 +109,8 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
     const std::optional<std::string>& runtime_root,
     ComposeMode compose_mode,
     HostdBackend* backend,
-    const ProgressPublisher& publish_progress) const {
+    const ProgressPublisher& publish_progress,
+    const HostdPeerImageSupport::Source* peer_images) const {
   std::cout << "applying node=" << plan.node_name << "\n";
   std::cout << "compose=" << plan.compose_file_path << "\n";
 
@@ -273,7 +275,8 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
             "Starting runtime",
             "Starting infer and worker services on the node.",
             92);
-        compose_runtime_support_.EnsureComposeImagesAvailable(compose_plan, compose_mode);
+        compose_runtime_support_.EnsureComposeImagesAvailable(
+            compose_plan, compose_mode, peer_images);
         compose_runtime_support_.EnsureComposeMeshNetworkAvailable(compose_plan, compose_mode);
         compose_runtime_support_.RunComposeCommand(operation.target, "up -d", compose_mode);
         compose_runtime_support_.DelegateSkillRunnerCgroups(compose_plan, compose_mode);

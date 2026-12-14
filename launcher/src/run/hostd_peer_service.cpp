@@ -20,7 +20,10 @@
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
+#include <cerrno>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -33,6 +36,7 @@
 #include "app/hostd_controller_transport_support.h"
 #include "backend/http_hostd_backend.h"
 #include "backend/http_hostd_backend_support.h"
+#include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"
 
@@ -48,6 +52,8 @@ constexpr std::size_t kMaxPeerTransferChunkBytes = 64U * 1024U * 1024U;
 constexpr std::size_t kMaxTicketSourcePaths = 256;
 constexpr std::size_t kMaxTicketSourcePathBytes = 64U * 1024U;
 constexpr std::chrono::seconds kPeerStateWriteInterval{1};
+constexpr std::chrono::seconds kDiscoveryJoinInterval{10};
+constexpr std::chrono::seconds kLocalImageScanInterval{15};
 std::array<std::mutex, 64> upload_locks;
 std::mutex &UploadLock(const std::filesystem::path &target) {
   return upload_locks[std::hash<std::string>{}(target.string()) %
@@ -360,7 +366,9 @@ HostdPeerService::HostdPeerService(HostdRunOptions options)
       peer_idle_ttl_(EnvSize("NAIM_HOSTD_PEER_IDLE_TTL_SECONDS", 300, 86400)),
       max_transfer_tickets_(
           EnvSize("NAIM_HOSTD_PEER_MAX_TRANSFER_TICKETS", 256, 65536)),
-      connection_limiter_(EnvSize("NAIM_HOSTD_PEER_MAX_CONNECTIONS", 8, 256)) {
+      connection_limiter_(EnvSize("NAIM_HOSTD_PEER_MAX_CONNECTIONS", 8, 256)),
+      image_exporter_(EnvString("NAIM_HOSTD_PEER_DOCKER", "docker")) {
+  instance_id_ = naim::RandomTokenBase64(12);
   enabled_ = EnvFlagEnabled("NAIM_HOSTD_PEER_ENABLED", true);
   peer_port_ = EnvInt("NAIM_HOSTD_PEER_PORT", peer_port_);
   discovery_port_ = EnvInt("NAIM_HOSTD_DISCOVERY_PORT", discovery_port_);
@@ -422,6 +430,7 @@ void HostdPeerService::Start() {
   if (discovery_mode_ != "off") {
     beacon_thread_ = std::thread([this]() { BeaconLoop(); });
     listen_thread_ = std::thread([this]() { ListenLoop(); });
+    image_thread_ = std::thread([this]() { ImageLoop(); });
   }
   http_thread_ = std::thread([this]() { HttpLoop(); });
 }
@@ -451,6 +460,9 @@ void HostdPeerService::Stop() {
   if (listen_thread_.joinable()) {
     listen_thread_.join();
   }
+  if (image_thread_.joinable()) {
+    image_thread_.join();
+  }
   if (http_thread_.joinable()) {
     http_thread_.join();
   }
@@ -473,30 +485,31 @@ std::string HostdPeerService::CurrentTimestamp() const {
   return buffer;
 }
 
+// The private IPv4 addresses of the interfaces that are up and have a link,
+// in kernel order. An interface without carrier (at boot) is not listed yet.
 std::vector<std::pair<std::string, std::string>> HostdPeerService::LocalInterfaceAddresses()
     const {
   std::vector<std::pair<std::string, std::string>> result;
-  FILE* pipe = popen("ip -o -4 addr show 2>/dev/null", "r");
-  if (pipe == nullptr) {
+#if !defined(_WIN32)
+  ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) != 0) {
     return result;
   }
-  std::array<char, 512> buffer{};
-  while (fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
-    std::istringstream line(buffer.data());
-    std::string index;
-    std::string iface;
-    std::string family;
-    std::string cidr;
-    line >> index >> iface >> family >> cidr;
-    if (!iface.empty() && iface.back() == ':') {
-      iface.pop_back();
+  for (const ifaddrs* item = interfaces; item != nullptr; item = item->ifa_next) {
+    constexpr unsigned int kLinkUp = IFF_UP | IFF_RUNNING;
+    if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_INET ||
+        (item->ifa_flags & kLinkUp) != kLinkUp || (item->ifa_flags & IFF_LOOPBACK) != 0) {
+      continue;
     }
-    const std::string address = cidr.substr(0, cidr.find('/'));
-    if (family == "inet" && iface != "lo" && IsPrivateIpv4(address)) {
-      result.push_back({iface, address});
+    char text[INET_ADDRSTRLEN] = {};
+    inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(item->ifa_addr)->sin_addr,
+              text, sizeof(text));
+    if (IsPrivateIpv4(text)) {
+      result.push_back({item->ifa_name, text});
     }
   }
-  pclose(pipe);
+  freeifaddrs(interfaces);
+#endif
   return result;
 }
 
@@ -535,6 +548,7 @@ std::string HostdPeerService::BuildBeaconPayload() const {
       {"service", "naim-peer-v1"},
       {"node_name", options_.node_name},
       {"peer_endpoint", BuildAdvertisedEndpoint()},
+      {"instance_id", instance_id_},
       {"sent_at", CurrentTimestamp()},
   };
   const std::string cluster_id = PeerClusterId();
@@ -639,16 +653,16 @@ void HostdPeerService::ListenLoop() {
     close(fd);
     return;
   }
-  if (discovery_mode_ == "udp-multicast") {
-    ip_mreq membership{};
-    inet_pton(AF_INET, discovery_group_.c_str(), &membership.imr_multiaddr);
-    inet_pton(AF_INET, bind_address_.c_str(), &membership.imr_interface);
-    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership,
-               sizeof(membership));
-  }
+  std::set<std::string> joined;
+  auto next_join = std::chrono::steady_clock::now();
 
   std::array<char, 4096> buffer{};
   while (!stop_requested_) {
+    if (discovery_mode_ == "udp-multicast" &&
+        std::chrono::steady_clock::now() >= next_join) {
+      JoinDiscoveryGroup(fd, &joined);
+      next_join = std::chrono::steady_clock::now() + kDiscoveryJoinInterval;
+    }
     sockaddr_in remote{};
     socklen_t remote_len = sizeof(remote);
     const ssize_t count = recvfrom(
@@ -674,7 +688,7 @@ void HostdPeerService::ListenLoop() {
     bool invalid = false;
     for (const auto* field :
          {"service", "node_name", "peer_endpoint", "cluster_id",
-          "controller_url", "controller_fingerprint"}) {
+          "controller_url", "controller_fingerprint", "instance_id"}) {
       if (parsed.contains(field) && !parsed.at(field).is_string())
         invalid = true;
     }
@@ -712,6 +726,7 @@ void HostdPeerService::ListenLoop() {
     peer.cluster_id = parsed.value("cluster_id", std::string{});
     peer.controller_url = parsed.value("controller_url", std::string{});
     peer.controller_fingerprint = parsed.value("controller_fingerprint", std::string{});
+    peer.instance_id = parsed.value("instance_id", std::string{});
     peer.remote_address = remote_text;
     peer.local_interface = LocalInterfaceAddresses().empty()
                                 ? std::string{}
@@ -726,6 +741,228 @@ void HostdPeerService::ListenLoop() {
   }
   close(fd);
 #endif
+}
+
+void HostdPeerService::JoinDiscoveryGroup(const int fd, std::set<std::string>* joined) const {
+#if defined(_WIN32)
+  (void)fd;
+  (void)joined;
+#else
+  std::vector<std::string> addresses;
+  if (bind_address_ != "0.0.0.0") {
+    addresses.push_back(bind_address_);
+  } else {
+    for (const auto& [_, address] : LocalInterfaceAddresses()) {
+      addresses.push_back(address);
+    }
+    if (addresses.empty()) {
+      // No private LAN address: the kernel selects the interface by route.
+      addresses.push_back("0.0.0.0");
+    }
+  }
+  for (const auto& address : addresses) {
+    if (joined->contains(address)) {
+      continue;
+    }
+    ip_mreq membership{};
+    inet_pton(AF_INET, discovery_group_.c_str(), &membership.imr_multiaddr);
+    inet_pton(AF_INET, address.c_str(), &membership.imr_interface);
+    // EADDRINUSE: a new address of an interface that is already a member.
+    if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership)) == 0 ||
+        errno == EADDRINUSE) {
+      joined->insert(address);
+      std::cerr << "hostd peer discovery joined group=" << discovery_group_
+                << " interface=" << address << std::endl;
+    }
+  }
+  // An address that went away can come back on another interface.
+  std::erase_if(*joined, [&](const std::string& address) {
+    return std::find(addresses.begin(), addresses.end(), address) == addresses.end();
+  });
+#endif
+}
+
+void HostdPeerService::ImageLoop() {
+  while (!stop_requested_) {
+    image_catalog_.SetLocalImages(image_exporter_.ListTransferableImages());
+    AnnounceLocalImages();
+    const auto next_scan = std::chrono::steady_clock::now() + kLocalImageScanInterval;
+    while (!stop_requested_ && std::chrono::steady_clock::now() < next_scan) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+  }
+}
+
+void HostdPeerService::AnnounceLocalImages() {
+  const auto now = std::chrono::steady_clock::now();
+  std::vector<std::pair<std::string, std::string>> targets;
+  {
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    for (const auto& [name, peer] : peers_) {
+      if (peer.tcp_reachable && !peer.peer_endpoint.empty() &&
+          image_catalog_.NeedsAnnouncement(name, now)) {
+        targets.emplace_back(name, peer.peer_endpoint);
+      }
+    }
+  }
+  if (targets.empty()) {
+    return;
+  }
+  std::uint64_t version = 0;
+  const std::string body = json{
+      {"service", "naim-peer-v1"},
+      {"node_name", options_.node_name},
+      {"images", image_catalog_.LocalImages(&version)},
+  }.dump();
+  for (const auto& [name, endpoint] : targets) {
+    if (stop_requested_) {
+      return;
+    }
+    if (PostPeerJson(endpoint, "/peer/v1/images/announce", body)) {
+      image_catalog_.MarkAnnounced(name, version, now);
+    }
+  }
+}
+
+bool HostdPeerService::PostPeerJson(
+    const std::string& endpoint, const std::string& path, const std::string& body) const {
+#if defined(_WIN32)
+  (void)endpoint;
+  (void)path;
+  (void)body;
+  return false;
+#else
+  try {
+    const auto parsed = ParseHttpUrl(endpoint);
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+      return false;
+    }
+    timeval timeout{};
+    timeout.tv_sec = 5;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(parsed.port));
+    if (inet_pton(AF_INET, parsed.host.c_str(), &addr.sin_addr) != 1 ||
+        connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+      close(fd);
+      return false;
+    }
+    const std::string request = "POST " + path + " HTTP/1.1\r\nHost: " + parsed.host +
+                                "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" +
+                                body;
+    if (!SendAll(fd, request.data(), request.size())) {
+      close(fd);
+      return false;
+    }
+    const auto response = naim::core::ReadBoundedHttpRequest(
+        fd,
+        naim::core::BoundedHttpReadLimits{
+            .max_header_bytes = kMaxPeerHeaderBytes,
+            .max_request_bytes = kMaxPeerHealthResponseBytes,
+            .idle_timeout = std::chrono::seconds(5),
+            .poll_interval_ms = 100,
+        },
+        ExpectedPeerRequestBytes);
+    close(fd);
+    return response.status == naim::core::BoundedHttpReadStatus::complete &&
+           response.request_data.starts_with("HTTP/1.1 200 ");
+  } catch (const std::exception&) {
+    return false;
+  }
+#endif
+}
+
+std::string HostdPeerService::HandleImageAnnounce(
+    const int client_fd, const std::string& body, int* status_code) {
+  const auto request = json::parse(body, nullptr, false);
+  if (!request.is_object() || !request.contains("node_name") ||
+      !request.at("node_name").is_string() || !request.contains("images") ||
+      !request.at("images").is_array() ||
+      request.at("images").size() > HostdPeerImageCatalog::kMaxImagesPerHost) {
+    *status_code = 400;
+    return json{{"status", "bad_request"}}.dump();
+  }
+  const std::string node_name = request.at("node_name").get<std::string>();
+  std::string remote_text;
+#if !defined(_WIN32)
+  sockaddr_in remote{};
+  socklen_t remote_length = sizeof(remote);
+  char text[INET_ADDRSTRLEN] = {};
+  if (getpeername(client_fd, reinterpret_cast<sockaddr*>(&remote), &remote_length) == 0 &&
+      inet_ntop(AF_INET, &remote.sin_addr, text, sizeof(text)) != nullptr) {
+    remote_text = text;
+  }
+#else
+  (void)client_fd;
+#endif
+  {
+    // Only a discovered peer of this cluster can announce, from its address.
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    const auto peer = peers_.find(node_name);
+    if (remote_text.empty() || peer == peers_.end() ||
+        peer->second.remote_address != remote_text) {
+      *status_code = 403;
+      return json{{"status", "unknown_peer"}}.dump();
+    }
+  }
+  std::vector<std::string> images;
+  for (const auto& image : request.at("images")) {
+    if (image.is_string()) {
+      images.push_back(image.get<std::string>());
+    }
+  }
+  image_catalog_.SetPeerImages(node_name, std::move(images));
+  {
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    peer_state_dirty_ = true;
+  }
+  WritePeerState();
+  return json{{"status", "recorded"},
+              {"images", image_catalog_.PeerImages(node_name).size()}}
+      .dump();
+}
+
+bool HostdPeerService::ServeImageExport(
+    const int client_fd,
+    const std::string& body,
+    int* status_code,
+    std::string* response_body) const {
+  const auto request = json::parse(body, nullptr, false);
+  const std::string ticket_id =
+      request.is_object() ? request.value("ticket_id", std::string{}) : std::string{};
+  const std::string image =
+      request.is_object() ? request.value("image", std::string{}) : std::string{};
+  if (ticket_id.empty() || !naim::PeerImagePolicy::IsTransferable(image)) {
+    *status_code = 400;
+    *response_body = json{{"status", "bad_request"}}.dump();
+    return false;
+  }
+  if (!ValidateTicketForImage(ticket_id, image)) {
+    *status_code = 403;
+    *response_body = json{{"status", "forbidden"}}.dump();
+    return false;
+  }
+  const auto image_id = image_exporter_.ImageId(image);
+  if (!image_id.has_value()) {
+    *status_code = 404;
+    *response_body = json{{"status", "not_found"}, {"image", image}}.dump();
+    return false;
+  }
+  // No Content-Length: the stream ends when the connection closes. The
+  // receiver checks the loaded image against X-Naim-Image-Id.
+  const std::string headers =
+      "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nX-Naim-Image-Id: " +
+      *image_id + "\r\nConnection: close\r\n\r\n";
+  if (SendAll(client_fd, headers.data(), headers.size()) &&
+      !image_exporter_.StreamImage(client_fd, image)) {
+    std::cerr << "hostd peer image export stopped node=" << options_.node_name
+              << " image=" << image << std::endl;
+  }
+  return true;
 }
 
 bool HostdPeerService::ProbePeerHealth(const std::string& endpoint, int* rtt_ms) const {
@@ -803,6 +1040,11 @@ void HostdPeerService::RecordPeer(PeerRecord peer) {
         peers_.erase(oldest);
       }
     }
+    const auto known = peers_.find(peer.peer_node_name);
+    if (known != peers_.end() && known->second.instance_id != peer.instance_id) {
+      // The peer restarted: it lost the images that this host announced.
+      image_catalog_.ForgetPeer(peer.peer_node_name);
+    }
     peers_[peer.peer_node_name] = std::move(peer);
     peer_state_dirty_ = true;
   }
@@ -810,15 +1052,30 @@ void HostdPeerService::RecordPeer(PeerRecord peer) {
 }
 
 #if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
-void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name) {
+void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name,
+                                            const std::string& remote_address) {
   PeerRecord peer;
   peer.peer_node_name = peer_node_name;
+  peer.remote_address = remote_address;
   peer.last_seen_at = CurrentTimestamp();
   RecordPeer(std::move(peer));
 }
 
 void HostdPeerService::FlushPeerStateForTesting() {
   WritePeerState(true);
+}
+
+void HostdPeerService::AuthorizeImageForTesting(const std::string& ticket_id,
+                                                const std::string& image) {
+  std::lock_guard lock(backend_mutex_);
+  transfer_ticket_cache_[ticket_id] = {{naim::PeerImagePolicy::TicketEntry(image)},
+                                       kMaxPeerTransferChunkBytes,
+                                       std::time(nullptr) + 60};
+}
+
+void HostdPeerService::ScanLocalImagesForTesting() {
+  image_catalog_.SetLocalImages(image_exporter_.ListTransferableImages());
+  AnnounceLocalImages();
 }
 void HostdPeerService::AuthorizeDownloadForTesting(
     const std::string &id, const std::vector<std::string> &paths) {
@@ -849,6 +1106,7 @@ void HostdPeerService::PrunePeersLocked(const std::chrono::steady_clock::time_po
   for (auto peer = peers_.begin(); peer != peers_.end();) {
     if (peer->second.last_seen_monotonic.time_since_epoch().count() != 0 &&
         now - peer->second.last_seen_monotonic >= peer_idle_ttl_) {
+      image_catalog_.ForgetPeer(peer->first);
       peer = peers_.erase(peer);
       peer_state_dirty_ = true;
     } else {
@@ -881,6 +1139,7 @@ void HostdPeerService::WritePeerState(const bool force) {
         {"rtt_ms", peer.rtt_ms},
         {"last_seen_at", peer.last_seen_at},
         {"last_probe_at", peer.last_probe_at},
+        {"images", image_catalog_.PeerImages(peer.peer_node_name)},
     });
   }
   std::filesystem::create_directories(options_.state_root);
@@ -961,7 +1220,7 @@ void HostdPeerService::HttpLoop() {
 #endif
 }
 
-void HostdPeerService::HandleHttpClient(int client_fd) const {
+void HostdPeerService::HandleHttpClient(int client_fd) {
   int status_code = 200;
   std::string content_type = "application/json";
   std::string response_body;
@@ -996,6 +1255,13 @@ void HostdPeerService::HandleHttpClient(int client_fd) const {
             {"bind_address", bind_address_},
             {"discovery_mode", discovery_mode_},
         }.dump();
+      } else if (request.method == "POST" && request.path == "/peer/v1/images/announce") {
+        response_body = HandleImageAnnounce(client_fd, request.body, &status_code);
+      } else if (request.method == "POST" && request.path == "/peer/v1/images/export") {
+        if (ServeImageExport(client_fd, request.body, &status_code, &response_body)) {
+          close(client_fd);
+          return;
+        }
       } else if (request.method == "POST" && request.path == "/peer/v1/files/manifest") {
         response_body = HandlePeerJsonRequest(
             request.path,
@@ -1601,31 +1867,23 @@ std::string HostdPeerService::ReadPrivateKey() const {
   return value;
 }
 
-bool HostdPeerService::ValidateTicketForPath(
+std::optional<std::vector<std::string>> HostdPeerService::ValidTicketEntries(
     const std::string& ticket_id,
-    const std::string& source_path,
-    std::vector<std::string>* allowed_paths,
     std::uintmax_t* max_chunk_bytes) const {
-  if (ticket_id.empty() || source_path.empty() || !IsPathUnderStorageRoot(source_path)) {
-    return false;
+  if (ticket_id.empty()) {
+    return std::nullopt;
   }
   std::lock_guard<std::mutex> lock(backend_mutex_);
   const std::time_t now = std::time(nullptr);
   PruneTransferTicketsLocked(now);
   const auto cached = transfer_ticket_cache_.find(ticket_id);
   if (cached != transfer_ticket_cache_.end() && cached->second.expires_at_epoch > now) {
-    if (!IsPathAllowed(source_path, cached->second.source_paths)) {
-      return false;
-    }
-    if (allowed_paths != nullptr) {
-      *allowed_paths = cached->second.source_paths;
-    }
     if (max_chunk_bytes != nullptr) {
       *max_chunk_bytes = cached->second.max_chunk_bytes == 0
                              ? kMaxPeerTransferChunkBytes
                              : cached->second.max_chunk_bytes;
     }
-    return true;
+    return cached->second.source_paths;
   }
   if (cached != transfer_ticket_cache_.end()) {
     transfer_ticket_cache_.erase(cached);
@@ -1650,7 +1908,7 @@ bool HostdPeerService::ValidateTicketForPath(
     throw;
   }
   if (response.value("status", std::string{}) != "valid") {
-    return false;
+    return std::nullopt;
   }
   std::vector<std::string> paths;
   std::size_t path_bytes = 0;
@@ -1659,14 +1917,11 @@ bool HostdPeerService::ValidateTicketForPath(
       std::string path = path_value.get<std::string>();
       if (path.size() > kMaxTicketSourcePathBytes - path_bytes ||
           paths.size() >= kMaxTicketSourcePaths) {
-        return false;
+        return std::nullopt;
       }
       path_bytes += path.size();
       paths.push_back(std::move(path));
     }
-  }
-  if (!IsPathAllowed(source_path, paths)) {
-    return false;
   }
   std::uintmax_t resolved_max_chunk_bytes =
       response.value("max_chunk_bytes", static_cast<std::uintmax_t>(0));
@@ -1679,8 +1934,7 @@ bool HostdPeerService::ValidateTicketForPath(
   if (expires_at_epoch <= now) {
     expires_at_epoch = now + 60;
   }
-  if (transfer_ticket_cache_.find(ticket_id) == transfer_ticket_cache_.end() &&
-      transfer_ticket_cache_.size() >= max_transfer_tickets_) {
+  if (transfer_ticket_cache_.size() >= max_transfer_tickets_) {
     const auto earliest = std::min_element(
         transfer_ticket_cache_.begin(),
         transfer_ticket_cache_.end(),
@@ -1696,8 +1950,36 @@ bool HostdPeerService::ValidateTicketForPath(
       resolved_max_chunk_bytes,
       expires_at_epoch,
   };
+  if (max_chunk_bytes != nullptr) {
+    *max_chunk_bytes = resolved_max_chunk_bytes;
+  }
+  return paths;
+}
+
+bool HostdPeerService::ValidateTicketForImage(
+    const std::string& ticket_id, const std::string& image) const {
+  const auto entries = ValidTicketEntries(ticket_id, nullptr);
+  return entries.has_value() &&
+         std::find(entries->begin(), entries->end(),
+                   naim::PeerImagePolicy::TicketEntry(image)) != entries->end();
+}
+
+bool HostdPeerService::ValidateTicketForPath(
+    const std::string& ticket_id,
+    const std::string& source_path,
+    std::vector<std::string>* allowed_paths,
+    std::uintmax_t* max_chunk_bytes) const {
+  if (!std::filesystem::path(source_path).is_absolute() ||
+      !IsPathUnderStorageRoot(source_path)) {
+    return false;
+  }
+  std::uintmax_t resolved_max_chunk_bytes = 0;
+  const auto paths = ValidTicketEntries(ticket_id, &resolved_max_chunk_bytes);
+  if (!paths.has_value() || !IsPathAllowed(source_path, *paths)) {
+    return false;
+  }
   if (allowed_paths != nullptr) {
-    *allowed_paths = paths;
+    *allowed_paths = *paths;
   }
   if (max_chunk_bytes != nullptr) {
     *max_chunk_bytes = resolved_max_chunk_bytes;
@@ -1734,6 +2016,10 @@ bool HostdPeerService::IsPathAllowed(
     return true;
   }
   for (const auto& allowed_path : allowed_paths) {
+    // Image entries (PeerImagePolicy::TicketEntry) are not paths.
+    if (!std::filesystem::path(allowed_path).is_absolute()) {
+      continue;
+    }
     const auto allowed = std::filesystem::weakly_canonical(allowed_path);
     if (source == allowed) {
       return true;

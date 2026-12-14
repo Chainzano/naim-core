@@ -12,6 +12,7 @@
 #include "app/hostd_bootstrap_transfer_support.h"
 #include "app/hostd_command_support.h"
 #include "app/hostd_compose_runtime_support.h"
+#include "app/hostd_peer_image_support.h"
 #include "app/hostd_container_name_support.h"
 #include "app/hostd_desired_state_apply_plan_support.h"
 #include "app/hostd_desired_state_apply_support.h"
@@ -153,6 +154,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& node_name,
       const std::optional<std::string>& host_private_key_path,
       const std::optional<std::string>& hostd_compose_file,
+      const std::string& state_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
   void ShowDemoOps(
@@ -198,6 +200,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
   HostdCommandSupport command_support_;
   HostdFileSupport file_support_;
   HostdInstallLayoutSupport install_layout_support_;
+  HostdPeerImageSupport peer_image_support_;
   HostdComposeRuntimeSupport compose_runtime_support_;
   HostdDiskRuntimeSupport disk_runtime_support_;
   HostdDesiredStateApplyPlanSupport apply_plan_support_;

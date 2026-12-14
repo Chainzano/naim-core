@@ -1,0 +1,28 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace naim {
+
+// Hosts send NAIM release images to each other over the LAN (peer image
+// transfer). Only an image of the NAIM registry namespace with an immutable
+// tag can go this way: the tag starts with 7 to 64 lowercase hexadecimal
+// characters (the release commit), optionally followed by "-<suffix>", for
+// example "registry.example.org/naim/hostd:<commit>-vulkan-amd64". A digest
+// reference cannot go this way, because `docker load` does not keep digests.
+// The accepted characters are also safe in a single-quoted shell word.
+class PeerImagePolicy final {
+ public:
+  static bool IsTransferable(std::string_view image);
+
+  // The entry of a transfer ticket that allows the transfer of one image. It
+  // is not an absolute path, so it never matches a file path of a file ticket.
+  static std::string TicketEntry(std::string_view image);
+
+ private:
+  static bool IsRepositoryComponent(std::string_view component);
+  static bool IsImmutableTag(std::string_view tag);
+};
+
+}  // namespace naim

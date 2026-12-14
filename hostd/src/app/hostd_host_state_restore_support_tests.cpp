@@ -170,7 +170,8 @@ int hostd_host_state_restore_support_tests() {
   const naim::hostd::HostdDesiredStatePathSupport path_support;
   const naim::hostd::HostdFileSupport files;
   const HostdDiskRuntimeSupport disks(commands, path_support, files);
-  const naim::hostd::HostdComposeRuntimeSupport compose(commands);
+  const naim::hostd::HostdPeerImageSupport peer_images(commands);
+  const naim::hostd::HostdComposeRuntimeSupport compose(commands, peer_images);
   const auto report = HostdHostStateRestoreSupport(local_states, disks, compose, commands)
                           .Restore("node-a", "/storage", temp_root.string(), state_root,
                                    HostStateRestorePhase::Storage, nullptr);

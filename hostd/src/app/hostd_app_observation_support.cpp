@@ -102,7 +102,8 @@ nlohmann::json HostdAppObservationSupport::RestoreHostState(
   const HostdCommandSupport commands;
   const HostdFileSupport files;
   const HostdDiskRuntimeSupport disks(commands, path_support_, files);
-  const HostdComposeRuntimeSupport compose(commands);
+  const HostdPeerImageSupport peer_images(commands);
+  const HostdComposeRuntimeSupport compose(commands, peer_images);
   return HostdHostStateRestoreSupport(local_states, disks, compose, commands)
       .Restore(node_name, storage_root, runtime_root, state_root, phase, backend);
 }
@@ -115,7 +116,8 @@ std::vector<std::string> HostdAppObservationSupport::SuperviseSkillRunnerCgroups
       local_states.LoadAllLocalAppliedStates(state_root, node_name), node_name);
   if (targets.empty()) return {};
   const HostdCommandSupport commands;
-  const HostdComposeRuntimeSupport compose(commands);
+  const HostdPeerImageSupport peer_images(commands);
+  const HostdComposeRuntimeSupport compose(commands, peer_images);
   SkillRunnerCgroupProbe probe;
   probe.started_at = [&](const std::string& container) -> std::optional<std::string> {
     int status = 0;

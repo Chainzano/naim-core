@@ -8,6 +8,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,6 +18,8 @@
 
 #include "config/launcher_options.h"
 #include "naim/core/bounded_http_socket.h"
+#include "run/hostd_peer_image_catalog.h"
+#include "run/hostd_peer_image_exporter.h"
 
 namespace naim::hostd {
 class HttpHostdBackend;
@@ -35,7 +39,10 @@ class HostdPeerService final {
   void Start();
   void Stop();
 #if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
-  void RecordPeerForTesting(const std::string& peer_node_name);
+  void RecordPeerForTesting(const std::string& peer_node_name,
+                            const std::string& remote_address = {});
+  void AuthorizeImageForTesting(const std::string& ticket_id, const std::string& image);
+  void ScanLocalImagesForTesting();
   void FlushPeerStateForTesting();
   void AuthorizeDownloadForTesting(const std::string &ticket_id,
                                    const std::vector<std::string> &paths);
@@ -54,6 +61,8 @@ class HostdPeerService final {
     std::string controller_fingerprint;
     std::string local_interface;
     std::string remote_address;
+    // Random per peer service start: a new value means the peer restarted.
+    std::string instance_id;
     bool seen_udp = false;
     bool tcp_reachable = false;
     int rtt_ms = 0;
@@ -85,6 +94,15 @@ class HostdPeerService final {
 
   void BeaconLoop();
   void ListenLoop();
+  // Joins the discovery group on each LAN address that has no membership
+  // yet. Hostd can start before the network (at boot): the next call, some
+  // seconds later, joins then.
+  void JoinDiscoveryGroup(int fd, std::set<std::string>* joined) const;
+  // Lists the local release images; announces a changed set to the peers.
+  void ImageLoop();
+  void AnnounceLocalImages();
+  bool PostPeerJson(const std::string& endpoint, const std::string& path,
+                    const std::string& body) const;
   void HttpLoop();
   void RecordPeer(PeerRecord peer);
   void WritePeerState(bool force = false);
@@ -99,7 +117,7 @@ class HostdPeerService final {
   std::vector<std::pair<std::string, std::string>> LocalInterfaceAddresses() const;
   std::string CurrentTimestamp() const;
 
-  void HandleHttpClient(int client_fd) const;
+  void HandleHttpClient(int client_fd);
   HttpPeerRequest ParseHttpPeerRequest(const std::string& request) const;
   std::string HandlePeerJsonRequest(
       const std::string& path,
@@ -123,12 +141,29 @@ class HostdPeerService final {
       int* status_code,
       std::string* content_type) const;
 
+  std::string HandleImageAnnounce(
+      int client_fd,
+      const std::string& body,
+      int* status_code);
+  // Streams the image when the ticket allows it and returns true. Otherwise
+  // it sets the error response and returns false.
+  bool ServeImageExport(
+      int client_fd,
+      const std::string& body,
+      int* status_code,
+      std::string* response_body) const;
   std::string HandlePeerBatchRequest(const HttpPeerRequest &request,
                                      int *status_code,
                                      std::string *content_type) const;
   std::string HandlePeerBatchDownload(const std::string &body, int *status_code,
                                       std::string *content_type) const;
 
+  // The entries of a valid transfer ticket: from the cache, or after a
+  // check by the controller.
+  std::optional<std::vector<std::string>> ValidTicketEntries(
+      const std::string& ticket_id,
+      std::uintmax_t* max_chunk_bytes) const;
+  bool ValidateTicketForImage(const std::string& ticket_id, const std::string& image) const;
   bool ValidateTicketForPath(
       const std::string& ticket_id,
       const std::string& source_path,
@@ -157,6 +192,7 @@ class HostdPeerService final {
   std::string discovery_mode_ = "udp-multicast";
   std::vector<std::string> discovery_peers_;
   std::string peer_cluster_id_;
+  std::string instance_id_;
   std::size_t max_discovered_peers_ = 1024;
   std::chrono::seconds peer_idle_ttl_{300};
   std::size_t max_transfer_tickets_ = 256;
@@ -165,6 +201,9 @@ class HostdPeerService final {
   std::thread beacon_thread_;
   std::thread listen_thread_;
   std::thread http_thread_;
+  std::thread image_thread_;
+  HostdPeerImageExporter image_exporter_;
+  HostdPeerImageCatalog image_catalog_;
   mutable std::mutex active_connections_mutex_;
   mutable std::condition_variable active_connections_cv_;
   mutable std::mutex peers_mutex_;
