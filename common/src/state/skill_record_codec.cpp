@@ -71,6 +71,7 @@ json EncodeSkillVersion(const SkillVersionRecord& version) {
   // A version stored before the field keeps the same encoding, so that a
   // review of it does not change its content.
   if (version.ctx_groups) encoded["ctx_groups"] = *version.ctx_groups;
+  if (version.egress_json != "[]") encoded["egress_json"] = version.egress_json;
   return encoded;
 }
 
@@ -96,6 +97,7 @@ SkillVersionRecord DecodeSkillVersion(const json& data) {
     version.ctx_groups = data.at("ctx_groups").get<std::vector<std::string>>();
   }
   data.at("limits_json").get_to(version.limits_json);
+  if (data.contains("egress_json")) data.at("egress_json").get_to(version.egress_json);
   for (const auto& file : data.at("package_files")) {
     version.package_files.push_back({file.at("path").get<std::string>(),
                                      file.at("sha256").get<std::string>(),

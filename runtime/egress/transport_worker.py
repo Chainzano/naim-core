@@ -20,7 +20,8 @@ def main():
         finally:
             os.close(gate)
         request = json.loads(sys.stdin.buffer.read(65536))
-        document = PinnedReader(max_bytes=request["max_bytes"], timeout=request["timeout"]).get(request["url"])
+        document = PinnedReader(max_bytes=request["max_bytes"], timeout=request["timeout"],
+                                redirects=request.get("redirects", True) is True).get(request["url"])
         header = {"url": document.url, "content_type": document.content_type, "size": len(document.body)}
         sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + document.body)
     except Denied as failure:

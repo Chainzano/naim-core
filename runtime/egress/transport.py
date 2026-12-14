@@ -28,8 +28,9 @@ class Document:
 
 class PinnedReader:
     def __init__(self, *, max_bytes=4 * 1024 * 1024, timeout=20,
-                 resolver=socket.getaddrinfo, connect=socket.socket):
+                 resolver=socket.getaddrinfo, connect=socket.socket, redirects=True):
         self.max_bytes = max_bytes
+        self.redirects = redirects
         self.timeout = timeout
         self.resolver = resolver
         self.connect = connect
@@ -66,6 +67,9 @@ class PinnedReader:
                         "Accept-Encoding": "identity", "Connection": "close"})
                     response = connection.getresponse()
                     if response.status in {301, 302, 303, 307, 308}:
+                        # A skill grant names exact URLs: a redirect is not one.
+                        if not self.redirects:
+                            raise Denied("redirect_refused")
                         location = response.getheader("Location")
                         if not location:
                             raise Denied("redirect_without_location")
@@ -113,10 +117,11 @@ class PublicReader:
         self.timeout = timeout
         self._worker_command = _worker_command or [sys.executable, "-I", str(Path(__file__).with_name("transport_worker.py"))]
 
-    def get(self, url: str, control=None) -> Document:
+    def get(self, url: str, control=None, redirects=True) -> Document:
         public_url(url)
         deadline = time.monotonic() + self.timeout
-        request = json.dumps({"url": url, "max_bytes": self.max_bytes, "timeout": self.timeout}, ensure_ascii=False).encode()
+        request = json.dumps({"url": url, "max_bytes": self.max_bytes, "timeout": self.timeout,
+                              "redirects": redirects is True}, ensure_ascii=False).encode()
         # stdin is a fixed small request, not a streamed user payload. Children
         # inherit neither ambient credentials/proxy settings nor other FDs.
         gate_read, gate_write = os.pipe()

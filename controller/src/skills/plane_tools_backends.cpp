@@ -530,20 +530,42 @@ PlaneCtxReply HttpGet(const PlaneToolsScope& scope, const std::string& op, const
   const auto limit = std::chrono::duration_cast<std::chrono::milliseconds>(
                          naim::core::WebGatewayResponseTimeout("POST"))
                          .count();
+  // The outbound broker reads only with the device grant of this package and
+  // only the URLs of its signed templates.
+  std::optional<naim::SkillEgressGrantRecord> grant;
+  {
+    naim::ControllerStore store(scope.db_path);
+    store.Initialize();
+    grant = store.LoadActiveSkillEgressGrant(scope.desired_state.plane_name, scope.skill_id,
+                                             scope.package_sha256, NowEpochMs());
+  }
+  if (!grant) throw PlaneCtxError("egress_grant_required", Receipt(op, url, "error", 0));
+  const auto authorization = json::parse(grant->authorization_json, nullptr, false);
+  if (!authorization.is_object() || !authorization.contains("meshApproval")) {
+    throw PlaneCtxError("egress_grant_required", Receipt(op, url, "error", 0));
+  }
+  const json request{{"url", url},
+                     {"egress_authorization",
+                      json{{"skillGrant", authorization.at("meshApproval")},
+                           {"skillId", scope.skill_id},
+                           {"packageSha256", scope.package_sha256}}}};
   std::string error_code;
   std::string error_message;
   const auto response = browsing.ProxyPlaneBrowsingRequest(
-      scope.db_path, scope.desired_state, "POST", "/fetch", json{{"url", url}}.dump(),
-      &error_code, &error_message,
-      static_cast<int>(std::min<long long>(timeout_ms, limit)));
+      scope.db_path, scope.desired_state, "POST", "/fetch", request.dump(), &error_code,
+      &error_message, static_cast<int>(std::min<long long>(timeout_ms, limit)));
   if (!response) {
     throw PlaneCtxError(error_code.empty() ? "fetch_failed" : error_code,
                         Receipt(op, url, "error", 0));
   }
   const auto parsed = json::parse(response->body, nullptr, false);
   if (response->status_code != 200 || !parsed.is_object()) {
-    const auto code = parsed.is_object() && parsed.value("error", json()).is_string()
-                          ? parsed.at("error").get<std::string>()
+    // The WebGateway sends {"error": {"code", "message"}}; older answers
+    // send {"error": "<code>"}.
+    const auto error = parsed.is_object() ? parsed.value("error", json()) : json();
+    const auto code = error.is_string() ? error.get<std::string>()
+                      : error.is_object() && error.value("code", json()).is_string()
+                          ? error.at("code").get<std::string>()
                           : std::string{};
     throw PlaneCtxError(code.empty() ? "fetch_failed" : code,
                         Receipt(op, url, "error", response->body.size()));

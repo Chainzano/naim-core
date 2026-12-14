@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ._context import Context, ContextError
+from ._egress import EgressTemplate, declared
 from ._operations import operation
 
 # The limits of the skill data of the plane (controller plane tools).
@@ -178,6 +179,8 @@ class FakeChannel:
                 and self.data.pop(key, None) is not None}
 
     def _http_get(self, url: str) -> dict[str, Any]:
+        if _EGRESS is not None and not declared(url, _EGRESS):
+            raise ContextError(f"egress_not_declared: {url} matches no egress template")
         if url not in self.http:
             raise ContextError(f"No test page for {url}")
         return dict(self.http[url])
@@ -206,6 +209,16 @@ class FakeChannel:
         if not self.random_values:
             raise ContextError("No test random values")
         return float(self.random_values.pop(0))
+
+
+# The egress templates of the tested version; None outside a review run.
+_EGRESS: list[EgressTemplate] | None = None
+
+
+def declare_egress(templates: list[dict[str, Any]]) -> None:
+    """Answer test pages only for URLs that match these templates."""
+    global _EGRESS
+    _EGRESS = [EgressTemplate(template) for template in templates]
 
 
 class FakeContext(Context):

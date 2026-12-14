@@ -154,6 +154,78 @@ std::string LimitsText(const json& payload) {
   return limits.dump();
 }
 
+// The public GET templates of a program: [{method, url, args}]. A URL is
+// https with an exact host; {name} fills one whole path part or query value.
+// The outbound broker checks each read against the signed copy of this list.
+std::string EgressText(const json& payload, const std::vector<std::string>& effects,
+                       const std::vector<std::string>& ctx_groups) {
+  const bool http = std::find(ctx_groups.begin(), ctx_groups.end(), "http") != ctx_groups.end();
+  if (!payload.contains("egress") || payload.at("egress").is_null()) {
+    if (http) {
+      Invalid("a program in the http group declares egress: the public GET URL templates "
+              "that it reads, for example [{\"method\": \"GET\", \"url\": "
+              "\"https://wttr.in/{place}?format=j1\", \"args\": {\"place\": {\"maxChars\": 100}}}]");
+    }
+    return "[]";
+  }
+  const auto& egress = payload.at("egress");
+  if (!egress.is_array() || egress.empty() || egress.size() > 4) {
+    Invalid("egress must be an array of 1 to 4 templates");
+  }
+  if (!http || std::find(effects.begin(), effects.end(), "network") == effects.end()) {
+    Invalid("egress needs the effect network and the ctx group http");
+  }
+  static const std::regex place("\\{([a-z][a-z0-9_]{0,31})\\}");
+  static const std::regex host("^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\\.[a-z0-9.-]*[a-z0-9]$");
+  for (const auto& item : egress) {
+    if (!item.is_object() || item.size() != 3 || !item.contains("method") ||
+        item.at("method") != "GET" || !item.contains("url") || !item.at("url").is_string() ||
+        !item.contains("args") || !item.at("args").is_object() || item.at("args").empty() ||
+        item.at("args").size() > 8) {
+      Invalid("an egress template is {method: GET, url, args} with 1 to 8 args");
+    }
+    const auto url = item.at("url").get<std::string>();
+    constexpr std::string_view kScheme = "https://";
+    if (url.size() > 1024 || !url.starts_with(kScheme) ||
+        url.find_first_of("#@\\ \t\r\n") != std::string::npos) {
+      Invalid("an egress URL is https, at most 1024 bytes, without #, @ or spaces");
+    }
+    const auto host_end = url.find_first_of("/?", kScheme.size());
+    const auto host_text = url.substr(kScheme.size(), host_end == std::string::npos
+                                                          ? std::string::npos
+                                                          : host_end - kScheme.size());
+    if (!std::regex_match(host_text, host)) Invalid("an egress URL names an exact lowercase host");
+    std::set<std::string> used;
+    const auto rest = host_end == std::string::npos ? std::string() : url.substr(host_end);
+    for (auto it = std::sregex_iterator(rest.begin(), rest.end(), place); it != std::sregex_iterator();
+         ++it) {
+      const auto at = static_cast<std::size_t>(it->position());
+      const auto end = at + it->length();
+      const auto before = at == 0 ? '/' : rest[at - 1];
+      const auto after = end == rest.size() ? '/' : rest[end];
+      if ((before != '/' && before != '=') || (after != '/' && after != '&' && after != '?') ||
+          !used.insert((*it)[1].str()).second) {
+        Invalid("an egress place fills one whole path part or query value, once");
+      }
+    }
+    std::set<std::string> declared;
+    for (const auto& [name, limit] : item.at("args").items()) {
+      if (!limit.is_object() || limit.size() != 1 || !limit.contains("maxChars") ||
+          !limit.at("maxChars").is_number_integer() || limit.at("maxChars").get<int>() < 1 ||
+          limit.at("maxChars").get<int>() > 200) {
+        Invalid("an egress arg is {maxChars: 1 to 200}");
+      }
+      declared.insert(name);
+    }
+    if (declared != used) Invalid("the egress args name exactly the places of the URL");
+    if (std::count(rest.begin(), rest.end(), '{') != static_cast<long>(used.size()) ||
+        std::count(rest.begin(), rest.end(), '}') != static_cast<long>(used.size())) {
+      Invalid("an egress URL has braces only around its places");
+    }
+  }
+  return egress.dump();
+}
+
 bool ValidPathPart(const std::string& part) {
   static const std::regex pattern("^[A-Za-z0-9_.-]{1,100}$");
   return part != "." && part != ".." && std::regex_match(part, pattern);
@@ -296,7 +368,7 @@ ParsedSkillVersion ParseSkillVersionInput(const json& payload, const std::string
   static const std::set<std::string> instructions_fields{"kind", "usage", "author"};
   static const std::set<std::string> program_fields{
       "kind",   "usage",     "extends", "entrypoint", "inputSchema", "outputSchema",
-      "effects", "ctxGroups", "limits", "package",   "author"};
+      "effects", "ctxGroups", "limits", "package",   "author",  "egress"};
   if (record.kind == "instructions") {
     for (const auto& [name, value] : payload.items()) {
       if (!instructions_fields.contains(name)) Invalid("instructions versions have no " + name);
@@ -334,6 +406,7 @@ ParsedSkillVersion ParseSkillVersionInput(const json& payload, const std::string
   record.effects = EffectList(payload);
   record.ctx_groups = CtxGroupList(payload);
   record.limits_json = LimitsText(payload);
+  record.egress_json = EgressText(payload, record.effects, record.ctx_groups.value());
   ParsePackage(payload, record.entrypoint, parsed);
   return parsed;
 }
@@ -371,6 +444,9 @@ json SkillVersionJson(const naim::SkillVersionRecord& version) {
   result["effects"] = version.effects;
   result["ctxGroups"] = version.ctx_groups ? json(*version.ctx_groups) : json(nullptr);
   result["limits"] = ParseObject(version.limits_json);
+  result["egress"] = json::parse(version.egress_json, nullptr, false).is_discarded()
+                         ? json::array()
+                         : json::parse(version.egress_json);
   result["package"] = {{"files", files}, {"sha256", version.package_sha256}};
   result["tests"] = ParseObject(version.tests_json);
   return result;

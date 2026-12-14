@@ -242,11 +242,17 @@ struct World {
                       {"busy-skill", {"read"}, {}}};
     for (const auto& [id, effects, groups] : programs_list) {
       factory.CreateSkill(seed_db, json{{"id", id}, {"name", id + " name"}});
-      factory.CreateVersion(seed_db, id,
-                            ProgramVersion("Skill", effects,
-                                           id == "busy-skill" ? json{{"timeout_ms", 1500}}
-                                                              : json::object(),
-                                           groups));
+      auto version = ProgramVersion("Skill", effects,
+                                    id == "busy-skill" ? json{{"timeout_ms", 1500}}
+                                                       : json::object(),
+                                    groups);
+      // A program with ctx.http declares the public GET URLs that it reads.
+      if (id == "web-get") {
+        version["egress"] = json::array({{{"method", "GET"},
+                                          {"url", "https://example.com/{page}"},
+                                          {"args", {{"page", {{"maxChars", 40}}}}}}});
+      }
+      factory.CreateVersion(seed_db, id, version);
       factory.ApproveVersion(seed_db, id, 1);
     }
     factory.CreateSkill(seed_db, json{{"id", "notes"}, {"name", "notes"}});

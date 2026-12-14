@@ -344,6 +344,7 @@ PlaneToolsScope OperationScope(const PlaneTools& tools, const naim::SkillCallRec
   scope.call_id = call.id;
   scope.skill_id = call.skill_id;
   scope.skill_version = call.version;
+  scope.package_sha256 = call.package_sha256;
   scope.root_skill_id = root_skill_id;
   if (const auto* skill = tools.FindSkill(call.skill_id); skill != nullptr) {
     for (const auto& effect : VersionEffects(version)) {
@@ -825,6 +826,17 @@ nlohmann::json PlaneTools::Definitions() const {
               {"items", {{"type", "string"},
                          {"enum", {"files", "devices", "ui", "knowledge", "http", "service"}}}}}},
             {"limits", object},
+            {"egress",
+             {{"type", "array"},
+              {"maxItems", 4},
+              {"items",
+               {{"type", "object"},
+                {"properties",
+                 {{"method", {{"type", "string"}, {"enum", {"GET"}}}},
+                  {"url", {{"type", "string"}}},
+                  {"args", object}}},
+                {"required", {"method", "url", "args"}},
+                {"additionalProperties", false}}}}},
             {"files",
              {{"type", "array"},
               {"items",

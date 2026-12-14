@@ -59,6 +59,19 @@ Plane-scoped catalog:
 - `GET /api/v1/planes/<plane>/skills/packages/<sha256>`: a package blob of an attached skill or its
   chain, for the plane skills runtime
 - `POST /api/v1/planes/<plane>/skills/resolve-context`: lexical selection debug
+- `GET /api/v1/planes/<plane>/skills/<skill_id>/egress-grants`: the device grants of the skill
+  that the caller stored (`{grants: [{grant_id, package_sha256, egress, issuer_device_id,
+  issuer_principal, expires_at_ms, created_at, revoked_at, active}]}`), newest first. The owner of
+  a grant is the controller principal of the plane credential that stored it (a user or a service
+  account). Another principal does not see the grant and gets 403 on its revoke.
+- `POST /api/v1/planes/<plane>/skills/<skill_id>/egress-grants`: `{meshApproval}`, a device-signed
+  grant for the declared public reads of the current package (see "Public reads of a program").
+  An earlier active grant of the same package is revoked.
+- `DELETE /api/v1/planes/<plane>/skills/<skill_id>/egress-grants/<grant_id>`: revokes the grant in
+  the controller and in the outbound broker (WebGateway `revoke`). The call is safe to repeat.
+- A plane skill item has `egress_grant`: the active grant of the current package
+  (`{grant_id, expires_at_ms, issuer_device_id, issuer_principal}`) or `null`. Maglev shows and
+  revokes only the grants that the principal of the device signed.
 
 Errors of the plane-scoped catalog: 400 invalid input; 404 `not_found` for a plane, skill or
 package that does not exist and for a skill that is not attached to the plane (GET, PATCH and
@@ -107,6 +120,13 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
   operation with the violation `undeclared_group: <op>`. A version stored before the field has no
   `ctxGroups` and is not admitted to `skill_run` (`ctx_groups_missing`); make a new version. The
   version JSON has `ctxGroups` (`null` for such a version).
+- `egress` (program only): the public GET URLs that the code reads with `ctx.http.get`, 1 to 4
+  templates `{"method": "GET", "url": "https://<host>/<path>?<query>", "args": {"<name>":
+  {"maxChars": 1..200}}}`. It is required with the ctx group `http` and needs the effect
+  `network`. The host is exact and lowercase; there is no port, user part or fragment. A place
+  `{name}` fills one whole path part or one whole query value, and each arg names exactly one
+  place. The version JSON has `egress` (`[]` without it). In the review tests,
+  `naim_skill.testing` answers only URLs that match a template (`egress_not_declared`).
 - Limits are within the plane maxima; the defaults are the maxima.
 - The package has 1 to 200 files, at most 1 MB, safe relative paths and the entrypoint module.
 - `extends` names an approved program version; the chain has at most 4 levels and no cycle; the
@@ -115,6 +135,32 @@ Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
   `cascade`, `seed` and `migration` versions itself. `author` can also have `plane`, `owner` and
   `jobId` (at most 256 bytes each): the controller writes them for a version that a model created
   (see "Skill creation by the model").
+
+### Public reads of a program
+
+A program reads public pages only through the WebGateway and the outbound broker, and only with a
+device grant for the exact package:
+
+1. The owner approves the declared `egress` once, on an enrolled device. The device signs a data
+   release (`maglev.mesh.capability.v1`, `approval.type` `native_tool`) with one operation
+   `{kind: "skill.egress_grant", skillId, packageSha256, egress, expiresAtEpochMs, ratePerHour}`.
+   The expiry is at most 366 days after the signature; `ratePerHour` is 1 to 240.
+2. The client sends the signed envelope to `POST .../egress-grants`. The controller checks that
+   the grant names the plane, the skill, the current package and its `egress` exactly, and keeps
+   it (table `skill_egress_grants`). The controller does not check the signature.
+3. Each `ctx.http.get` of that package sends the active grant (`egress_authorization:
+   {skillGrant, skillId, packageSha256}`). Without an active grant the operation fails with
+   `egress_grant_required` before the WebGateway.
+4. The broker checks the device signature and enrollment, that the issuer allows `public.fetch`,
+   the skill and package binding, the expiry, the revocation and the hourly rate. The URL must
+   match one signed template exactly: the same scheme, host, path parts and query keys; a value
+   has only letters, digits, spaces and `- . , '`, inside its `maxChars`, in its canonical
+   encoding. The broker follows no redirect for a grant read and writes an audit row
+   (`skill.fetch`).
+
+A grant cannot authorize a normal public read, and a normal 120-second release cannot authorize a
+grant read. A new package version needs a new grant. `secure_fetch` and `secure_search` keep their
+card for each call.
 
 ## Review and revocation
 

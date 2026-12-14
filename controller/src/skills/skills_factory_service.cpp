@@ -13,6 +13,7 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 #include "skills/built_in_skill_seed.h"
+#include "skills/plane_skill_egress_grant_service.h"
 #include "skills/skill_version_input.h"
 
 namespace naim::controller {
@@ -197,7 +198,10 @@ json SkillRunnerPackage(const naim::SkillVersionRecord& version) {
               {"version", version.version},
               {"entrypoint", version.entrypoint},
               {"effects", version.effects},
-              {"ctxGroups", version.ctx_groups.value_or(std::vector<std::string>{})}};
+              {"ctxGroups", version.ctx_groups.value_or(std::vector<std::string>{})},
+              {"egress", json::parse(version.egress_json, nullptr, false).is_array()
+                             ? json::parse(version.egress_json)
+                             : json::array()}};
 }
 
 json BuildSkillRunnerChain(naim::ControllerStore& store, const naim::SkillVersionRecord& version) {
@@ -490,6 +494,11 @@ json SkillsFactoryService::DeleteSkill(const std::string& db_path, const std::st
       throw std::runtime_error(result.output.empty() ? "failed to persist plane desired state"
                                                      : result.output);
     }
+  }
+  // The broker keeps a grant until its expiry: revoke the grants there
+  // before the delete removes their records.
+  for (const auto& desired_state : store.LoadDesiredStates()) {
+    PlaneSkillEgressGrantService().RevokeSkill(db_path, desired_state.plane_name, skill_id);
   }
   store.DeleteSkillsFactorySkill(skill_id);
   return json{{"status", "deleted"}, {"skill_id", skill_id}};

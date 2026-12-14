@@ -253,6 +253,9 @@ void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
       Statement blocks(sql, "DELETE FROM skill_model_blocks WHERE skill_id = ?1");
       blocks.BindText(1, id);
       blocks.StepDone();
+      Statement grants(sql, "DELETE FROM skill_egress_grants WHERE skill_id = ?1");
+      grants.BindText(1, id);
+      grants.StepDone();
     }
     Statement statement(sql, deleted
                                  ? "DELETE FROM skills_factory_skills WHERE id = ?1"

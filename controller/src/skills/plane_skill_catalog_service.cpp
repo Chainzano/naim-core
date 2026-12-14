@@ -1,6 +1,7 @@
 #include "skills/plane_skill_catalog_service.h"
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -146,6 +147,25 @@ json ModelBlocks(naim::ControllerStore &store, const std::string &plane_name,
   return blocks;
 }
 
+// The active device grant of the current package, or null. A program that
+// declares egress reads public pages only with an active grant.
+json EgressGrant(naim::ControllerStore &store, const std::string &plane_name,
+                 const naim::PlaneSkillCatalogRecord &record) {
+  if (!record.current.has_value() || record.current->egress_json == "[]") {
+    return nullptr;
+  }
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+  const auto grant = store.LoadActiveSkillEgressGrant(
+      plane_name, record.skill.id, record.current->package_sha256, now_ms);
+  if (!grant.has_value()) return nullptr;
+  return json{{"grant_id", grant->grant_id},
+              {"expires_at_ms", grant->expires_at_ms},
+              {"issuer_device_id", grant->issuer_device_id},
+              {"issuer_principal", grant->issuer_principal}};
+}
+
 json PlaneSkillItem(naim::ControllerStore &store, const std::string &plane_name,
                     const naim::PlaneSkillCatalogRecord &record) {
   const auto &skill = record.skill;
@@ -175,6 +195,7 @@ json PlaneSkillItem(naim::ControllerStore &store, const std::string &plane_name,
        binding.has_value() ? json(binding->allowed_effects)
                            : json(naim::PlaneSkillBindingRecord{}.allowed_effects)},
       {"model_blocks", ModelBlocks(store, plane_name, skill.id)},
+      {"egress_grant", EgressGrant(store, plane_name, record)},
       {"created_at", skill.created_at},
       {"updated_at", updated_at},
       {"current", record.current.has_value() ? SkillVersionJson(*record.current)

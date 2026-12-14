@@ -239,3 +239,38 @@ class ServiceContextTests(unittest.TestCase):
         ctx = FakeContext(effects={"read"}, services={"sampleapp": lambda p, q: {}})
         with self.assertRaises(TypeError):
             ctx.service.get("sampleapp", "/x", {"limit": 5})
+
+
+class EgressTests(unittest.TestCase):
+    """In a review run, test pages answer only the declared public reads."""
+
+    TEMPLATE = {"method": "GET", "url": "https://wttr.in/{place}?format=j1",
+                "args": {"place": {"maxChars": 40}}}
+
+    def tearDown(self):
+        from naim_skill import testing
+        testing._EGRESS = None
+
+    def test_declared_url_is_answered_and_other_urls_are_refused(self):
+        from naim_skill import testing
+
+        testing.declare_egress([self.TEMPLATE])
+        page = {"url": "https://wttr.in/Gda%C5%84sk?format=j1", "text": "{}"}
+        other = {"url": "https://example.org/", "text": ""}
+        ctx = FakeContext(effects={"network"}, http={
+            page["url"]: page, other["url"]: other,
+            "https://wttr.in/a%2Fb?format=j1": other,
+            "https://wttr.in/Gdansk?format=j1&x=1": other})
+        self.assertEqual(ctx.http.get(page["url"])["text"], "{}")
+        for url in ("https://example.org/", "https://wttr.in/a%2Fb?format=j1",
+                    "https://wttr.in/Gdansk?format=j1&x=1",
+                    "http://wttr.in/Gdansk?format=j1", "https://wttr.in/..?format=j1",
+                    "https://WTTR.IN/Gdansk?format=j1"):
+            with self.assertRaises(ContextError) as error:
+                ctx.http.get(url)
+            self.assertIn("egress_not_declared", str(error.exception))
+
+    def test_without_a_review_run_any_test_page_is_answered(self):
+        ctx = FakeContext(effects={"network"},
+                          http={"https://example.org/": {"text": "x"}})
+        self.assertEqual(ctx.http.get("https://example.org/")["text"], "x")
