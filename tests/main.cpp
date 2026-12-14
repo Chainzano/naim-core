@@ -21,6 +21,7 @@ int campus_service_tests();
 int hostd_http_service_tests();
 int hostd_peer_service_tests();
 int peer_image_policy_tests();
+int hostd_image_archive_filter_tests();
 int interaction_completion_policy_support_tests();
 int interaction_context_compression_service_tests();
 int interaction_continuation_payload_builder_tests();
@@ -297,6 +298,7 @@ int main(int argc, char** argv) {
         {"hostd_host_state_restore_support_tests", hostd_host_state_restore_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"peer_image_policy_tests", peer_image_policy_tests},
+        {"hostd_image_archive_filter_tests", hostd_image_archive_filter_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
         {"hostd_training_artifact_publication_tests",
          hostd_training_artifact_publication_tests},
@@ -454,6 +456,7 @@ int main(int argc, char** argv) {
     file_batch_tests();
     hostd_peer_service_tests();
     peer_image_policy_tests();
+    hostd_image_archive_filter_tests();
     interaction_completion_policy_support_tests();
     interaction_context_compression_service_tests();
     interaction_continuation_payload_builder_tests();

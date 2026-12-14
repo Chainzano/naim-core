@@ -45,6 +45,9 @@ class HostdPeerImageSupport final {
       const std::string& image,
       const Source& source,
       const std::string& peer_node_name) const;
+  // Streams the download into `docker load` through HostdImageArchiveFilter.
+  // Empty on success, else the reason of the failure.
+  std::string StreamIntoDockerLoad(const std::string& curl_command, const std::string& image) const;
   nlohmann::json ReadPeerState(const std::filesystem::path& state_root) const;
   std::string LocalContentId(const std::string& image) const;
 

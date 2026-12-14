@@ -784,7 +784,9 @@ void HostdPeerService::JoinDiscoveryGroup(const int fd, std::set<std::string>* j
 
 void HostdPeerService::ImageLoop() {
   while (!stop_requested_) {
-    image_catalog_.SetLocalImages(image_exporter_.ListTransferableImages());
+    if (const auto images = image_exporter_.ListTransferableImages(); images.has_value()) {
+      image_catalog_.SetLocalImages(*images);
+    }
     AnnounceLocalImages();
     const auto next_scan = std::chrono::steady_clock::now() + kLocalImageScanInterval;
     while (!stop_requested_ && std::chrono::steady_clock::now() < next_scan) {
@@ -820,6 +822,8 @@ void HostdPeerService::AnnounceLocalImages() {
     }
     if (PostPeerJson(endpoint, "/peer/v1/images/announce", body)) {
       image_catalog_.MarkAnnounced(name, version, now);
+    } else {
+      image_catalog_.MarkFailed(name, now);
     }
   }
 }
@@ -900,11 +904,19 @@ std::string HostdPeerService::HandleImageAnnounce(
   (void)client_fd;
 #endif
   {
-    // Only a discovered peer of this cluster can announce, from its address.
+    // Only a discovered peer of this cluster can announce, from the address
+    // of its beacon or of its peer endpoint.
     std::lock_guard<std::mutex> lock(peers_mutex_);
     const auto peer = peers_.find(node_name);
+    std::string endpoint_host;
+    if (peer != peers_.end() && !peer->second.peer_endpoint.empty()) {
+      try {
+        endpoint_host = ParseHttpUrl(peer->second.peer_endpoint).host;
+      } catch (const std::exception&) {
+      }
+    }
     if (remote_text.empty() || peer == peers_.end() ||
-        peer->second.remote_address != remote_text) {
+        (peer->second.remote_address != remote_text && endpoint_host != remote_text)) {
       *status_code = 403;
       return json{{"status", "unknown_peer"}}.dump();
     }
@@ -946,6 +958,12 @@ bool HostdPeerService::ServeImageExport(
     *response_body = json{{"status", "forbidden"}}.dump();
     return false;
   }
+  if (!image_export_limiter_.TryAcquire()) {
+    *status_code = 503;
+    *response_body = json{{"status", "busy"}, {"message", "image export limit reached"}}.dump();
+    return false;
+  }
+  const naim::core::ActiveConnectionScope export_scope(&image_export_limiter_);
   const auto content_id = image_exporter_.ContentId(image);
   if (!content_id.has_value()) {
     *status_code = 404;
@@ -958,7 +976,7 @@ bool HostdPeerService::ServeImageExport(
       "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nX-Naim-Image-Content: " +
       *content_id + "\r\nConnection: close\r\n\r\n";
   if (SendAll(client_fd, headers.data(), headers.size()) &&
-      !image_exporter_.StreamImage(client_fd, image)) {
+      !image_exporter_.StreamImage(client_fd, image, stop_requested_)) {
     std::cerr << "hostd peer image export stopped node=" << options_.node_name
               << " image=" << image << std::endl;
   }
@@ -1077,7 +1095,9 @@ void HostdPeerService::AuthorizeImageForTesting(const std::string& ticket_id,
 }
 
 void HostdPeerService::ScanLocalImagesForTesting() {
-  image_catalog_.SetLocalImages(image_exporter_.ListTransferableImages());
+  if (const auto images = image_exporter_.ListTransferableImages(); images.has_value()) {
+    image_catalog_.SetLocalImages(*images);
+  }
   AnnounceLocalImages();
 }
 void HostdPeerService::AuthorizeDownloadForTesting(

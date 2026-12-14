@@ -517,18 +517,28 @@ void TestScopedFileTransfers() {
 
 
 // Docker for the image tests. Each host has its own state folder
-// (NAIM_FAKE_DOCKER_STATE). `save` writes "TAR:<image>"; `load` reads it and
-// gives the image the content text of ContentText(<image>).
+// (NAIM_FAKE_DOCKER_STATE). `save` writes a tar with a manifest.json that
+// names the image (and the name in extra-<image>, if that file is there);
+// `load` gives each name in it the content text ContentText(<name>).
 constexpr const char* kFakeDocker = R"SH(#!/bin/bash
 state="${NAIM_FAKE_DOCKER_STATE:?}"
 key() { printf '%s' "$1" | tr '/:' '__'; }
 case "$1" in
   version) exit 0 ;;
-  save) printf 'TAR:%s' "$2"; exit 0 ;;
-  load) data=$(cat); image=${data#TAR:}
-        [ -n "$data" ] && [ "$image" != "$data" ] || exit 1
-        printf 'linux/amd64 ["%s"]\n' "$image" >"$state/id-$(key "$image")"
-        exit 0 ;;
+  save) dir=$(mktemp -d); printf 'layer of %s' "$2" >"$dir/layer.tar"
+        tags="\"$2\""; extra="$state/extra-$(key "$2")"
+        [ -f "$extra" ] && tags="$tags,\"$(cat "$extra")\""
+        printf '[{"Config":"layer.tar","RepoTags":[%s],"Layers":["layer.tar"]}]' "$tags" \
+          >"$dir/manifest.json"
+        tar -C "$dir" -cf - layer.tar manifest.json; status=$?; rm -rf "$dir"; exit $status ;;
+  load) dir=$(mktemp -d)
+        if ! tar -C "$dir" -xf - 2>/dev/null || [ ! -f "$dir/manifest.json" ]; then
+          rm -rf "$dir"; exit 1
+        fi
+        for tag in $(grep -o 'chainzano[.]com/naim/[^"]*' "$dir/manifest.json"); do
+          printf 'linux/amd64 ["%s"]\n' "$tag" >"$state/id-$(key "$tag")"
+        done
+        rm -rf "$dir"; exit 0 ;;
   pull) exit 1 ;;
 esac
 if [ "$1 $2" = "image ls" ]; then cat "$state/images" 2>/dev/null; exit 0; fi
@@ -648,10 +658,17 @@ void TestPeerImageTransfer() {
       "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf-vulkan-amd64";
   const std::string other = "registry.example.org/naim/infer-runtime:f4a823e-arm64";
   const std::string forged = "registry.example.org/naim/web-ui:f4a823e-arm64";
+  // The source of `retag` adds the name of `victim` to its archive.
+  const std::string retag = "registry.example.org/naim/voice-module:f4a823e-arm64";
+  const std::string victim = "registry.example.org/naim/controller:f4a823e-arm64";
   std::ofstream(source_docker / "images")
       << image << "\n" << other << "\n" << forged << "\nregistry.example.org/naim/hostd:latest\n";
   std::ofstream(source_docker / ("id-" + FakeDockerKey(image))) << ContentText(image) << "\n";
   std::ofstream(source_docker / ("id-" + FakeDockerKey(forged))) << ContentText("x") << "\n";
+  std::ofstream(source_docker / ("id-" + FakeDockerKey(retag))) << ContentText(retag) << "\n";
+  std::ofstream(source_docker / ("extra-" + FakeDockerKey(retag))) << victim;
+  std::filesystem::create_directories(target_docker);
+  std::ofstream(target_docker / ("id-" + FakeDockerKey(victim))) << "victim content\n";
 
   const int source_port = ReservePort(SOCK_STREAM);
   const int target_port = ReservePort(SOCK_STREAM);
@@ -727,7 +744,7 @@ void TestPeerImageTransfer() {
              exported.find("X-Naim-Image-Content: " +
                            naim::PeerImagePolicy::ContentId(ContentText(image))) !=
                  std::string::npos &&
-             exported.ends_with("\r\n\r\nTAR:" + image),
+             exported.find("\"RepoTags\":[\"" + image + "\"]") != std::string::npos,
          "the source did not stream the image: " + exported.substr(0, 300));
   Expect(post(source_port, "/peer/v1/images/export",
               nlohmann::json{{"ticket_id", "ticket-image"}, {"image", other}}.dump())
@@ -757,7 +774,8 @@ void TestPeerImageTransfer() {
   ScopedEnvironment path("PATH", bin.string() + ":" + std::string(std::getenv("PATH")));
   ScopedEnvironment target_state_env("NAIM_FAKE_DOCKER_STATE", target_docker.string());
   ImageTicketBackend backend("http://127.0.0.1:" + std::to_string(source_port));
-  backend.tickets = {{image, "ticket-image"}, {forged, "ticket-forged"}};
+  backend.tickets = {{image, "ticket-image"}, {forged, "ticket-forged"}, {retag, "ticket-retag"}};
+  source->AuthorizeImageForTesting("ticket-retag", retag);
   const naim::hostd::HostdCommandSupport commands;
   const naim::hostd::HostdPeerImageSupport support(commands);
   const naim::hostd::HostdPeerImageSupport::Source peer_source{&backend, "target", state_root};
@@ -769,6 +787,20 @@ void TestPeerImageTransfer() {
   Expect(!support.LoadFromPeers(forged, peer_source, 0s) &&
              !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(forged))),
          "an image with other content than the source reported was kept");
+  std::ofstream(state_root / "peer-discovery.json")
+      << nlohmann::json{{"peers",
+                         {{{"peer_node_name", "source"}, {"tcp_reachable", true}, {"rtt_ms", 1},
+                           {"images", {retag}}}}}}
+             .dump();
+  Expect(!support.LoadFromPeers(retag, peer_source, 0s) &&
+             !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(retag))),
+         "an archive that names another image was loaded");
+  {
+    std::ifstream victim_file(target_docker / ("id-" + FakeDockerKey(victim)));
+    std::string victim_content;
+    std::getline(victim_file, victim_content);
+    Expect(victim_content == "victim content", "an archive from a peer replaced another local tag");
+  }
   Expect(!support.LoadFromPeers("registry.example.org/naim/hostd:latest", peer_source, 0s),
          "a mutable tag was loaded from a peer");
   source->Stop();

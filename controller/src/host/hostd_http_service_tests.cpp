@@ -857,6 +857,16 @@ void TestImageTransferTicket() {
   Expect(request(host.node_name, image).status_code == 400 &&
              request("unknown-node", image).status_code == 400,
          "an image ticket was issued for the requester itself or an unknown host");
+  auto offline = source;
+  offline.node_name = "offline-node";
+  store.UpsertRegisteredHost(offline);
+  link.observer_node_name = host.node_name;
+  link.peer_node_name = offline.node_name;
+  store.UpsertHostPeerLink(link);
+  std::swap(link.observer_node_name, link.peer_node_name);
+  store.UpsertHostPeerLink(link);
+  Expect(request(offline.node_name, image).status_code == 400,
+         "an image ticket was issued for a host without a session");
 }
 
 void TestExpiredTicketsAreRemoved() {

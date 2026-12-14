@@ -205,6 +205,9 @@ class HostdPeerService final {
   std::thread http_thread_;
   std::thread image_thread_;
   HostdPeerImageExporter image_exporter_;
+  // `docker save` streams are long: they use their own small limit, so they
+  // do not take all peer connections from file transfers.
+  mutable naim::core::ActiveConnectionLimiter image_export_limiter_{2};
   HostdPeerImageCatalog image_catalog_;
   mutable std::mutex active_connections_mutex_;
   mutable std::condition_variable active_connections_cv_;

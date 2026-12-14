@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <vector>
@@ -13,14 +14,16 @@ class HostdPeerImageExporter final {
  public:
   explicit HostdPeerImageExporter(std::string docker_command);
 
-  // The transferable images of this host, sorted. Empty when Docker fails.
-  std::vector<std::string> ListTransferableImages() const;
+  // The transferable images of this host, sorted. Nothing when Docker fails,
+  // so that a Docker failure is not announced as a host without images.
+  std::optional<std::vector<std::string>> ListTransferableImages() const;
   // The content id (PeerImagePolicy::ContentId), or nothing when this host
   // has no such image.
   std::optional<std::string> ContentId(const std::string& image) const;
   // Writes the `docker save` stream of the image to the socket. Returns false
-  // when Docker or the socket stops before the end of the stream.
-  bool StreamImage(int socket_fd, const std::string& image) const;
+  // when Docker or the socket stops before the end of the stream, or when
+  // `stop` becomes true (Hostd stops).
+  bool StreamImage(int socket_fd, const std::string& image, const std::atomic<bool>& stop) const;
 
  private:
   std::string Capture(const std::string& arguments, bool* ok) const;

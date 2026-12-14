@@ -482,10 +482,11 @@ void HostdComposeRuntimeSupport::EnsureImageAvailable(
       (peer_source != nullptr &&
        peer_image_support_.LoadFromPeers(image, *peer_source, std::chrono::seconds(0))) ||
       command_support_.RunCommandOk(
+          command_support_.ResolvedDockerCommand() +
           (registry_config_dir.has_value()
-               ? "DOCKER_CONFIG=" + command_support_.ShellQuote(registry_config_dir->string()) + " "
+               ? " --config " + command_support_.ShellQuote(registry_config_dir->string())
                : std::string{}) +
-          command_support_.ResolvedDockerCommand() + " pull " +
+          " pull " +
           command_support_.ShellQuote(image)) ||
       (peer_source != nullptr &&
        peer_image_support_.LoadFromPeers(image, *peer_source, kPeerImageWait));

@@ -26,6 +26,8 @@ bool HostdPeerImageCatalog::NeedsAnnouncement(
     const std::chrono::steady_clock::time_point now) const {
   std::lock_guard lock(mutex_);
   if (local_version_ == 0) return false;
+  const auto retry = retry_after_.find(peer_node_name);
+  if (retry != retry_after_.end() && now < retry->second) return false;
   const auto sent = announced_.find(peer_node_name);
   return sent == announced_.end() || sent->second.version != local_version_ ||
          now - sent->second.sent_at >= kReannounceInterval;
@@ -37,6 +39,14 @@ void HostdPeerImageCatalog::MarkAnnounced(
     const std::chrono::steady_clock::time_point now) {
   std::lock_guard lock(mutex_);
   announced_[peer_node_name] = Announcement{version, now};
+  retry_after_.erase(peer_node_name);
+}
+
+void HostdPeerImageCatalog::MarkFailed(
+    const std::string& peer_node_name,
+    const std::chrono::steady_clock::time_point now) {
+  std::lock_guard lock(mutex_);
+  retry_after_[peer_node_name] = now + kRetryAfterFailure;
 }
 
 void HostdPeerImageCatalog::SetPeerImages(
@@ -61,6 +71,7 @@ std::vector<std::string> HostdPeerImageCatalog::PeerImages(
 void HostdPeerImageCatalog::ForgetPeer(const std::string& peer_node_name) {
   std::lock_guard lock(mutex_);
   announced_.erase(peer_node_name);
+  retry_after_.erase(peer_node_name);
   peer_images_.erase(peer_node_name);
 }
 

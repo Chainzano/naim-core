@@ -45,12 +45,12 @@ std::string HostdPeerImageExporter::Capture(const std::string& arguments, bool* 
 #endif
 }
 
-std::vector<std::string> HostdPeerImageExporter::ListTransferableImages() const {
+std::optional<std::vector<std::string>> HostdPeerImageExporter::ListTransferableImages() const {
   bool ok = false;
   const std::string output =
       Capture("image ls --format '{{.Repository}}:{{.Tag}}'", &ok);
+  if (!ok) return std::nullopt;
   std::vector<std::string> images;
-  if (!ok) return images;
   std::istringstream lines(output);
   for (std::string line; std::getline(lines, line) && images.size() < kMaxListedImages;) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -73,10 +73,12 @@ std::optional<std::string> HostdPeerImageExporter::ContentId(const std::string& 
   return id;
 }
 
-bool HostdPeerImageExporter::StreamImage(const int socket_fd, const std::string& image) const {
+bool HostdPeerImageExporter::StreamImage(
+    const int socket_fd, const std::string& image, const std::atomic<bool>& stop) const {
 #if defined(_WIN32)
   (void)socket_fd;
   (void)image;
+  (void)stop;
   return false;
 #else
   if (!naim::PeerImagePolicy::IsTransferable(image)) return false;
@@ -85,7 +87,7 @@ bool HostdPeerImageExporter::StreamImage(const int socket_fd, const std::string&
   std::string block(kStreamBlockBytes, '\0');
   bool sent = true;
   std::size_t count = 0;
-  while (sent && (count = fread(block.data(), 1, block.size(), pipe)) > 0) {
+  while (sent && !stop && (count = fread(block.data(), 1, block.size(), pipe)) > 0) {
     std::size_t offset = 0;
     while (offset < count) {
       const ssize_t written = send(socket_fd, block.data() + offset, count - offset, MSG_NOSIGNAL);
@@ -99,7 +101,7 @@ bool HostdPeerImageExporter::StreamImage(const int socket_fd, const std::string&
   // pclose closes the pipe first: after a socket error `docker save` gets
   // EPIPE and stops, so the rest of the image is not read.
   const int status = pclose(pipe);
-  return sent && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  return sent && !stop && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 #endif
 }
 
