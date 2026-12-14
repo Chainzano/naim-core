@@ -154,29 +154,29 @@ bool HostdPeerImageSupport::LoadFromPeer(
   const auto started = std::chrono::steady_clock::now();
   command_support_.RunCommandOk(command);
 
-  std::string expected_id;
+  std::string expected_content;
   std::ifstream headers(headers_path);
   for (std::string line; std::getline(headers, line);) {
     std::string lower = line;
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     if (lower.starts_with("x-naim-image-content:")) {
-      expected_id = command_support_.Trim(line.substr(line.find(':') + 1));
+      expected_content = command_support_.Trim(line.substr(line.find(':') + 1));
     }
   }
   headers.close();
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
 
-  const std::string loaded_id = LocalContentId(image);
-  if (expected_id.empty() || loaded_id != expected_id) {
-    if (!loaded_id.empty()) {
+  const std::string loaded_content = LocalContentId(image);
+  if (expected_content.empty() || loaded_content != expected_content) {
+    if (!loaded_content.empty()) {
       // A tag with other content than the source has must not stay.
       command_support_.RunCommandOk(command_support_.ResolvedDockerCommand() + " image rm " +
                                     command_support_.ShellQuote(image) + " >/dev/null 2>&1");
     }
     std::cerr << "peer_image_load_failed image=" << image << " source=" << peer_node_name
-              << " expected_id=" << expected_id << " loaded_id=" << loaded_id << "\n";
+              << " expected_content=" << expected_content << " loaded_content=" << loaded_content << "\n";
     return false;
   }
   const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
