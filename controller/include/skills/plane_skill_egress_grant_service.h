@@ -39,6 +39,12 @@ public:
                         const std::string &skill_id, const std::string &grant_id,
                         const std::string &owner) const;
 
+  // Revokes every active grant of the skill on the plane, in the controller
+  // and in the outbound broker (before a skill delete). A failed broker call
+  // does not stop the delete: the controller no longer sends the grant.
+  void RevokeSkill(const std::string &db_path, const std::string &plane_name,
+                   const std::string &skill_id) const;
+
 private:
   // Cancels a grant in the outbound broker; returns false when the plane has
   // no browsing or the broker did not confirm. `error_code` names the cause.

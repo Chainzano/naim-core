@@ -220,6 +220,20 @@ json PlaneSkillEgressGrantService::Revoke(const std::string &db_path,
               {"broker_error", error_code}};
 }
 
+void PlaneSkillEgressGrantService::RevokeSkill(const std::string &db_path,
+                                               const std::string &plane_name,
+                                               const std::string &skill_id) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  for (const auto &grant : store.LoadSkillEgressGrants(plane_name, skill_id)) {
+    if (!grant.revoked_at.empty() || grant.expires_at_ms <= NowEpochMs()) continue;
+    store.RevokeSkillEgressGrant(plane_name, skill_id, grant.grant_id);
+    std::string error_code;
+    (void)RevokeInBroker(db_path, plane_name, grant.authorization_json, grant.expires_at_ms,
+                         &error_code);
+  }
+}
+
 bool PlaneSkillEgressGrantService::RevokeInBroker(const std::string &db_path,
                                                   const std::string &plane_name,
                                                   const std::string &authorization_json,

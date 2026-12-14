@@ -13,6 +13,7 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 #include "skills/built_in_skill_seed.h"
+#include "skills/plane_skill_egress_grant_service.h"
 #include "skills/skill_version_input.h"
 
 namespace naim::controller {
@@ -479,6 +480,8 @@ json SkillsFactoryService::DeleteSkill(const std::string& db_path, const std::st
     }
   }
   for (const auto& desired_state : store.LoadDesiredStates()) {
+    // The broker keeps a grant until its expiry: revoke it there first.
+    PlaneSkillEgressGrantService().RevokeSkill(db_path, desired_state.plane_name, skill_id);
     if (!desired_state.skills.has_value()) continue;
     const auto& ids = desired_state.skills->factory_skill_ids;
     if (std::find(ids.begin(), ids.end(), skill_id) == ids.end()) continue;

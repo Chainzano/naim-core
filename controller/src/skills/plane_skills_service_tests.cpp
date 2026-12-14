@@ -3299,6 +3299,13 @@ int plane_skills_service_tests() {
              "the owner revokes its grant");
       Expect(call("PUT", "", admin_token, "").status_code == 405, "other methods are refused");
     }
+    // A skill delete revokes its active grants first.
+    (void)grants.Add(db_path, "grant-plane", "weather-now", envelope("n4", json::object()), owner);
+    grants.RevokeSkill(db_path, "grant-plane", "weather-now");
+    Expect(catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now")
+               .at("egress_grant")
+               .is_null(),
+           "RevokeSkill revokes the active grant of the skill");
     std::cout << "ok: plane-skill-egress-grants" << '\n';
   }
 
