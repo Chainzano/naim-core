@@ -9,6 +9,7 @@
 #include "office/office_agent_profiler.h"
 #include "office/office_reflection_catalog.h"
 #include "office/office_text.h"
+#include "office/office_turn_time.h"
 
 namespace naim::office {
 
@@ -180,7 +181,8 @@ json OfficeAgentRunner::BuildMessages(const json& task, const json& agent, const
       Clip(ActionResults(actions).dump(), kActionResultsChars + 4000) +
       "\nYour previous turns: " + RecentTurns(history).dump() +
       "\nTurn " + std::to_string(task.value("turns", 0) + 1) + " of " +
-      std::to_string(config_.limits.max_turns) + ". Give your next turn as one JSON object.";
+      std::to_string(config_.limits.max_turns) + ". Give your next turn as one JSON object." +
+      "\n" + OfficeTurnTime::Line();
   return json::array({{{"role", "system"}, {"content", system}},
                       {{"role", "user"}, {"content", user}}});
 }

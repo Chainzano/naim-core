@@ -27,6 +27,7 @@
 #include "office/office_server.h"
 #include "office/office_store.h"
 #include "office/office_text.h"
+#include "office/office_turn_time.h"
 
 namespace {
 
@@ -35,6 +36,13 @@ using naim::office::OfficeConfig;
 using naim::office::OfficeDatabase;
 using naim::office::OfficeModelReply;
 using naim::office::OfficeStore;
+
+// True when the last line of a model input is the current time line.
+bool EndsWithTimeLine(const std::string& text) {
+  const auto start = text.rfind('\n');
+  return start != std::string::npos &&
+         text.compare(start + 1, 14, "Current time: ") == 0;
+}
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -279,6 +287,7 @@ class ProfileModel final : public naim::office::OfficeModel {
       return OfficeModelReply{profile, profile.dump(), 50};
     }
     agent_system = system;
+    agent_user = user;
     const json done{{"status", "done"}, {"result", "ok"}};
     return OfficeModelReply{done, done.dump(), 10};
   }
@@ -286,6 +295,7 @@ class ProfileModel final : public naim::office::OfficeModel {
   std::string profile_class;
   std::string profile_user;
   std::string agent_system;
+  std::string agent_user;
 };
 
 // Universal agents and the profiles of `office.agents`: a fixed pool that
@@ -460,6 +470,11 @@ void UniversalAgentsAndProfiles() {
              model.agent_system.find("Use short sentences.") != std::string::npos &&
              model.agent_system.find(" Leo (role universal") != std::string::npos,
          "the worker prompt has no persona: " + model.agent_system);
+  // The current time is the last line of the worker input. The system
+  // prompt does not change with the time, so it keeps its prefix cache.
+  Expect(EndsWithTimeLine(model.agent_user) &&
+             model.agent_system.find("Current time:") == std::string::npos,
+         "the worker input does not end with the current time: " + model.agent_user);
 
   // Fewer entries: the free universal agents of removed entries go, and the
   // audit agent loses its profile.
@@ -777,6 +792,10 @@ class ScriptedModel final : public naim::office::OfficeModel {
       ++schema_formats_;
     }
     if (request_class == "orchestrator") {
+      ++orchestrator_turns_;
+      if (EndsWithTimeLine(user) && system.find("Current time:") == std::string::npos) {
+        ++orchestrator_time_lines_;
+      }
       return Reply(Orchestrator(user));
     }
     if (user.find("Your task: Classify as JSON") != std::string::npos) {
@@ -799,6 +818,8 @@ class ScriptedModel final : public naim::office::OfficeModel {
   int schema_merges() const { return schema_merges_.load(); }
   int schema_formats() const { return schema_formats_.load(); }
   int cards() const { return cards_.load(); }
+  int orchestrator_turns() const { return orchestrator_turns_.load(); }
+  int orchestrator_time_lines() const { return orchestrator_time_lines_.load(); }
 
  private:
   static OfficeModelReply Reply(const json& object) {
@@ -863,6 +884,8 @@ class ScriptedModel final : public naim::office::OfficeModel {
   std::atomic<int> schema_merges_{0};
   std::atomic<int> schema_formats_{0};
   std::atomic<int> cards_{0};
+  std::atomic<int> orchestrator_turns_{0};
+  std::atomic<int> orchestrator_time_lines_{0};
 };
 
 constexpr const char* kTestToken = "office-test-token";
@@ -1146,6 +1169,9 @@ void GoalTasksAndResultSchema() {
   Expect(scripted->schema_formats() == 2,
          "the merge turns did not ask for the result schema as structured output");
   Expect(scripted->plans() == 0, "the orchestrator planned a goal with given tasks");
+  Expect(scripted->orchestrator_turns() > 0 &&
+             scripted->orchestrator_time_lines() == scripted->orchestrator_turns(),
+         "an orchestrator input does not end with the current time");
   WaitFor([&] { return Call(server, "GET", goal_path).at("card_state") == "ready"; },
           "the goal did not get its card");
   Expect(Call(server, "GET", goal_path).at("card_title") == "Card" && scripted->cards() >= 1,
@@ -1861,6 +1887,18 @@ void RosterRoutes() {
   std::filesystem::remove(path);
 }
 
+// The time line: weekday, date, hours and minutes in UTC.
+void TurnTimeLine() {
+  using naim::office::OfficeTurnTime;
+  Expect(OfficeTurnTime::Line(1797260699999) == "Current time: Monday 2026-12-14 15:04 UTC.",
+         "wrong time line: " + OfficeTurnTime::Line(1797260699999));
+  Expect(OfficeTurnTime::Line(0) == "Current time: Thursday 1970-01-01 00:00 UTC.",
+         "wrong time line at the epoch: " + OfficeTurnTime::Line(0));
+  Expect(OfficeTurnTime::Line().starts_with("Current time: ") &&
+             OfficeTurnTime::Line().ends_with(" UTC."),
+         "wrong time line now: " + OfficeTurnTime::Line());
+}
+
 // The action results in the prompt: a large old result does not hide the
 // newest results, a long result shows its first part and the next offset, and
 // the prompt keeps the newest turns.
@@ -2041,6 +2079,7 @@ int office_runtime_tests() {
   RosterLimits();
   RosterRoutes();
   ActionResultsBudget();
+  TurnTimeLine();
   PruneEndedGoals();
   std::cout << "Office runtime: leases, restart, application tasks, universal agents and "
                "profiles, goal cards, mailboxes, loop detection, effect rules, the orchestrator "

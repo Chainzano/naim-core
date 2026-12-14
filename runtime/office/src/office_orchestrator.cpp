@@ -9,6 +9,7 @@
 #include "office/office_policy.h"
 #include "office/office_result_schema.h"
 #include "office/office_text.h"
+#include "office/office_turn_time.h"
 
 namespace naim::office {
 
@@ -75,7 +76,9 @@ std::optional<json> OfficeOrchestrator::Ask(const std::string& goal_id,
                                             const json& response_format) {
   const json messages = json::array(
       {{{"role", "system"}, {"content", SystemPrompt()}},
-       {{"role", "user"}, {"content", instruction + "\n\nInput:\n" + input.dump(2)}}});
+       {{"role", "user"},
+        {"content",
+         instruction + "\n\nInput:\n" + input.dump(2) + "\n\n" + OfficeTurnTime::Line()}}});
   store_.SetOrchestrator("working", "infer", goal_id);
   try {
     const auto reply =
