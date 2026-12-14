@@ -15,7 +15,7 @@ using sqlite_store_support::ToColumnText;
 
 constexpr const char* kGrantColumns =
     "grant_id, plane_name, skill_id, package_sha256, authorization_json, egress_json, "
-    "issuer_device_id, expires_at_ms, created_at, revoked_at";
+    "issuer_device_id, expires_at_ms, created_at, revoked_at, issuer_principal, owner_principal";
 
 SkillEgressGrantRecord ReadSkillEgressGrant(sqlite3_stmt* statement) {
   SkillEgressGrantRecord row;
@@ -29,6 +29,8 @@ SkillEgressGrantRecord ReadSkillEgressGrant(sqlite3_stmt* statement) {
   row.expires_at_ms = sqlite3_column_int64(statement, 7);
   row.created_at = ToColumnText(statement, 8);
   row.revoked_at = ToColumnText(statement, 9);
+  row.issuer_principal = ToColumnText(statement, 10);
+  row.owner_principal = ToColumnText(statement, 11);
   return row;
 }
 
@@ -51,7 +53,7 @@ void ControllerStore::InsertSkillEgressGrant(const SkillEgressGrantRecord& grant
     {
       SqliteStatement insert(AsSqlite(db_),
                              std::string("INSERT INTO skill_egress_grants(") + kGrantColumns +
-                                 ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, '');");
+                                 ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, '', ?9, ?10);");
       insert.BindText(1, grant.grant_id);
       insert.BindText(2, grant.plane_name);
       insert.BindText(3, grant.skill_id);
@@ -60,6 +62,8 @@ void ControllerStore::InsertSkillEgressGrant(const SkillEgressGrantRecord& grant
       insert.BindText(6, grant.egress_json);
       insert.BindText(7, grant.issuer_device_id);
       insert.BindInt64(8, grant.expires_at_ms);
+      insert.BindText(9, grant.issuer_principal);
+      insert.BindText(10, grant.owner_principal);
       insert.StepDone();
     }
     Exec(AsSqlite(db_), "COMMIT;");

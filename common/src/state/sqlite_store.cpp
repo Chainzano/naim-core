@@ -497,6 +497,8 @@ CREATE TABLE IF NOT EXISTS skill_egress_grants (
     expires_at_ms INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     revoked_at TEXT NOT NULL DEFAULT '',
+    issuer_principal TEXT NOT NULL DEFAULT '',
+    owner_principal TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
 );
 

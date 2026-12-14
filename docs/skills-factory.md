@@ -60,15 +60,18 @@ Plane-scoped catalog:
   chain, for the plane skills runtime
 - `POST /api/v1/planes/<plane>/skills/resolve-context`: lexical selection debug
 - `GET /api/v1/planes/<plane>/skills/<skill_id>/egress-grants`: the device grants of the skill
-  (`{grants: [{grant_id, package_sha256, egress, issuer_device_id, expires_at_ms, created_at,
-  revoked_at, active}]}`), newest first
+  that the caller stored (`{grants: [{grant_id, package_sha256, egress, issuer_device_id,
+  issuer_principal, expires_at_ms, created_at, revoked_at, active}]}`), newest first. The owner of
+  a grant is the controller principal of the plane credential that stored it (a user or a service
+  account). Another principal does not see the grant and gets 403 on its revoke.
 - `POST /api/v1/planes/<plane>/skills/<skill_id>/egress-grants`: `{meshApproval}`, a device-signed
   grant for the declared public reads of the current package (see "Public reads of a program").
   An earlier active grant of the same package is revoked.
 - `DELETE /api/v1/planes/<plane>/skills/<skill_id>/egress-grants/<grant_id>`: revokes the grant in
   the controller and in the outbound broker (WebGateway `revoke`). The call is safe to repeat.
 - A plane skill item has `egress_grant`: the active grant of the current package
-  (`{grant_id, expires_at_ms, issuer_device_id}`) or `null`.
+  (`{grant_id, expires_at_ms, issuer_device_id, issuer_principal}`) or `null`. Maglev shows and
+  revokes only the grants that the principal of the device signed.
 
 Errors of the plane-scoped catalog: 400 invalid input; 404 `not_found` for a plane, skill or
 package that does not exist and for a skill that is not attached to the plane (GET, PATCH and

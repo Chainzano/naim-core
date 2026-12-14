@@ -162,7 +162,8 @@ json EgressGrant(naim::ControllerStore &store, const std::string &plane_name,
   if (!grant.has_value()) return nullptr;
   return json{{"grant_id", grant->grant_id},
               {"expires_at_ms", grant->expires_at_ms},
-              {"issuer_device_id", grant->issuer_device_id}};
+              {"issuer_device_id", grant->issuer_device_id},
+              {"issuer_principal", grant->issuer_principal}};
 }
 
 json PlaneSkillItem(naim::ControllerStore &store, const std::string &plane_name,

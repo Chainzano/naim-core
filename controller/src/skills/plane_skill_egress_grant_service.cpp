@@ -61,6 +61,7 @@ json GrantJson(const naim::SkillEgressGrantRecord &grant, std::int64_t now_ms) {
               {"package_sha256", grant.package_sha256},
               {"egress", egress.is_discarded() ? json::array() : egress},
               {"issuer_device_id", grant.issuer_device_id},
+              {"issuer_principal", grant.issuer_principal},
               {"expires_at_ms", grant.expires_at_ms},
               {"created_at", grant.created_at},
               {"revoked_at", grant.revoked_at},
@@ -93,14 +94,15 @@ naim::SkillVersionRecord CurrentVersion(naim::ControllerStore &store,
 
 json PlaneSkillEgressGrantService::List(const std::string &db_path,
                                         const std::string &plane_name,
-                                        const std::string &skill_id) const {
+                                        const std::string &skill_id,
+                                        const std::string &owner) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   CurrentVersion(store, plane_name, skill_id);
   const auto now_ms = NowEpochMs();
   json grants = json::array();
   for (const auto &grant : store.LoadSkillEgressGrants(plane_name, skill_id)) {
-    grants.push_back(GrantJson(grant, now_ms));
+    if (grant.owner_principal == owner) grants.push_back(GrantJson(grant, now_ms));
   }
   return json{{"grants", std::move(grants)}};
 }
@@ -108,7 +110,9 @@ json PlaneSkillEgressGrantService::List(const std::string &db_path,
 json PlaneSkillEgressGrantService::Add(const std::string &db_path,
                                        const std::string &plane_name,
                                        const std::string &skill_id,
-                                       const json &payload) const {
+                                       const json &payload,
+                                       const std::string &owner) const {
+  if (owner.empty()) throw Forbidden("a grant needs an authenticated owner");
   if (!payload.is_object() || payload.size() != 1 || !payload.contains("meshApproval") ||
       !payload.at("meshApproval").is_object()) {
     Invalid("the body is {\"meshApproval\": <the signed device envelope>}");
@@ -119,6 +123,7 @@ json PlaneSkillEgressGrantService::Add(const std::string &db_path,
   const auto created_ms = Integer(proof, "createdAtEpochMs");
   const auto &release = Field(Field(Field(proof, "payload"), "approval"), "egressRelease");
   if (Text(release, "plane", 256) != plane_name) Invalid("the grant names another plane");
+  const auto issuer_principal = Text(release, "principal", 256);
   const auto nonce = Text(release, "nonce", 256);
   const auto &operations = Field(release, "operations");
   if (!operations.is_array() || operations.size() != 1) {
@@ -166,6 +171,8 @@ json PlaneSkillEgressGrantService::Add(const std::string &db_path,
   grant.authorization_json = json{{"meshApproval", proof}}.dump();
   grant.egress_json = declared.dump();
   grant.issuer_device_id = issuer;
+  grant.issuer_principal = issuer_principal;
+  grant.owner_principal = owner;
   grant.expires_at_ms = expires_ms;
   store.InsertSkillEgressGrant(grant);
   // The replaced grants are also cancelled in the broker. A failed broker
@@ -184,7 +191,8 @@ json PlaneSkillEgressGrantService::Add(const std::string &db_path,
 json PlaneSkillEgressGrantService::Revoke(const std::string &db_path,
                                           const std::string &plane_name,
                                           const std::string &skill_id,
-                                          const std::string &grant_id) const {
+                                          const std::string &grant_id,
+                                          const std::string &owner) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   std::optional<naim::SkillEgressGrantRecord> grant;
@@ -193,6 +201,9 @@ json PlaneSkillEgressGrantService::Revoke(const std::string &db_path,
   }
   if (!grant.has_value()) {
     throw PlaneSkillCatalogService::NotFound("grant '" + grant_id + "' not found");
+  }
+  if (owner.empty() || grant->owner_principal != owner) {
+    throw Forbidden("the grant belongs to another principal");
   }
   const bool revoked = store.RevokeSkillEgressGrant(plane_name, skill_id, grant_id);
   // The broker keeps a revocation until the grant expires. A grant that was

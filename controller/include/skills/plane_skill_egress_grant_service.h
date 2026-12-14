@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -13,18 +14,30 @@ namespace naim::controller {
 // ratePerHour}. The controller checks that the grant names the current
 // package and its egress templates; the outbound broker checks the signature
 // and each URL at read time.
+// `owner` is the controller principal of the request ("user:<id>" or
+// "service:<id>"): the HTTP service takes it from the plane credential.
 class PlaneSkillEgressGrantService final {
 public:
-  // {"grants": [grant]}, newest first, also revoked and expired grants.
+  // A grant of another owner.
+  class Forbidden final : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+  };
+
+  // {"grants": [grant]} of this owner, newest first, also revoked and
+  // expired grants.
   nlohmann::json List(const std::string &db_path, const std::string &plane_name,
-                      const std::string &skill_id) const;
+                      const std::string &skill_id, const std::string &owner) const;
   // Stores {"meshApproval": <signed envelope>} as the active grant of the
   // current package. An earlier active grant of that package is revoked.
   nlohmann::json Add(const std::string &db_path, const std::string &plane_name,
-                     const std::string &skill_id, const nlohmann::json &payload) const;
-  // Revokes the grant in the controller and in the outbound broker.
+                     const std::string &skill_id, const nlohmann::json &payload,
+                     const std::string &owner) const;
+  // Revokes a grant of this owner in the controller and in the outbound
+  // broker. Throws Forbidden for a grant of another owner.
   nlohmann::json Revoke(const std::string &db_path, const std::string &plane_name,
-                        const std::string &skill_id, const std::string &grant_id) const;
+                        const std::string &skill_id, const std::string &grant_id,
+                        const std::string &owner) const;
 
 private:
   // Cancels a grant in the outbound broker; returns false when the plane has

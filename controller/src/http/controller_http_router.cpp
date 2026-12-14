@@ -25,6 +25,7 @@
 #include "interaction/interaction_service.h"
 #include "interaction/managed_inference_policy.h"
 #include "interaction/managed_operations_http_service.h"
+#include "skills/plane_skill_egress_grant_http_service.h"
 #include "interaction/provided_context_policy.h"
 #include "knowledge/knowledge_vault_http_service.h"
 #include "infra/controller_network_manager.h"
@@ -1418,6 +1419,9 @@ HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
   if (const auto response = ManagedOperationsHttpService{}.TryHandle(
+          db_path_, auth_support_, request))
+    return *response;
+  if (const auto response = PlaneSkillEgressGrantHttpService{}.TryHandle(
           db_path_, auth_support_, request))
     return *response;
   if (const auto mcp = HandleMcpRequest(db_path_, auth_support_, request,
