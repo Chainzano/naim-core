@@ -3178,6 +3178,21 @@ int plane_skills_service_tests() {
     };
     const naim::controller::PlaneSkillEgressGrantService grants;
     const std::string owner = "service:maglev-owner";
+    // A public read sends the whole stored envelope: the outbound broker
+    // checks {"meshApproval": ...} (live 2026-12-14: the bare proof was sent
+    // and every read was refused as release_required).
+    {
+      const auto stored = envelope("read", json::object());
+      const auto read = grants.ReadAuthorization(stored.dump(), "weather-now", blob.sha256);
+      Expect(read == json{{"skillGrant", stored},
+                          {"skillId", "weather-now"},
+                          {"packageSha256", blob.sha256}},
+             "a public read sends the signed grant envelope with its skill and package");
+      Expect(grants.ReadAuthorization(stored.at("meshApproval").dump(), "weather-now",
+                                      blob.sha256)
+                 .is_null(),
+             "a stored grant without its envelope is not sent");
+    }
     naim::controller::PlaneSkillCatalogService catalog(
       naim::controller::PlaneMutationService(naim::controller::PlaneMutationService::Deps{}),
       {});
