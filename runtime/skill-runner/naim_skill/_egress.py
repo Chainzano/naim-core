@@ -47,6 +47,9 @@ class EgressTemplate:
                         errors="strict")
         if not 1 <= len(value) <= self.args.get(name, 0) or value != value.strip():
             return False
+        # "." and ".." would move a path to another place of the host.
+        if not value.strip("."):
+            return False
         if any(char not in VALUE_PUNCTUATION
                and unicodedata.category(char)[0] not in {"L", "N"}
                for char in value):
@@ -59,7 +62,7 @@ class EgressTemplate:
             parsed = urlsplit(url)
             if (parsed.scheme != "https" or parsed.hostname != self.host
                     or parsed.port is not None or parsed.username is not None
-                    or parsed.fragment or parsed.netloc.lower() != self.host):
+                    or parsed.fragment or parsed.netloc != self.host):
                 return False
             segments = parsed.path.split("/")
             if len(segments) != len(self.path):

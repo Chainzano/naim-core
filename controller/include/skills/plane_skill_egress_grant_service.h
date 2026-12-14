@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -24,6 +25,13 @@ public:
   // Revokes the grant in the controller and in the outbound broker.
   nlohmann::json Revoke(const std::string &db_path, const std::string &plane_name,
                         const std::string &skill_id, const std::string &grant_id) const;
+
+private:
+  // Cancels a grant in the outbound broker; returns false when the plane has
+  // no browsing or the broker did not confirm. `error_code` names the cause.
+  bool RevokeInBroker(const std::string &db_path, const std::string &plane_name,
+                      const std::string &authorization_json, std::int64_t expires_at_ms,
+                      std::string *error_code) const;
 };
 
 } // namespace naim::controller

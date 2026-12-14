@@ -264,7 +264,8 @@ class EgressTests(unittest.TestCase):
         self.assertEqual(ctx.http.get(page["url"])["text"], "{}")
         for url in ("https://example.org/", "https://wttr.in/a%2Fb?format=j1",
                     "https://wttr.in/Gdansk?format=j1&x=1",
-                    "http://wttr.in/Gdansk?format=j1"):
+                    "http://wttr.in/Gdansk?format=j1", "https://wttr.in/..?format=j1",
+                    "https://WTTR.IN/Gdansk?format=j1"):
             with self.assertRaises(ContextError) as error:
                 ctx.http.get(url)
             self.assertIn("egress_not_declared", str(error.exception))

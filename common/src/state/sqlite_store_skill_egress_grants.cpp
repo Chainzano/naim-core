@@ -51,8 +51,7 @@ void ControllerStore::InsertSkillEgressGrant(const SkillEgressGrantRecord& grant
     {
       SqliteStatement insert(AsSqlite(db_),
                              std::string("INSERT INTO skill_egress_grants(") + kGrantColumns +
-                                 ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, '') "
-                                 "ON CONFLICT(grant_id) DO NOTHING;");
+                                 ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, '');");
       insert.BindText(1, grant.grant_id);
       insert.BindText(2, grant.plane_name);
       insert.BindText(3, grant.skill_id);

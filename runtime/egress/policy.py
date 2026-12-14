@@ -250,7 +250,8 @@ class ReleasePolicy:
                 "enrollment": self.enrollment_fingerprint(issuer),
                 "releaseId": digest(canonical([issuer_id, release["nonce"]]))}
 
-    def verify_skill_grant(self, envelope: dict, skill_id=None, package_sha256=None) -> tuple[dict, list]:
+    def verify_skill_grant(self, envelope: dict, skill_id, package_sha256, *,
+                           any_binding: bool = False) -> tuple[dict, list]:
         """Verify a skill egress grant and return its authority and templates.
 
         A grant is one device-signed release with exactly one operation of
@@ -279,8 +280,11 @@ class ReleasePolicy:
         if now >= expires:
             raise Denied("skill_grant_expired")
         self.release_fields(release, issuer)
-        if ((skill_id is not None and operation["skillId"] != skill_id) or
-                (package_sha256 is not None and operation["packageSha256"] != package_sha256)):
+        # A read names its skill and package; only a revocation may cancel a
+        # grant without them (any_binding).
+        if not any_binding and (not isinstance(skill_id, str) or not isinstance(package_sha256, str) or
+                                operation["skillId"] != skill_id or
+                                operation["packageSha256"] != package_sha256):
             raise Denied("skill_grant_mismatch")
         authority = {"issuer": issuer_id, "principal": issuer.principal, "plane": issuer.plane,
                      "task": release["task"], "target": issuer.target, "nonce": release["nonce"],

@@ -148,16 +148,33 @@ json PlaneSkillEgressGrantService::Add(const std::string &db_path,
       expires_ms > created_ms + kMaxGrantMs) {
     Invalid("the grant expiry is not in its allowed window");
   }
+  const auto grant_id = naim::ComputeSha256Hex(json::array({issuer, nonce}).dump());
+  // A stored grant is not added again: a revoked grant stays revoked.
+  std::vector<naim::SkillEgressGrantRecord> superseded;
+  for (const auto &stored : store.LoadSkillEgressGrants(plane_name, skill_id)) {
+    if (stored.grant_id == grant_id) Invalid("the grant is already stored");
+    if (stored.package_sha256 == version.package_sha256 && stored.revoked_at.empty() &&
+        stored.expires_at_ms > NowEpochMs()) {
+      superseded.push_back(stored);
+    }
+  }
   naim::SkillEgressGrantRecord grant;
   grant.plane_name = plane_name;
   grant.skill_id = skill_id;
   grant.package_sha256 = version.package_sha256;
-  grant.grant_id = naim::ComputeSha256Hex(json::array({issuer, nonce}).dump());
+  grant.grant_id = grant_id;
   grant.authorization_json = json{{"meshApproval", proof}}.dump();
   grant.egress_json = declared.dump();
   grant.issuer_device_id = issuer;
   grant.expires_at_ms = expires_ms;
   store.InsertSkillEgressGrant(grant);
+  // The replaced grants are also cancelled in the broker. A failed broker
+  // call leaves them revoked in the controller, which no longer sends them.
+  for (const auto &old : superseded) {
+    std::string error_code;
+    (void)RevokeInBroker(db_path, plane_name, old.authorization_json, old.expires_at_ms,
+                         &error_code);
+  }
   for (const auto &stored : store.LoadSkillEgressGrants(plane_name, skill_id)) {
     if (stored.grant_id == grant.grant_id) return GrantJson(stored, NowEpochMs());
   }
@@ -180,27 +197,41 @@ json PlaneSkillEgressGrantService::Revoke(const std::string &db_path,
   const bool revoked = store.RevokeSkillEgressGrant(plane_name, skill_id, grant_id);
   // The broker keeps a revocation until the grant expires. A grant that was
   // already revoked here is revoked in the broker again: the call is safe to
-  // repeat after a failed broker call.
-  bool broker_revoked = false;
+  // repeat after a failed broker call. broker_revoked false: repeat it.
   std::string error_code;
-  const auto desired_state = store.LoadDesiredState(plane_name);
-  const PlaneBrowsingService browsing;
-  if (desired_state.has_value() && browsing.IsEnabled(*desired_state) &&
-      grant->expires_at_ms > NowEpochMs()) {
-    const auto authorization = json::parse(grant->authorization_json, nullptr, false);
-    std::string error_message;
-    const auto response = browsing.ProxyPlaneBrowsingRequest(
-        db_path, *desired_state, "POST", "/revoke",
-        json{{"egress_authorization", authorization}}.dump(), &error_code, &error_message,
-        kRevokeTimeoutMs);
-    broker_revoked = response.has_value() && response->status_code == 200;
-    if (response.has_value() && !broker_revoked) error_code = "broker_revoke_failed";
-  }
+  const bool broker_revoked = grant->expires_at_ms <= NowEpochMs() ||
+                              RevokeInBroker(db_path, plane_name, grant->authorization_json,
+                                             grant->expires_at_ms, &error_code);
   return json{{"grant_id", grant_id},
               {"revoked", true},
               {"was_active", revoked},
               {"broker_revoked", broker_revoked},
               {"broker_error", error_code}};
+}
+
+bool PlaneSkillEgressGrantService::RevokeInBroker(const std::string &db_path,
+                                                  const std::string &plane_name,
+                                                  const std::string &authorization_json,
+                                                  std::int64_t expires_at_ms,
+                                                  std::string *error_code) const {
+  if (expires_at_ms <= NowEpochMs()) return true;
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto desired_state = store.LoadDesiredState(plane_name);
+  const PlaneBrowsingService browsing;
+  if (!desired_state.has_value() || !browsing.IsEnabled(*desired_state)) {
+    *error_code = "browsing_disabled";
+    return false;
+  }
+  const auto authorization = json::parse(authorization_json, nullptr, false);
+  std::string error_message;
+  const auto response = browsing.ProxyPlaneBrowsingRequest(
+      db_path, *desired_state, "POST", "/revoke",
+      json{{"egress_authorization", authorization}}.dump(), error_code, &error_message,
+      kRevokeTimeoutMs);
+  const bool revoked = response.has_value() && response->status_code == 200;
+  if (response.has_value() && !revoked) *error_code = "broker_revoke_failed";
+  return revoked;
 }
 
 } // namespace naim::controller

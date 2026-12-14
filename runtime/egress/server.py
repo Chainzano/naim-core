@@ -81,7 +81,13 @@ class Broker:
         # No query, URL path, body, source bytes, raw principal/task or token.
         authority = {key: release.get(key, "") for key in ("issuer", "principal", "plane", "task")}
         record = {"at": int(time.time()), "authority": hmac.new(self.audit_key, canonical(authority), hashlib.sha256).hexdigest(),
-                  "kind": kind if kind in {"public.fetch", "public.search", "public.research"} else "unknown", "outcome": outcome}
+                  "kind": kind if kind in {"public.fetch", "public.search", "public.research", "skill.fetch"} else "unknown",
+                  "outcome": outcome}
+        if kind == "skill.fetch":
+            # A keyed hash of the skill and package: a grant read can be told
+            # apart without the raw ids in the file.
+            binding = [release.get("skillId", ""), release.get("packageSha256", "")]
+            record["skill"] = hmac.new(self.audit_key, canonical(binding), hashlib.sha256).hexdigest()
         data = canonical(record) + b"\n"
         with self.lock:
             path = self.state_root / "audit.jsonl"
@@ -257,7 +263,7 @@ class Broker:
                 raise Denied("invalid_release") from failure
             if isinstance(operation, dict) and operation.get("kind") == "skill.egress_grant":
                 try:
-                    release, _ = self.policy.verify_skill_grant(authorization)
+                    release, _ = self.policy.verify_skill_grant(authorization, None, None, any_binding=True)
                 except Denied as failure:
                     if str(failure) == "skill_grant_expired":
                         return {"revoked": True}

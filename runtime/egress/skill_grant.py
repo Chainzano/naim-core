@@ -82,6 +82,9 @@ class SkillEgressTemplate:
         value = unquote(encoded.replace("+", " ") if query else encoded, errors="strict")
         if not 1 <= len(value) <= self.args[name] or value != value.strip():
             raise Denied("egress_argument_rejected")
+        # "." and ".." would move a path to another place of the host.
+        if not value.strip("."):
+            raise Denied("egress_argument_rejected")
         for char in value:
             if char in VALUE_PUNCTUATION:
                 continue
@@ -101,7 +104,7 @@ class SkillEgressTemplate:
             return False
         if (parsed.scheme != "https" or host != self.host or port is not None or
                 parsed.username is not None or parsed.fragment or
-                parsed.netloc.lower() != self.host):
+                parsed.netloc != self.host):
             return False
         segments = parsed.path.split("/")
         if len(segments) != len(self.path):

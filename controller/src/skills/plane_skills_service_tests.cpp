@@ -3213,6 +3213,7 @@ int plane_skills_service_tests() {
                .at("grant_id") == first.at("grant_id"),
            "the skill shows its active grant");
     const auto second = grants.Add(db_path, "grant-plane", "weather-now", envelope("n2", json::object()));
+    refused(envelope("n1", json::object()), "a stored grant is not added again");
     const auto listed = grants.List(db_path, "grant-plane", "weather-now").at("grants");
     int active = 0;
     for (const auto& item : listed) active += item.at("active").get<bool>() ? 1 : 0;

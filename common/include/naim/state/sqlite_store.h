@@ -1027,8 +1027,9 @@ public:
                           const std::string &owner_key,
                           const std::string &root_skill_id,
                           const std::string &key_sha256);
-  // Stores a new grant. An earlier active grant of the same plane, skill and
-  // package is revoked in the same transaction.
+  // Stores a new grant; a grant id that is already stored throws. An earlier
+  // active grant of the same plane, skill and package is revoked in the same
+  // transaction.
   void InsertSkillEgressGrant(const SkillEgressGrantRecord &grant);
   // The grants of a skill on a plane, newest first, also revoked ones.
   std::vector<SkillEgressGrantRecord>

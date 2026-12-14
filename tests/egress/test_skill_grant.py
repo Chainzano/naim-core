@@ -56,7 +56,9 @@ class TemplateTests(unittest.TestCase):
                     "https://wttr.in/" + "a" * 101 + "?format=j1", "https://wttr.in/?format=j1",
                     "https://wttr.in/Gdansk?format=j1&format=j1", "https://wttr.in/Gdansk?format=j1#x",
                     "https://wttr.in/Gd%61nsk?format=j1", "https://wttr.in/a%00b?format=j1",
-                    "https://wttr.in/%FF?format=j1"):
+                    "https://wttr.in/%FF?format=j1", "https://wttr.in/..?format=j1",
+                    "https://wttr.in/.?format=j1", "https://wttr.in/...?format=j1",
+                    "https://WTTR.IN/Gdansk?format=j1", "https://Wttr.in/Gdansk?format=j1"):
             self.assertFalse(template.matches(url), url)
 
     def test_query_places(self):
@@ -96,20 +98,20 @@ class GrantPolicyTests(unittest.TestCase):
                               ({"egress": []}, "invalid_skill_grant"), ({"extra": 1}, "invalid_skill_grant"),
                               ({"skillId": "Bad_Id"}, "invalid_skill_grant")):
             with self.subTest(changes=changes), self.assertRaisesRegex(Denied, code):
-                policy.verify_skill_grant(grant(**changes))
+                policy.verify_skill_grant(grant(**changes), "weather-now", PACKAGE)
         later = ReleasePolicy(ISSUERS, clock=lambda: time.time() + 31 * 24 * 3600)
         with self.assertRaisesRegex(Denied, "skill_grant_expired"):
-            later.verify_skill_grant(grant())
+            later.verify_skill_grant(grant(), "weather-now", PACKAGE)
         no_fetch = {"test-client-device": replace(ISSUERS["test-client-device"], operations=frozenset({"public.search"}))}
         with self.assertRaisesRegex(Denied, "operation_not_allowed"):
-            ReleasePolicy(no_fetch).verify_skill_grant(grant())
+            ReleasePolicy(no_fetch).verify_skill_grant(grant(), "weather-now", PACKAGE)
 
     def test_grant_is_not_a_call_release_and_a_call_release_is_not_a_grant(self):
         policy = ReleasePolicy(ISSUERS)
         with self.assertRaises(Denied):
             policy.verify(grant(), {"kind": "public.fetch", "url": "https://wttr.in/Oslo?format=j1"})
         with self.assertRaisesRegex(Denied, "invalid_skill_grant"):
-            policy.verify_skill_grant(native_permit({"kind": "public.fetch", "url": "https://wttr.in/Oslo?format=j1"}))
+            policy.verify_skill_grant(native_permit({"kind": "public.fetch", "url": "https://wttr.in/Oslo?format=j1"}), "weather-now", PACKAGE)
         two = native_permit(grant_operation())["meshApproval"]
         release = two["payload"]["approval"]["egressRelease"]
         release["operations"].append({"kind": "public.fetch", "url": "https://evil.example/x"})
@@ -117,13 +119,13 @@ class GrantPolicyTests(unittest.TestCase):
         decision["dataRelease"] = copy.deepcopy(release)
         two["payload"]["argument"] = json.dumps(decision)
         with self.assertRaisesRegex(Denied, "invalid_skill_grant"):
-            policy.verify_skill_grant(sign(two))
+            policy.verify_skill_grant(sign(two), "weather-now", PACKAGE)
 
     def test_changed_grant_after_signature_is_denied(self):
         proof = grant()["meshApproval"]
         proof["payload"]["approval"]["egressRelease"]["operations"][0]["egress"][0]["url"] = "https://evil.example/{place}"
         with self.assertRaises(Denied):
-            ReleasePolicy(ISSUERS).verify_skill_grant({"meshApproval": proof})
+            ReleasePolicy(ISSUERS).verify_skill_grant({"meshApproval": proof}, "weather-now", PACKAGE)
 
 
 class GrantBrokerTests(unittest.TestCase):
@@ -154,12 +156,25 @@ class GrantBrokerTests(unittest.TestCase):
                               (call(envelope, "https://wttr.in/Oslo?format=j1&secret=1"), "egress_not_declared"),
                               (call(envelope, "https://wttr.in/Oslo?format=j1", packageSha256="b" * 64), "skill_grant_mismatch"),
                               (call(envelope, "https://wttr.in/Oslo?format=j1", skillId="other"), "skill_grant_mismatch"),
+                              (call(envelope, "https://wttr.in/Oslo?format=j1", skillId=None), "skill_grant_mismatch"),
+                              (call(envelope, "https://wttr.in/Oslo?format=j1", packageSha256=None), "skill_grant_mismatch"),
+                              (call(envelope, "https://wttr.in/Oslo?format=j1", skillId=None, packageSha256=None),
+                               "skill_grant_mismatch"),
+                              (call(envelope, "https://wttr.in/..?format=j1"), "egress_not_declared"),
                               ({"authorization": call(envelope, "x")["authorization"],
                                 "operation": {"kind": "public.search", "query": "x", "searchKind": "web", "limit": 1}},
                                "invalid_skill_grant_operation")):
             with self.subTest(code=code), self.assertRaisesRegex(Denied, code):
                 self.broker.execute(payload)
         self.assertEqual(self.hits, [])
+
+    def test_grant_read_is_audited_as_skill_fetch(self):
+        self.broker.execute(call(grant(), "https://wttr.in/Oslo?format=j1"))
+        rows = [json.loads(line) for line in (Path(self.temp.name) / "audit.jsonl").read_text().splitlines()]
+        reads = [row for row in rows if row["kind"] == "skill.fetch"]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(len(reads[0]["skill"]), 64)
+        self.assertNotIn("Oslo", json.dumps(rows))
 
     def test_rate_limit(self):
         envelope = grant()
