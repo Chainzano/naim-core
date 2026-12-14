@@ -1,4 +1,6 @@
 #include "app/hostd_system_telemetry_collector.h"
+
+#include "app/hostd_vulkan_memory_summary.h"
 #include "naim/runtime/gpu_telemetry_policy.h"
 
 #include <algorithm>
@@ -1134,22 +1136,19 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
     const bool measured = supports(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (measured) memory.pNext = &budget;
     vkGetPhysicalDeviceMemoryProperties2(device, &memory);
-    uint64_t total = 0, used = 0;
-    for (uint32_t i = 0; i < memory.memoryProperties.memoryHeapCount; ++i)
-      if (memory.memoryProperties.memoryHeaps[i].flags &
-          VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-        total += measured ? budget.heapBudget[i]
-                          : memory.memoryProperties.memoryHeaps[i].size;
-        used += measured ? budget.heapUsage[i]
-                         : memory.memoryProperties.memoryHeaps[i].size;
-      }
-    const auto mib = [](uint64_t value) {
-      return static_cast<int>(std::min<uint64_t>(
-          value / (1024 * 1024), std::numeric_limits<int>::max()));
-    };
-    result.total_vram_mb = mib(total);
-    result.used_vram_mb = mib(std::min(used, total));
-    result.free_vram_mb = mib(total > used ? total - used : 0);
+    std::vector<HostdVulkanMemorySummary::Heap> heaps;
+    for (uint32_t i = 0; i < memory.memoryProperties.memoryHeapCount; ++i) {
+      const auto& heap = memory.memoryProperties.memoryHeaps[i];
+      heaps.push_back({heap.size,
+                       (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0,
+                       measured,
+                       measured ? budget.heapBudget[i] : 0,
+                       measured ? budget.heapUsage[i] : 0});
+    }
+    const HostdVulkanMemorySummary summary(heaps);
+    result.total_vram_mb = summary.total_mb();
+    result.used_vram_mb = summary.used_mb();
+    result.free_vram_mb = summary.free_mb();
     result.temperature_available = false;
     // The Vulkan API has no portable GPU utilization counter.
     result.gpu_utilization_pct = 0;
