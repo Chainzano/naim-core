@@ -67,6 +67,10 @@ std::optional<HttpResponse> PlaneSkillEgressGrantHttpService::TryHandle(
   }
   const std::string plane_name(plane);
   const std::string skill_id(skill);
+  // A grant is a device flow of a user or a service: no MCP key.
+  if (request.mcp_identity.has_value()) {
+    return Error(403, "forbidden", "egress grants are not available to MCP keys");
+  }
   std::string owner;
   try {
     naim::ControllerStore store(db_path);
@@ -76,8 +80,17 @@ std::optional<HttpResponse> PlaneSkillEgressGrantHttpService::TryHandle(
       return Error(401, "unauthorized", "a plane credential is required");
     }
     const auto& session = authenticated->second;
-    owner = session.session_kind == "service" ? "service:" + session.principal_id
-                                              : "user:" + std::to_string(authenticated->first.id);
+    // Only a named principal owns a grant: a service account with its id or
+    // a stored user (also through an earlier plane-bound session of that
+    // user). Sessions without one get no grant.
+    if (session.session_kind == "service" && !session.principal_id.empty()) {
+      owner = "service:" + session.principal_id;
+    } else if (session.session_kind != "secured_ssh" && authenticated->first.id > 0) {
+      owner = "user:" + std::to_string(authenticated->first.id);
+    }
+    if (owner.empty()) {
+      return Error(403, "forbidden", "egress grants need a named principal");
+    }
   } catch (const std::exception&) {
     return Error(500, "internal_error", "authentication failed");
   }

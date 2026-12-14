@@ -43,11 +43,12 @@ void ControllerStore::InsertSkillEgressGrant(const SkillEgressGrantRecord& grant
       SqliteStatement revoke(AsSqlite(db_),
                              "UPDATE skill_egress_grants SET revoked_at = CURRENT_TIMESTAMP "
                              "WHERE plane_name = ?1 AND skill_id = ?2 AND package_sha256 = ?3 "
-                             "AND revoked_at = '' AND grant_id <> ?4;");
+                             "AND revoked_at = '' AND grant_id <> ?4 AND owner_principal = ?5;");
       revoke.BindText(1, grant.plane_name);
       revoke.BindText(2, grant.skill_id);
       revoke.BindText(3, grant.package_sha256);
       revoke.BindText(4, grant.grant_id);
+      revoke.BindText(5, grant.owner_principal);
       revoke.StepDone();
     }
     {

@@ -3299,6 +3299,14 @@ int plane_skills_service_tests() {
              "the owner revokes its grant");
       Expect(call("PUT", "", admin_token, "").status_code == 405, "other methods are refused");
     }
+    // A grant of another owner does not replace the grant of this owner.
+    const auto own = grants.Add(db_path, "grant-plane", "weather-now", envelope("n5", json::object()), owner);
+    (void)grants.Add(db_path, "grant-plane", "weather-now", envelope("n6", json::object()), "user:77");
+    const auto own_list = grants.List(db_path, "grant-plane", "weather-now", owner).at("grants");
+    Expect(std::any_of(own_list.begin(), own_list.end(), [&](const json& item) {
+             return item.at("grant_id") == own.at("grant_id") && item.at("active") == true;
+           }),
+           "an Add of another owner keeps the grant of this owner active");
     // A skill delete revokes its active grants first.
     (void)grants.Add(db_path, "grant-plane", "weather-now", envelope("n4", json::object()), owner);
     grants.RevokeSkill(db_path, "grant-plane", "weather-now");

@@ -158,8 +158,9 @@ json PlaneSkillEgressGrantService::Add(const std::string &db_path,
   std::vector<naim::SkillEgressGrantRecord> superseded;
   for (const auto &stored : store.LoadSkillEgressGrants(plane_name, skill_id)) {
     if (stored.grant_id == grant_id) Invalid("the grant is already stored");
-    if (stored.package_sha256 == version.package_sha256 && stored.revoked_at.empty() &&
-        stored.expires_at_ms > NowEpochMs()) {
+    // A new grant replaces only the grants of its own owner.
+    if (stored.owner_principal == owner && stored.package_sha256 == version.package_sha256 &&
+        stored.revoked_at.empty() && stored.expires_at_ms > NowEpochMs()) {
       superseded.push_back(stored);
     }
   }
@@ -203,7 +204,7 @@ json PlaneSkillEgressGrantService::Revoke(const std::string &db_path,
     throw PlaneSkillCatalogService::NotFound("grant '" + grant_id + "' not found");
   }
   if (owner.empty() || grant->owner_principal != owner) {
-    throw Forbidden("the grant belongs to another principal");
+    throw Forbidden("the grant cannot be revoked with this credential");
   }
   const bool revoked = store.RevokeSkillEgressGrant(plane_name, skill_id, grant_id);
   // The broker keeps a revocation until the grant expires. A grant that was

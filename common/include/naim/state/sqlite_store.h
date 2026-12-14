@@ -615,7 +615,7 @@ struct SkillEgressGrantRecord {
   // The principal of the signed release (the user of the device).
   std::string issuer_principal;
   // The controller principal that stored the grant: "user:<id>" or
-  // "service:<id>". Only it lists and revokes the grant.
+  // "service:<id>". Only it lists, replaces and revokes the grant.
   std::string owner_principal;
   std::int64_t expires_at_ms = 0;
   std::string created_at;

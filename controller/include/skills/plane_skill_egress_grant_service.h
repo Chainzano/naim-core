@@ -29,7 +29,8 @@ public:
   nlohmann::json List(const std::string &db_path, const std::string &plane_name,
                       const std::string &skill_id, const std::string &owner) const;
   // Stores {"meshApproval": <signed envelope>} as the active grant of the
-  // current package. An earlier active grant of that package is revoked.
+  // current package. An earlier active grant of that package and owner is
+  // revoked.
   nlohmann::json Add(const std::string &db_path, const std::string &plane_name,
                      const std::string &skill_id, const nlohmann::json &payload,
                      const std::string &owner) const;

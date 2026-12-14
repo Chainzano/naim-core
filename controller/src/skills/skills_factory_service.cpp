@@ -480,8 +480,6 @@ json SkillsFactoryService::DeleteSkill(const std::string& db_path, const std::st
     }
   }
   for (const auto& desired_state : store.LoadDesiredStates()) {
-    // The broker keeps a grant until its expiry: revoke it there first.
-    PlaneSkillEgressGrantService().RevokeSkill(db_path, desired_state.plane_name, skill_id);
     if (!desired_state.skills.has_value()) continue;
     const auto& ids = desired_state.skills->factory_skill_ids;
     if (std::find(ids.begin(), ids.end(), skill_id) == ids.end()) continue;
@@ -496,6 +494,11 @@ json SkillsFactoryService::DeleteSkill(const std::string& db_path, const std::st
       throw std::runtime_error(result.output.empty() ? "failed to persist plane desired state"
                                                      : result.output);
     }
+  }
+  // The broker keeps a grant until its expiry: revoke the grants there
+  // before the delete removes their records.
+  for (const auto& desired_state : store.LoadDesiredStates()) {
+    PlaneSkillEgressGrantService().RevokeSkill(db_path, desired_state.plane_name, skill_id);
   }
   store.DeleteSkillsFactorySkill(skill_id);
   return json{{"status", "deleted"}, {"skill_id", skill_id}};
