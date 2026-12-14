@@ -46,7 +46,9 @@ constexpr int kWebGatewayPublishedPortSpan = 10000;
 constexpr int kInteractionContainerPort = 18110;
 constexpr int kInteractionPublishedPortBase = 44000;
 constexpr int kInteractionPublishedPortSpan = 10000;
-constexpr int kDefaultOfficePrivateDiskSizeGb = 1;
+// A sparse image: the office database of a busy office (SampleApp) keeps about
+// 500 MiB of ended goals (OfficeStore::kEndedGoalKeepMs).
+constexpr int kDefaultOfficePrivateDiskSizeGb = 4;
 constexpr int kOfficeContainerPort = 18160;
 // Below the skill runner range and above the usual model server ports.
 constexpr int kOfficePublishedPortBase = 22000;

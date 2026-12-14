@@ -786,6 +786,29 @@ int OfficeStore::CancelOldGoals(std::int64_t max_age_ms) {
   });
 }
 
+int OfficeStore::PruneEndedGoals(std::int64_t keep_ms, int limit) {
+  return Transaction([&] {
+    const auto cutoff = NowMs() - keep_ms;
+    // created_at <= updated_at: the goals_created index limits the scan.
+    const auto goals = db_.Query(
+        "SELECT g.id FROM goals g WHERE g.created_at < ? AND g.updated_at < ? AND "
+        "g.state IN ('done', 'failed', 'cancelled') AND EXISTS ("
+        "SELECT 1 FROM goals n WHERE n.origin = g.origin AND n.created_at > g.created_at) "
+        "ORDER BY g.created_at LIMIT ?",
+        {I(cutoff), I(cutoff), I(limit)});
+    for (const auto& goal : goals) {
+      const auto id = goal.at("id").get<std::string>();
+      db_.Exec("DELETE FROM actions WHERE task_id IN (SELECT id FROM tasks WHERE goal_id = ?)",
+               {id});
+      db_.Exec("DELETE FROM messages WHERE goal_id = ?", {id});
+      db_.Exec("DELETE FROM approvals WHERE goal_id = ?", {id});
+      db_.Exec("DELETE FROM tasks WHERE goal_id = ?", {id});
+      db_.Exec("DELETE FROM goals WHERE id = ?", {id});
+    }
+    return static_cast<int>(goals.size());
+  });
+}
+
 std::optional<json> OfficeStore::LastGoalOfOrigin(const std::string& origin) {
   std::lock_guard lock(mutex_);
   return db_.QueryOne(
