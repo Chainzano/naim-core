@@ -2617,7 +2617,15 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
 
   std::string visible_text;
   std::string source_scope = "document";
-  if (LowercaseCopy(content_type).find("text/plain") != std::string::npos) {
+  // The media type without its parameters: "application/json; charset=utf-8".
+  const auto media_type =
+      TrimCopy(LowercaseCopy(content_type.substr(0, content_type.find(';'))));
+  if (media_type == "application/json" ||
+      (media_type.starts_with("application/") && media_type.ends_with("+json"))) {
+    // A JSON reply (a public API of a skill) keeps its exact text: whitespace
+    // in its strings is data.
+    visible_text = body;
+  } else if (LowercaseCopy(content_type).find("text/plain") != std::string::npos) {
     visible_text = NormalizeWhitespace(body);
   } else if (LowercaseCopy(content_type).find("text/html") != std::string::npos) {
     if (const auto fragment = SafeFragmentId(requested_url)) {
@@ -2635,7 +2643,7 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
     throw ApiError(
         415,
         "unsupported_content_type",
-        "only text/html and text/plain fetches are supported");
+        "only text/html, text/plain and JSON fetches are supported");
   }
 
   result.source_document = {
