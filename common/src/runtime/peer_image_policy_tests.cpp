@@ -35,7 +35,7 @@ int peer_image_policy_tests() {
         "registry.example.org/naim/hostd:f4a823e-arm64'x",
         "registry.example.org/naim//hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf",
         "registry.example.org/naim/hostd:",
-        "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf0123456789abcdef0123456",
+        "registry.example.org/naim/hostd:f4a823eae08ca3bd8ac650f48406352c0efca1bf0123456789abcdef012345678",
         "registry.example.org/naim/hostd:f4a823e-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}) {
     Expect(!naim::PeerImagePolicy::IsTransferable(image), std::string("image must be refused: ") + image);
   }

@@ -43,11 +43,10 @@ bool HostdImageArchiveFilter::Complete() const {
 bool HostdImageArchiveFilter::Record(const std::string_view record, std::string* out) {
   if (record_bytes_left_ == 0) return Header(record, out);
   record_bytes_left_ -= kRecordBytes;
-  if (entry_ == Entry::kNames || entry_ == Entry::kExtension) {
-    held_.append(record);
-  } else {
-    out->append(record);
-  }
+  // Name entries wait for their check; the other records pass at once.
+  // Extension records also stay in held_ until ReadExtension.
+  if (entry_ == Entry::kNames || entry_ == Entry::kExtension) held_.append(record);
+  if (entry_ != Entry::kNames) out->append(record);
   if (record_bytes_left_ != 0) return true;
   if (entry_ == Entry::kExtension) {
     ReadExtension();
