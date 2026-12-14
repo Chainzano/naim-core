@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -14,6 +15,9 @@ namespace naim::infer::runtime_support {
 
 int CreateListenSocket(const std::string& host, int port);
 std::optional<UpstreamTarget> ResolveRuntimeUpstreamTarget(const RuntimeConfig& config);
+// The replica upstreams that answer /health (all of them when none answers).
+std::vector<std::string> RoutableReplicaUpstreams(const RuntimeConfig& config);
+UpstreamTarget ParseUpstreamUrl(const std::string& url);
 bool ProxyHttpRequest(
     const RuntimeConfig& config,
     int client_fd,

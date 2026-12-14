@@ -134,12 +134,36 @@ void LocalHttpServer::HandleClient(int client_fd) {
     const std::string &request_data = read_result.request_data;
     const HttpRequest request = runtime_support::ParseHttpRequest(request_data);
     if (dynamic_upstream_) {
-      const auto upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
+      // A chat request goes to the replica that has its prompt prefix
+      // (ReplicaAffinityRouter). Other requests take the replicas in turn.
+      std::string lease;
+      std::optional<UpstreamTarget> upstream;
+      if (!config_.replica_upstreams.empty() && request.method == "POST" &&
+          request.path.rfind("/v1/chat/completions", 0) == 0) {
+        lease = affinity_router_.Acquire(
+            runtime_support::RoutableReplicaUpstreams(config_), request.body);
+        try {
+          upstream = runtime_support::ParseUpstreamUrl(lease);
+        } catch (const std::exception&) {
+          upstream.reset();
+        }
+      }
+      if (!upstream.has_value()) {
+        upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
+      }
       const auto fallback_upstream =
           upstream.has_value() ? upstream : ResolveStaticReplicaUpstream(config_);
-      if (!fallback_upstream.has_value() ||
-          !runtime_support::ProxyHttpRequest(
-              config_, client_fd, request_data, *fallback_upstream)) {
+      bool proxied = false;
+      try {
+        proxied = fallback_upstream.has_value() &&
+                  runtime_support::ProxyHttpRequest(
+                      config_, client_fd, request_data, *fallback_upstream);
+      } catch (...) {
+        affinity_router_.Release(lease);
+        throw;
+      }
+      affinity_router_.Release(lease);
+      if (!proxied) {
         std::cerr << "[naim-infer] dynamic proxy failed path=" << request.path;
         if (fallback_upstream.has_value()) {
           std::cerr << " upstream=" << fallback_upstream->host << ":" << fallback_upstream->port;
