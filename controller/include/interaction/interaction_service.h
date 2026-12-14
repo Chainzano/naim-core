@@ -413,6 +413,13 @@ class InteractionPlaneResolver {
       const std::string& plane_name) const;
 
  private:
+  // The primary node observation with the instance statuses that the other
+  // nodes of the plane report for their own plane instances.
+  naim::HostObservation ObservationWithPlaneInstances(
+      naim::ControllerStore& store,
+      const naim::DesiredState& desired_state,
+      const naim::HostObservation& primary_observation) const;
+
   FindInferInstanceNameFn find_infer_instance_name_;
   ParseInstanceRuntimeStatusesFn parse_instance_runtime_statuses_;
   ObservationMatchesPlaneFn observation_matches_plane_;

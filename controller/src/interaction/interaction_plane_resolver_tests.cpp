@@ -8,6 +8,7 @@
 
 #include "interaction/interaction_runtime_support_service.h"
 #include "interaction/interaction_service.h"
+#include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
@@ -373,10 +374,113 @@ void TestProbedReplicaWithoutHostObservation() {
   }
 }
 
+naim::RuntimeProcessStatus ReadyInstance(
+    const std::string& name, const std::string& role, const std::string& node) {
+  naim::RuntimeProcessStatus status;
+  status.instance_name = name;
+  status.instance_role = role;
+  status.node_name = node;
+  status.ready = true;
+  return status;
+}
+
+void TestLlamaReplicasOnTwoNodesAreReady() {
+  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME",
+                                     std::optional<std::string>("buildhost"));
+  const auto db_path = MakeTempDbPath("llama-replicas-two-nodes");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  auto state = BuildRemotePlaneState();
+  state.inference.runtime_engine = "llama.cpp";
+  naim::NodeInventory second_node;
+  second_node.name = "node2";
+  second_node.execution_mode = naim::HostExecutionMode::Mixed;
+  state.nodes.push_back(second_node);
+  for (const auto& [suffix, node] :
+       {std::pair<std::string, std::string>{"a", "buildhost"}, {"b", "node2"}}) {
+    naim::InstanceSpec worker;
+    worker.name = "worker-remote-plane-" + suffix;
+    worker.role = naim::InstanceRole::Worker;
+    worker.node_name = node;
+    worker.plane_name = state.plane_name;
+    worker.environment["NAIM_INFER_INSTANCE_NAME"] = "infer-remote-plane-" + suffix;
+    worker.gpu_device = "0";
+    worker.gpu_fraction = 1.0;
+    worker.private_disk_size_gb = 1;
+    state.instances.push_back(worker);
+    naim::WorkerGroupMemberSpec member;
+    member.name = worker.name;
+    member.node_name = node;
+    member.infer_instance_name = "infer-remote-plane-" + suffix;
+    state.worker_group.members.push_back(member);
+  }
+  state.worker_group.expected_workers = 2;
+  store.ReplaceDesiredState(state, 1);
+  store.UpdatePlaneState(state.plane_name, "running");
+
+  naim::HostObservation primary;
+  primary.node_name = "buildhost";
+  primary.plane_name = state.plane_name;
+  primary.instance_runtime_json = naim::SerializeRuntimeStatusListJson({
+      ReadyInstance("infer-remote-plane", "infer", "buildhost"),
+      ReadyInstance("worker-remote-plane-a", "worker", "buildhost"),
+  });
+  store.UpsertHostObservation(primary);
+  naim::HostObservation second;
+  second.node_name = "node2";
+  second.plane_name = state.plane_name;
+  second.instance_runtime_json = naim::SerializeRuntimeStatusListJson({
+      ReadyInstance("worker-remote-plane-b", "worker", "node2"),
+      ReadyInstance("worker-other-plane", "worker", "node2"),
+  });
+  store.UpsertHostObservation(second);
+
+  const auto parse = [](const naim::HostObservation& observation) {
+    return naim::DeserializeRuntimeStatusListJson(observation.instance_runtime_json);
+  };
+  const naim::controller::InteractionPlaneResolver resolver(
+      [](const naim::DesiredState& desired_state) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .FindInferInstanceName(desired_state);
+      },
+      parse,
+      [](const naim::HostObservation&, const std::string&) { return true; },
+      [parse](const naim::DesiredState& desired_state,
+              const naim::HostObservation& observation) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .BuildPlaneScopedRuntimeStatus(desired_state, observation, parse);
+      },
+      [](const std::string& gateway_listen, int fallback_port) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .ParseInteractionTarget(gateway_listen, fallback_port);
+      },
+      [](const naim::DesiredState& desired_state) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .ResolvePlaneLocalInteractionTarget(desired_state);
+      },
+      [](naim::ControllerStore&, const naim::DesiredState&) { return 2; },
+      [](const std::optional<naim::controller::ControllerEndpointTarget>&,
+         const std::string&) { return true; },
+      [](const naim::DesiredState&, const std::string&) {
+        return std::optional<std::string>{};
+      });
+
+  const auto resolution = resolver.Resolve(db_path, state.plane_name);
+  Expect(resolution.status_payload.at("replica_groups_expected") == 2 &&
+             resolution.status_payload.at("replica_groups_ready") == 2,
+         "the worker of the second node must count for its replica group: " +
+             resolution.status_payload.dump());
+  Expect(resolution.status_payload.value("reason", "") != "worker_group_partial",
+         "replicas on two nodes must not be partial: " +
+             resolution.status_payload.value("reason", ""));
+  std::cout << "ok: interaction-plane-resolver-llama-replicas-two-nodes" << '\n';
+}
+
 } // namespace
 
 int interaction_plane_resolver_tests() {
   TestProbedReplicaWithoutHostObservation();
+  TestLlamaReplicasOnTwoNodesAreReady();
   TestRemoteLoopbackInteractionUsesHostdProxy();
   TestConfiguredControllerNodeUsesDirectLoopbackRoute();
   TestConfiguredRemoteNodeUsesTrustedDirectRoute();
