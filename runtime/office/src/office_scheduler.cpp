@@ -9,6 +9,7 @@ namespace {
 
 constexpr auto kTickInterval = std::chrono::milliseconds(500);
 constexpr auto kReapInterval = std::chrono::seconds(5);
+constexpr auto kPruneInterval = std::chrono::minutes(1);
 constexpr auto kStopWait = std::chrono::seconds(5);
 
 }  // namespace
@@ -153,6 +154,10 @@ void OfficeScheduler::Tick() {
       store_.CancelOldGoals(config_.limits.goal_max_age_seconds * 1000LL);
     }
     reflection_.Tick();
+  }
+  if (now - last_prune_ >= kPruneInterval) {
+    last_prune_ = now;
+    store_.PruneEndedGoals(OfficeStore::kEndedGoalKeepMs, OfficeStore::kPruneBatch);
   }
   store_.RefreshTasks();
   store_.ReconcileAgents();

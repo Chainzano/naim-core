@@ -83,6 +83,7 @@ class OfficeScheduler final {
   std::atomic<bool> card_busy_{false};
   std::atomic<bool> reflection_busy_{false};
   std::chrono::steady_clock::time_point last_reap_{};
+  std::chrono::steady_clock::time_point last_prune_{};
 };
 
 }  // namespace naim::office

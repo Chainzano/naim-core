@@ -110,6 +110,11 @@ class OfficeStore final {
   // Cancels the open goals older than `max_age_ms`. Returns their number. The
   // reflection goals have their own age limit (OfficeReflection).
   int CancelOldGoals(std::int64_t max_age_ms);
+  // Removes at most `limit` ended goals that did not change for `keep_ms`,
+  // the oldest first, with their tasks, actions, messages and approvals. The
+  // newest goal of each origin stays: the reflection reads it for its
+  // schedule. Returns the number of removed goals.
+  int PruneEndedGoals(std::int64_t keep_ms, int limit);
   // The newest goal of `origin`: id, state, created_at.
   std::optional<nlohmann::json> LastGoalOfOrigin(const std::string& origin);
   // Adds tokens. Returns false and fails the goal when the budget is spent.
@@ -279,6 +284,10 @@ class OfficeStore final {
   // The office API adds no agent when the office has this number of agents
   // (the largest `office.limits.max_agents` of the desired state).
   static constexpr int kMaxRosterAgents = 32;
+  // An ended goal stays this time, then PruneEndedGoals removes it. A busy
+  // office (SampleApp) ends about 5000 goals a day, about 160 MiB.
+  static constexpr std::int64_t kEndedGoalKeepMs = 3LL * 24 * 60 * 60 * 1000;
+  static constexpr int kPruneBatch = 500;
   // The part reads of a task that do not count in its turn budget.
   static constexpr int kMaxPartTurns = 12;
   // The stored result of an action, and its copy in the event for the views.

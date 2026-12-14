@@ -1976,6 +1976,48 @@ void ActionResultsBudget() {
   }
   std::filesystem::remove(path);
 }
+// The office removes old ended goals with their records, and keeps the open
+// goals and the newest goal of each origin.
+void PruneEndedGoals() {
+  const auto path = TempDb("prune");
+  const auto config = TestConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  store.RecoverAfterRestart();
+  const auto add_goal = [&](const std::string& origin) {
+    const auto id = store.CreateGoal("Goal of " + origin, origin).at("id").get<std::string>();
+    store.AddTasks(id, json::array({{{"key", "a"}, {"title", "A"}, {"goal", "a"},
+                                     {"role", "writer"}}}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return id;
+  };
+  const auto old_ended = add_goal("sampleapp");
+  const auto old_task = TaskId(store, old_ended, "a");
+  const auto lease = store.LeaseNextTask(4, 30);
+  Expect(lease && lease->task.at("id") == old_task, "the task of the old goal was not leased");
+  store.CreateAction(lease->task, lease->agent.at("id").get<std::string>(), "signal_history",
+                     "read", {{"id", "e-1"}}, "approved", "", "automatic read");
+  Expect(store.CancelGoal(old_ended), "the old goal was not cancelled");
+  const auto second_ended = add_goal("sampleapp");
+  Expect(store.CancelGoal(second_ended), "the second goal was not cancelled");
+  const auto other_open = add_goal("api");
+  const auto old_open = add_goal("sampleapp");
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+  Expect(store.PruneEndedGoals(60000, 10) == 0, "a new ended goal was removed");
+  Expect(store.PruneEndedGoals(1, 10) == 2, "the old ended goals were not removed");
+  Expect(!store.Goal(old_ended) && !store.Task(old_task), "the old goal kept its records");
+  Expect(store.Actions("", 10).empty(), "the old goal kept its action");
+  Expect(!store.Goal(second_ended) && store.Goal(other_open) && store.Goal(old_open),
+         "the second ended goal stayed or an open goal was removed");
+  Expect(store.PruneEndedGoals(1, 10) == 0, "a goal was removed twice");
+  Expect(store.CancelGoal(old_open), "the open goal was not cancelled");
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  Expect(store.PruneEndedGoals(1, 10) == 0, "the newest goal of an origin was removed");
+  Expect(store.LastGoalOfOrigin("sampleapp")->at("id") == old_open,
+         "the newest goal of the origin changed");
+  std::filesystem::remove(path);
+}
 }  // namespace
 
 int office_runtime_tests() {
@@ -1999,6 +2041,7 @@ int office_runtime_tests() {
   RosterLimits();
   RosterRoutes();
   ActionResultsBudget();
+  PruneEndedGoals();
   std::cout << "Office runtime: leases, restart, application tasks, universal agents and "
                "profiles, goal cards, mailboxes, loop detection, effect rules, the orchestrator "
                "cycle, given goal tasks, result schemas, the runtime roster, limits and the "
