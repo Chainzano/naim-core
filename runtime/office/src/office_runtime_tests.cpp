@@ -1887,9 +1887,6 @@ void RosterRoutes() {
   std::filesystem::remove(path);
 }
 
-// The action results in the prompt: a large old result does not hide the
-// newest results, a long result shows its first part and the next offset, and
-// the prompt keeps the newest turns.
 // The time line: weekday, date, hours and minutes in UTC.
 void TurnTimeLine() {
   using naim::office::OfficeTurnTime;
@@ -1902,6 +1899,9 @@ void TurnTimeLine() {
          "wrong time line now: " + OfficeTurnTime::Line());
 }
 
+// The action results in the prompt: a large old result does not hide the
+// newest results, a long result shows its first part and the next offset, and
+// the prompt keeps the newest turns.
 void ActionResultsBudget() {
   using naim::office::OfficeAgentRunner;
   const auto action = [](const std::string& id, const json& result) {

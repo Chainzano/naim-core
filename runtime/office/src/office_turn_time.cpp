@@ -14,7 +14,9 @@ std::string OfficeTurnTime::Line() {
 std::string OfficeTurnTime::Line(std::int64_t epoch_ms) {
   const auto seconds = static_cast<std::time_t>(epoch_ms / 1000);
   std::tm utc{};
-  gmtime_r(&seconds, &utc);
+  if (gmtime_r(&seconds, &utc) == nullptr) {
+    return "Current time: unknown.";
+  }
   char text[48];
   const auto size = std::strftime(text, sizeof(text), "%A %Y-%m-%d %H:%M", &utc);
   return "Current time: " + std::string(text, size) + " UTC.";

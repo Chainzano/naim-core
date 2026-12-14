@@ -12,8 +12,10 @@ namespace naim::office {
 // Exact reads still use the tool `system_time`.
 class OfficeTurnTime final {
  public:
-  // "Current time: Monday 2026-12-14 15:04 UTC."
+  // "Current time: Monday 2026-12-14 15:04 UTC." The office does not set a
+  // locale, so the weekday is in English.
   static std::string Line();
+  // The line of a given time, for the tests.
   static std::string Line(std::int64_t epoch_ms);
 };
 
