@@ -29,6 +29,7 @@
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
 #include "naim/runtime/model_adapter.h"
+#include "naim/runtime/runtime_status.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/worker_group_topology.h"
 #include "skills/plane_skills_service.h"
@@ -3108,6 +3109,44 @@ InteractionPlaneResolver::InteractionPlaneResolver(
       describe_unsupported_controller_local_runtime_(
           std::move(describe_unsupported_controller_local_runtime)) {}
 
+naim::HostObservation InteractionPlaneResolver::ObservationWithPlaneInstances(
+    naim::ControllerStore& store,
+    const naim::DesiredState& desired_state,
+    const naim::HostObservation& primary_observation) const {
+  // Each hostd reports only the instances of its own node. A plane with workers
+  // on several nodes needs all of them for the replica group summary.
+  std::map<std::string, std::set<std::string>> other_node_instances;
+  for (const auto& instance : desired_state.instances) {
+    if (instance.plane_name == desired_state.plane_name && !instance.node_name.empty() &&
+        instance.node_name != primary_observation.node_name) {
+      other_node_instances[instance.node_name].insert(instance.name);
+    }
+  }
+  if (other_node_instances.empty()) {
+    return primary_observation;
+  }
+  auto statuses = parse_instance_runtime_statuses_(primary_observation);
+  std::set<std::string> known;
+  for (const auto& status : statuses) {
+    known.insert(status.instance_name);
+  }
+  for (const auto& [node_name, instance_names] : other_node_instances) {
+    const auto observation = store.LoadHostObservation(node_name);
+    if (!observation.has_value()) {
+      continue;
+    }
+    for (auto& status : parse_instance_runtime_statuses_(*observation)) {
+      if (instance_names.count(status.instance_name) > 0 &&
+          known.insert(status.instance_name).second) {
+        statuses.push_back(std::move(status));
+      }
+    }
+  }
+  naim::HostObservation merged = primary_observation;
+  merged.instance_runtime_json = naim::SerializeRuntimeStatusListJson(statuses);
+  return merged;
+}
+
 PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     const std::string& db_path,
     const std::string& plane_name) const {
@@ -3153,8 +3192,9 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       }
     }
     if (observation_matches_plane) {
-      resolution.runtime_status =
-          build_plane_scoped_runtime_status_(*desired_state, *resolution.observation);
+      resolution.runtime_status = build_plane_scoped_runtime_status_(
+          *desired_state,
+          ObservationWithPlaneInstances(store, *desired_state, *resolution.observation));
     }
     if (!resolution.runtime_status.has_value() && observation_matches_plane &&
         !resolution.observation->runtime_status_json.empty()) {
