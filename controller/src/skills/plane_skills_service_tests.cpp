@@ -3329,6 +3329,32 @@ int plane_skills_service_tests() {
                .at("egress_grant")
                .is_null(),
            "RevokeSkill revokes the active grant of the skill");
+    // A new current version ends the grants of the old package.
+    const auto old_grant =
+        grants.Add(db_path, "grant-plane", "weather-now", envelope("n7", json::object()), owner);
+    grants.RevokeOldPackages(db_path, "grant-plane");
+    Expect(catalog.BuildSkillPayload(db_path, "grant-plane", "weather-now")
+               .at("egress_grant")
+               .is_object(),
+           "RevokeOldPackages keeps the grant of the current package");
+    {
+      const std::string next_content =
+          R"({"files":[{"path":"skill.py","contentBase64":"d2VhdGhlcjI="}]})";
+      naim::SkillPackageBlob next_blob{naim::ComputeSha256Hex(next_content), next_content};
+      auto next = version;
+      next.version = 2;
+      next.package_sha256 = next_blob.sha256;
+      skill.current_version = 2;
+      store.SaveSkillsFactorySkill(skill, {next}, {next_blob});
+    }
+    grants.RevokeOldPackages(db_path, "grant-plane");
+    const auto after_list = grants.List(db_path, "grant-plane", "weather-now", owner).at("grants");
+    Expect(std::none_of(after_list.begin(), after_list.end(),
+                        [](const json& item) { return item.at("active") == true; }) &&
+               std::any_of(after_list.begin(), after_list.end(), [&](const json& item) {
+                 return item.at("grant_id") == old_grant.at("grant_id");
+               }),
+           "a grant of the old package is revoked when a new version is current");
     std::cout << "ok: plane-skill-egress-grants" << '\n';
   }
 

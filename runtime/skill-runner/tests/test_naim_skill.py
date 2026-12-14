@@ -270,6 +270,24 @@ class EgressTests(unittest.TestCase):
                 ctx.http.get(url)
             self.assertIn("egress_not_declared", str(error.exception))
 
+    def test_test_page_has_the_live_result_shape(self):
+        ctx = FakeContext(effects={"network"}, http={
+            "https://example.org/a": {"text": "x"},
+            "https://example.org/b": {"status_code": 200, "text": "x"},
+            "https://example.org/c": {"error": "fetch_failed"}})
+        self.assertEqual(ctx.http.get("https://example.org/a"),
+                         {"url": "https://example.org/a", "finalUrl": "https://example.org/a",
+                          "contentType": "text/html", "title": None, "text": "x",
+                          "truncated": False})
+        # A status code is not part of a live result (live 2026-12-14: a skill
+        # read response["status_code"] and failed with KeyError).
+        with self.assertRaises(AssertionError) as error:
+            ctx.http.get("https://example.org/b")
+        self.assertIn("status_code", str(error.exception))
+        with self.assertRaises(ContextError) as failed:
+            ctx.http.get("https://example.org/c")
+        self.assertIn("fetch_failed", str(failed.exception))
+
     def test_without_a_review_run_any_test_page_is_answered(self):
         ctx = FakeContext(effects={"network"},
                           http={"https://example.org/": {"text": "x"}})

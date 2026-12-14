@@ -31,6 +31,13 @@ class UndeclaredEffectError(AssertionError):
     """The skill used an effect that its class does not declare."""
 
 
+# The fields of a ctx.http.get result (controller http.get). A test page sets
+# some of them; "error" makes the read fail as a failed live read does. Other
+# fields, for example status_code, do not exist live.
+HTTP_PAGE_FIELDS = frozenset({"url", "finalUrl", "contentType", "title", "text", "truncated"})
+MAX_HTTP_TEXT_BYTES = 256 * 1024
+
+
 class FakeChannel:
     """Answers context operations from test data."""
 
@@ -183,7 +190,26 @@ class FakeChannel:
             raise ContextError(f"egress_not_declared: {url} matches no egress template")
         if url not in self.http:
             raise ContextError(f"No test page for {url}")
-        return dict(self.http[url])
+        page = dict(self.http[url])
+        if "error" in page:
+            if set(page) != {"error"} or not isinstance(page["error"], str):
+                raise AssertionError(f"Test page {url}: an error page is {{'error': '<code>'}}")
+            raise ContextError(page["error"])
+        unknown = sorted(set(page) - HTTP_PAGE_FIELDS)
+        if unknown:
+            raise AssertionError(
+                f"Test page {url} has fields that ctx.http.get does not return: {unknown}. "
+                f"A result has only {sorted(HTTP_PAGE_FIELDS)}; a failed read raises "
+                "ContextError (test page {'error': 'fetch_failed'}).")
+        text = page.get("text", "")
+        if not isinstance(text, str):
+            raise AssertionError(f"Test page {url}: text is a string")
+        data = text.encode("utf-8")
+        cut = data[:MAX_HTTP_TEXT_BYTES].decode("utf-8", "ignore")
+        return {"url": page.get("url", url), "finalUrl": page.get("finalUrl", url),
+                "contentType": page.get("contentType", "text/html"),
+                "title": page.get("title"), "text": cut,
+                "truncated": len(data) > MAX_HTTP_TEXT_BYTES}
 
     def _service_get(self, service: str, path: str,
                      params: dict[str, str]) -> Any:
