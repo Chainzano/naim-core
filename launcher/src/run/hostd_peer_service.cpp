@@ -946,17 +946,17 @@ bool HostdPeerService::ServeImageExport(
     *response_body = json{{"status", "forbidden"}}.dump();
     return false;
   }
-  const auto image_id = image_exporter_.ImageId(image);
-  if (!image_id.has_value()) {
+  const auto content_id = image_exporter_.ContentId(image);
+  if (!content_id.has_value()) {
     *status_code = 404;
     *response_body = json{{"status", "not_found"}, {"image", image}}.dump();
     return false;
   }
   // No Content-Length: the stream ends when the connection closes. The
-  // receiver checks the loaded image against X-Naim-Image-Id.
+  // receiver checks the loaded image against X-Naim-Image-Content.
   const std::string headers =
-      "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nX-Naim-Image-Id: " +
-      *image_id + "\r\nConnection: close\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nX-Naim-Image-Content: " +
+      *content_id + "\r\nConnection: close\r\n\r\n";
   if (SendAll(client_fd, headers.data(), headers.size()) &&
       !image_exporter_.StreamImage(client_fd, image)) {
     std::cerr << "hostd peer image export stopped node=" << options_.node_name

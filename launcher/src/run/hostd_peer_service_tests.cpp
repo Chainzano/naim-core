@@ -1,6 +1,7 @@
 #include "app/hostd_command_support.h"
 #include "app/hostd_peer_image_support.h"
 #include "backend/hostd_backend.h"
+#include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "run/hostd_peer_image_catalog.h"
 #include "run/hostd_peer_service.h"
@@ -517,7 +518,7 @@ void TestScopedFileTransfers() {
 
 // Docker for the image tests. Each host has its own state folder
 // (NAIM_FAKE_DOCKER_STATE). `save` writes "TAR:<image>"; `load` reads it and
-// gives the image the id sha256(<image>).
+// gives the image the content text of ContentText(<image>).
 constexpr const char* kFakeDocker = R"SH(#!/bin/bash
 state="${NAIM_FAKE_DOCKER_STATE:?}"
 key() { printf '%s' "$1" | tr '/:' '__'; }
@@ -526,7 +527,7 @@ case "$1" in
   save) printf 'TAR:%s' "$2"; exit 0 ;;
   load) data=$(cat); image=${data#TAR:}
         [ -n "$data" ] && [ "$image" != "$data" ] || exit 1
-        printf 'sha256:%s\n' "$(printf '%s' "$image" | sha256sum | cut -c1-64)" >"$state/id-$(key "$image")"
+        printf 'linux/amd64 ["%s"]\n' "$image" >"$state/id-$(key "$image")"
         exit 0 ;;
   pull) exit 1 ;;
 esac
@@ -538,8 +539,8 @@ fi
 exit 1
 )SH";
 
-std::string ImageIdOf(const std::string& image) {
-  return "sha256:" + naim::ComputeSha256Hex(image);
+std::string ContentText(const std::string& image) {
+  return "linux/amd64 [\"" + image + "\"]";
 }
 
 std::string FakeDockerKey(std::string image) {
@@ -649,8 +650,8 @@ void TestPeerImageTransfer() {
   const std::string forged = "registry.example.org/naim/web-ui:f4a823e-arm64";
   std::ofstream(source_docker / "images")
       << image << "\n" << other << "\n" << forged << "\nregistry.example.org/naim/hostd:latest\n";
-  std::ofstream(source_docker / ("id-" + FakeDockerKey(image))) << ImageIdOf(image) << "\n";
-  std::ofstream(source_docker / ("id-" + FakeDockerKey(forged))) << ImageIdOf("x") << "\n";
+  std::ofstream(source_docker / ("id-" + FakeDockerKey(image))) << ContentText(image) << "\n";
+  std::ofstream(source_docker / ("id-" + FakeDockerKey(forged))) << ContentText("x") << "\n";
 
   const int source_port = ReservePort(SOCK_STREAM);
   const int target_port = ReservePort(SOCK_STREAM);
@@ -723,7 +724,9 @@ void TestPeerImageTransfer() {
   const auto exported = post(source_port, "/peer/v1/images/export",
                              nlohmann::json{{"ticket_id", "ticket-image"}, {"image", image}}.dump());
   Expect(exported.find(" 200 ") != std::string::npos &&
-             exported.find("X-Naim-Image-Id: " + ImageIdOf(image)) != std::string::npos &&
+             exported.find("X-Naim-Image-Content: " +
+                           naim::PeerImagePolicy::ContentId(ContentText(image))) !=
+                 std::string::npos &&
              exported.ends_with("\r\n\r\nTAR:" + image),
          "the source did not stream the image: " + exported.substr(0, 300));
   Expect(post(source_port, "/peer/v1/images/export",
@@ -765,7 +768,7 @@ void TestPeerImageTransfer() {
          "the nearest peer was not asked first");
   Expect(!support.LoadFromPeers(forged, peer_source, 0s) &&
              !std::filesystem::exists(target_docker / ("id-" + FakeDockerKey(forged))),
-         "an image with another id than the source reported was kept");
+         "an image with other content than the source reported was kept");
   Expect(!support.LoadFromPeers("registry.example.org/naim/hostd:latest", peer_source, 0s),
          "a mutable tag was loaded from a peer");
   source->Stop();

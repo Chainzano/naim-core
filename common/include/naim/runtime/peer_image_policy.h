@@ -20,6 +20,14 @@ class PeerImagePolicy final {
   // is not an absolute path, so it never matches a file path of a file ticket.
   static std::string TicketEntry(std::string_view image);
 
+  // `docker image inspect --format` of the image content: platform and
+  // layer digests from the image config. Image ids differ between the
+  // overlay2 and the containerd image stores; this text does not.
+  static constexpr std::string_view kContentInspectFormat =
+      "{{.Os}}/{{.Architecture}} {{json .RootFS.Layers}}";
+  // "sha256:<hex>" of the trimmed inspect output, or empty for empty output.
+  static std::string ContentId(std::string_view inspect_output);
+
  private:
   static bool IsRepositoryComponent(std::string_view component);
   static bool IsImmutableTag(std::string_view tag);

@@ -15,8 +15,9 @@ class HostdPeerImageExporter final {
 
   // The transferable images of this host, sorted. Empty when Docker fails.
   std::vector<std::string> ListTransferableImages() const;
-  // The image id ("sha256:..."), or nothing when this host has no such image.
-  std::optional<std::string> ImageId(const std::string& image) const;
+  // The content id (PeerImagePolicy::ContentId), or nothing when this host
+  // has no such image.
+  std::optional<std::string> ContentId(const std::string& image) const;
   // Writes the `docker save` stream of the image to the socket. Returns false
   // when Docker or the socket stops before the end of the stream.
   bool StreamImage(int socket_fd, const std::string& image) const;

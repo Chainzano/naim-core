@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -2382,12 +2381,13 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
           : hostd_root / "install-state" / "registry-docker";
   // The image is here before the helper starts: from a peer that announced
   // it, or from the registry. The helper then pulls only a missing image.
-  if (std::getenv("DOCKER_CONFIG") == nullptr &&
-      std::filesystem::exists(registry_config_dir / "config.json")) {
-    setenv("DOCKER_CONFIG", registry_config_dir.c_str(), 0);
-  }
   const HostdPeerImageSupport::Source peer_images{backend, node_name, state_root};
-  compose_runtime_support_.EnsureImageAvailable(hostd_image, &peer_images);
+  compose_runtime_support_.EnsureImageAvailable(
+      hostd_image,
+      &peer_images,
+      std::filesystem::exists(registry_config_dir / "config.json")
+          ? std::optional<std::filesystem::path>(registry_config_dir)
+          : std::nullopt);
   const std::filesystem::path update_script =
       hostd_root / "install-state" / "hostd-self-update.sh";
   const std::filesystem::path update_log =

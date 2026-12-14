@@ -86,13 +86,14 @@ nlohmann::json HostdPeerImageSupport::ReadPeerState(
   return parsed.is_discarded() ? nlohmann::json::object() : parsed;
 }
 
-std::string HostdPeerImageSupport::LocalImageId(const std::string& image) const {
+std::string HostdPeerImageSupport::LocalContentId(const std::string& image) const {
   int status = 0;
-  const std::string id = command_support_.Trim(command_support_.RunCommandCapture(
-      command_support_.ResolvedDockerCommand() + " image inspect --format '{{.Id}}' " +
-          command_support_.ShellQuote(image) + " 2>/dev/null",
-      &status));
-  return status == 0 ? id : std::string{};
+  const std::string output = command_support_.RunCommandCapture(
+      command_support_.ResolvedDockerCommand() + " image inspect --format " +
+          command_support_.ShellQuote(std::string(naim::PeerImagePolicy::kContentInspectFormat)) +
+          " " + command_support_.ShellQuote(image) + " 2>/dev/null",
+      &status);
+  return status == 0 ? naim::PeerImagePolicy::ContentId(output) : std::string{};
 }
 
 bool HostdPeerImageSupport::LoadFromPeer(
@@ -139,10 +140,12 @@ bool HostdPeerImageSupport::LoadFromPeer(
   const std::string curl = curl_override != nullptr && *curl_override != '\0'
                                ? std::string(curl_override)
                                : std::string("curl");
-  // `docker load` fails on a cut stream; the image id check below catches
+  // `docker load` fails on a cut stream; the content check below catches
   // any other difference.
   const std::string command =
-      command_support_.ShellQuote(curl) + " -fsS --connect-timeout 10 -D " +
+      command_support_.ShellQuote(curl) +
+      // A source that sends less than 64 KiB/s for 2 minutes has stopped.
+      " -fsS --connect-timeout 10 --speed-limit 65536 --speed-time 120 -D " +
       command_support_.ShellQuote(headers_path.string()) +
       " -H 'Content-Type: application/json' --data-binary @" +
       command_support_.ShellQuote(request_path.string()) + " " +
@@ -157,7 +160,7 @@ bool HostdPeerImageSupport::LoadFromPeer(
     std::string lower = line;
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    if (lower.starts_with("x-naim-image-id:")) {
+    if (lower.starts_with("x-naim-image-content:")) {
       expected_id = command_support_.Trim(line.substr(line.find(':') + 1));
     }
   }
@@ -165,7 +168,7 @@ bool HostdPeerImageSupport::LoadFromPeer(
   std::error_code ignored;
   std::filesystem::remove_all(directory, ignored);
 
-  const std::string loaded_id = LocalImageId(image);
+  const std::string loaded_id = LocalContentId(image);
   if (expected_id.empty() || loaded_id != expected_id) {
     if (!loaded_id.empty()) {
       // A tag with other content than the source has must not stay.

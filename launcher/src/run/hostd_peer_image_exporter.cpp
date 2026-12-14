@@ -61,14 +61,15 @@ std::vector<std::string> HostdPeerImageExporter::ListTransferableImages() const 
   return images;
 }
 
-std::optional<std::string> HostdPeerImageExporter::ImageId(const std::string& image) const {
+std::optional<std::string> HostdPeerImageExporter::ContentId(const std::string& image) const {
   if (!naim::PeerImagePolicy::IsTransferable(image)) return std::nullopt;
   bool ok = false;
-  std::string id = Capture("image inspect --format '{{.Id}}' '" + image + "'", &ok);
-  while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
-  if (!ok || !id.starts_with("sha256:") || id.find_first_of(" \n") != std::string::npos) {
-    return std::nullopt;
-  }
+  const std::string output = Capture(
+      "image inspect --format '" +
+          std::string(naim::PeerImagePolicy::kContentInspectFormat) + "' '" + image + "'",
+      &ok);
+  std::string id = naim::PeerImagePolicy::ContentId(output);
+  if (!ok || id.empty()) return std::nullopt;
   return id;
 }
 

@@ -39,6 +39,11 @@ int peer_image_policy_tests() {
   Expect(naim::PeerImagePolicy::TicketEntry("registry.example.org/naim/hostd:abcdef0") ==
              "naim-image:registry.example.org/naim/hostd:abcdef0",
          "ticket entry must name the image");
+  Expect(naim::PeerImagePolicy::ContentId("linux/amd64 [\"sha256:a\"]\n") ==
+                 naim::PeerImagePolicy::ContentId("linux/amd64 [\"sha256:a\"]") &&
+             naim::PeerImagePolicy::ContentId("linux/amd64 [\"sha256:a\"]").starts_with("sha256:") &&
+             naim::PeerImagePolicy::ContentId("\n").empty(),
+         "content ids must ignore the line end and refuse empty output");
   std::cout << "ok: peer-image-reference-policy\n";
   return 0;
 }

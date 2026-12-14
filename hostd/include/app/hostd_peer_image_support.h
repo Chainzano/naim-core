@@ -46,7 +46,7 @@ class HostdPeerImageSupport final {
       const Source& source,
       const std::string& peer_node_name) const;
   nlohmann::json ReadPeerState(const std::filesystem::path& state_root) const;
-  std::string LocalImageId(const std::string& image) const;
+  std::string LocalContentId(const std::string& image) const;
 
   const HostdCommandSupport& command_support_;
 };

@@ -2,6 +2,8 @@
 
 #include <cstddef>
 
+#include "naim/security/crypto_utils.h"
+
 namespace naim {
 namespace {
 
@@ -39,6 +41,16 @@ bool PeerImagePolicy::IsTransferable(const std::string_view image) {
 
 std::string PeerImagePolicy::TicketEntry(const std::string_view image) {
   return "naim-image:" + std::string(image);
+}
+
+std::string PeerImagePolicy::ContentId(std::string_view inspect_output) {
+  while (!inspect_output.empty() &&
+         (inspect_output.back() == '\n' || inspect_output.back() == '\r' ||
+          inspect_output.back() == ' ')) {
+    inspect_output.remove_suffix(1);
+  }
+  if (inspect_output.empty()) return {};
+  return "sha256:" + naim::ComputeSha256Hex(std::string(inspect_output));
 }
 
 // One repository path component: [a-z0-9]+ joined by single . _ or -.

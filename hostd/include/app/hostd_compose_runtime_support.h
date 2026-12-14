@@ -43,9 +43,11 @@ class HostdComposeRuntimeSupport final {
       const naim::NodeComposePlan& compose_plan,
       ComposeMode compose_mode,
       const HostdPeerImageSupport::Source* peer_source = nullptr) const;
+  // With a registry config, the registry pull uses that DOCKER_CONFIG.
   void EnsureImageAvailable(
       const std::string& image,
-      const HostdPeerImageSupport::Source* peer_source) const;
+      const HostdPeerImageSupport::Source* peer_source,
+      const std::optional<std::filesystem::path>& registry_config_dir = std::nullopt) const;
   // Delegates the cgroup of each running skill-runner container to its
   // service user, so the runner can create the call cgroups. Run it after
   // `compose up`. A failure is logged and does not fail the apply; the

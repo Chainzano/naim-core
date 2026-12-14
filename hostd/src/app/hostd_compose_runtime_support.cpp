@@ -456,7 +456,8 @@ void HostdComposeRuntimeSupport::BuildNaimRuntimeImage(
 
 void HostdComposeRuntimeSupport::EnsureImageAvailable(
     const std::string& image,
-    const HostdPeerImageSupport::Source* peer_source) const {
+    const HostdPeerImageSupport::Source* peer_source,
+    const std::optional<std::filesystem::path>& registry_config_dir) const {
   static std::set<std::string> ensured_images;
   if (image.empty()) {
     return;
@@ -481,6 +482,9 @@ void HostdComposeRuntimeSupport::EnsureImageAvailable(
       (peer_source != nullptr &&
        peer_image_support_.LoadFromPeers(image, *peer_source, std::chrono::seconds(0))) ||
       command_support_.RunCommandOk(
+          (registry_config_dir.has_value()
+               ? "DOCKER_CONFIG=" + command_support_.ShellQuote(registry_config_dir->string()) + " "
+               : std::string{}) +
           command_support_.ResolvedDockerCommand() + " pull " +
           command_support_.ShellQuote(image)) ||
       (peer_source != nullptr &&
