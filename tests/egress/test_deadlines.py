@@ -57,10 +57,11 @@ class DeadlineTests(unittest.TestCase):
 from pathlib import Path
 sys.path.insert(0, %r)
 from transport import PinnedReader
-Path(%r).write_text(str(os.getpid()))
+Path(%r, 'ready-%%d' %% os.getpid()).touch()
 gate=int(os.environ['NAIM_READER_GATE_FD'])
 assert os.read(gate,1)==b'1'
 os.close(gate)
+Path(%r).write_text(str(os.getpid()))
 request = json.load(sys.stdin)
 def resolve(host, port, **kwargs):
     if request['url'].endswith('/dns'):
@@ -72,8 +73,15 @@ class CanarySocket(socket.socket):
         return super().connect(%r)
 d = PinnedReader(resolver=resolve, connect=CanarySocket).get(request['url'])
 sys.stdout.buffer.write(json.dumps({'url':d.url, 'content_type':d.content_type, 'size':len(d.body)}).encode()+b'\\n'+d.body)
-''' % (str(ROOT / "runtime/egress"), str(self.pid_path), self.server.server_address))
-        self.reader = PublicReader(timeout=0.35, _worker_command=[sys.executable, "-I", str(worker)])
+''' % (str(ROOT / "runtime/egress"), self.temp.name, str(self.pid_path), self.server.server_address))
+        self.worker_command = [sys.executable, "-I", str(worker)]
+        self.reader = self.make_reader()
+
+    def make_reader(self):
+        return PublicReader(timeout=0.35, _worker_command=self.worker_command)
+
+    def ready_pids(self):
+        return sorted(int(path.name[6:]) for path in Path(self.temp.name).glob("ready-*"))
 
     def tearDown(self):
         self.server.shutdown()
@@ -115,6 +123,60 @@ sys.stdout.buffer.write(json.dumps({'url':d.url, 'content_type':d.content_type, 
             reader.get("http://127.0.0.1/")
         self.assertIn("transport_worker.py", reader._worker_command[-1])
         self.assertIn("-I", reader._worker_command)
+
+
+class WarmDeadlineTests(DeadlineTests):
+    """The deadline tests again, each read in a worker that started before it."""
+
+    def make_reader(self):
+        reader = PublicReader(timeout=0.35, warm=1, _worker_command=self.worker_command)
+        self.addCleanup(reader.close)
+        reader.prestart()
+        self.assertEqual(reader.idle(), 1)
+        return reader
+
+    def wait_ready(self, count):
+        deadline = time.monotonic() + 5
+        while len(self.ready_pids()) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.ready_pids()
+
+    def test_warm_worker_waits_at_its_gate_and_serves_one_read(self):
+        [warm] = self.wait_ready(1)
+        # Before the read the worker did no work after its gate.
+        self.assertFalse(self.pid_path.exists())
+        self.assertEqual(self.reader.get("http://example.com/ok").body, b"ok")
+        self.assertEqual(int(self.pid_path.read_text()), warm)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(warm, 0)
+        # The next read has a new worker.
+        self.assertEqual(len(self.wait_ready(2)), 2)
+        self.assertEqual(self.reader.idle(), 1)
+
+    def test_failed_stop_registration_ends_the_worker_before_its_gate(self):
+        [warm] = self.wait_ready(1)
+
+        def refuse(process):
+            raise RuntimeError("release_cancelled")
+
+        with self.assertRaisesRegex(RuntimeError, "release_cancelled"):
+            self.reader.get("http://example.com/ok", control=refuse)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(warm, 0)
+        # The worker did no work after its gate.
+        self.assertFalse(self.pid_path.exists())
+
+    def test_close_stops_the_waiting_worker_before_its_gate(self):
+        [warm] = self.wait_ready(1)
+        self.reader.close()
+        self.assertEqual(self.reader.idle(), 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(warm, 0)
+        self.assertFalse(self.pid_path.exists())
+        self.reader.prestart()
+        self.assertEqual(self.reader.idle(), 0)
+        # A closed reader still reads, with a worker of its own.
+        self.assertEqual(self.reader.get("http://example.com/ok").body, b"ok")
 
 
 class IncomingDeadlineTests(unittest.TestCase):

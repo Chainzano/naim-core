@@ -92,6 +92,11 @@ class CallCgroup:
 
     path: Path
 
+    def limit_memory(self, memory_mb: int) -> None:
+        """Set the memory limit: the program limit and the interpreter."""
+        limit = (memory_mb + INTERPRETER_MEMORY_MB) * 1024 * 1024
+        _write(self.path / "memory.max", str(limit))
+
     def attach(self, pid: int) -> None:
         _write(self.path / "cgroup.procs", str(pid))
 
@@ -186,8 +191,7 @@ class CgroupManager:
         path.mkdir()
         call = CallCgroup(path)
         try:
-            limit = (memory_mb + INTERPRETER_MEMORY_MB) * 1024 * 1024
-            _write(path / "memory.max", str(limit))
+            call.limit_memory(memory_mb)
             if (path / "memory.swap.max").exists():
                 _write(path / "memory.swap.max", "0")
             _write(path / "memory.oom.group", "1")

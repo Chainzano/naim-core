@@ -449,7 +449,8 @@ class SkillRunner:
                       "paths": session.launched.paths,
                       "packageRoot": session.launched.package_root,
                       "chain": [package.start_record() for package in chain],
-                      "arguments": arguments})
+                      "arguments": arguments,
+                      "limits": session.launched.start_limits})
 
     def run(self, chain: Sequence[SkillPackage], arguments: dict[str, Any], *,
             input_schema: Mapping[str, Any], output_schema: Mapping[str, Any],

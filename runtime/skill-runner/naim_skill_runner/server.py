@@ -330,15 +330,22 @@ def serve(host: str, port: int) -> None:
     require = os.environ.get("NAIM_SKILL_RUNNER_REQUIRE_CGROUP") == "1"
     cgroups = _cgroup_manager(DEFAULT_ROOT)
     seccomp_filter = _seccomp_filter(require)
+    # One warm sandbox for each job slot: a call runs again after each
+    # operation of the controller, and the next run takes a warm sandbox.
+    BubblewrapLauncher.remove_stale_folders()
     launcher = BubblewrapLauncher(seccomp_filter=seccomp_filter,
-                                  cgroups=cgroups)
+                                  cgroups=cgroups, warm=jobs)
     service = SkillRunnerService(token, lambda: SkillRunner(launcher), jobs,
                                  cgroups=cgroups, require_cgroup=require,
                                  seccomp=seccomp_filter is not None)
+    launcher.refill_later()
     server = ThreadingHTTPServer((host, port), _handler(service))
     server.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    run_server(server, READY_FILE)
+    try:
+        run_server(server, READY_FILE)
+    finally:
+        launcher.close()
 
 
 def run_server(server: ThreadingHTTPServer, ready_file: Path) -> None:

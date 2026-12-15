@@ -4,23 +4,25 @@ The executor sends one start message. The process loads the skill chain,
 checks the class hierarchy and runs the skill or its tests. All messages go
 as JSON lines through private copies of stdin and stdout. Text that the
 program prints goes to stderr, so it cannot change the protocol.
+
+Before the start message the process imports only what a run needs: the
+modules of the package tests load only in the test mode, and numpy loads only
+when the skill imports it. A warm sandbox (see `sandbox.py`) waits for the
+start message after these imports.
 """
 
 from __future__ import annotations
 
 import importlib
-import io
+import importlib.machinery
 import json
 import os
 import random
 import sys
-import unittest
-from pathlib import Path
 from typing import Any, TextIO
 
 from ._context import Context, ContextError
 from ._skill import Result, Skill, declared_effects
-from . import testing
 
 REPORT_LIMIT = 8000
 
@@ -137,6 +139,12 @@ def _run(start: dict[str, Any], channel: PipeChannel) -> None:
 
 
 def _test(start: dict[str, Any], channel: PipeChannel) -> None:
+    import io
+    import unittest
+    from pathlib import Path
+
+    from . import testing
+
     load_chain(start["chain"])
     # Test pages answer only the declared public reads of the version.
     testing.declare_egress(start["chain"][-1].get("egress", []))
@@ -161,6 +169,46 @@ def _test(start: dict[str, Any], channel: PipeChannel) -> None:
                   "report": report.getvalue()[-REPORT_LIMIT:]})
 
 
+class _SeedingLoader:
+    """Runs the module of `numpy.random`, then seeds its global generator."""
+
+    def __init__(self, loader: Any) -> None:
+        self._loader = loader
+
+    def create_module(self, spec: Any) -> Any:
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module: Any) -> None:
+        # The module keeps the real loader, as after a normal import.
+        module.__spec__.loader = self._loader
+        module.__loader__ = self._loader
+        self._loader.exec_module(module)
+        module.seed(0)
+
+
+class NumpySeedFinder:
+    """Seeds the global numpy generator at the first import of numpy.
+
+    An import of numpy takes about 25 ms, and most skills do not use it, so
+    the process does not import it at start. The finder changes only the
+    loader of `numpy.random`: the seed happens right after that module runs,
+    before skill or library code can draw a value. This is the same state as
+    a seed at start.
+    """
+
+    def __init__(self) -> None:
+        self.seeded = False
+
+    def find_spec(self, name: str, path: Any, target: Any = None) -> Any:
+        if self.seeded or name != "numpy.random":
+            return None
+        self.seeded = True
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is not None and spec.loader is not None:
+            spec.loader = _SeedingLoader(spec.loader)
+        return spec
+
+
 def _seed_random_generators() -> None:
     """Make library randomness repeat, so that a replay takes the same path.
 
@@ -168,11 +216,20 @@ def _seed_random_generators() -> None:
     still use the global generators, for example `DataFrame.sample`.
     """
     random.seed(0)
-    try:
-        import numpy
-    except ImportError:
+    sys.meta_path.insert(0, NumpySeedFinder())
+
+
+def _apply_limits(limits: list[list[Any]]) -> None:
+    """Set the limits of this call that a warm sandbox did not know at start.
+
+    The executor sends them; they apply before any skill code loads. Soft and
+    hard limits are equal, so the program cannot raise them again.
+    """
+    if not limits:
         return
-    numpy.random.seed(0)
+    import resource
+    for name, value in limits:
+        resource.setrlimit(getattr(resource, name), (value, value))
 
 
 def main() -> None:
@@ -186,6 +243,9 @@ def main() -> None:
     sys.stdout = sys.stderr
     channel = PipeChannel(reader, writer)
     start = json.loads(reader.readline())
+    _apply_limits(start.get("limits", []))
+    # The package root enters the path only now, so the import system reads
+    # its folders after a warm sandbox got the package files.
     sys.path[:0] = start["paths"]
     try:
         if start["mode"] == "run":

@@ -11,10 +11,14 @@ import base64
 import os
 import platform
 import shutil
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from naim_skill_runner import (BackendReply, BubblewrapLauncher, Limits,
-                               SkillRunner)
+                               SkillPackage, SkillRunner)
+from naim_skill_runner import sandbox as sandbox_module
 from naim_skill_runner.__main__ import main
 from naim_skill_runner.launchers import make_launcher
 
@@ -31,10 +35,16 @@ FILTER = seccomp_filter()
 
 @unittest.skipUnless(REQUIRED or AVAILABLE, "bubblewrap is not available")
 class SandboxTests(PackageTestCase):
-    def probe(self, body: str, imports: str = "", **options) -> dict:
-        source = imports + "\n" + single_skill("probe", body)
-        package = self.package("probe", {"skill.py": source})
-        outcome = SkillRunner(BubblewrapLauncher()).run(
+    def launcher(self) -> BubblewrapLauncher:
+        return BubblewrapLauncher()
+
+    def probe(self, body: str, imports: str = "", *,
+              launcher: BubblewrapLauncher | None = None,
+              package: SkillPackage | None = None, **options) -> dict:
+        if package is None:
+            source = imports + "\n" + single_skill("probe", body)
+            package = self.package("probe", {"skill.py": source})
+        outcome = SkillRunner(launcher or self.launcher()).run(
             [package], {}, input_schema=ANY_INPUT, output_schema=ANY_OUTPUT,
             **options)
         self.assertEqual(outcome.status, "completed", outcome.to_json())
@@ -133,6 +143,28 @@ class SandboxTests(PackageTestCase):
         """, "import numpy as np\nimport pandas as pd")
         self.assertEqual(result["data"]["total"], 16.5)
 
+    def test_address_space_limit_is_the_call_limit(self):
+        result = self.probe(
+            'return {"limit": list(resource.getrlimit(resource.RLIMIT_AS))}',
+            "import resource", limits=Limits(memory_mb=256))
+        self.assertEqual(result["data"]["limit"], [256 * 1024 * 1024] * 2)
+
+    def test_run_loads_no_test_modules(self):
+        # The program loads `unittest`, `naim_skill.testing` and numpy only
+        # when a skill needs them.
+        result = self.probe("""
+            return {"loaded": sorted(set(sys.modules) & {
+                "numpy", "unittest", "naim_skill.testing"})}
+        """, "import sys")
+        self.assertEqual(result["data"], {"loaded": []})
+
+    def test_numpy_is_seeded_when_a_skill_imports_it(self):
+        result = self.probe("""
+            import numpy
+            return {"value": float(numpy.random.random())}
+        """)
+        self.assertEqual(result["data"], {"value": 0.5488135039273248})
+
     def test_pdf_word_count_on_the_device(self):
         pdf = minimal_pdf(["NAIM runs skills", "naim and NAIM"])
 
@@ -146,6 +178,109 @@ class SandboxTests(PackageTestCase):
             input_schema=PDF_INPUT, output_schema=PDF_OUTPUT)
         self.assertEqual(outcome.status, "completed", outcome.to_json())
         self.assertEqual(outcome.result["data"]["count"], 3)
+
+
+class WarmSandboxTests(SandboxTests):
+    """The sandbox tests again, each run in a warm sandbox."""
+
+    def launcher(self) -> BubblewrapLauncher:
+        launcher = BubblewrapLauncher(warm=1)
+        self.addCleanup(launcher.close)
+        launcher.prestart()
+        self.assertEqual(launcher.idle(), 1)
+        return launcher
+
+    def test_sandbox_sees_only_the_packages_of_its_call(self):
+        launcher = self.launcher()
+        result = self.probe("""
+            return {"skills": os.listdir("/opt/naim-skill-packages/skills")}
+        """, "import os", launcher=launcher)
+        self.assertEqual(result["data"], {"skills": ["probe"]})
+        source = "import os\n" + single_skill("other", """
+            return {"skills": os.listdir("/opt/naim-skill-packages/skills")}
+        """)
+        other = self.package("other", {"skill.py": source})
+        launcher.prestart()
+        self.assertEqual(launcher.idle(), 1)
+        result = self.probe("", launcher=launcher, package=other)
+        self.assertEqual(result["data"], {"skills": ["other"]})
+
+    def test_package_folder_is_read_only(self):
+        result = self.probe("""
+            found = {}
+            folder = os.path.dirname(__file__)
+            for path in (os.path.join(folder, "note.txt"),
+                         os.path.join(os.path.dirname(folder), "note.txt")):
+                try:
+                    open(path, "w")
+                    found[path] = "writable"
+                except OSError:
+                    found[path] = "read-only"
+            return found
+        """, "import os")
+        self.assertEqual(set(result["data"].values()), {"read-only"},
+                         result)
+
+    def test_link_in_a_package_does_not_reach_host_files(self):
+        secret = self.root / "secret.txt"
+        secret.write_text("host-secret", encoding="utf-8")
+        source = "import os\n" + single_skill("probe", """
+            path = os.path.join(os.path.dirname(__file__), "secret")
+            try:
+                with open(path, encoding="utf-8") as stream:
+                    return {"text": stream.read()}
+            except OSError as error:
+                return {"error": type(error).__name__}
+        """)
+        package = self.package("probe", {"skill.py": source})
+        os.symlink(secret, package.directory / "secret")
+        result = self.probe("", package=package)
+        self.assertEqual(result["data"], {"error": "FileNotFoundError"})
+
+    def test_each_warm_sandbox_serves_one_run(self):
+        launcher = self.launcher()
+        body = """
+            found = sorted(os.listdir("/tmp"))
+            with open("/tmp/mark.txt", "w") as stream:
+                stream.write("run")
+            return {"tmp": found}
+        """
+        first = self.probe(body, "import os", launcher=launcher)
+        launcher.prestart()
+        second = self.probe(body, "import os", launcher=launcher)
+        self.assertEqual(first["data"], {"tmp": []})
+        self.assertEqual(second["data"], {"tmp": []})
+
+    def test_failed_package_copy_starts_the_run_cold(self):
+        launcher = self.launcher()
+        [sandbox] = launcher._idle
+
+        def fail(*_args, **_kwargs):
+            raise OSError("no space left on device")
+
+        with mock.patch.object(sandbox_module.shutil, "copytree", fail):
+            result = self.probe("""
+                return {"skills": os.listdir("/opt/naim-skill-packages/skills")}
+            """, "import os", launcher=launcher)
+        self.assertEqual(result["data"], {"skills": ["probe"]})
+        self.assertIsNotNone(sandbox.process.poll())
+        self.assertFalse(sandbox.folder.exists())
+
+    def test_stale_warm_folders_are_removed(self):
+        stale = Path(tempfile.mkdtemp(prefix=sandbox_module.WARM_PREFIX))
+        (stale / "probe").mkdir()
+        self.addCleanup(shutil.rmtree, stale, True)
+        BubblewrapLauncher.remove_stale_folders()
+        self.assertFalse(stale.exists())
+
+    def test_closed_launcher_starts_no_warm_sandbox(self):
+        launcher = BubblewrapLauncher(warm=2)
+        launcher.close()
+        launcher.prestart()
+        self.assertEqual(launcher.idle(), 0)
+        result = self.probe('return {"ok": True}', launcher=launcher)
+        self.assertEqual(result["data"], {"ok": True})
+        self.assertEqual(launcher.idle(), 0)
 
 
 @unittest.skipUnless(FILTER is not None, "libseccomp bindings are not available")
