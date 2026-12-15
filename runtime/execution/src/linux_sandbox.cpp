@@ -233,10 +233,12 @@ ProcessLaunch LinuxSandbox::Admit(const ProcessStartRequest &request) const {
                       "--die-with-parent",
                       "--cap-drop",
                       "ALL"};
-  // Native terminal sessions already own a fresh controlling PTY and session.
-  // A second setsid would remove job control from that private terminal.
-  if (request.mode == ProcessMode::Pipe)
-    launch.arguments.push_back("--new-session");
+  // No --new-session: the process transport already starts each process in
+  // its own session (a pipe process has no controlling terminal; a terminal
+  // process owns its private PTY), so TIOCSTI has no terminal to reach. With
+  // --new-session, bwrap moves the sandbox into a new session before its PID 1
+  // sets PR_SET_PDEATHSIG. A group stop in that window ended only the outer
+  // launcher, and the sandboxed command kept running.
   for (const auto &mount : scope_.runtime)
     launch.arguments.insert(
         launch.arguments.end(),
