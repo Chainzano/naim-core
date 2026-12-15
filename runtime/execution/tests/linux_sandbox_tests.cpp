@@ -110,6 +110,12 @@ int fixture(int argc, char **argv) {
     std::cout << "input:" << line << '\n';
     return 0;
   }
+  if (name == "group") {
+    // The group and session leaders are outside the sandbox PID namespace:
+    // the launcher. A stop of the launcher group then reaches the sandbox.
+    std::cout << "pgrp=" << ::getpgrp() << " sid=" << ::getsid(0) << '\n';
+    return ::getpgrp() == 0 && ::getsid(0) == 0 ? 0 : 104;
+  }
   if (name == "detached") {
     const auto child = ::fork();
     if (child < 0)
@@ -309,6 +315,15 @@ int main(int argc, char **argv) {
     }
     expect(!std::filesystem::exists(work / "readonly-effect"),
            "Observation changed the task copy");
+    request.arguments = {"--fixture", "group"};
+    launch = sandbox.Admit(request);
+    launch.output_path = scratch.root / "group-output";
+    {
+      ProcessSession process(launch);
+      expect(process.Wait(8s).exit_code == 0,
+             ("The sandbox left the launcher process group: " + output(process))
+                 .c_str());
+    }
     request.mode = ProcessMode::Terminal;
     request.arguments = {"--fixture", "terminal"};
     launch = sandbox.Admit(request);

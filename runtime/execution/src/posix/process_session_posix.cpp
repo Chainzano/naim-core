@@ -187,7 +187,9 @@ public:
       if (mode_ == ProcessMode::Terminal) {
         if (::setsid() < 0 || ::ioctl(child_output.Get(), TIOCSCTTY, 0) < 0)
           fail(errno);
-      } else if (::setpgid(0, 0) < 0) {
+      } else if (::setsid() < 0) {
+        // A new session without a controlling terminal: the process group
+        // is this PID, and no descendant can inject input into a terminal.
         fail(errno);
       }
       const auto in = mode_ == ProcessMode::Terminal ? child_output.Get()
