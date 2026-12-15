@@ -12,6 +12,7 @@
     "runtime/knowledge/Dockerfile": "knowledge-runtime",
     "runtime/maglev-service/Dockerfile.in": "maglev-service",
     "runtime/mcp/Dockerfile": "mcp",
+    "runtime/skill-runner/Dockerfile": "skill-runner",
     "runtime/skills/Dockerfile": "skills-runtime",
     "runtime/training-deps/Dockerfile.in": "training-python-deps",
     "runtime/training/Dockerfile": "training-runtime",
@@ -32,8 +33,6 @@
     "runtime/training/Dockerfile.executors": "Training test image on a digest-pinned base. It is not a plane runtime image.",
     "runtime/training/Dockerfile.framework": "Framework test image of the PR gate (scripts/ci/server-pr-gate.sh). It is not a plane runtime image.",
     "runtime/training/Dockerfile.speech-cuda": "Training test image. It is not a plane runtime image.",
-    "runtime/vllm/flash-next/Dockerfile": "vLLM variant on a pinned upstream image. No script, plane default or release step builds it.",
-    "runtime/skill-runner/Dockerfile": "Open gap: the desired-state renderer sets naim/skill-runner:dev in code, and the desired state has no field for this image. A release build alone does not reach planes. Remove this entry when the release builds the image and the plane refresh pins it.",
-    "naim/skill-runner:dev": "Open gap: see runtime/skill-runner/Dockerfile."
+    "runtime/vllm/flash-next/Dockerfile": "vLLM variant on a pinned upstream image. No script, plane default or release step builds it."
   }
 }

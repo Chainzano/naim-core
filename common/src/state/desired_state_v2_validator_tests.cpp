@@ -2528,6 +2528,45 @@ int desired_state_v2_validator_tests() {
       auto bad_tokens = with_programs;
       bad_tokens["skills"]["programs"]["model_authoring"] = {{"max_call_tokens", 512}};
       ExpectInvalid(bad_tokens, "skills-programs-call-tokens-too-small");
+      // skills.programs.runner_image: the runner image of the release. The
+      // default image is not written back.
+      Expect(!naim::DesiredStateV2Projector::Project(state)
+                      .at("skills")
+                      .at("programs")
+                      .contains("runner_image"),
+             "skills-programs: the projector does not write the default runner image");
+      const std::string release_runner = "registry.example/naim/skill-runner:abc123";
+      auto runner_image = with_programs;
+      runner_image["skills"]["programs"]["runner_image"] = release_runner;
+      const auto runner_image_state = RenderValid(runner_image, "skills-programs-runner-image");
+      Expect(FindInstance(runner_image_state, "skill-runner-programs").image == release_runner &&
+                 runner_image_state.skills->program_runner_image == release_runner,
+             "skills-programs: the runner uses skills.programs.runner_image");
+      const auto runner_image_restored =
+          naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(runner_image_state));
+      Expect(runner_image_restored.skills->program_runner_image == release_runner &&
+                 FindInstance(runner_image_restored, "skill-runner-programs").image ==
+                     release_runner &&
+                 naim::DesiredStateV2Projector::Project(runner_image_state)
+                         .at("skills").at("programs").at("runner_image") == release_runner,
+             "skills-programs: state JSON and projector keep runner_image");
+      auto idle_runner_image = runner_image;
+      idle_runner_image["skills"]["programs"]["enabled"] = false;
+      const auto idle_runner_state = RenderValid(idle_runner_image, "skills-programs-idle-image");
+      Expect(std::none_of(idle_runner_state.instances.begin(), idle_runner_state.instances.end(),
+                          [](const naim::InstanceSpec& instance) {
+                            return instance.role == naim::InstanceRole::SkillRunner;
+                          }) &&
+                 naim::DesiredStateV2Projector::Project(idle_runner_state)
+                         .at("skills").at("programs") ==
+                     json({{"enabled", false}, {"runner_image", release_runner}}),
+             "skills-programs: a runner_image without programs is kept and starts no runner");
+      auto empty_runner_image = with_programs;
+      empty_runner_image["skills"]["programs"]["runner_image"] = "";
+      ExpectInvalid(empty_runner_image, "skills-programs-empty-runner-image");
+      auto number_runner_image = with_programs;
+      number_runner_image["skills"]["programs"]["runner_image"] = 7;
+      ExpectInvalid(number_runner_image, "skills-programs-number-runner-image");
       // Plane services of service.get: kept by the renderer, the state JSON
       // and the projector; names unique, plain http URLs without a query.
       auto services = with_programs;

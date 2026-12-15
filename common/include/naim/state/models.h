@@ -426,11 +426,16 @@ struct InteractionSettings {
 };
 
 struct SkillsSettings {
+  static constexpr const char* kDefaultProgramRunnerImage = "naim/skill-runner:dev";
+
   bool enabled = false;
   std::vector<std::string> factory_skill_ids;
   // skills.programs.enabled: the plane runs program skills in its
   // skill-runner service.
   bool programs_enabled = false;
+  // skills.programs.runner_image: the image of the skill-runner service. The
+  // release refresh pins it to the release image.
+  std::string program_runner_image = kDefaultProgramRunnerImage;
   // skills.programs.model_authoring: the model may create program skills in
   // this plane. A model-created skill gets the plane binding effects that it
   // declares and that allowed_effects contains.

@@ -182,6 +182,7 @@ training_deps_tag="${18:-naim/training-python-deps:dev}"
 gpu_base_tag="${19:-naim/gpu-base-runtime:dev}"
 mcp_tag="${20:-naim/mcp:dev}"
 outbound_broker_tag="${21:-naim/outbound-broker:dev}"
+skill_runner_tag="${22:-naim/skill-runner:dev}"
 
 if [[ "${inference_only}" == yes ]]; then
   export NAIM_ENABLE_CEF_BROWSING=OFF
@@ -954,9 +955,15 @@ build_runtime_image -f "${image_context}/runtime/mcp/Dockerfile" -t "${mcp_tag}"
 echo "building ${outbound_broker_tag}"
 build_runtime_image -f "${image_context}/runtime/egress/Dockerfile" -t "${outbound_broker_tag}" "${image_context}"
 
+# The program skill executor of the plane (skills.programs.runner_image).
+# Python only, so it does not use the native build artifacts.
+echo "building ${skill_runner_tag}"
+build_runtime_image -f "${image_context}/runtime/skill-runner/Dockerfile" -t "${skill_runner_tag}" "${image_context}"
+
 echo "runtime images ready"
 echo "  mcp=${mcp_tag}"
 echo "  outbound_broker=${outbound_broker_tag}"
+echo "  skill_runner=${skill_runner_tag}"
 echo "  base=${base_tag}"
 echo "  gpu_base=${gpu_base_tag}"
 echo "  turboquant_build=${turboquant_build_dir}"
