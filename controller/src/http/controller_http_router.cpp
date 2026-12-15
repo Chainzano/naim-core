@@ -30,6 +30,7 @@
 #include "knowledge/knowledge_vault_http_service.h"
 #include "infra/controller_network_manager.h"
 #include "office/plane_office_call_turn.h"
+#include "office/plane_office_service.h"
 #include "office/plane_office_stream.h"
 #include "office/plane_office_transport.h"
 #include "knowledge/knowledge_vault_service.h"
@@ -1830,10 +1831,12 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                        ? request.path.substr(prefix.size())
                        : std::string();
           };
-          if (!trusted_runtime_sync &&
-              !auth_support_.AuthenticatePlaneRequest(store, request,
-                                                      *plane_name)
-                   .has_value() &&
+          const auto authenticated =
+              trusted_runtime_sync
+                  ? std::nullopt
+                  : auth_support_.AuthenticatePlaneRequest(store, request,
+                                                           *plane_name);
+          if (!trusted_runtime_sync && !authenticated.has_value() &&
               !(office_request &&
                 AuthenticateOfficeReader(store, request, *plane_name,
                                          office_suffix()))) {
@@ -1842,6 +1845,16 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                 json{{"status", "unauthorized"},
                      {"message", kPlaneCredentialMessage}},
                 {});
+          }
+          // An office approval decision: the office records the principal
+          // of the checked credential.
+          if (office_request && authenticated.has_value() &&
+              PlaneOfficeService::IsApprovalDecision(request.method,
+                                                     office_suffix())) {
+            return PlaneOfficeService().Proxy(
+                db_path_, *plane_name, request, office_suffix(),
+                PlaneOfficeService::DeciderOf(authenticated->first,
+                                              authenticated->second));
           }
         }
       } catch (const std::exception &error) {

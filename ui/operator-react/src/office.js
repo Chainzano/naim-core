@@ -552,7 +552,12 @@ export function describeEvent(event) {
       return {
         who: payload.id || "goal",
         text: `${payload.state || "changed"}${payload.question ? ` — ${clip(payload.question, 120)}` : ""}${payload.result ? ` — ${clip(payload.result, 120)}` : ""}`,
-        tone: payload.state === "failed" ? "danger" : payload.state === "needs_input" ? "attention" : "info",
+        tone:
+          payload.state === "failed"
+            ? "danger"
+            : payload.state === "needs_input" || payload.state === "waiting_approval"
+              ? "attention"
+              : "info",
       };
     default:
       return null;

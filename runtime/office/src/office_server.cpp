@@ -25,6 +25,8 @@ namespace {
 using nlohmann::json;
 
 constexpr std::size_t kMaxGoalChars = 64000;
+// owner and origin_ref of a goal, decided_by of an approval.
+constexpr std::size_t kMaxClientRefChars = 128;
 constexpr int kMaxEventWaitMs = 25000;
 // The office writes its summary into the runtime status file at this interval.
 constexpr auto kStatusRefreshInterval = std::chrono::seconds(15);
@@ -40,6 +42,22 @@ void SignalHandler(int) {
 std::string RequiredText(const json& body, const char* field, std::size_t limit) {
   if (!body.is_object() || !body.contains(field) || !body.at(field).is_string() ||
       body.at(field).get_ref<const std::string&>().empty()) {
+    throw OfficeApiError(400, "invalid_request", std::string(field) + " must be a text");
+  }
+  const auto& text = body.at(field).get_ref<const std::string&>();
+  if (text.size() > limit) {
+    throw OfficeApiError(400, "invalid_request",
+                         std::string(field) + " is longer than " + std::to_string(limit));
+  }
+  return text;
+}
+
+// An optional text field: empty when the field is not there.
+std::string OptionalText(const json& body, const char* field, std::size_t limit) {
+  if (!body.is_object() || !body.contains(field) || body.at(field).is_null()) {
+    return {};
+  }
+  if (!body.at(field).is_string()) {
     throw OfficeApiError(400, "invalid_request", std::string(field) + " must be a text");
   }
   const auto& text = body.at(field).get_ref<const std::string&>();
@@ -220,7 +238,14 @@ HttpResponse OfficeServer::HandleGet(const std::vector<std::string>& parts,
       events = store_.Events(after, limit);
     }
     const auto last = events.empty() ? after : events.back().at("seq").get<std::int64_t>();
-    return Json(200, {{"events", events}, {"last_seq", last}});
+    json result{{"events", events}, {"last_seq", last}};
+    // Events after `after` were removed (the office keeps about 20000): the
+    // client must read the state again.
+    if (const auto first = store_.FirstSeq(); after > 0 && first > after + 1) {
+      result["gap"] = true;
+      result["oldest_seq"] = first;
+    }
+    return Json(200, result);
   }
   if (parts.size() == 3 && section == "log") {
     return Json(200, {{"log", store_.Log(QueryInt(request, "limit", 200, 1, 2000))}});
@@ -356,6 +381,8 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
       origin = "api";
     }
     const auto text = RequiredText(body, "text", kMaxGoalChars);
+    const auto owner = OptionalText(body, "owner", kMaxClientRefChars);
+    const auto origin_ref = OptionalText(body, "origin_ref", kMaxClientRefChars);
     const auto result_schema = GoalResultSchema(body);
     const auto tasks = GoalTasks(body);
     // A soft limit: the count and the new goal are not one transaction, so
@@ -366,7 +393,7 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
                            "the office has " + std::to_string(max_open_goals) +
                                " open goals; wait until a goal ends");
     }
-    return Json(201, store_.CreateGoal(text, origin, result_schema, tasks));
+    return Json(201, store_.CreateGoal(text, origin, result_schema, tasks, owner, origin_ref));
   }
   if (parts.size() == 3 && section == "agents") {
     const auto added = store_.AddAgent(OfficeRosterRequest::ForNewAgent(body));
@@ -407,13 +434,17 @@ HttpResponse OfficeServer::HandlePost(const std::vector<std::string>& parts,
     return Json(200, *store_.Goal(parts[3]));
   }
   if (parts.size() == 5 && section == "goals" && parts[4] == "cancel") {
-    if (!store_.CancelGoal(parts[3])) {
+    if (!store_.CancelGoal(parts[3], "user")) {
       throw OfficeApiError(409, "goal_not_active", "the goal is not active");
     }
     return Json(200, *store_.Goal(parts[3]));
   }
   if (parts.size() == 4 && section == "approvals") {
-    const auto approval = store_.DecideApproval(parts[3], RequiredText(body, "decision", 16));
+    // The controller writes decided_by from the checked credential; it
+    // replaces a value of the client.
+    const auto approval =
+        store_.DecideApproval(parts[3], RequiredText(body, "decision", 16),
+                              OptionalText(body, "decided_by", kMaxClientRefChars));
     if (approval.is_null()) {
       throw OfficeApiError(409, "approval_not_pending", "the approval is not pending");
     }

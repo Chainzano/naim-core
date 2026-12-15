@@ -24,7 +24,7 @@ void OfficeReflection::CancelStaleGoal(const std::string& origin) {
   const auto last = store_.LastGoalOfOrigin(origin);
   if (last && IsOpen(*last) &&
       OfficeStore::NowMs() - last->at("created_at").get<std::int64_t>() > kMaxGoalAgeMs) {
-    store_.CancelGoal(last->at("id").get<std::string>());
+    store_.CancelGoal(last->at("id").get<std::string>(), "expired");
   }
 }
 

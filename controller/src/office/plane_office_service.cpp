@@ -70,10 +70,39 @@ std::optional<std::string> PlaneOfficeService::BuildUpstreamPath(
   return path;
 }
 
+namespace {
+constexpr std::size_t kMaxDeciderChars = 128;
+}  // namespace
+
+bool PlaneOfficeService::IsApprovalDecision(const std::string& method,
+                                            const std::string& path_suffix) {
+  static const std::string kPrefix = "/approvals/";
+  // The office ignores a slash at the end of a path.
+  auto path = path_suffix;
+  while (path.size() > kPrefix.size() && path.ends_with('/')) {
+    path.pop_back();
+  }
+  return method == "POST" && path.starts_with(kPrefix) && path.size() > kPrefix.size() &&
+         path.find('/', kPrefix.size()) == std::string::npos;
+}
+
+std::string PlaneOfficeService::DeciderOf(const naim::UserRecord& user,
+                                          const naim::AuthSessionRecord& session) {
+  if (session.session_kind == "service" && !session.principal_id.empty()) {
+    // The office keeps at most 128 characters.
+    return ("service:" + session.principal_id).substr(0, kMaxDeciderChars);
+  }
+  if (session.session_kind != "secured_ssh" && user.id > 0) {
+    return "user:" + std::to_string(user.id);
+  }
+  return {};
+}
+
 HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
                                        const std::string& plane_name,
                                        const HttpRequest& request,
-                                       const std::string& path_suffix) const {
+                                       const std::string& path_suffix,
+                                       const std::string& decided_by) const {
   if (request.method != "GET" && request.method != "POST") {
     return JsonResponse(405, "method_not_allowed", "the office accepts only GET and POST");
   }
@@ -108,9 +137,21 @@ HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
   if (!target->route_via_hostd_proxy) {
     headers.emplace_back("Authorization", "Bearer " + *token);
   }
+  std::string body = request.body;
+  if (IsApprovalDecision(request.method, path_suffix)) {
+    auto decision = nlohmann::json::parse(request.body, nullptr, false);
+    if (decision.is_object()) {
+      if (decided_by.empty()) {
+        decision.erase("decided_by");
+      } else {
+        decision["decided_by"] = decided_by;
+      }
+      body = decision.dump();
+    }
+  }
   try {
     return PlaneSkillsTargetResolver::SendPlaneLocalRequest(
-        db_path, plane_name, *target, request.method, *upstream_path, request.body, headers,
+        db_path, plane_name, *target, request.method, *upstream_path, body, headers,
         kOfficeRequestTimeoutMs, "office");
   } catch (const std::exception& error) {
     return JsonResponse(503, "office_unavailable",

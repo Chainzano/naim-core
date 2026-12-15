@@ -1002,6 +1002,104 @@ void DangerousRulesAndInbox() {
   std::filesystem::remove(path);
 }
 
+// Stage 6 of the proactive UX plan: a goal waits for its approvals, an old
+// approval or question ends with a typed "no answer", a cancel keeps its
+// reason, a goal keeps its client fields and an approval its decider.
+void ApprovalWaitAndExpiry() {
+  const auto path = TempDb("expiry");
+  const auto config = TestConfig();
+  {
+    OfficeStore store(path);
+    store.SyncRoles(config.CatalogRoles());
+    const auto goal = store.CreateGoal(
+        "Clean the host", "maglev", nullptr,
+        json::array({{{"key", "clean"}, {"title", "Clean"}, {"goal", "clean"},
+                      {"role", "operator"}}}),
+        "owner-1", "chat:42/turn:7");
+    const auto goal_id = goal.at("id").get<std::string>();
+    Expect(goal.at("state") == "running" && goal.at("owner") == "owner-1" &&
+               goal.at("origin_ref") == "chat:42/turn:7",
+           "the goal lost its client fields");
+    const auto lease = store.LeaseNextTask(4, 30);
+    Expect(lease.has_value(), "the operator task was not leased");
+    const auto agent = lease->agent.at("id").get<std::string>();
+    const auto task_id = lease->task.at("id").get<std::string>();
+    const auto state_of_goal = [&] { return store.Goal(goal_id)->at("state").get<std::string>(); };
+    const auto action_of = [&](const json& action) {
+      for (const auto& item : store.Actions("", 100)) {
+        if (item.at("id") == action.at("id")) return item;
+      }
+      throw std::runtime_error("office_runtime_tests: no action");
+    };
+
+    const auto first = store.CreateAction(lease->task, agent, "file_delete", "dangerous",
+                                          {{"path", "/tmp/a"}}, "awaiting_user", "", "");
+    const auto first_approval = store.CreateApproval(
+        "action", first.at("id").get<std::string>(), goal_id, "Delete /tmp/a", "");
+    const auto second = store.CreateAction(lease->task, agent, "file_delete", "dangerous",
+                                           {{"path", "/tmp/b"}}, "awaiting_user", "", "");
+    const auto second_approval = store.CreateApproval(
+        "action", second.at("id").get<std::string>(), goal_id, "Delete /tmp/b", "");
+    Expect(state_of_goal() == "waiting_approval", "a goal with a pending approval did not wait");
+    store.SetGoalState(goal_id, "running");
+    Expect(state_of_goal() == "waiting_approval",
+           "a goal set to running did not keep waiting for its approval");
+
+    const auto decided = store.DecideApproval(first_approval.at("id").get<std::string>(),
+                                              "approve", "user:7");
+    Expect(decided.at("state") == "approved" && decided.at("decided_by") == "user:7",
+           "the approval did not record its decider");
+    Expect(state_of_goal() == "waiting_approval",
+           "a goal with one more pending approval did not keep waiting");
+    Expect(store.ExpireApprovals(60LL * 60 * 1000) == 0, "a new approval expired");
+    Expect(store.ExpireApprovals(-1000) == 1, "the old approval did not expire");
+    const auto expired = store.Approvals(false);
+    const auto expired_row = std::find_if(expired.begin(), expired.end(), [&](const json& row) {
+      return row.at("id") == second_approval.at("id");
+    });
+    Expect(expired_row != expired.end() && expired_row->at("state") == "expired" &&
+               expired_row->at("decided_by") == "expiry",
+           "the old approval has no expired state");
+    const auto refused = action_of(second);
+    Expect(refused.at("state") == "refused" && refused.at("policy") == "approval expired" &&
+               refused.at("reason").get<std::string>().find("No answer") != std::string::npos,
+           "the action of the expired approval was not refused with a typed reason");
+    Expect(action_of(first).at("state") == "approved", "the approved action changed");
+    Expect(state_of_goal() == "running", "the goal did not run again after its approvals");
+
+    store.AskUser(goal_id, task_id, "Which folder is safe?");
+    Expect(state_of_goal() == "needs_input", "the question did not reach the user");
+    Expect(store.ExpireQuestions(60LL * 60 * 1000) == 0, "a new question expired");
+    Expect(store.ExpireQuestions(-1000) == 1, "the old question did not expire");
+    const auto after = *store.Goal(goal_id);
+    Expect(after.at("state") == "running" && after.at("question").is_null() &&
+               after.at("question_at") == 0,
+           "the goal did not go on after the expired question");
+    bool typed_answer = false;
+    bool expired_event = false;
+    for (const auto& event : store.Events(0, 1000)) {
+      const auto& payload = event.at("payload");
+      typed_answer = typed_answer || (event.at("kind") == "message" &&
+                                      payload.value("kind", "") == "answer" &&
+                                      payload.value("to", "") == agent &&
+                                      payload.value("text", "").starts_with("No answer"));
+      expired_event = expired_event || (event.at("kind") == "goal" &&
+                                        payload.value("expired", false));
+    }
+    Expect(typed_answer && expired_event, "the agent did not get the typed no answer");
+
+    Expect(store.CancelGoal(goal_id, "user"), "the goal was not cancelled");
+    Expect(store.Goal(goal_id)->at("cancel_reason") == "user",
+           "the cancel did not keep its reason");
+    const auto old_id = store.CreateGoal("Old goal", "test").at("id").get<std::string>();
+    Expect(store.CancelOldGoals(-1000) == 1 &&
+               store.Goal(old_id)->at("cancel_reason") == "age_limit",
+           "the age limit did not keep its reason");
+    Expect(store.FirstSeq() == 1, "the first kept event is not the first event");
+  }
+  std::filesystem::remove(path);
+}
+
 void FullCycle() {
   const auto path = TempDb("cycle");
   naim::office::OfficeRuntimeConfig config;
@@ -1016,6 +1114,8 @@ void FullCycle() {
   server.scheduler().Start();
 
   Call(server, "GET", "/health", nullptr, 200, "");
+  Call(server, "POST", "/v1/office/goals",
+       {{"text", "Too long owner"}, {"owner", std::string(129, 'x')}}, 400);
   Call(server, "GET", "/v1/office", nullptr, 401, "");
   Call(server, "GET", "/v1/office", nullptr, 401, "wrong-token");
   Call(server, "POST", "/v1/office/goals", json::object(), 400);
@@ -2058,6 +2158,55 @@ void PruneEndedGoals() {
 }
 }  // namespace
 
+// Stage 6: the office reports a gap when a client resumes after events
+// that it removed, and it records the decider that the controller sends.
+void EventGapAndDecider() {
+  const auto path = TempDb("gap");
+  {
+    naim::office::OfficeRuntimeConfig config;
+    config.plane_name = "office-test";
+    config.plane_runtime_token = kTestToken;
+    config.db_path = path;
+    config.office = TestConfig();
+    naim::office::OfficeServer server(std::move(config), std::make_unique<ScriptedModel>(),
+                                      std::make_unique<NoReflectionTools>());
+    const auto goal = Call(server, "POST", "/v1/office/goals",
+                           {{"text", "Gap goal"}, {"owner", "owner-1"}, {"origin_ref", "ref-1"}},
+                           201);
+    Expect(goal.at("owner") == "owner-1" && goal.at("origin_ref") == "ref-1",
+           "the API did not keep the client fields");
+    const auto goal_id = goal.at("id").get<std::string>();
+    auto approval = server.store().CreateApproval("role", "auditor", goal_id, "New role", "");
+    server.store().CreateApproval("role", "writer", goal_id, "Second role", "");
+    {
+      OfficeDatabase db(path);
+      db.Exec("DELETE FROM events WHERE seq <= 1");
+    }
+    const auto gap = Call(server, "GET", "/v1/office/events?after=0");
+    Expect(!gap.contains("gap"), "a new client got a gap");
+    const auto kept = Call(server, "GET", "/v1/office/events?after=1");
+    Expect(!kept.contains("gap"), "a client after the removed event got a gap");
+    {
+      OfficeDatabase db(path);
+      db.Exec("DELETE FROM events WHERE seq <= 2");
+    }
+    const auto lost = Call(server, "GET", "/v1/office/events?after=1");
+    Expect(lost.value("gap", false) && lost.at("oldest_seq") == 3,
+           "a client that lost events got no gap");
+    const auto decided =
+        Call(server, "POST", "/v1/office/approvals/" + approval.at("id").get<std::string>(),
+             {{"decision", "reject"}, {"decided_by", "service:sa-1"}});
+    Expect(decided.at("decided_by") == "service:sa-1" && decided.at("state") == "rejected",
+           "the office did not record the decider");
+    Expect(Call(server, "GET", "/v1/office/goals/" + goal_id).at("state") == "planning",
+           "a planning goal changed its state for a role approval");
+    Call(server, "POST", "/v1/office/goals/" + goal_id + "/cancel", json::object());
+    Expect(Call(server, "GET", "/v1/office/goals/" + goal_id).at("cancel_reason") == "user",
+           "the API cancel did not keep its reason");
+  }
+  std::filesystem::remove(path);
+}
+
 int office_runtime_tests() {
   LeasesAndRestart();
   AppTasksAndPriority();
@@ -2068,6 +2217,8 @@ int office_runtime_tests() {
   MessagesAndLoops();
   EffectRules();
   DangerousRulesAndInbox();
+  ApprovalWaitAndExpiry();
+  EventGapAndDecider();
   FullCycle();
   GoalTasksAndResultSchema();
   GoalCards();

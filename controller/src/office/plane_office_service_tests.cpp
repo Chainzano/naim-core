@@ -55,6 +55,37 @@ void UpstreamPaths() {
          "a query value with separators must be refused");
 }
 
+void ApprovalDeciders() {
+  Expect(PlaneOfficeService::IsApprovalDecision("POST", "/approvals/approval-4") &&
+             PlaneOfficeService::IsApprovalDecision("POST", "/approvals/approval-4/"),
+         "a decision path must be an approval decision, also with a slash at the end");
+  for (const auto& [method, path] : std::vector<std::pair<std::string, std::string>>{
+           {"GET", "/approvals/approval-4"},
+           {"POST", "/approvals/"},
+           {"POST", "/approvals/a/b"},
+           {"POST", "/goals/goal-1/answer"}}) {
+    Expect(!PlaneOfficeService::IsApprovalDecision(method, path),
+           "an other request is not an approval decision: " + method + " " + path);
+  }
+  naim::UserRecord user;
+  naim::AuthSessionRecord session;
+  session.session_kind = "service";
+  session.principal_id = "sa-1";
+  Expect(PlaneOfficeService::DeciderOf(user, session) == "service:sa-1",
+         "a service account must decide as service:<id>");
+  session.principal_id = std::string(300, 'p');
+  Expect(PlaneOfficeService::DeciderOf(user, session).size() == 128,
+         "a long decider must fit the office record");
+  session = {};
+  session.session_kind = "web";
+  user.id = 7;
+  Expect(PlaneOfficeService::DeciderOf(user, session) == "user:7",
+         "a stored user must decide as user:<id>");
+  session.session_kind = "secured_ssh";
+  Expect(PlaneOfficeService::DeciderOf(user, session).empty(),
+         "a secured SSH session has no named principal");
+}
+
 void ProxyErrors() {
   const auto db_path =
       (std::filesystem::temp_directory_path() / "naim-plane-office-service-tests.sqlite").string();
@@ -426,6 +457,23 @@ void OfficeStreams() {
   }
   {
     ScriptedOffice office;
+    office.Answer(200, {{"agents", nlohmann::json::array()}});
+    office.Answer(200, {{"events", {{{"seq", 30}, {"kind", "task"}}}},
+                        {"last_seq", 30},
+                        {"gap", true},
+                        {"oldest_seq", 30}});
+    office.Answer(200, {{"agents", {"b"}}});
+    office.Answer(200, {{"events", nlohmann::json::array()}, {"last_seq", 30}});
+    RecordingSink sink(2);
+    PlaneOfficeStream().Run(office, sink, 4);
+    Expect(sink.frames.size() == 4 &&
+               sink.frames[1] == R"(4 office.gap {"after":4,"oldest_seq":30})" &&
+               sink.frames[2] == R"(30 office.task {"kind":"task","seq":30})" &&
+               sink.frames[3] == R"(30 office.state {"agents":["b"]})",
+           "a lost range of events must send a gap and then the state");
+  }
+  {
+    ScriptedOffice office;
     office.Answer(404, {{"status", "error"}, {"error", {{"code", "office_disabled"}}}});
     RecordingSink sink(5);
     PlaneOfficeStream().Run(office, sink, 0);
@@ -449,6 +497,7 @@ void OfficeStreams() {
 
 int plane_office_service_tests() {
   UpstreamPaths();
+  ApprovalDeciders();
   ProxyErrors();
   OfficeTurns();
   OfficeCallTurns();

@@ -36,7 +36,8 @@ struct OfficeMessageResult {
 //
 // Task states: waiting (dependencies or role approval), ready, leased,
 // waiting_action, waiting_answer, done, failed, blocked, cancelled.
-// Goal states: planning, running, merging, needs_input, done, failed,
+// Goal states: planning, running, waiting_approval (a pending approval of
+// the user), merging, needs_input, done, failed,
 // cancelled. Agent states: idle, working, waiting, stopped.
 class OfficeStore final {
  public:
@@ -93,11 +94,17 @@ class OfficeStore final {
   // `result_schema`: null or the JSON schema of the result. `tasks`: an empty
   // array, or the tasks of the goal in the AddTasks format; then the goal
   // starts without the plan of the orchestrator.
+  // `owner` and `origin_ref` (optional, at most 128 characters) let the
+  // client map the goal to its user and to its own record.
   nlohmann::json CreateGoal(const std::string& text, const std::string& origin,
                             const nlohmann::json& result_schema = nullptr,
-                            const nlohmann::json& tasks = nlohmann::json::array());
+                            const nlohmann::json& tasks = nlohmann::json::array(),
+                            const std::string& owner = std::string(),
+                            const std::string& origin_ref = std::string());
   std::optional<nlohmann::json> Goal(const std::string& id);
   nlohmann::json Goals(int limit);
+  // A goal set to running waits (waiting_approval) while it has a pending
+  // approval.
   void SetGoalState(const std::string& id, const std::string& state,
                     const std::optional<std::string>& result = std::nullopt);
   void CountGoalFailure(const std::string& id, int max_failures);
@@ -106,7 +113,11 @@ class OfficeStore final {
   void AskUser(const std::string& goal_id, const std::string& task_id,
                const std::string& question);
   bool AnswerGoal(const std::string& goal_id, const std::string& text);
-  bool CancelGoal(const std::string& id);
+  // A question older than `max_age_ms` gets a typed "no answer": the task
+  // goes on without the answer. It returns the number of such questions.
+  int ExpireQuestions(std::int64_t max_age_ms);
+  // `reason`: user, age_limit or expired (goals.cancel_reason).
+  bool CancelGoal(const std::string& id, const std::string& reason = "user");
   // Cancels the open goals older than `max_age_ms`. Returns their number. The
   // reflection goals have their own age limit (OfficeReflection).
   int CancelOldGoals(std::int64_t max_age_ms);
@@ -258,7 +269,13 @@ class OfficeStore final {
                                 const std::string& goal_id, const std::string& summary,
                                 const std::string& check_reason);
   nlohmann::json Approvals(bool pending_only);
-  nlohmann::json DecideApproval(const std::string& id, const std::string& decision);
+  // `decided_by`: the principal that the controller checked (for example
+  // user:<id> or service:<id>), empty when the request had none.
+  nlohmann::json DecideApproval(const std::string& id, const std::string& decision,
+                                const std::string& decided_by = std::string());
+  // A pending approval older than `max_age_ms` gets the state expired; its
+  // action is refused and its role is not given. It returns the number.
+  int ExpireApprovals(std::int64_t max_age_ms);
 
   // The next orchestrator job: check (dangerous action), question, plan, or
   // merge.
@@ -266,6 +283,9 @@ class OfficeStore final {
 
   nlohmann::json Events(std::int64_t after, int limit);
   std::int64_t LastSeq();
+  // The oldest kept event, 0 when there is none. A client that resumes after
+  // a sequence before FirstSeq() - 1 lost events (gap).
+  std::int64_t FirstSeq();
   // Waits until an event after `after` exists or the time ends.
   void WaitForEvents(std::int64_t after, int wait_ms);
   nlohmann::json Log(int limit);
@@ -309,7 +329,20 @@ class OfficeStore final {
   void SetAgentLocked(const std::string& id, const std::string& state,
                       const std::optional<std::string>& task_id, const std::string& room);
   void FailGoalLocked(const std::string& id, const std::string& reason);
-  bool CancelGoalLocked(const std::string& id);
+  bool CancelGoalLocked(const std::string& id, const std::string& reason);
+  // waiting_approval while the goal has a pending approval, else running.
+  std::string ResumedGoalStateLocked(const std::string& goal_id);
+  // A running goal with a new pending approval waits for it.
+  void MarkGoalWaitingLocked(const std::string& goal_id);
+  // A waiting goal without pending approvals runs again.
+  void ResumeGoalAfterApprovalLocked(const std::string& goal_id);
+  // Ends a pending approval: approved, rejected or expired.
+  void SettleApprovalLocked(const nlohmann::json& approval, const std::string& state,
+                            const std::string& decided_by);
+  // Gives the text to the task that asked the question of the goal and
+  // lets the goal go on. `marker` goes into the goal event.
+  void ResolveQuestionLocked(const nlohmann::json& goal, const std::string& text,
+                             const std::string& marker);
   std::string NextIdLocked(const std::string& prefix);
   // A new free agent of `role`, with its event.
   nlohmann::json CreateAgentLocked(const std::string& role, const std::string& home_role,
