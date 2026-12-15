@@ -139,7 +139,7 @@ void TestReleasedPublicReadsAndNoDirectFallback() {
   expected = {{"kind", "public.search"}, {"query", query}, {"searchKind", "images"}, {"limit", 12}};
   response = {{"results", json::array({
       {{"url", "https://example.com/sign.png"}, {"source_url", "https://example.org/signs"},
-       {"title", "Signs"}, {"snippet", "Public signs"},
+       {"title", "Signs"}, {"snippet", "Public signs"}, {"published", "Sun, 13 Dec 2026 02:00:00 GMT"},
        {"readAuthorization", {{"reference", "image-reference"}}},
        {"sourceReadAuthorization", {{"reference", "source-reference"}}}},
       {{"url", "http://127.0.0.1/sign.png"}, {"source_url", "https://example.org/signs"}}
@@ -150,6 +150,8 @@ void TestReleasedPublicReadsAndNoDirectFallback() {
              search.at("egress_read_authorizations").size() == 2 &&
              !search.at("results").front().contains("readAuthorization"),
          "Image/source references must remain separate from public result text and unsafe rows");
+  Expect(search.at("results").front().at("published_at") == "Sun, 13 Dec 2026 02:00:00 GMT",
+         "A broker publication date must reach the search result");
   Expect(refused([&] { (void)server.HandleSearchPayload({{"query", query}, {"limit", true},
       {"egress_authorization", authority}}); }) && calls == 1,
          "A boolean must not be converted to a numeric search limit");

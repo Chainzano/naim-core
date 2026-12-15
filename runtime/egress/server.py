@@ -14,7 +14,7 @@ import sqlite3
 import socket
 import threading
 import time
-import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from policy import Denied, ReleasePolicy, canonical, digest, load_issuers, parse_document, public_url
+from search import merge, web_requests
 from transport import PublicReader
 
 
@@ -339,17 +340,11 @@ class Broker:
             document = self.read("https://www.bing.com/images/search?" + urlencode({"q": query, "adlt": "moderate"}), release)
             parser = ImageResults()
             parser.feed(document.body.decode("utf-8", errors="replace"))
-            rows = parser.rows
+            rows = [dict(row, title=unescape(str(row["title"])), snippet=unescape(str(row["snippet"])))
+                    for row in parser.rows]
+            failed = 0
         else:
-            document = self.read("https://www.bing.com/search?" + urlencode({"format": "rss", "q": query}), release)
-            # ElementTree does not fetch external entities. Bound transport
-            # limits input size before the parser receives bytes.
-            try:
-                root = ET.fromstring(document.body)
-            except ET.ParseError as failure:
-                raise Denied("invalid_search_response") from failure
-            rows = [{"url": item.findtext("link", ""), "title": item.findtext("title", ""),
-                     "snippet": item.findtext("description", "")} for item in root.findall("./channel/item")]
+            rows, failed = self.search_web(query, release)
         results, seen = [], set()
         for row in rows:
             try:
@@ -362,12 +357,41 @@ class Broker:
                 continue
             seen.add(url)
             row["url"] = url
-            row["title"] = unescape(str(row["title"]))[:300]
-            row["snippet"] = unescape(str(row["snippet"]))[:1200]
+            row["title"] = str(row["title"])[:300]
+            row["snippet"] = str(row["snippet"])[:1200]
+            if row.get("published"):
+                row["published"] = str(row["published"])[:64]
+            else:
+                row.pop("published", None)
             results.append(row)
             if len(results) == operation["limit"]:
                 break
-        return {"results": results, "backend": "naim-egress-bing", "searchKind": operation["searchKind"]}
+        # failedProviders: the count of providers that gave no rows because
+        # of an error. No provider name or error text is returned.
+        return {"results": results, "backend": "naim-egress-search", "searchKind": operation["searchKind"],
+                "failedProviders": failed}
+
+    def search_web(self, query, release):
+        # The fixed providers are read in parallel: the request deadline of the
+        # server is 25 s and each read can use 20 s. A provider that fails or
+        # returns an invalid body is skipped; all must fail to fail the search.
+        # Other exceptions are defects and stop the search.
+        providers = web_requests(query)
+        with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+            futures = [pool.submit(self.read, provider.url, release) for provider in providers]
+            provider_rows, failures = [], []
+            for future, provider in zip(futures, providers):
+                try:
+                    provider_rows.append((provider.parse(future.result().body), provider.needs_terms))
+                except (Denied, OSError) as failure:
+                    failures.append(failure)
+                    provider_rows.append(([], provider.needs_terms))
+        # A cancelled or changed release stops the search, whatever the
+        # providers returned.
+        self.assert_active(release)
+        if len(failures) == len(providers):
+            raise failures[0]
+        return merge(query, provider_rows), len(failures)
 
 
 class Server(ThreadingHTTPServer):
