@@ -105,6 +105,24 @@ describe("plane program skills", () => {
       .toEqual({ enabled: true, model_authoring: { enabled: false, allowed_effects: ["read", "device"] } });
   });
 
+  it("keeps the runner image of the plane, also while program skills are off", () => {
+    const image = "registry.example/naim/skill-runner:abc123";
+    const restored = buildPlaneFormStateFromDesiredStateV2({
+      ...buildDesiredStateV2FromForm(skillsForm({ programsEnabled: true })),
+      skills: { enabled: true, programs: { enabled: true, runner_image: image } },
+    });
+    expect(restored.programsRunnerImage).toBe(image);
+    expect(buildDesiredStateV2FromForm(restored).skills.programs).toEqual({ enabled: true, runner_image: image });
+    expect(buildDesiredStateV2FromForm({ ...restored, programsEnabled: false }).skills.programs)
+      .toEqual({ enabled: false, runner_image: image });
+    expect(buildDesiredStateV2FromForm({ ...restored, modelAuthoringEnabled: false }).skills.programs)
+      .toEqual({
+        enabled: true,
+        runner_image: image,
+        model_authoring: { enabled: false, allowed_effects: ["read", "device"] },
+      });
+  });
+
   it("writes no programs object without program skills or without Skills", () => {
     expect(buildDesiredStateV2FromForm(skillsForm()).skills.programs).toBeUndefined();
     expect(buildDesiredStateV2FromForm(skillsForm({ skillsEnabled: false, programsEnabled: true })).skills)

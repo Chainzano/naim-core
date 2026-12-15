@@ -144,6 +144,17 @@ describe("plane editor save of a stored plane", () => {
     expect(result.desiredState.skills).toEqual(storedPlane().skills);
   });
 
+  it("program skills switched off keep the release runner image", () => {
+    const stored = storedPlane();
+    stored.skills.programs.runner_image = "registry.example/naim/skill-runner:abc123";
+    const off = save(openEditor(stored), { programsEnabled: false });
+    expect(off.patch).toEqual({ skills: { programs: { enabled: false } } });
+    expect(off.desiredState.skills.programs.runner_image).toBe("registry.example/naim/skill-runner:abc123");
+    const on = save(openEditor(off.desiredState), { programsEnabled: true });
+    expect(on.patch).toEqual({ skills: { programs: { enabled: true } } });
+    expect(on.desiredState.skills.programs.runner_image).toBe("registry.example/naim/skill-runner:abc123");
+  });
+
   it("a switched-on feature gets the form values", () => {
     const result = save(openEditor(storedPlane()), { browsingEnabled: true });
     expect(Object.keys(result.patch)).toEqual(["webgateway"]);

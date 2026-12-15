@@ -284,9 +284,14 @@ when the built-in text changes, so an operator version stays current until then.
 
 - `factory_skill_ids[]` is valid only when `skills.enabled=true`
 - items must be unique non-empty strings
-- `programs` is an object with the optional fields `enabled` (boolean) and `model_authoring`;
-  `programs.enabled=true` requires `skills.enabled=true` and adds the plane service
-  `skill-runner-<plane>` (see "Plane skill runner")
+- `programs` is an object with the optional fields `enabled` (boolean), `runner_image`,
+  `model_authoring` and `services`; `programs.enabled=true` requires `skills.enabled=true` and
+  adds the plane service `skill-runner-<plane>` (see "Plane skill runner")
+- `programs.runner_image` is a non-empty string, default `naim/skill-runner:dev`: the image of
+  `skill-runner-<plane>`. It is kept while programs are off. The controller projection and the
+  state JSON omit the default; the plane editor keeps the value. The release refresh sets it to the release image
+  (`<registry>/naim/skill-runner:<sha>`) in each plane with `skills.programs.enabled=true`,
+  when the field is empty or names a NAIM `skill-runner` image; a custom image stays.
 - `programs.model_authoring` is an object with the optional fields `enabled` (boolean, default
   `true`), `allowed_effects` (unique values of `read`, `write`, `network` and `device`, default
   `["read", "device"]`) and `max_call_tokens` (integer 1024 to 16384, default 8192: the
@@ -329,7 +334,9 @@ interaction direct proxy uses the same token.
 With `skills.programs.enabled=true` the renderer adds `skill-runner-<plane>` on the node of
 `skills-<plane>`:
 
-- image `naim/skill-runner:dev` (hostd builds `runtime/skill-runner/Dockerfile`), command
+- image `skills.programs.runner_image` (default `naim/skill-runner:dev`: hostd builds
+  `runtime/skill-runner/Dockerfile`; the release builds and pushes `skill-runner` for amd64 and
+  arm64), command
   `python3 -m naim_skill_runner serve --host 0.0.0.0 --port 18140`, published port
   `127.0.0.1:<23000 + hash % 1000>`, `mem_limit` 2048 MiB, no disks. The port base 23000 is below
   the ranges of the other plane services (skills 24000-33999, webgateway from 34000), so a runner

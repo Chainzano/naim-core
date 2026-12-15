@@ -197,8 +197,14 @@ json StateJsonSettingsCodecs::ToJson(const SkillsSettings& skills) {
       skills.model_authoring_enabled == defaults.model_authoring_enabled &&
       skills.model_authoring_allowed_effects == defaults.model_authoring_allowed_effects &&
       skills.model_authoring_max_call_tokens == defaults.model_authoring_max_call_tokens;
-  if (skills.programs_enabled || !authoring_default || !skills.program_services.empty()) {
+  const bool runner_image_default =
+      skills.program_runner_image == SkillsSettings::kDefaultProgramRunnerImage;
+  if (skills.programs_enabled || !authoring_default || !skills.program_services.empty() ||
+      !runner_image_default) {
     result["programs"] = json{{"enabled", skills.programs_enabled}};
+    if (!runner_image_default) {
+      result["programs"]["runner_image"] = skills.program_runner_image;
+    }
     if (!authoring_default) {
       result["programs"]["model_authoring"] =
           json{{"enabled", skills.model_authoring_enabled},
@@ -507,6 +513,7 @@ SkillsSettings StateJsonSettingsCodecs::SkillsSettingsFromJson(
   if (value.contains("programs") && value.at("programs").is_object()) {
     const auto& programs = value.at("programs");
     skills.programs_enabled = programs.value("enabled", false);
+    skills.program_runner_image = programs.value("runner_image", skills.program_runner_image);
     if (programs.contains("model_authoring") && programs.at("model_authoring").is_object()) {
       const auto& authoring = programs.at("model_authoring");
       skills.model_authoring_enabled =

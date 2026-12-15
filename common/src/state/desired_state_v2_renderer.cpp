@@ -1428,7 +1428,7 @@ void DesiredStateV2Renderer::RenderSkillRunnerInstance() {
   runner.role = InstanceRole::SkillRunner;
   runner.plane_name = state_.plane_name;
   runner.node_name = skills->node_name;
-  runner.image = "naim/skill-runner:dev";
+  runner.image = state_.skills->program_runner_image;
   runner.command = "python3 -m naim_skill_runner serve --host 0.0.0.0 --port " +
                    std::to_string(kSkillRunnerContainerPort);
   runner.memory_limit_mb = kSkillRunnerMemoryLimitMb;

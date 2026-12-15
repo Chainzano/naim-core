@@ -2281,6 +2281,7 @@ void DesiredStateV2Validator::ValidateSkills() const {
     const auto invalid_programs = [] {
       throw std::runtime_error(
           "desired-state v2 skills.programs must be an object {\"enabled\": bool, "
+          "\"runner_image\": non-empty string, "
           "\"model_authoring\": {\"enabled\": bool, \"allowed_effects\": [...], "
           "\"max_call_tokens\": 1024..16384}, "
           "\"services\": [{\"name\": string, \"url\": string}]}");
@@ -2289,6 +2290,8 @@ void DesiredStateV2Validator::ValidateSkills() const {
     for (const auto& [key, item] : programs.items()) {
       if (key == "enabled") {
         if (!item.is_boolean()) invalid_programs();
+      } else if (key == "runner_image") {
+        if (!item.is_string() || item.get<std::string>().empty()) invalid_programs();
       } else if (key == "model_authoring") {
         if (!item.is_object()) invalid_programs();
         for (const auto& [field, field_value] : item.items()) {

@@ -27,17 +27,28 @@ function isDefaultAuthoring(form) {
     effects.every((effect, index) => effect === defaults[index]);
 }
 
+// skills.programs.runner_image: the skill runner image. The release refresh
+// sets it; the editor has no field for it and keeps the value of the plane.
+function runnerImage(form) {
+  const image = form.programsRunnerImage;
+  return typeof image === "string" && image ? image : null;
+}
+
 // The desired-state skills.programs object of the form, or null. Like the
 // controller projection, the default model authoring is not written, and a
-// changed model authoring is kept also while program skills are off.
+// changed model authoring and a runner image are kept also while program
+// skills are off.
 export function buildSkillProgramsState(form) {
   const enabled = Boolean(form.programsEnabled);
-  if (isDefaultAuthoring(form)) return enabled ? { enabled: true } : null;
+  const image = runnerImage(form);
+  const programs = { enabled };
+  if (image !== null) programs.runner_image = image;
+  if (isDefaultAuthoring(form)) return enabled || image !== null ? programs : null;
   const modelAuthoring = {
     enabled: form.modelAuthoringEnabled !== false,
     allowed_effects: normalizeModelAuthoringEffects(form.modelAuthoringEffects),
   };
   const callTokens = customCallTokens(form);
   if (callTokens !== null) modelAuthoring.max_call_tokens = callTokens;
-  return { enabled, model_authoring: modelAuthoring };
+  return { ...programs, model_authoring: modelAuthoring };
 }
