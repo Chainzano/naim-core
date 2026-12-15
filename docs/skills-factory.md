@@ -374,7 +374,10 @@ delegation). The service then moves all its processes to `supervisor/`, enables
 `+memory +pids +cpu` and starts each program in `calls/<id>/` with `memory.max` = `memory_mb` +
 64 MiB, `memory.swap.max` 0, `memory.oom.group` 1, `pids.max` 8 and `cpu.max` one CPU. A start
 barrier holds the program process until its PID is in the call cgroup. A memory kill gives the
-task error `memory_limit`. The call cgroup is removed (`cgroup.kill`) after the run. `docker exec`
+task error `memory_limit`. The call cgroup is removed (`cgroup.kill`) after the run. The
+entrypoint starts the service under `tini -s`, PID 1 of the container: a stop can end the outer
+bubblewrap before the sandbox PID 1, and tini waits for these processes, which the service does
+not know (before, the service was PID 1 and kept them as zombies). `docker exec`
 (the health check) joins `supervisor/`. A hostd in a container needs the host cgroup namespace
 (`cgroup: host`). Docker makes a new root-owned cgroup for each container start, so the periodic
 hostd observation runs the helper again when the container start time changed or `/v1/health`
@@ -434,7 +437,9 @@ client runs it again with the longer journal (the same replay as the plane).
   refuses to start); `python3 -m naim_skill_runner seccomp --arch
   x86_64|aarch64 --out naim-skill-seccomp-<arch>.bpf` exports it on a build host with
   `python3-seccomp`. Limits: `RLIMIT_AS`, `RLIMIT_NPROC` 0 and the runner deadline; a client has
-  no call cgroups. Ubuntu 24.04 needs the AppArmor profile of `runtime/execution/packaging`.
+  no call cgroups. bubblewrap starts in a new session without a controlling terminal and without
+  `--new-session`, so the sandbox PID 1 stays in the launcher process group and the group stop
+  (`killpg`) reaches it. Ubuntu 24.04 needs the AppArmor profile of `runtime/execution/packaging`.
 - `--launcher seatbelt` (macOS, `sandbox_macos.py`): `/usr/bin/sandbox-exec -p <profile>`. The
   profile denies all; it allows the exec of the real interpreter, reads of `/System`, `/usr/lib`,
   `/private/var/db/dyld`, the interpreter prefix (its `sys.base_prefix`), the libraries,

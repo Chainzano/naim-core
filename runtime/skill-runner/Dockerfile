@@ -1,10 +1,11 @@
 FROM debian:trixie-slim
-# System Python 3.13, bubblewrap and the libseccomp bindings. The pinned skill
-# libraries live in a virtual environment without the system packages, so a
-# skill program sees only them.
+# System Python 3.13, bubblewrap, the libseccomp bindings and tini, the init
+# process that waits for ended sandbox processes (see entrypoint.sh). The
+# pinned skill libraries live in a virtual environment without the system
+# packages, so a skill program sees only them.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
-        bubblewrap python3 python3-seccomp python3-venv util-linux \
+        bubblewrap python3 python3-seccomp python3-venv tini util-linux \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 18170 skillrunner \
     && useradd --system --uid 18170 --gid 18170 --no-create-home skillrunner

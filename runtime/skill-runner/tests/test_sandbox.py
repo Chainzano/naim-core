@@ -91,6 +91,16 @@ class SandboxTests(PackageTestCase):
                             'if p.isdigit()]}', "import os")
         self.assertLessEqual(len(result["data"]["pids"]), 3)
 
+    def test_sandbox_stays_in_the_launcher_process_group(self):
+        # The group and session leaders are outside the sandbox PID
+        # namespace (the launcher), so both IDs are 0 in the sandbox.
+        # With --new-session the sandbox PID 1 led both (1 and 1), and a
+        # group kill of the launcher could miss the sandbox.
+        result = self.probe('return {"group": os.getpgrp(), '
+                            '"session": os.getsid(0)}', "import os")
+        self.assertEqual(result["data"], {"group": 0, "session": 0},
+                         result)
+
     def test_no_nested_user_namespace(self):
         result = self.probe("""
             os.unshare(os.CLONE_NEWUSER)
