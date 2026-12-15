@@ -12,6 +12,7 @@ export function buildNewPlaneFormState() {
     planeName: "new-plane",
     skillsEnabled: false,
     programsEnabled: false,
+    programsRunnerImage: "",
     modelAuthoringEnabled: true,
     modelAuthoringEffects: [...DEFAULT_MODEL_AUTHORING_EFFECTS],
     browsingEnabled: false,
@@ -260,6 +261,8 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     ...officeFormFields(value),
     skillsEnabled: Boolean(value?.skills?.enabled),
     programsEnabled: Boolean(value?.skills?.programs?.enabled),
+    programsRunnerImage:
+      typeof value?.skills?.programs?.runner_image === "string" ? value.skills.programs.runner_image : "",
     modelAuthoringEnabled: value?.skills?.programs?.model_authoring?.enabled ?? true,
     modelAuthoringEffects: Array.isArray(value?.skills?.programs?.model_authoring?.allowed_effects)
       ? normalizeModelAuthoringEffects(value.skills.programs.model_authoring.allowed_effects)

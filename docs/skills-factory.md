@@ -289,7 +289,7 @@ when the built-in text changes, so an operator version stays current until then.
   adds the plane service `skill-runner-<plane>` (see "Plane skill runner")
 - `programs.runner_image` is a non-empty string, default `naim/skill-runner:dev`: the image of
   `skill-runner-<plane>`. It is kept while programs are off. The controller projection and the
-  state JSON omit the default. The release refresh sets it to the release image
+  state JSON omit the default; the plane editor keeps the value. The release refresh sets it to the release image
   (`<registry>/naim/skill-runner:<sha>`) in each plane with `skills.programs.enabled=true`,
   when the field is empty or names a NAIM `skill-runner` image; a custom image stays.
 - `programs.model_authoring` is an object with the optional fields `enabled` (boolean, default
