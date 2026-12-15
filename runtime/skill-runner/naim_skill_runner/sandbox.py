@@ -80,7 +80,11 @@ class PackageMount:
 
 
 def kill_process_group(process: subprocess.Popen[bytes]) -> None:
-    """Stop the program and every process of its session (POSIX)."""
+    """Stop the program and every process of its process group (POSIX).
+
+    The group of a bubblewrap launch also holds the sandbox PID 1. When
+    PID 1 ends, the kernel ends the rest of the sandbox PID namespace.
+    """
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -213,9 +217,16 @@ class BubblewrapLauncher:
 
     def start(self, packages: Sequence[PackageMount], memory_mb: int,
               timeout_ms: int) -> Launched:
+        # No --new-session. `_popen` starts bubblewrap in a new session
+        # without a controlling terminal, so the program has no terminal
+        # for TIOCSTI. bubblewrap 0.12.0 calls setsid() in the sandbox
+        # child before its PID 1 sets PR_SET_PDEATHSIG, and a group kill in
+        # that window ended only the outer bubblewrap. Without the flag the
+        # sandbox PID 1 stays in the launcher process group, so the group
+        # kill reaches it (as `LinuxSandbox` in runtime/execution).
         arguments = [
             self.bwrap, "--unshare-all", "--unshare-user", "--disable-userns",
-            "--assert-userns-disabled", "--die-with-parent", "--new-session",
+            "--assert-userns-disabled", "--die-with-parent",
             "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev",
             "--size", str(self.tmp_size_mb * 1024 * 1024), "--tmpfs", "/tmp",
             *self._system_mounts(),
