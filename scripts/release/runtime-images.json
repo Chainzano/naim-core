@@ -1,0 +1,39 @@
+{
+  "description": "Release image of each runtime Dockerfile. scripts/ci/check-release-image-coverage.py checks this map against the release scripts and the naim/<name>:dev defaults of the code. An entry in not_released needs a reason.",
+  "release_images": {
+    "runtime/base/Dockerfile.in": "base-runtime",
+    "runtime/browsing/Dockerfile": "webgateway-runtime",
+    "runtime/controller/Dockerfile": "controller",
+    "runtime/egress/Dockerfile": "outbound-broker",
+    "runtime/gpu-base/Dockerfile.in": "gpu-base-runtime",
+    "runtime/hostd/Dockerfile": "hostd",
+    "runtime/infer/Dockerfile.in": "infer-runtime",
+    "runtime/interaction/Dockerfile": "interaction-runtime",
+    "runtime/knowledge/Dockerfile": "knowledge-runtime",
+    "runtime/maglev-service/Dockerfile.in": "maglev-service",
+    "runtime/mcp/Dockerfile": "mcp",
+    "runtime/skills/Dockerfile": "skills-runtime",
+    "runtime/training-deps/Dockerfile.in": "training-python-deps",
+    "runtime/training/Dockerfile": "training-runtime",
+    "runtime/vllm-deps/Dockerfile.in": "vllm-python-deps",
+    "runtime/vllm/Dockerfile.in": "vllm-runtime",
+    "runtime/voice-maker-deps/Dockerfile.in": "voice-maker-python-deps",
+    "runtime/voice-maker/Dockerfile.in": "voice-maker",
+    "runtime/voice/Dockerfile.in": "voice-module",
+    "runtime/web-ui/Dockerfile": "web-ui",
+    "runtime/worker/Dockerfile.in": "worker-runtime"
+  },
+  "not_released": {
+    "runtime/asr/Dockerfile": "No script, plane default or release step builds this recipe.",
+    "runtime/connector-server/Dockerfile.in": "Connector image of scripts/build-connector-image.sh. It is not a plane runtime image.",
+    "runtime/knowledge/Dockerfile.minimal": "No script, plane default or release step builds this recipe. The release builds runtime/knowledge/Dockerfile.",
+    "runtime/serving_gateway/Dockerfile": "No script, plane default or release step builds this recipe.",
+    "runtime/training/Dockerfile.contract-tests": "Training test image on a digest-pinned training-runtime. It is not a plane runtime image.",
+    "runtime/training/Dockerfile.executors": "Training test image on a digest-pinned base. It is not a plane runtime image.",
+    "runtime/training/Dockerfile.framework": "Framework test image of the PR gate (scripts/ci/server-pr-gate.sh). It is not a plane runtime image.",
+    "runtime/training/Dockerfile.speech-cuda": "Training test image. It is not a plane runtime image.",
+    "runtime/vllm/flash-next/Dockerfile": "vLLM variant on a pinned upstream image. No script, plane default or release step builds it.",
+    "runtime/skill-runner/Dockerfile": "Open gap: the desired-state renderer sets naim/skill-runner:dev in code, and the desired state has no field for this image. A release build alone does not reach planes. Remove this entry when the release builds the image and the plane refresh pins it.",
+    "naim/skill-runner:dev": "Open gap: see runtime/skill-runner/Dockerfile."
+  }
+}
