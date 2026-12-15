@@ -119,6 +119,15 @@ void PlaneOfficeStream::Run(OfficeTransport& transport,
       SendError(sink, after, response, "office_events_invalid");
       return;
     }
+    // The office removed events after `after`: the client reads the state
+    // again (it follows this event) and does not count on the lost events.
+    if (body.value("gap", false)) {
+      const nlohmann::json gap{{"after", after}, {"oldest_seq", body.value("oldest_seq", 0LL)}};
+      if (!sink.Event(after, "office.gap", gap.dump())) {
+        return;
+      }
+      state_due = true;
+    }
     const auto& events = body.at("events");
     for (const auto& event : events) {
       if (!event.is_object() || !event.contains("seq") ||

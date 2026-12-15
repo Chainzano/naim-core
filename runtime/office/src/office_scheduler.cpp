@@ -153,6 +153,12 @@ void OfficeScheduler::Tick() {
     if (config_.limits.goal_max_age_seconds > 0) {
       store_.CancelOldGoals(config_.limits.goal_max_age_seconds * 1000LL);
     }
+    if (config_.limits.approval_ttl_seconds > 0) {
+      store_.ExpireApprovals(config_.limits.approval_ttl_seconds * 1000LL);
+    }
+    if (config_.limits.question_ttl_seconds > 0) {
+      store_.ExpireQuestions(config_.limits.question_ttl_seconds * 1000LL);
+    }
     reflection_.Tick();
   }
   if (now - last_prune_ >= kPruneInterval) {

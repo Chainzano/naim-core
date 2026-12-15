@@ -4,7 +4,7 @@ import { cardTime, goalCard } from "../../office.js";
 // The Markdown renderer loads only when a goal has an answer.
 const GoalResult = lazy(() => import("./GoalResult.jsx"));
 
-const ACTIVE_GOAL_STATES = new Set(["planning", "running", "merging", "needs_input"]);
+const ACTIVE_GOAL_STATES = new Set(["planning", "running", "waiting_approval", "merging", "needs_input"]);
 
 function stateLabel(state) {
   return String(state || "unknown").replace(/_/g, " ");

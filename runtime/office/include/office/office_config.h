@@ -29,6 +29,10 @@ class OfficeConfig final {
     // client that stops waiting for its goals sets it, so that the agents
     // do not work on goals that nobody reads.
     int goal_max_age_seconds = 0;
+    // A pending approval or question of the user older than this ends with a
+    // typed "no answer" (approval state expired). 0: no limit.
+    int approval_ttl_seconds = 86400;
+    int question_ttl_seconds = 86400;
     // The office refuses a new goal while this number of goals is open. 0: no
     // limit. Only a runtime override sets it; the desired state has no such
     // limit.
