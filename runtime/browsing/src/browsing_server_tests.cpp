@@ -176,6 +176,21 @@ void TestReleasedPublicReadsAndNoDirectFallback() {
              document.at("sha256") == naim::ComputeSha256Hex(document.at("text").get<std::string>()) &&
              fetched.at("visibleTextComplete") == true && document.at("scope") == "document",
          "The full normalized source must retain verified body and text identity");
+  // A broker read of an RSS feed (the reply of a skill grant read has the same form).
+  const std::string feed =
+      "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Signs</title>"
+      "<item><title>New sign</title><link>https://example.org/signs/1</link></item></channel></rss>";
+  response = {{"url", "https://example.org/signs"}, {"contentType", "application/xml; charset=utf-8"},
+      {"bodyBase64", naim::EncodeBytesBase64(std::vector<std::uint8_t>(feed.begin(), feed.end()))},
+      {"sha256", naim::ComputeSha256Hex(feed)}};
+  const auto feed_fetch = server.HandleFetchPayload({{"url", "https://example.org/signs"},
+      {"egress_authorization", authority}});
+  Expect(feed_fetch.at("visible_text") == feed &&
+             feed_fetch.at("content_type") == "application/xml; charset=utf-8",
+         "A released RSS reply must reach the caller as its exact text");
+  response = {{"url", "https://example.org/final"}, {"contentType", "text/html"},
+      {"bodyBase64", naim::EncodeBytesBase64(std::vector<std::uint8_t>(html.begin(), html.end()))},
+      {"sha256", naim::ComputeSha256Hex(html)}};
   response["sha256"] = "incorrect";
   Expect(refused([&] { (void)server.HandleFetchPayload({{"url", "https://example.org/signs"},
       {"egress_authorization", authority}}); }), "A changed public body must fail integrity checks");
@@ -855,6 +870,52 @@ void TestFetchSanitizationKeepsJsonText() {
   Expect(refused, "A binary media type stays refused");
 }
 
+void TestFetchSanitizationKeepsXmlText() {
+  naim::browsing::BrowsingPolicy policy;
+  // A recorded Google News RSS reply (2026-12-15, `application/xml; charset=utf-8`), cut to
+  // one item, without its copyright and image elements.
+  const std::string rss = R"xml(<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><generator>NFE/5.0</generator><title>"Artemis II" - Google News</title><link>https://news.google.com/search?q=Artemis+II&amp;hl=en-US&amp;gl=US&amp;ceid=US:en</link><language>en-US</language><webMaster>news-webmaster@google.com</webMaster><lastBuildDate>Tue, 15 Dec 2026 13:30:26 GMT</lastBuildDate><description>Google News</description><item><title>Moon Joy: What Captivated the Artemis II Astronauts - The New York Times</title><link>https://news.google.com/rss/articles/CBMihgFBVV95cUxNWmJraXhyY19oM3FEM1VZSEhfQzQ4cmNseUVGZkM5cm12R1gzWjQtQjdfbzNFMTJzRDdORC1URnlQd2FJUzkyMXV5SzZTaGZGQWpuWThSdVdGcVZfVlF5RU80VEF6cGJpc1J1VE0tcFlJOUJVSXg2MmpydTF0dmN1czlMZDlMdw?oc=5</link><guid isPermaLink="false">CBMihgFBVV95cUxNWmJraXhyY19oM3FEM1VZSEhfQzQ4cmNseUVGZkM5cm12R1gzWjQtQjdfbzNFMTJzRDdORC1URnlQd2FJUzkyMXV5SzZTaGZGQWpuWThSdVdGcVZfVlF5RU80VEF6cGJpc1J1VE0tcFlJOUJVSXg2MmpydTF0dmN1czlMZDlMdw</guid><pubDate>Sun, 13 Dec 2026 10:00:05 GMT</pubDate><description>&lt;a href="https://news.google.com/rss/articles/CBMihgFBVV95cUxNWmJraXhyY19oM3FEM1VZSEhfQzQ4cmNseUVGZkM5cm12R1gzWjQtQjdfbzNFMTJzRDdORC1URnlQd2FJUzkyMXV5SzZTaGZGQWpuWThSdVdGcVZfVlF5RU80VEF6cGJpc1J1VE0tcFlJOUJVSXg2MmpydTF0dmN1czlMZDlMdw?oc=5" target="_blank"&gt;Moon Joy: What Captivated the Artemis II Astronauts&lt;/a&gt;&amp;nbsp;&amp;nbsp;&lt;font color="#6f6f6f"&gt;The New York Times&lt;/font&gt;</description><source url="https://www.nytimes.com">The New York Times</source></item></channel></rss>)xml";
+  for (const std::string type : {"application/xml; charset=utf-8", "text/xml", "application/rss+xml",
+                                 "application/atom+xml", "APPLICATION/RSS+XML; charset=UTF-8"}) {
+    const auto fetched = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+        "https://news.google.com/rss/search?q=Artemis+II", "https://news.google.com/rss/search?q=Artemis+II",
+        type, rss, policy);
+    Expect(fetched.source_document.at("text") == rss && fetched.visible_text == rss,
+           "An XML fetch must keep its exact text: " + type);
+    Expect(fetched.content_type == type, "The XML media type must reach the caller");
+  }
+  // A synthetic feed with an external entity: the text keeps it as written.
+  const std::string entity_feed =
+      "<?xml version=\"1.0\"?><!DOCTYPE rss [<!ENTITY probe SYSTEM \"file:///etc/hostname\">]>"
+      "<rss><channel><item><title>&probe;</title></item></channel></rss>";
+  const auto entity = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://example.com/feed", "https://example.com/feed", "application/rss+xml", entity_feed, policy);
+  Expect(entity.visible_text == entity_feed, "An XML entity must stay as text, not be expanded or read");
+  const std::string long_feed = "<rss>" + std::string(5000, 'x') + "</rss>";
+  naim::browsing::BrowsingPolicy small;
+  small.max_fetch_bytes = 1024;
+  const auto cut = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://example.com/feed", "https://example.com/feed", "application/rss+xml", long_feed, small);
+  Expect(cut.visible_text.size() <= 1024 && cut.source_document.at("text") == long_feed,
+         "An XML fetch has the same size limit as other text");
+  const auto xhtml = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://example.com/page", "https://example.com/page", "application/xhtml+xml",
+      "<html><body><p>Visible</p><script>hidden()</script></body></html>", policy);
+  Expect(xhtml.visible_text.find("hidden") == std::string::npos &&
+             xhtml.visible_text.find("Visible") != std::string::npos,
+         "XHTML must go through the HTML sanitizer");
+  for (const std::string type : {"image/svg+xml", "application/octet-stream"}) {
+    bool refused = false;
+    try {
+      (void)naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+          "https://example.com/x", "https://example.com/x", type, "<svg/>", policy);
+    } catch (const std::exception&) {
+      refused = true;
+    }
+    Expect(refused, "A non-text media type stays refused: " + type);
+  }
+}
+
 void TestFetchSanitizationHandlesLargeActiveBlocks() {
   naim::browsing::BrowsingPolicy policy;
   std::string large_html =
@@ -1433,6 +1494,7 @@ int browsing_server_tests() {
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationKeepsJsonText();
+  TestFetchSanitizationKeepsXmlText();
   TestFetchSanitizationHandlesLargeActiveBlocks();
   TestFetchSanitizationFocusesRequestedSection();
   TestFetchSanitizationKeepsTruncatedUtf8Valid();
