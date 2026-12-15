@@ -2620,14 +2620,20 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
   // The media type without its parameters: "application/json; charset=utf-8".
   const auto media_type =
       TrimCopy(LowercaseCopy(content_type.substr(0, content_type.find(';'))));
-  if (media_type == "application/json" ||
-      (media_type.starts_with("application/") && media_type.ends_with("+json"))) {
-    // A JSON reply (a public API of a skill) keeps its exact text: whitespace
-    // in its strings is data.
+  const bool application = media_type.starts_with("application/");
+  // XHTML is a web page: it goes through the HTML sanitizer below.
+  const bool xhtml = media_type == "application/xhtml+xml";
+  const bool json = media_type == "application/json" || (application && media_type.ends_with("+json"));
+  const bool xml = !xhtml && (media_type == "application/xml" || media_type == "text/xml" ||
+                              (application && media_type.ends_with("+xml")));
+  if (json || xml) {
+    // A JSON or XML reply (a public API or an RSS/Atom feed of a skill) keeps
+    // its exact text: whitespace in its strings is data. The text is not
+    // parsed here, so no XML entity is expanded or read from another place.
     visible_text = body;
   } else if (LowercaseCopy(content_type).find("text/plain") != std::string::npos) {
     visible_text = NormalizeWhitespace(body);
-  } else if (LowercaseCopy(content_type).find("text/html") != std::string::npos) {
+  } else if (xhtml || LowercaseCopy(content_type).find("text/html") != std::string::npos) {
     if (const auto fragment = SafeFragmentId(requested_url)) {
       const auto focused = HtmlAtFragment(RemoveActiveHtmlBlocks(body), *fragment);
       if (!focused.has_value()) {
@@ -2643,7 +2649,7 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
     throw ApiError(
         415,
         "unsupported_content_type",
-        "only text/html, text/plain and JSON fetches are supported");
+        "only text/html, text/plain, JSON and XML fetches are supported");
   }
 
   result.source_document = {

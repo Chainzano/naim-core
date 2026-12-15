@@ -157,6 +157,11 @@ device grant for the exact package:
    has only letters, digits, spaces and `- . , '`, inside its `maxChars`, in its canonical
    encoding. The broker follows no redirect for a grant read and writes an audit row
    (`skill.fetch`).
+5. The WebGateway gives the reply to the program as `text`. HTML (also `application/xhtml+xml`) becomes
+   its visible text and plain text has its whitespace normalized. JSON (`application/json`,
+   `application/*+json`) and XML (`application/xml`, `text/xml`, `application/*+xml`, for example
+   RSS and Atom feeds) keep their exact text; the WebGateway does not parse them, so no XML entity is
+   expanded or read. Other media types fail with `unsupported_content_type`.
 
 A grant cannot authorize a normal public read, and a normal 120-second release cannot authorize a
 grant read. A new package version needs a new grant. `secure_fetch` and `secure_search` keep their
