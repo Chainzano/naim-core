@@ -750,9 +750,9 @@ void EffectRules() {
   const auto allowed = policy.Decide(operator_tools, "device_action", {{"device", "kitchen_light"}});
   Expect(allowed.state == "approved" && allowed.policy.find("allow[0]") != std::string::npos,
          "a permitted external action did not run with its policy");
-  const auto refused = policy.Decide(operator_tools, "device_action", {{"device", "front_door"}});
-  Expect(refused.state == "refused" && !refused.reason.empty(),
-         "an external action without permission was not refused with a reason");
+  const auto assessed = policy.Decide(operator_tools, "device_action", {{"device", "front_door"}});
+  Expect(assessed.state == "checking",
+         "an external action without an allow rule did not go to the assessor");
   Expect(policy.Decide(operator_tools, "file_delete", {{"path", "/x"}}).state == "checking",
          "a dangerous action did not go to the orchestrator check");
   Expect(policy.Decide(operator_tools, "missing", json::object()).state == "refused",
@@ -929,14 +929,85 @@ json Call(naim::office::OfficeServer& server, const std::string& method, const s
 // Stage 3: the orchestrator plans, agents work in parallel, an external
 // action runs through the application, a question goes to the user, and the
 // orchestrator merges the results.
-// The orchestrator forwards each dangerous action.
+// The assessor gives each action to the user.
 class ForwardModel final : public naim::office::OfficeModel {
  public:
   OfficeModelReply Complete(const json&, const std::string&, int, const json&) override {
-    const json answer{{"decision", "forward"}, {"reason", "the task needs it"}};
+    const json answer{{"verdict", "ask"}, {"reason", "the task needs it"}};
     return OfficeModelReply{answer, answer.dump(), 10};
   }
 };
+
+// The assessor answers from a list: one answer for each check.
+class ScriptedAssessor final : public naim::office::OfficeModel {
+ public:
+  explicit ScriptedAssessor(std::vector<json> answers) : answers_(std::move(answers)) {}
+  OfficeModelReply Complete(const json&, const std::string&, int, const json&) override {
+    const auto answer = next_ < answers_.size() ? answers_[next_++] : json("no json");
+    return OfficeModelReply{answer.is_object() ? answer : json(), answer.dump(), 10};
+  }
+
+ private:
+  std::vector<json> answers_;
+  std::size_t next_ = 0;
+};
+
+// The assessor (owner decision of 2026-12-13): "run" approves an action with
+// no question, "ask" makes an approval for the user, "refuse" stops it, and a
+// technical failure gives an approval for the user after the last try.
+void AssessorVerdicts() {
+  const auto path = TempDb("assessor");
+  const auto config = TestConfig();
+  OfficeStore store(path);
+  store.SyncRoles(config.CatalogRoles());
+  const auto goal_id = store.CreateGoal("Light the hall", "test").at("id").get<std::string>();
+  store.AddTasks(goal_id, json::array({{{"key", "light"}, {"title", "Light"}, {"goal", "light"},
+                                        {"role", "operator"}}}));
+  const auto lease = store.LeaseNextTask(4, 30);
+  Expect(lease.has_value(), "the operator task was not leased");
+  const auto agent = lease->agent.at("id").get<std::string>();
+  const auto make = [&](const std::string& device) {
+    return store.CreateAction(lease->task, agent, "device_action", "external",
+                              {{"device", device}}, "checking", "", "");
+  };
+  const auto run = make("hall");
+  const auto ask = make("front_door");
+  const auto refuse = make("oven");
+  const auto broken = make("garage");
+  std::vector<json> answers{{{"verdict", "run"}, {"reason", "a simple local switch"}},
+                            {{"verdict", "ask"}, {"reason", "the door opens the house"}},
+                            {{"verdict", "refuse"}, {"reason", "the task does not need it"}}};
+  for (int i = 0; i < 3; ++i) answers.push_back(json("no json"));
+  ScriptedAssessor model(answers);
+  naim::office::OfficeOrchestrator orchestrator(store, model, config, "office-test");
+  for (int step = 0; step < 6; ++step) {
+    const auto job = store.NextOrchestratorJob();
+    if (!job || job->at("kind") != "check") break;
+    orchestrator.Run(*job);
+  }
+  const auto state_of = [&](const json& action) {
+    for (const auto& item : store.Actions("", 100)) {
+      if (item.at("id") == action.at("id")) return item;
+    }
+    throw std::runtime_error("office_runtime_tests: no action");
+  };
+  const auto ran = state_of(run);
+  Expect(ran.at("state") == "approved" &&
+             ran.at("policy").get<std::string>().find("assessor: a simple local switch") !=
+                 std::string::npos,
+         "a run verdict did not approve the action with the reason of the assessor");
+  Expect(state_of(ask).at("state") == "awaiting_user", "an ask verdict did not wait for the user");
+  Expect(state_of(refuse).at("state") == "refused" &&
+             state_of(refuse).at("reason").get<std::string>().find("does not need it") !=
+                 std::string::npos,
+         "a refuse verdict did not refuse the action with the reason");
+  const auto failed = state_of(broken);
+  Expect(failed.at("state") == "awaiting_user" &&
+             failed.at("policy").get<std::string>() == "assessor failure",
+         "a failed assessment did not give the action to the user");
+  Expect(store.Approvals(true).size() == 2, "the office did not make two approvals");
+  std::filesystem::remove(path);
+}
 
 // Stage 4 of the campus: a rule of the plane policy signs a dangerous
 // action; the other approvals and the questions go into the inbox of the
@@ -2216,6 +2287,7 @@ int office_runtime_tests() {
   UniversalAgentsAndProfiles();
   MessagesAndLoops();
   EffectRules();
+  AssessorVerdicts();
   DangerousRulesAndInbox();
   ApprovalWaitAndExpiry();
   EventGapAndDecider();
