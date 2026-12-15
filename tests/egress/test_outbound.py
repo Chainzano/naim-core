@@ -238,6 +238,15 @@ class CanaryHandler(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", "http://private.example.com/stolen")
             self.end_headers()
+        elif self.path == "/busy-once" and not self.server.busy_sent:
+            self.server.busy_sent = True
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path in {"/busy", "/missing"}:
+            self.send_response(503 if self.path == "/busy" else 404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path == "/redirect-public":
             self.send_response(302)
             self.send_header("Location", "http://next.example.com/ok")
@@ -258,6 +267,7 @@ class SocketTransportTests(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), CanaryHandler)
         self.server.hits = []
+        self.server.busy_sent = False
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.resolutions = []
@@ -290,6 +300,21 @@ class SocketTransportTests(unittest.TestCase):
         self.assertEqual(self.resolutions, ["example.com"])
         self.assertEqual(self.connections, [("93.184.216.34", 80)])
         self.assertEqual(self.server.hits, [("/ok", "example.com")])
+
+    def test_transient_upstream_status_is_retried_once(self):
+        self.assertEqual(self.reader.get("http://example.com/busy-once").body, b"synthetic public response")
+        self.assertEqual(self.server.hits, [("/busy-once", "example.com")] * 2)
+        self.assertEqual(self.resolutions, ["example.com"] * 2)
+
+    def test_upstream_status_fails_after_one_retry(self):
+        with self.assertRaisesRegex(Denied, "upstream_status"):
+            self.reader.get("http://example.com/busy")
+        self.assertEqual(len(self.server.hits), 2)
+
+    def test_permanent_upstream_status_is_not_retried(self):
+        with self.assertRaisesRegex(Denied, "upstream_status"):
+            self.reader.get("http://example.com/missing")
+        self.assertEqual(len(self.server.hits), 1)
 
     def test_private_redirect_is_denied_before_second_contact(self):
         with self.assertRaisesRegex(Denied, "non_public_dns_answer"):

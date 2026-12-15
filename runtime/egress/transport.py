@@ -18,6 +18,10 @@ from urllib.parse import urljoin, urlsplit
 
 from policy import Denied, public_url, resolve_public
 
+# A busy or restarting public service: one more request after a short pause.
+RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRY_PAUSE_SECONDS = 0.5
+
 
 @dataclass(frozen=True)
 class Document:
@@ -37,6 +41,7 @@ class PinnedReader:
 
     def get(self, url: str) -> Document:
         deadline = time.monotonic() + self.timeout
+        retried = False
         for hop in range(6):
             url, host, port = public_url(url)
             answers = resolve_public(host, port, self.resolver)
@@ -81,6 +86,12 @@ class PinnedReader:
                             raise Denied("tls_downgrade")
                         break
                     if not 200 <= response.status < 300:
+                        # The retry resolves and checks the same URL again.
+                        if (response.status in RETRYABLE_STATUSES and not retried and
+                                deadline - time.monotonic() > 2 * RETRY_PAUSE_SECONDS):
+                            retried = True
+                            time.sleep(RETRY_PAUSE_SECONDS)
+                            break
                         raise Denied("upstream_status")
                     if response.getheader("Content-Encoding", "identity").lower() != "identity":
                         raise Denied("encoded_response")
