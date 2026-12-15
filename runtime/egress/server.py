@@ -505,11 +505,16 @@ def main():
     parser.add_argument("--issuers", required=True)
     parser.add_argument("--state-root", required=True)
     args = parser.parse_args()
-    broker = Broker(ReleasePolicy({}, issuer_loader=lambda: load_issuers(args.issuers)), args.state_root)
+    # Two reader workers wait for their reads; see PublicReader.
+    reader = PublicReader(warm=2)
+    reader.refill_later()
+    broker = Broker(ReleasePolicy({}, issuer_loader=lambda: load_issuers(args.issuers)), args.state_root,
+                    reader=reader)
     try:
         Server((args.listen, args.port), broker).serve_forever()
     finally:
         broker.close()
+        reader.close()
 
 
 if __name__ == "__main__":

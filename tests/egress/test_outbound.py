@@ -575,7 +575,12 @@ class BrokerTests(unittest.TestCase):
                 self.broker.execute({"authorization": bad, "operation": {"kind": "public.revoke"}})
 
     def test_stop_during_dns_kills_reader_before_ack_and_no_late_network_occurs(self):
-        import subprocess
+        self.stop_during_dns(warm=0)
+
+    def test_stop_during_dns_kills_a_warm_reader_and_no_late_network_occurs(self):
+        self.stop_during_dns(warm=1)
+
+    def stop_during_dns(self, warm):
         from concurrent.futures import ThreadPoolExecutor
         fetch = {"kind": "public.fetch", "url": "https://example.com/page"}
         permission = permit(fetch)
@@ -586,7 +591,10 @@ class BrokerTests(unittest.TestCase):
         # attempted connect after a blocked resolver returns.
         worker.write_text("import os,time\nfrom pathlib import Path\ngate=int(os.environ['NAIM_READER_GATE_FD'])\nassert os.read(gate,1)==b'1'\nos.close(gate)\n"
                           + "Path(" + repr(str(marker)) + ").write_text(str(os.getpid()))\ntime.sleep(2)\nPath(" + repr(str(late)) + ").write_text('synthetic network attempt')\n")
-        self.broker.reader = PublicReader(timeout=5, _worker_command=[sys.executable, "-I", str(worker)])
+        self.broker.reader = PublicReader(timeout=5, warm=warm, _worker_command=[sys.executable, "-I", str(worker)])
+        self.addCleanup(self.broker.reader.close)
+        self.broker.reader.prestart()
+        self.assertEqual(self.broker.reader.idle(), warm)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(self.broker.execute, {"authorization": permission, "operation": fetch})
             deadline = time.monotonic() + 2

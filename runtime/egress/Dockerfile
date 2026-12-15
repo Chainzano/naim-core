@@ -6,6 +6,9 @@ COPY runtime/egress /runtime/egress
 # itself runs as user 18160 and never writes the issuer registry.
 COPY scripts/configure-outbound-issuer.py /runtime/scripts/configure-outbound-issuer.py
 RUN pip install --no-cache-dir -r /runtime/egress/requirements.txt
+# Byte code of the broker modules: each reader worker imports them, and
+# PYTHONDONTWRITEBYTECODE keeps it from writing a cache.
+RUN python3 -m compileall -q /runtime/egress
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER 18160:18160
 WORKDIR /runtime/egress

@@ -16,6 +16,10 @@ RUN python3 -m venv /opt/naim-skill-venv \
         --only-binary=:all: \
         -r "/runtime/skill-runner/locks/linux-$(uname -m).txt"
 COPY runtime/skill-runner /runtime/skill-runner
+# Byte code of the runner and of naim_skill: each program process imports
+# naim_skill, and PYTHONDONTWRITEBYTECODE keeps it from writing a cache.
+RUN python3 -m compileall -q /runtime/skill-runner/naim_skill \
+        /runtime/skill-runner/naim_skill_runner
 # Mount point of the cgroup2 file system of the call cgroups.
 RUN mkdir -p /run/naim-cgroup
 ENV PATH=/opt/naim-skill-venv/bin:/usr/sbin:/usr/bin:/sbin:/bin \

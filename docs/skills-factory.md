@@ -157,6 +157,10 @@ device grant for the exact package:
    has only letters, digits, spaces and `- . , '`, inside its `maxChars`, in its canonical
    encoding. The broker follows no redirect for a grant read and writes an audit row
    (`skill.fetch`).
+   Each read runs in its own reader worker process, which the broker kills after the read. The
+   broker keeps two workers started (`PublicReader(warm=2)`): a warm worker has Python, its
+   imports and the CA certificates loaded and waits at its gate, with no DNS or network work
+   before it.
 5. The WebGateway gives the reply to the program as `text`. HTML (also `application/xhtml+xml`) becomes
    its visible text and plain text has its whitespace normalized. JSON (`application/json`,
    `application/*+json`) and XML (`application/xml`, `text/xml`, `application/*+xml`, for example
@@ -395,6 +399,18 @@ bubblewrap (`--seccomp`): EPERM for the namespace, mount (also the new mount API
 `fsconfig`, `fsmount`, `move_mount`, `open_tree`, `fspick`, `mount_setattr`), tracing,
 `pidfd_getfd`, keyring, BPF, module, io_uring and similar calls, `clone` with namespace flags, and
 ENOSYS for `clone3`.
+
+Warm sandboxes. The service keeps one started sandbox for each job slot (`BubblewrapLauncher` with
+`warm`). A warm sandbox has the same bubblewrap flags, seccomp filter and call cgroup as a sandbox
+that starts for its run. It waits for the start message with Python and `naim_skill` loaded. Its
+package folder (`/opt/naim-skill-packages/skills`) is an empty host folder, mounted read-only; at
+the start of a run the service copies the packages of the call into it (links stay links). The run
+sets the memory limit of the call in the cgroup, and the program sets `RLIMIT_AS` from the start
+message before it imports skill code. Each warm sandbox serves one run only and is stopped after
+it; the service starts the next one in the background. When no warm sandbox is ready, the run
+starts its own sandbox. The program loads `unittest`, `naim_skill.testing` and numpy only when a
+skill uses them; the first import of `numpy.random` seeds it with 0. The image keeps compiled
+`.pyc` files of `naim_skill` and the service (`python3 -m compileall`).
 
 Runner HTTP API (`runtime/skill-runner/naim_skill_runner/server.py`):
 

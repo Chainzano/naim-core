@@ -19,7 +19,8 @@ from pathlib import Path
 from naim_skill_runner.cgroups import (CALL_CPU, CALL_PIDS, DEFAULT_ROOT,
                                        INTERPRETER_MEMORY_MB, CgroupManager,
                                        mount_cgroup2)
-from naim_skill_runner.sandbox import START_BARRIER
+from naim_skill_runner.sandbox import (START_BARRIER, WARM_MEMORY_MB,
+                                       BubblewrapLauncher, kill_process_group)
 
 
 class FakeRootTests(unittest.TestCase):
@@ -64,6 +65,9 @@ class FakeRootTests(unittest.TestCase):
         self.assertTrue(call.memory_limit_hit())
         call.attach(1234)
         self.assertEqual((call.path / "cgroup.procs").read_text(), "1234")
+        call.limit_memory(128)
+        self.assertEqual((call.path / "memory.max").read_text(),
+                         str((128 + INTERPRETER_MEMORY_MB) * 1024 * 1024))
         call.remove()
         self.assertEqual((call.path / "cgroup.kill").read_text(), "1")
 
@@ -121,6 +125,26 @@ class DelegatedRootTests(unittest.TestCase):
         self.assertNotIn(b"allocated", stdout)
         self.assertEqual(process.returncode, -9)
         self.assertTrue(call.memory_limit_hit())
+
+    def test_warm_sandbox_waits_in_its_call_cgroup(self):
+        launcher = BubblewrapLauncher(cgroups=self.manager, warm=1)
+        self.addCleanup(launcher.close)
+        launcher.prestart()
+        sandbox = launcher._idle[0]
+        memory = sandbox.call.path / "memory.max"
+        self.assertIn(str(sandbox.process.pid),
+                      (sandbox.call.path / "cgroup.procs").read_text().split())
+        self.assertEqual(int(memory.read_text()),
+                         (WARM_MEMORY_MB + INTERPRETER_MEMORY_MB) * 1024 * 1024)
+        launched = launcher.start([], 128, 1000)
+        self.addCleanup(launched.cleanup)
+        self.assertIs(launched.process, sandbox.process)
+        self.assertEqual(int(memory.read_text()),
+                         (128 + INTERPRETER_MEMORY_MB) * 1024 * 1024)
+        self.assertEqual(launched.start_limits,
+                         [("RLIMIT_AS", 128 * 1024 * 1024)])
+        kill_process_group(launched.process)
+        launched.process.communicate()
 
     def test_pids_max_stops_new_processes(self):
         call, process = self.start(
