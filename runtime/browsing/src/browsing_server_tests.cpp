@@ -830,6 +830,29 @@ void TestFetchSanitization() {
       "fetch sanitizer should flag prompt injection heuristics");
 }
 
+void TestFetchSanitizationKeepsJsonText() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string body = "{\"name\": \"two  spaces\",\n \"value\": 1}";
+  const auto fetched = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://api.example.com/v1/search?name=x", "https://api.example.com/v1/search?name=x",
+      "application/json; charset=utf-8", body, policy);
+  Expect(fetched.source_document.at("text") == body,
+         "A JSON fetch must keep its exact text");
+  const auto problem = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://api.example.com/v1/x", "https://api.example.com/v1/x",
+      "application/problem+json", "{}", policy);
+  Expect(problem.source_document.at("text") == "{}", "A +json media type is JSON");
+  bool refused = false;
+  try {
+    (void)naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+        "https://api.example.com/v1/x", "https://api.example.com/v1/x",
+        "application/octet-stream", "{}", policy);
+  } catch (const std::exception&) {
+    refused = true;
+  }
+  Expect(refused, "A binary media type stays refused");
+}
+
 void TestFetchSanitizationHandlesLargeActiveBlocks() {
   naim::browsing::BrowsingPolicy policy;
   std::string large_html =
@@ -1407,6 +1430,7 @@ int browsing_server_tests() {
   TestYahooHtmlFallbackDecodesRelevantRedirects();
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
+  TestFetchSanitizationKeepsJsonText();
   TestFetchSanitizationHandlesLargeActiveBlocks();
   TestFetchSanitizationFocusesRequestedSection();
   TestFetchSanitizationKeepsTruncatedUtf8Valid();
