@@ -973,14 +973,23 @@ void AssessorVerdicts() {
   const auto run = make("hall");
   const auto ask = make("front_door");
   const auto refuse = make("oven");
+  const auto silent = make("porch");
   const auto broken = make("garage");
+  // A failed assessment of an action that a dangerous.allow rule matches
+  // still goes to the user: a rule signs only an assessed action.
+  const auto ruled = store.CreateAction(lease->task, agent, "file_delete", "dangerous",
+                                        {{"path", "/tmp/cache"}}, "checking", "", "");
   std::vector<json> answers{{{"verdict", "run"}, {"reason", "a simple local switch"}},
                             {{"verdict", "ask"}, {"reason", "the door opens the house"}},
-                            {{"verdict", "refuse"}, {"reason", "the task does not need it"}}};
+                            {{"verdict", "refuse"}, {"reason", "the task does not need it"}},
+                            {{"verdict", "run"}, {"reason", ""}},
+                            {{"verdict", 1}, {"reason", "a number"}},
+                            {{"decision", "forward"}, {"reason", "the old answer form"}},
+                            json("no json")};
   for (int i = 0; i < 3; ++i) answers.push_back(json("no json"));
   ScriptedAssessor model(answers);
   naim::office::OfficeOrchestrator orchestrator(store, model, config, "office-test");
-  for (int step = 0; step < 6; ++step) {
+  for (int step = 0; step < 10; ++step) {
     const auto job = store.NextOrchestratorJob();
     if (!job || job->at("kind") != "check") break;
     orchestrator.Run(*job);
@@ -1001,11 +1010,17 @@ void AssessorVerdicts() {
              state_of(refuse).at("reason").get<std::string>().find("does not need it") !=
                  std::string::npos,
          "a refuse verdict did not refuse the action with the reason");
+  Expect(state_of(silent).at("state") == "awaiting_user",
+         "a run verdict without a reason did not go to the user");
   const auto failed = state_of(broken);
   Expect(failed.at("state") == "awaiting_user" &&
              failed.at("policy").get<std::string>() == "assessor failure",
-         "a failed assessment did not give the action to the user");
-  Expect(store.Approvals(true).size() == 2, "the office did not make two approvals");
+         "a non-string verdict, an old answer and no JSON did not give the action to the user");
+  const auto ruled_state = state_of(ruled);
+  Expect(ruled_state.at("state") == "awaiting_user" &&
+             ruled_state.at("policy").get<std::string>() == "assessor failure",
+         "a dangerous.allow rule signed an action that was not assessed");
+  Expect(store.Approvals(true).size() == 4, "the office did not make four approvals");
   std::filesystem::remove(path);
 }
 
