@@ -52,10 +52,8 @@ OfficePolicy::Decision OfficePolicy::Decide(const nlohmann::json& role_tools,
                 "office.policies.external.allow[" + std::to_string(i) + "]"};
       }
     }
-    return {"refused", effect,
-            "The orchestrator policies of this plane do not permit this action. "
-            "Find another way or report the limit.",
-            ""};
+    // No allow rule: the assessor of the orchestrator decides (run, ask the
+    // user or refuse), as for a dangerous action.
   }
   return {"checking", effect, "", ""};
 }

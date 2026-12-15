@@ -10,9 +10,10 @@
 namespace naim::office {
 
 // The effect rules of the office. `read`, `internal` and `knowledge_write`
-// actions run automatically. An `external` action runs only when an
-// `office.policies.external.allow` rule permits it. A `dangerous` action goes
-// to the orchestrator check and then to the user.
+// actions run automatically. An `external` action runs at once when an
+// `office.policies.external.allow` rule permits it. Each other `external` and
+// each `dangerous` action goes to the assessor of the orchestrator, which
+// runs it, gives it to the user for approval or refuses it.
 class OfficePolicy final {
  public:
   struct Decision {
