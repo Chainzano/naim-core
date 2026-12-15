@@ -360,6 +360,10 @@ class SocketTransportTests(unittest.TestCase):
                     os.environ[key] = value
 
 
+# A web search reads Bing News, Wikipedia and Bing web (runtime/egress/search.py).
+SEARCH_READS = 3
+
+
 class BrokerTests(unittest.TestCase):
     @contextmanager
     def http_owner(self):
@@ -404,10 +408,10 @@ class BrokerTests(unittest.TestCase):
         result = self.broker.execute({"authorization": authority, "operation": query})
         self.assertEqual(result["results"][0]["url"], "https://example.com/page")
         self.broker.execute({"authorization": authority, "operation": {"kind": "public.fetch", "url": "https://example.com/page"}})
-        self.assertEqual(len(self.hits), 2)
+        self.assertEqual(len(self.hits), SEARCH_READS + 1)
         repeated = self.broker.execute({"authorization": proof, "operation": proof["meshApproval"]["payload"]["approval"]["egressRelease"]["operations"][0]})
         self.assertEqual(repeated["researchAuthorization"], authority)
-        self.assertEqual(len(self.hits), 2)
+        self.assertEqual(len(self.hits), SEARCH_READS + 1)
 
     def test_research_lost_reply_and_restart_retain_one_context_and_expiry(self):
         proof, authority, issuer = self.research_start()
@@ -499,13 +503,17 @@ class BrokerTests(unittest.TestCase):
         operation = {"kind": "public.search", "query": "synthetic public query", "searchKind": "web", "limit": 5}
         result = self.broker.execute({"authorization": permit(operation), "operation": operation})
         self.assertEqual(result["results"][0]["url"], "https://example.com/page")
-        self.assertEqual(self.hits, ["https://www.bing.com/search?format=rss&q=synthetic+public+query"])
+        self.assertCountEqual(self.hits, [
+            "https://www.bing.com/news/search?q=synthetic+public+query&format=rss&setmkt=en-US&setlang=en&cc=US",
+            "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=synthetic+public+query&srlimit=10"
+            "&srprop=snippet&format=json&formatversion=2&utf8=1",
+            "https://www.bing.com/search?format=rss&q=synthetic+public+query"])
         permission = result["results"][0]["readAuthorization"]
         self.broker.execute({"authorization": permission, "operation": {"kind": "public.fetch", "url": "https://example.com/page"}})
-        self.assertEqual(len(self.hits), 2)
+        self.assertEqual(len(self.hits), SEARCH_READS + 1)
         with self.assertRaisesRegex(Denied, "invalid_public_reference"):
             self.broker.execute({"authorization": permission, "operation": {"kind": "public.fetch", "url": "https://example.com/page?secret=canary"}})
-        self.assertEqual(len(self.hits), 2)
+        self.assertEqual(len(self.hits), SEARCH_READS + 1)
 
     def test_reference_is_revoked_when_device_enrollment_is_revoked(self):
         operation = {"kind": "public.search", "query": "public query", "searchKind": "web", "limit": 5}
@@ -514,7 +522,7 @@ class BrokerTests(unittest.TestCase):
         self.broker.policy = ReleasePolicy({"test-client-device": replace(ISSUERS["test-client-device"], revoked=True)})
         with self.assertRaisesRegex(Denied, "unknown_issuer"):
             self.broker.execute({"authorization": reference, "operation": {"kind": "public.fetch", "url": "https://example.com/page"}})
-        self.assertEqual(len(self.hits), 1)
+        self.assertEqual(len(self.hits), SEARCH_READS)
 
     def test_reference_key_rotation_permission_change_and_expiry_revoke_access(self):
         operation = {"kind": "public.search", "query": "public query", "searchKind": "web", "limit": 5}
@@ -532,7 +540,7 @@ class BrokerTests(unittest.TestCase):
         self.broker.db.execute("UPDATE refs SET expires=0")
         with self.assertRaisesRegex(Denied, "invalid_public_reference"):
             self.broker.execute({"authorization": reference, "operation": fetch})
-        self.assertEqual(len(self.hits), 1)
+        self.assertEqual(len(self.hits), SEARCH_READS)
 
     def test_cancelled_release_blocks_reference_and_unused_operations_but_allows_new_consent(self):
         search = {"kind": "public.search", "query": "public query", "searchKind": "web", "limit": 5}
@@ -544,9 +552,9 @@ class BrokerTests(unittest.TestCase):
         for permission in (reference, authorization):
             with self.assertRaisesRegex(Denied, "release_cancelled"):
                 self.broker.execute({"authorization": permission, "operation": fetch})
-        self.assertEqual(len(self.hits), 1)
+        self.assertEqual(len(self.hits), SEARCH_READS)
         self.broker.execute({"authorization": permit(fetch), "operation": fetch})
-        self.assertEqual(len(self.hits), 2)
+        self.assertEqual(len(self.hits), SEARCH_READS + 1)
 
     def test_exact_batch_revokes_multiple_clock_skewed_releases_and_allows_fresh_consent(self):
         search = {"kind": "public.search", "query": "public query", "searchKind": "web", "limit": 5}
@@ -561,7 +569,7 @@ class BrokerTests(unittest.TestCase):
             with self.assertRaisesRegex(Denied, "release_cancelled"):
                 self.broker.execute({"authorization": permission, "operation": fetch})
         self.broker.execute({"authorization": permit(fetch), "operation": fetch})
-        self.assertEqual(len(self.hits), 3)
+        self.assertEqual(len(self.hits), 2 * SEARCH_READS + 1)
         for bad in ({"releases": []}, {"releases": [{"task": "synthetic-task"}]}, {"releases": [{"releases": old}]}):
             with self.assertRaisesRegex(Denied, "invalid_revocation_batch"):
                 self.broker.execute({"authorization": bad, "operation": {"kind": "public.revoke"}})
@@ -700,7 +708,7 @@ class BrokerTests(unittest.TestCase):
         path.write_text(json.dumps({"test-client-device": dict(row, revoked=True)}))
         with self.assertRaisesRegex(Denied, "unknown_issuer"):
             self.broker.execute(fetch)
-        self.assertEqual(len(self.hits), 1)
+        self.assertEqual(len(self.hits), SEARCH_READS)
 
 
 if __name__ == "__main__":

@@ -3491,10 +3491,13 @@ nlohmann::json BrowsingServer::SearchThroughBoundary(const nlohmann::json& paylo
     auto domain_host = host;
     if (kind == "images" && !IsSafeBrowsingUrl(source, config_.policy, &reason, &domain_host)) continue;
     if (!DomainAllowed(domain_host, config_.policy, requested_domains)) continue;
+    // News rows of the broker carry the provider publication date.
+    const auto published = row.contains("published") && row.at("published").is_string()
+                               ? row.at("published") : nlohmann::json(nullptr);
     results.push_back({{"url", url}, {"source_url", source}, {"domain", host},
                        {"title", row.value("title", std::string{})},
                        {"snippet", row.value("snippet", std::string{})},
-                       {"published_at", nullptr}, {"backend", "naim_egress"},
+                       {"published_at", published}, {"backend", "naim_egress"},
                        {"rendered", false}, {"score", 1.0}});
     if (row.contains("readAuthorization")) references[url] = row.at("readAuthorization");
     if (!source.empty() && row.contains("sourceReadAuthorization"))

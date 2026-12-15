@@ -120,7 +120,8 @@ class PublicReader:
     An idle socket timeout cannot bound a slow drip or a blocked OS resolver.
     The parent owns an absolute deadline and always kills and reaps its child.
     No background resolver threads survive a timed-out operation. The server
-    has at most 16 admitted requests and therefore at most 16 reader children.
+    has at most 16 admitted requests. A web search reads its 3 fixed providers
+    in parallel, so there are at most 48 reader children.
     """
 
     def __init__(self, *, max_bytes=4 * 1024 * 1024, timeout=20, _worker_command=None):
