@@ -1,4 +1,5 @@
 #include "naim/api/skills/skills_factory_http_service.h"
+#include "naim/http/http_message_support.h"
 
 #include <cstdlib>
 #include <utility>
@@ -121,7 +122,7 @@ std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequestLocal(
     const std::string& db_path, const std::string& default_artifacts_root,
     const HttpRequest& request) const {
   const auto& method = request.method;
-  const auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
+  const auto body = [&] { return naim::controller::HttpMessageSupport::ParseJsonBody(request); };
   const auto ok = [](const json& payload) { return BuildJsonResponse(200, payload); };
   const auto not_allowed = [] {
     return BuildJsonResponse(405, json{{"status", "method_not_allowed"}});

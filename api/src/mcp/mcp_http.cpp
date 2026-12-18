@@ -1,9 +1,12 @@
 #include "naim/api/mcp/mcp_http.h"
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/mcp/mcp_operations.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_budget.h"
+#include "naim/http/http_message_support.h"
+#include "naim/http/http_request_reader.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -19,7 +22,7 @@ namespace {
 using Json = nlohmann::json;
 using Statement = naim::SqliteStatement;
 HttpResponse Reply(int status, const Json &body) {
-  return composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status, body,
       {{"Cache-Control", "no-store"}, {"X-Content-Type-Options", "nosniff"}});
 }
@@ -33,7 +36,7 @@ bool PersonalWrite(const HttpRequest &request, AuthSupportService &auth) {
     return true;
   const auto origin = request.headers.find("origin");
   if (origin != request.headers.end() &&
-      origin->second != auth.ResolveWebAuthnOrigin(request))
+      origin->second != naim::controller::HttpRequestReader::WebAuthnOrigin(request))
     return false;
   const auto type = request.headers.find("content-type");
   return type != request.headers.end() &&
@@ -595,7 +598,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                    "change, if any, is already recorded under request_id."}});
       return Reply(200, output);
     }
-    const auto session = auth.AuthenticateControllerUserSession(store, request);
+    const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
     if (!session || session->second.session_kind != "web")
       return Reply(401, {{"code", "personal_browser_session_required"}});
     // A login link session cannot issue, change or revoke access keys.

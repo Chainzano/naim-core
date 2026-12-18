@@ -1,12 +1,14 @@
 #include "naim/api/interaction/interaction_stream_http_request_preparation_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/interaction/interaction_stream_http_error_response_builder.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
+#include "naim/http/http_message_support.h"
 
 namespace naim::controller {
 
@@ -28,7 +30,7 @@ InteractionStreamHttpRequestPreparationService::Prepare(
       db_path, request.method, request.path, request.body, request_id);
   if (initial.error_response.has_value()) {
     return InteractionStreamHttpRequestPreparationResult{
-        composition_support::BuildJsonResponse(
+        naim::controller::HttpMessageSupport::BuildJsonResponse(
             initial.error_response->status_code,
             initial.error_response->payload,
             request_contract_support.BuildInteractionResponseHeaders(
@@ -45,7 +47,7 @@ InteractionStreamHttpRequestPreparationService::Prepare(
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto authenticated =
-        auth_support.AuthenticatePlaneRequest(store, request, plane_name);
+        auth_support.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(request), plane_name);
     if (!authenticated.has_value()) {
       return InteractionStreamHttpRequestPreparationResult{
           error_response_builder.Build(

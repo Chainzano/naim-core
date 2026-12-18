@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/security/operator_service_token_reader.h"
 #include "naim/state/sqlite_store.h"
 
@@ -105,17 +106,17 @@ std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
     failure = "managed_authentication_unavailable";
     std::string principal;
     auto service =
-        auth.AuthenticatePlaneServiceAccount(store, request, plane, required);
+        auth.AuthenticatePlaneServiceAccount(store, naim::controller::AuthRequestCredentials::From(request), plane, required);
     if (!service.has_value() && required == "agents:manage")
       service =
-          auth.AuthenticateControllerServiceAccount(store, request, required);
+          auth.AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(request), required);
     if (!service.has_value() &&
         (suffix.find("/storage") != std::string_view::npos ||
          suffix.ends_with("/context"))) {
       required =
           suffix.ends_with("/context") ? "policies:read" : "policies:evaluate";
       service =
-          auth.AuthenticatePlaneServiceAccount(store, request, plane, required);
+          auth.AuthenticatePlaneServiceAccount(store, naim::controller::AuthRequestCredentials::From(request), plane, required);
     }
     if (service.has_value()) {
       const auto account =
@@ -125,7 +126,7 @@ std::optional<HttpResponse> ManagedOperationsHttpService::TryHandle(
         return Error(403, "managed_plane_forbidden");
       principal = service->second.principal_id;
     } else if (const auto user =
-                   auth.RequireControllerAdminUser(store, request)) {
+                   auth.RequireControllerAdminUser(store, naim::controller::AuthRequestCredentials::From(request))) {
       principal = "user:" + std::to_string(user->id);
     } else {
       return Error(401, "managed_authentication_required");

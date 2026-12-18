@@ -1,6 +1,8 @@
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
+#include "naim/http/http_message_support.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,7 +19,7 @@ TrainingService::HandleStorage(const std::string &db_path,
   if (request.path.starts_with("/api/v1/training/storage/policy/")) {
     ControllerStore store(db_path);
     const auto principal =
-        AuthSupportService().AuthenticateControllerUserSession(store, request);
+        AuthSupportService().AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
     if (!principal || principal->first.role != "admin")
       return BuildJson(403, {{"message", "Administrator access is required."}});
     const auto node = request.path.substr(
@@ -30,7 +32,7 @@ TrainingService::HandleStorage(const std::string &db_path,
       return BuildJson(405,
                        {{"message", "Use GET or PUT for storage policy."}});
     try {
-      const auto policy = request_support_.ParseJsonRequestBody(request);
+      const auto policy = naim::controller::HttpMessageSupport::ParseJsonBody(request);
       ValidateTrainingStoragePolicy(policy);
       store.UpsertControllerSetting("training.storage.policy." + node,
                                     policy.dump());
@@ -55,7 +57,7 @@ TrainingService::HandleStorage(const std::string &db_path,
     if (request.path == prefix) {
       if (request.method != "POST")
         return BuildJson(405, {{"message", "Use POST to browse storage."}});
-      const auto body = request_support_.ParseJsonRequestBody(request);
+      const auto body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
       const auto node = body.at("node_name").get<std::string>();
       const auto hosts = store.LoadRegisteredHosts();
       const auto host =

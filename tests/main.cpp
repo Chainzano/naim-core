@@ -119,6 +119,8 @@ int hostd_assignment_service_tests();
 int generated_config_loader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
+int http_message_support_tests();
+int self_connection_tests();
 int controller_listener_policy_tests();
 int controller_knowledge_maintenance_service_tests();
 int web_ui_service_tests();
@@ -141,6 +143,7 @@ int interaction_runtime_server_tests();
 int office_runtime_tests();
 int office_reflection_tests();
 int plane_office_service_tests();
+int plane_office_stream_request_tests();
 int plane_reflection_service_tests();
 int hostd_disk_runtime_support_tests();
 int hostd_host_state_restore_support_tests();
@@ -226,6 +229,7 @@ int main(int argc, char** argv) {
         {"office_runtime_tests", office_runtime_tests},
         {"office_reflection_tests", office_reflection_tests},
         {"plane_office_service_tests", plane_office_service_tests},
+        {"plane_office_stream_request_tests", plane_office_stream_request_tests},
         {"plane_reflection_service_tests", plane_reflection_service_tests},
         {"model_adapter_tests", model_adapter_tests},
         {"execution_plan_tests", execution_plan_tests},
@@ -326,6 +330,8 @@ int main(int argc, char** argv) {
         {"connector_store_tests", connector_store_tests},
         {"controller_composition_support_tests",
          controller_composition_support_tests},
+        {"http_message_support_tests", http_message_support_tests},
+        {"self_connection_tests", self_connection_tests},
         {"controller_http_server_support_tests",
          controller_http_server_support_tests},
         {"controller_knowledge_maintenance_service_tests",
@@ -447,6 +453,8 @@ int main(int argc, char** argv) {
     interaction_completion_policy_support_tests();
     controller_http_server_support_tests();
     controller_composition_support_tests();
+    http_message_support_tests();
+    self_connection_tests();
     controller_listener_policy_tests();
     controller_knowledge_maintenance_service_tests();
     web_ui_service_tests();
@@ -565,6 +573,7 @@ int main(int argc, char** argv) {
     office_runtime_tests();
     office_reflection_tests();
     plane_office_service_tests();
+    plane_office_stream_request_tests();
     plane_reflection_service_tests();
     hostd_disk_runtime_support_tests();
     hostd_host_state_restore_support_tests();

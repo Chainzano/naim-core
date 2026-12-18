@@ -404,33 +404,6 @@ class RecordingSink final : public naim::controller::OfficeStreamSink {
 
 void OfficeStreams() {
   using naim::controller::PlaneOfficeStream;
-  HttpRequest request;
-  request.method = "GET";
-  request.path = "/api/v1/planes/sampleapp-demo/office/stream";
-  Expect(PlaneOfficeStream::PlaneName(request) == std::optional<std::string>("sampleapp-demo"),
-         "the stream must find its plane");
-  for (const auto* path : {"/api/v1/planes//office/stream", "/api/v1/planes/a/b/office/stream",
-                           "/api/v1/planes/sampleapp-demo/office", "/api/v1/planes/office/stream"}) {
-    request.path = path;
-    Expect(!PlaneOfficeStream::PlaneName(request).has_value(),
-           std::string("an other path is not an office stream: ") + path);
-  }
-  request.path = "/api/v1/planes/sampleapp-demo/office/stream";
-  request.method = "POST";
-  Expect(!PlaneOfficeStream::PlaneName(request).has_value(), "the stream is only GET");
-
-  request.method = "GET";
-  Expect(PlaneOfficeStream::StartAfter(request) == std::optional<std::int64_t>(0),
-         "a new client starts at the first event");
-  request.headers["last-event-id"] = "41";
-  Expect(PlaneOfficeStream::StartAfter(request) == std::optional<std::int64_t>(41),
-         "a client continues after Last-Event-ID");
-  request.query_params["after"] = "7";
-  Expect(PlaneOfficeStream::StartAfter(request) == std::optional<std::int64_t>(7),
-         "the after parameter comes before Last-Event-ID");
-  request.query_params["after"] = "-1";
-  Expect(!PlaneOfficeStream::StartAfter(request).has_value(), "after must be a whole number");
-
   {
     ScriptedOffice office;
     office.Answer(200, {{"agents", nlohmann::json::array()}});

@@ -4,6 +4,7 @@
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_controller_link_requests.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/http/http_message_support.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -11,7 +12,7 @@ namespace {
 using Json = nlohmann::json;
 constexpr auto Root = TrainingControllerLinkRequests::kRoot;
 HttpResponse Reply(int status, const Json &value) {
-  return composition_support::BuildJsonResponse(status, value, {});
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(status, value, {});
 }
 Json Capabilities(const std::string &database, const Json &peer) {
   ControllerStore store(database);

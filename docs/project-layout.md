@@ -91,12 +91,11 @@ naim-common (Naim::Common)
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` for two reasons:
 
 - The services that are HTTP clients of runtimes and nodes (the knowledge, office, voice and browsing proxies, the campus and skill-runner transports, the remote controller client) use the HTTP types and the transport.
-- Some parts still read `HttpRequest` or return `HttpResponse`. Their conversion is a separate change:
-  - the training domain (`TrainingService` and its handlers);
-  - the auth support service (session cookies, WebAuthn origin, remote address);
-  - the request context, the request support and the composition helpers in `infra/`;
-  - the office event stream (`PlaneOfficeStream`);
-  - the Web UI static file service (`ControllerUiService`).
+- Two parts still read `HttpRequest` or return `HttpResponse`. Their conversion is a separate change:
+  - the training domain (`TrainingService` and its handlers). `TrainingRequestCredentials` reads the credentials of a training request until the training route dispatch moves to `naim-api`;
+  - the Web UI static file service (`ControllerUiService`), which goes with the Web UI stage.
+
+`AuthSupportService` takes `AuthCredentials` (session tokens, bearer token, plane runtime headers, MCP identity). `AuthRequestCredentials` in `naim-api` makes them from the HTTP request. `HttpRequestReader` in `naim-http` reads headers, cookies, the origin and the remote address of a request. `HttpMessageSupport` in `naim-http` makes JSON responses and reads query parameters and JSON bodies.
 
 The other domain services take JSON bodies or typed inputs and return `naim::controller::ServiceResult` (`control/include/naim/control/infra/service_result.h`): a `ServiceOutcome` and a JSON payload. The `*_http_service` handler in `naim-api` reads the request and makes the HTTP response. `ServiceOutcomeCode::Of` gives the HTTP status of an outcome.
 

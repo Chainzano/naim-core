@@ -13,6 +13,7 @@
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_runtime_request_codec.h"
 #include "naim/control/skills/plane_skills_service.h"
+#include "naim/http/http_message_support.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
@@ -134,7 +135,7 @@ HttpResponse BuildProxyErrorResponse(
     int status_code,
     const std::string& code,
     const std::string& message) {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       json{{"status", "error"}, {"code", code}, {"message", message}},
       {});
@@ -190,7 +191,7 @@ HttpResponse InteractionHttpSupport::BuildJsonResponse(
     int status_code,
     const json& payload,
     const std::map<std::string, std::string>& headers) const {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       headers);

@@ -1,6 +1,8 @@
 #include "naim/api/notifications/email_http.h"
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/notifications/email_service.h"
+#include "naim/http/http_message_support.h"
 #include <cstdlib>
 namespace naim::controller {
 std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
@@ -10,12 +12,12 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
   if (request.path != root && !request.path.starts_with(root + "/"))
     return std::nullopt;
   const auto response = [](int status, const nlohmann::json &body) {
-    return composition_support::BuildJsonResponse(
+    return naim::controller::HttpMessageSupport::BuildJsonResponse(
         status, body, {{"Cache-Control", "no-store"}});
   };
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto session = auth.AuthenticateControllerUserSession(store, request);
+  const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
   if (!session)
     return response(401, {{"status", "unauthorized"}});
   if (session->second.session_kind != "web" || session->first.id <= 0)

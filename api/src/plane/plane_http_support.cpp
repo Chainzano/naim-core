@@ -1,6 +1,7 @@
 #include "naim/api/plane/plane_http_support.h"
 
 #include "naim/control/infra/controller_composition_support.h"
+#include "naim/http/http_message_support.h"
 
 PlaneHttpSupport::PlaneHttpSupport(
     const naim::controller::ControllerRequestSupport& request_support,
@@ -22,26 +23,26 @@ HttpResponse PlaneHttpSupport::build_json_response(
     int status_code,
     const nlohmann::json& payload,
     const std::map<std::string, std::string>& headers) const {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       headers);
 }
 
 nlohmann::json PlaneHttpSupport::parse_json_request_body(const HttpRequest& request) const {
-  return request_support_.ParseJsonRequestBody(request);
+  return naim::controller::HttpMessageSupport::ParseJsonBody(request);
 }
 
 std::optional<std::string> PlaneHttpSupport::find_query_string(
     const HttpRequest& request,
     const std::string& key) const {
-  return naim::controller::composition_support::FindQueryString(request, key);
+  return naim::controller::HttpMessageSupport::FindQueryString(request, key);
 }
 
 std::optional<int> PlaneHttpSupport::find_query_int(
     const HttpRequest& request,
     const std::string& key) const {
-  return naim::controller::composition_support::FindQueryInt(request, key);
+  return naim::controller::HttpMessageSupport::FindQueryInt(request, key);
 }
 
 std::string PlaneHttpSupport::resolve_artifacts_root(

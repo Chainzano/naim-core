@@ -2,6 +2,7 @@
 
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/http/http_message_support.h"
 
 HostdHttpSupport::HostdHttpSupport(
     naim::controller::HostRegistryEventSink host_registry_event_sink)
@@ -16,10 +17,10 @@ HttpResponse HostdHttpSupport::build_json_response(
   if (status_code == 500 &&
       payload.value("message", std::string{}) ==
           "stale or replayed host session request") {
-    return naim::controller::composition_support::BuildJsonResponse(
+    return naim::controller::HttpMessageSupport::BuildJsonResponse(
         409, payload, headers);
   }
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       headers);

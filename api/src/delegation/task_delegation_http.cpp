@@ -1,12 +1,14 @@
 #include "naim/api/delegation/task_delegation_http.h"
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
-#include "naim/control/infra/controller_request_context.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/control/training/training_controller_transport.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/http/controller_request_context.h"
+#include "naim/http/http_request_reader.h"
 #include "naim/planning/node_load.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -664,7 +666,7 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
     }
     ControllerStore store(database_);
     const auto principal =
-        AuthSupportService().AuthenticateControllerUserSession(store, request);
+        AuthSupportService().AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
     if (!principal)
       return Reply(401, {{"error", "authentication_required"}});
     const auto suffix = request.path.substr(std::string(Root).size());
@@ -676,7 +678,7 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
     if (request.method != "GET" && request.method != "HEAD") {
       const auto origin = request.headers.find("origin");
       if (origin != request.headers.end() &&
-          origin->second != AuthSupportService().ResolveWebAuthnOrigin(request))
+          origin->second != naim::controller::HttpRequestReader::WebAuthnOrigin(request))
         return Reply(403, {{"error", "same_origin_required"}});
       const auto content = request.headers.find("content-type");
       if (content == request.headers.end() ||

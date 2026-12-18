@@ -13,9 +13,11 @@
 #include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_recovery.h"
 #include "naim/control/training/training_report_reuse.h"
+#include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 #include "naim/control/training/training_workflow_catalog.h"
+#include "naim/http/http_message_support.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -1932,7 +1934,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
   try {
     ControllerStore store(db_path);
     WorkflowDb db(db_path);
-    auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
+    auto body = [&] { return naim::controller::HttpMessageSupport::ParseJsonBody(request); };
     if (suffix.starts_with("runs/") &&
         suffix.find("/storage/") != std::string::npos) {
       const auto split = suffix.find("/storage/");
@@ -1941,7 +1943,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto record = store.LoadModelTrainingRun(run_id);
       const auto principal =
           AuthSupportService().AuthenticateControllerUserSession(store,
-                                                                 request);
+                                                                 TrainingRequestCredentials::From(request));
       if (!record || !principal)
         return BuildJson(404, {{"message", "Training run not found."}});
       const auto run = Json::parse(record->payload_json);
@@ -1999,7 +2001,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto run_id = suffix.substr(5, split - 5);
       const auto action = suffix.substr(split + 9);
       const auto record = store.LoadModelTrainingRun(run_id);
-      const auto principal = AuthSupportService().AuthenticateControllerUserSession(store, request);
+      const auto principal = AuthSupportService().AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
       if (!record || !principal) return BuildJson(404, {{"message", "Training run not found."}});
       const auto run = Json::parse(record->payload_json);
       if (principal->first.role != "admin" && run.value("operator", Json::object()).value("user_id", 0) != principal->first.id)
@@ -2356,7 +2358,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         auto operator_name = d.value("operator_username", std::string{});
         auto current_user =
             AuthSupportService().AuthenticateControllerUserSession(store,
-                                                                   request);
+                                                                   TrainingRequestCredentials::From(request));
         if (operator_name.empty() && current_user)
           operator_name = current_user->first.username;
         if (!operator_name.empty()) {
@@ -2466,7 +2468,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           settings["user_id"] = raw.at("operator").at("user_id");
         else if (auto user =
                      AuthSupportService().AuthenticateControllerUserSession(
-                         store, request))
+                         store, TrainingRequestCredentials::From(request)))
           settings["user_id"] = user->first.id;
         raw["notifications"] = settings;
         if (!db.SaveRun(*record, raw))
@@ -2604,7 +2606,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         if (requested == "new_attempt")
           (*it)["executor_manifest"] = selected;
         const auto actor =
-            AuthSupportService().AuthenticateControllerUserSession(store, request);
+            AuthSupportService().AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
         if (update_pending_executor)
           UpdatePendingTrainingExecutors(
               raw, key, original.at("executor_manifest"), selected,
@@ -2721,7 +2723,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                   config.at("executor_manifest")) {
                 const auto actor =
                     AuthSupportService().AuthenticateControllerUserSession(
-                        store, request);
+                        store, TrainingRequestCredentials::From(request));
                 raw["executor_revisions"].push_back(
                     {{"block_id", key},
                      {"attempt", it->value("attempt", 0) + 1},

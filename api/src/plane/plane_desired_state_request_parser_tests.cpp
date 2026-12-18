@@ -8,8 +8,9 @@
 
 #include "naim/api/plane/plane_desired_state_update_handler.h"
 #include "naim/control/infra/controller_composition_support.h"
-#include "naim/control/infra/controller_request_context.h"
 #include "naim/control/plane/plane_desired_state_request_parser.h"
+#include "naim/http/controller_request_context.h"
+#include "naim/http/http_message_support.h"
 
 namespace {
 
@@ -58,7 +59,7 @@ HttpRequest UpdateRequest(const std::string& body) {
 }
 
 HttpResponse TestUpdateResponse(int status, const json& payload) {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status, payload, {{"X-Test-Common-Header", "preserved"}});
 }
 
