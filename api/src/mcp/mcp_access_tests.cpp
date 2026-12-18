@@ -1,6 +1,8 @@
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/mcp/mcp_operations.h"
+#include "naim/operations/operation_input_schema.h"
+#include "naim/operations/operation_registry.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_service.h"
@@ -44,8 +46,8 @@ int mcp_access_tests() {
     restricted["permissions"]["training"] = {{"read", true}, {"manage", true}};
     restricted["owner_role"] = "admin";
     restricted["model_delete"] = "none";
-    for (const auto &operation : McpOperationCatalog()) {
-      const auto name = operation.at("id").get<std::string>();
+    for (const auto &operation : naim::operations::OperationRegistry::All()) {
+      const auto &name = operation.name;
       if (name == "training.storage.plan" || name == "training.storage.execute")
         check(!McpOperationAllowed(restricted, operation),
               "local cleanup bypassed the key deletion policy");
@@ -58,8 +60,8 @@ int mcp_access_tests() {
     auto read_key = keys.Read(issued.at("key").at("id"));
     read_key["permissions"]["knowledge"] = {{"read", true}, {"manage", false}};
     int found = 0;
-    for (const auto &operation : McpOperationCatalog()) {
-      const auto name = operation.at("id").get<std::string>();
+    for (const auto &operation : naim::operations::OperationRegistry::All()) {
+      const auto &name = operation.name;
       if (name == "knowledge.graph.overview" ||
           name == "knowledge.graph.neighborhood" || name == "knowledge.route") {
         check(McpOperationAllowed(read_key, operation),
@@ -225,40 +227,32 @@ int mcp_access_tests() {
             redacted.at("data").at("capabilities_json").at("gpu_count") == 2 &&
             redacted.dump().find("private-fixture") == std::string::npos,
         "serialized JSON leaked credentials or removed public token settings");
-  const auto catalog = McpOperationCatalog();
   for (const auto *operation :
        {"training.draft.create", "training.draft.update",
         "training.plan.create"}) {
-    const auto found =
-        std::find_if(catalog.begin(), catalog.end(), [&](const Json &item) {
-          return item.at("id") == operation;
-        });
-    check(found != catalog.end() && found->at("input_schema")
-                                        .at("properties")
-                                        .at("body")
-                                        .at("properties")
-                                        .contains("experiment_budget_id"),
+    const auto schema = naim::operations::OperationInputSchema::Of(
+        *naim::operations::OperationRegistry::Find(operation));
+    check(schema.at("properties")
+              .at("body")
+              .at("properties")
+              .contains("experiment_budget_id"),
           "MCP draft schema omitted the shared experiment budget");
   }
-  const auto draft =
-      *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
-        return item.at("id") == "training.draft.read";
-      });
-  const auto recover =
-      *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
-        return item.at("id") == "training.recover";
-      });
+  const auto &draft =
+      *naim::operations::OperationRegistry::Find("training.draft.read");
+  const auto &recover = *naim::operations::OperationRegistry::Find("training.recover");
+  const auto recover_schema = naim::operations::OperationInputSchema::Of(recover);
   const auto recovery_request = McpOperationRequest(
       recover, {{"id", "run-one"},
                 {"action_id", "cleanup"},
                 {"body", {{"action", "new_attempt"}}},
                 {"query", {{"cursor", "latest"}, {"limit", "2"}}}});
-  check(recover.at("input_schema")
+  check(recover_schema
                 .at("properties")
                 .at("body")
                 .at("properties")
                 .contains("executor_update") &&
-            recover.at("input_schema")
+            recover_schema
                     .at("properties")
                     .at("body")
                     .at("properties")

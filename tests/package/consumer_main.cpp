@@ -5,6 +5,7 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/host/app/hostd_bootstrap_model_artifact_support.h"
 #include "naim/http/controller_http_transport.h"
+#include "naim/operations/operation_registry.h"
 
 int main() {
   const auto target =
@@ -16,7 +17,10 @@ int main() {
       naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   const bool model_directory = naim::hostd::HostdBootstrapModelArtifactSupport::
       LooksLikeRecognizedModelDirectory("/naim-package-check/missing");
-  if (target.port != 18080 || timestamp.empty() || model_directory) {
+  const bool has_operations =
+      naim::operations::OperationRegistry::Find("planes.list") != nullptr;
+  if (target.port != 18080 || timestamp.empty() || model_directory ||
+      !has_operations) {
     std::cerr << "installed Naim package check failed\n";
     return 1;
   }

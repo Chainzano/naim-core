@@ -11,6 +11,7 @@ naim-node/
 ├── common/                 Naim::Common — types, config, state, telemetry, storage
 ├── http/                   Naim::Http — HTTP types, client transport, network manager, server support
 ├── control/                Naim::Control — control node domain services (no HTTP server or router)
+├── operations/             Naim::Operations — operation registry: name, route, input schema
 ├── api/                    Naim::Api — HTTP server, router, route handlers, MCP endpoint
 ├── controller/             naim-controller — composition root, CLI, serve wiring + thin main.cpp
 ├── hostd/                  Naim::Host — host daemon library; naim-hostd (thin main.cpp)
@@ -55,7 +56,7 @@ naim-node/
 `cmake --install <build> --component Naim --prefix <prefix>` installs the `Naim` CMake package:
 
 ```cmake
-find_package(Naim CONFIG REQUIRED COMPONENTS Common Http Control Api Host)
+find_package(Naim CONFIG REQUIRED COMPONENTS Common Http Control Operations Api Host)
 target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 ```
 
@@ -64,6 +65,7 @@ target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 | Common | `Naim::Common` | `naim-common` |
 | Http | `Naim::Http` | `naim-http` |
 | Control | `Naim::Control` | `naim-control` |
+| Operations | `Naim::Operations` | `naim-operations` |
 | Api | `Naim::Api` | `naim-api` |
 | Host | `Naim::Host` | `naim-hostd-core` |
 | Install | `Naim::Install` | `naim-launcher-core` |
@@ -87,6 +89,8 @@ naim-common (Naim::Common)
 ├── naim-infer-runtime ────> naim-inferctl
 └── naim-worker-runtime ───> naim-workerd
 ```
+
+`naim-operations` has no NAIM dependency. `naim-api` links it: the MCP endpoint takes its operations from `OperationRegistry`. To add an operation, add an entry to the class of its module in `operations/src/`.
 
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` for two reasons:
 
