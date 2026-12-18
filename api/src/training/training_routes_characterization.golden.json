@@ -704,6 +704,7 @@
         "node_name": "string",
         "output_name": "string",
         "output_root": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "progress_store_path": "string",
         "runner_profile": "string",
@@ -742,6 +743,7 @@
         "node_name": "string",
         "output_name": "string",
         "output_root": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "progress_store_path": "string",
         "runner_profile": "string",
@@ -2609,6 +2611,7 @@
             "user_id": "number"
           },
           "output_name": "string",
+          "owner_user_id": "number",
           "phase": "string",
           "stages": [
             {
@@ -2747,8 +2750,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -2865,8 +2870,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -2941,8 +2948,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -3059,8 +3068,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -3156,8 +3167,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -3232,8 +3245,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -3615,8 +3630,10 @@
         "id": "string",
         "kind": "string",
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "registered_at": "string",
+        "registered_by_user_id": "number",
         "stages": [
           {
             "confirmation_required": "boolean",
@@ -3675,80 +3692,24 @@
     "step": "run stop"
   },
   {
+    "error": {
+      "code": "error",
+      "message": "Only the owner of this training run or an administrator can change it."
+    },
     "shape": {
       "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
       "request": {
         "method": "string",
         "path": "string"
       },
-      "run": {
-        "can_continue": "boolean",
-        "completed_stages": "number",
-        "control": "string",
-        "created_at": "string",
-        "error_message": "string",
-        "has_active_stages": "boolean",
-        "hidden": "boolean",
-        "id": "string",
-        "kind": "string",
-        "output_name": "string",
-        "phase": "string",
-        "registered_at": "string",
-        "stages": [
-          {
-            "confirmation_required": "boolean",
-            "confirmed": "boolean",
-            "connection": {
-              "execution_confirmed": "boolean",
-              "last_heartbeat_at": "string",
-              "state": "string"
-            },
-            "job": {
-              "adapter_artifact_path": "string",
-              "base_model_path": "string",
-              "created_at": "string",
-              "dataset_format": "string",
-              "dataset_source": "string",
-              "error_message": "string",
-              "hidden": "boolean",
-              "id": "string",
-              "method": "string",
-              "model_id": "string",
-              "node_name": "string",
-              "output_name": "string",
-              "output_root": "string",
-              "phase": "string",
-              "progress_store_path": "string",
-              "runner_profile": "string",
-              "status": "string",
-              "training_config": {
-                "dry_run": "boolean",
-                "max_seq_length": "number"
-              },
-              "updated_at": "string"
-            },
-            "job_id": "string",
-            "job_ids": [
-              "string"
-            ],
-            "key": "string",
-            "label": "string",
-            "manual": "boolean",
-            "manual_status": "string",
-            "resource_wait": {
-              "message": "string",
-              "type": "string"
-            },
-            "reused": "boolean",
-            "status": "string"
-          }
-        ],
-        "status": "string",
-        "total_stages": "number",
-        "updated_at": "string"
-      }
+      "status": "string"
     },
-    "status": 200,
+    "status": 403,
+    "status_text": "error",
     "step": "run stop other"
   },
   {
@@ -3886,6 +3847,7 @@
           "user_id": "number"
         },
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "stages": [
           {
@@ -3934,6 +3896,7 @@
           "user_id": "number"
         },
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "stages": [
           {
@@ -3983,6 +3946,7 @@
           "user_id": "number"
         },
         "output_name": "string",
+        "owner_user_id": "number",
         "phase": "string",
         "stages": [
           {
@@ -4263,7 +4227,7 @@
   {
     "error": {
       "code": "error",
-      "message": "Training run not found."
+      "message": "Only the owner of this training run or an administrator can change it."
     },
     "shape": {
       "api_version": "string",
@@ -4277,7 +4241,7 @@
       },
       "status": "string"
     },
-    "status": 404,
+    "status": 403,
     "status_text": "error",
     "step": "graph run cleanup other"
   },
@@ -4336,7 +4300,7 @@
   {
     "error": {
       "code": "error",
-      "message": "Method not allowed."
+      "message": "Only the owner of this training run or an administrator can change it."
     },
     "shape": {
       "api_version": "string",
@@ -4350,7 +4314,7 @@
       },
       "status": "string"
     },
-    "status": 405,
+    "status": 403,
     "status_text": "error",
     "step": "graph run recover other"
   },
