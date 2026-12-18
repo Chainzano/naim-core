@@ -235,6 +235,16 @@ if(NAIM_ENABLE_TESTS)
           --controller $<TARGET_FILE:naim-controller>
           --connector $<TARGET_FILE:naim-server-connector>)
       set_tests_properties(task-delegation-http PROPERTIES TIMEOUT 120)
+      foreach(group IN ITEMS
+          auth interaction keys knowledge library mesh nodes office planes system
+          training)
+        add_test(NAME "api-routes-${group}"
+          COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/api_routes/api_routes_characterization.py"
+            --controller $<TARGET_FILE:naim-controller>
+            --group "${group}")
+        set_tests_properties("api-routes-${group}" PROPERTIES TIMEOUT 300)
+      endforeach()
       add_test(NAME torch-backend-selection
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/torch_backend_installer_test.py")
       set_tests_properties(torch-backend-selection PROPERTIES TIMEOUT 30)
