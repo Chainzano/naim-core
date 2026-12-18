@@ -1267,6 +1267,20 @@ void TestOwnerRequestNamesOnlyTypedProtectedScopes() {
   Expect(!Service::RuntimeHeaders(request, "/v1/search", nullptr, nullptr, &none)
               .contains(std::string(naim::knowledge::kProtectedScopesHeader)),
          "an owner request without a protected scope sends no header");
+  const std::string trace_header = "x-naim-knowledge-retrieval-trace";
+  public_request.headers[trace_header] = R"({"trace_id":"forged"})";
+  const auto retrieval = naim::controller::KnowledgeVaultRequestReader::From(public_request);
+  Expect(!Service::RuntimeHeaders(retrieval, "/v1/context", nullptr, nullptr, nullptr)
+              .contains(trace_header),
+         "a public retrieval trace never reaches the runtime");
+  naim::knowledge::KnowledgeRetrievalTrace trace;
+  trace.trace_id = "trace-1";
+  trace.plane_id = "plane-a";
+  const auto traced = Service::RuntimeHeaders(retrieval, "/v1/context", nullptr, &trace, nullptr);
+  const auto sent = nlohmann::json::parse(traced.at(trace_header));
+  Expect(traced.at("Content-Type") == "application/json" && sent.at("trace_id") == "trace-1" &&
+             sent.at("plane_id") == "plane-a" && sent.at("origin") == "model_retrieval",
+         "a retrieval request sends only its typed trace");
   std::cout << "ok: knowledge-vault-owner-request-header" << '\n';
 }
 

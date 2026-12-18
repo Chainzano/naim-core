@@ -1468,7 +1468,7 @@ HttpResponse KnowledgeVaultService::MaintainDefaultVault(
     // A controller may manage only plane-specific vaults. Do not select a different
     // vault implicitly, especially for the destructive cleanup operation.
     return LocalAnswer(200, {{"status", "skipped"},
-                                   {"reason", "default_vault_not_configured"}});
+                             {"reason", "default_vault_not_configured"}});
   }
   try {
     return IsLoopbackEndpointHost(record->endpoint_host)
@@ -1477,8 +1477,8 @@ HttpResponse KnowledgeVaultService::MaintainDefaultVault(
                : SendDirectRuntime(*record, "POST", path, {}, {});
   } catch (const std::exception&) {
     return LocalAnswer(503, {{"status", "error"},
-                                   {"code", "knowledge_vault_not_available"},
-                                   {"message", "the configured knowledge service is not available"}});
+                             {"code", "knowledge_vault_not_available"},
+                             {"message", "the configured knowledge service is not available"}});
   }
 }
 

@@ -651,6 +651,13 @@ void CheckHeaders(const json& records) {
          "each owner step and each subject sync step must reach the runtime");
 }
 
+// The knowledge proxy drops a query parameter that the runtime does not read.
+// The golden file does not contain this step.
+void CheckQueryFilter(const json& records) {
+  Expect(records.at(0).at("upstream").at(0).at("path") == "/v1/catalog?term=a",
+         "only the query parameters of the runtime go to the runtime: " + records.dump());
+}
+
 void CheckGolden(const json& actual) {
   const fs::path golden = NAIM_RUNTIME_PROXY_GOLDEN_FILE;
   const char* update = std::getenv("NAIM_RUNTIME_PROXY_GOLDEN_UPDATE");
@@ -690,6 +697,9 @@ int runtime_proxy_characterization_tests() {
     records = recorder.Run(KnowledgeSteps());
     const auto office = recorder.Run(OfficeSteps());
     records.insert(records.end(), office.begin(), office.end());
+    CheckQueryFilter(recorder.Run({{"knowledge unknown query", "admin", "GET",
+                                    "/api/v1/knowledge-vault/catalog?term=a&owner_scope=owner:x",
+                                    ""}}));
   }
   std::error_code ignored;
   fs::remove_all(root, ignored);

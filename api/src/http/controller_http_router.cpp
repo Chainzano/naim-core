@@ -1623,7 +1623,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                     400, json{{"status", "invalid_client_sync_request"}}, {});
               }
               // The service adds the runtime authority header only from `access`.
-              // KnowledgeVaultRequest has no field for a header of the caller.
+              // KnowledgeVaultRequest has no field for this header.
               payload.erase("expected_sync_identity");
               if (exporting) payload.erase("protocol_version");
               KnowledgeVaultRequest internal;

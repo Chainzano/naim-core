@@ -540,6 +540,7 @@ int main(int argc, char** argv) {
     training_controller_checks_tests();
     training_controller_http_tests();
     training_routes_characterization_tests();
+    runtime_proxy_characterization_tests();
     training_access_tests();
     training_artifact_cleanup_tests();
     training_report_reuse_tests();

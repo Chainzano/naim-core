@@ -207,7 +207,8 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
           status.value("status", "") == "not_found" ? 404 : 200, status);
     }
     if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
-      return KnowledgeVaultHttpReply::Of(service_.ListCandidates(db_path, CandidatesQuery(request)));
+      return KnowledgeVaultHttpReply::Of(
+          service_.ListCandidates(db_path, CandidatesQuery(request)));
     }
     if (request.path == std::string(kPrefix) + "/elect" && request.method == "POST") {
       return KnowledgeVaultHttpReply::Of(service_.ElectService(db_path, ParseJsonBody(request)));
