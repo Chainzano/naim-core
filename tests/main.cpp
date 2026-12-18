@@ -71,6 +71,7 @@ int telemetry_live_store_tests();
 int telemetry_workload_tests();
 int node_selection_bench_tests();
 int training_service_tests();
+int training_access_tests();
 int training_workflow_tests();
 int training_storage_tests();
 int training_upload_tests();
@@ -268,6 +269,7 @@ int main(int argc, char** argv) {
         {"knowledge_client_sync_version_tests",
          knowledge_client_sync_version_tests},
         {"training_service_tests", training_service_tests},
+        {"training_access_tests", training_access_tests},
         {"training_workflow_tests", training_workflow_tests},
         {"training_storage_tests", training_storage_tests},
         {"training_upload_tests", training_upload_tests},
@@ -511,6 +513,7 @@ int main(int argc, char** argv) {
     telemetry_workload_tests();
     node_selection_bench_tests();
     training_service_tests();
+    training_access_tests();
     training_workflow_tests();
     training_storage_tests();
     training_upload_tests();

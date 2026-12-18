@@ -47,7 +47,19 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.method = method;
   r.path = "/api/v1/training/" + path;
   r.body = body.dump();
+  r.headers["cookie"] = "naim.sid=workflow-test-admin";
   return r;
+}
+void SignIn(naim::ControllerStore &store) {
+  auto admin = store.LoadUserByUsername("operator");
+  if (!admin)
+    admin = store.CreateBootstrapAdmin("operator");
+  naim::AuthSessionRecord session;
+  session.token_hash = naim::ComputeSha256Hex("workflow-test-admin");
+  session.user_id = admin->id;
+  session.session_kind = "web";
+  session.expires_at = "2099-01-01 00:00:00";
+  store.InsertAuthSession(session);
 }
 void CheckOptionalRecoveryModelPort() {
   json inputs = json::array(
@@ -83,6 +95,7 @@ void CheckPartialDraftUpdates(const std::filesystem::path &root) {
   naim::ControllerStore store(path);
   store.Initialize();
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -164,6 +177,7 @@ void CheckMeasuredProgress(const std::filesystem::path &root) {
   progress.Open();
   progress.Append("metric", {{"rows_done", 1}, {"ts", now - 60}});
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto observed = [&] {
     service.PumpWorkflows(path, directory.string());
@@ -230,6 +244,7 @@ void CheckSharedCompletionBudget(const std::filesystem::path &root, json executo
   store.UpsertControllerSetting("training.executors.v1", json::array({executor}).dump());
   naim::controller::TrainingBudgetLedger ledger(path);
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
     return *service.HandleRequest(path, directory.string(), request);
@@ -295,6 +310,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
           .dump();
   store.UpsertHostObservation(observation);
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -487,6 +503,7 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     trial_executor["operations"].push_back(join);
     store.UpsertControllerSetting("training.executors.v1", json::array({trial_executor}).dump());
     naim::controller::ControllerRequestSupport support;
+    SignIn(store);
     naim::controller::TrainingService service(support);
     const auto call = [&](const HttpRequest &request) {
       return *service.HandleRequest(path, directory.string(), request);
@@ -550,6 +567,7 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
   store.UpsertControllerSetting("training.executors.v1",
                                 json::array({executor}).dump());
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -742,6 +760,7 @@ void CheckResourceSourceNames(const std::filesystem::path &root) {
                                                 {"reused", true}}})}};
   store.UpsertModelTrainingRun({"reused-run", reused.dump()});
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto response = service.HandleRequest(path, directory.string(),
                                               Request("GET", "resources"));
@@ -794,6 +813,7 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
     store.UpsertControllerSetting("training.executors.v1",
                                   json::array({selected_executor}).dump());
     naim::controller::ControllerRequestSupport support;
+    SignIn(store);
     naim::controller::TrainingService service(support);
     const auto call = [&](const HttpRequest &request) {
       const auto response =
@@ -1005,6 +1025,7 @@ void CheckNativePackageResources(const std::filesystem::path &root,
       R"({"storage_root":"/compute","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
   RegisterObservedHost(store, compute);
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
@@ -2016,6 +2037,7 @@ int training_workflow_tests() {
   const auto owner =
       store.CreateBootstrapAdmin("operator");
   naim::controller::ControllerRequestSupport support;
+  SignIn(store);
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &r) {
     const auto response =

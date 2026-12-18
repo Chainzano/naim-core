@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_request_support.h"
 #include "naim/control/training/training_progress_store.h"
 #include "naim/control/training/training_service.h"
@@ -19,6 +20,8 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 namespace {
+
+std::string TestSession;
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -43,6 +46,7 @@ HttpRequest JsonRequest(
   request.path = path;
   request.body = body.dump();
   request.headers["Content-Type"] = "application/json";
+  request.headers["cookie"] = "naim.sid=" + TestSession;
   return request;
 }
 
@@ -89,6 +93,8 @@ int training_service_tests() {
 
   naim::ControllerStore store(db_path.string());
   store.Initialize();
+  TestSession = AuthSupportService().CreateControllerSession(
+      store, store.CreateBootstrapAdmin("training-admin").id, "web");
   naim::controller::ControllerRequestSupport request_support;
   naim::controller::TrainingService service(request_support);
 

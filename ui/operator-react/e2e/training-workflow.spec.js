@@ -447,12 +447,14 @@ async function fixture(page, role = "admin", extraBlocks = []) {
   const budgets = []; const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
   const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true, splits: { train: {}, validation: {}, test: {}, "accented-test": {} } }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
+  // The signed-in user owns each run that does not name another owner.
+  const owned = (run) => run && { owner_user_id: 7, ...run };
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url()); const path = url.pathname; const method = route.request().method();
     const reply = (data, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
     if (path.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
-    if (path.endsWith("/auth/state")) return reply({ authenticated: true, setup_required: false, user: { username: "operator", role } });
+    if (path.endsWith("/auth/state")) return reply({ authenticated: true, setup_required: false, user: { id: 7, username: "operator", role } });
     if (path.endsWith("/hostd/hosts")) return reply({ hosts: [node], items: [node] });
     if (path.endsWith("/host-observations")) return reply({ observations: [{ node_name: "buildhost", gpu_telemetry: { devices: [{ gpu_device: "0", name: "CUDA GPU", free_vram_mb: 95000 }] } }] });
     if (path.endsWith("/dashboard")) return reply({ plane: { total: 0 }, runtime: {}, rollout: {}, alerts: {} });
@@ -479,10 +481,10 @@ async function fixture(page, role = "admin", extraBlocks = []) {
     }
     if (path.endsWith("/training/presets")) return reply({ presets: [] });
     if (path.endsWith("/training/jobs")) return reply({ jobs: [prepared] });
-    if (path.endsWith("/training/runs")) return reply({ runs });
-    if (path.includes("/training/runs/") && path.endsWith("/snapshot")) return reply({ run: runs[0] });
-    if (path.includes("/training/runs/") && path.endsWith("/recover")) { recoveries.push(route.request().postDataJSON()); return reply({ run: runs[0] }); }
-    if (path.includes("/training/runs/")) return reply({ run: runs[0] });
+    if (path.endsWith("/training/runs")) return reply({ runs: runs.map(owned) });
+    if (path.includes("/training/runs/") && path.endsWith("/snapshot")) return reply({ run: owned(runs[0]) });
+    if (path.includes("/training/runs/") && path.endsWith("/recover")) { recoveries.push(route.request().postDataJSON()); return reply({ run: owned(runs[0]) }); }
+    if (path.includes("/training/runs/")) return reply({ run: owned(runs[0]) });
     if (path.includes("/training/jobs/")) {
       const id = path.split("/training/jobs/")[1].split("/")[0]; const job = executionJobs.find((j) => j.id === id);
       if (path.endsWith("/metrics")) return reply({ events: [{ sequence: 11999, payload: { step: 0, eval_loss: 1, eval_wer: .2, eval_cer: .1, eval_source_a_wer: .2, eval_source_b_wer: .21, eval_source_c_wer: .22, eval_source_d_wer: .23, eval_source_e_wer: .24, eval_source_f_wer: .25 } }, { sequence: 12000, payload: { step: 78000, loss: .5, elapsed_seconds: 900, ts: 1792051200 } }] });
@@ -895,6 +897,47 @@ test("ordinary user can read history but cannot use Training mutation controls",
   await expect(page.getByRole("button", { name: "History", exact: true })).toBeEnabled();
 });
 
+
+for (const [owner, controls] of [[7, true], [8, false]]) {
+  test(`a Training operator ${controls ? "changes an own run" : "cannot change the run of another operator"}`, async ({ page }) => {
+    const state = await fixture(page, "training_operator");
+    const graph = { nodes: [{ id: "work", type: "train", label: "Train a model", position: { x: 0, y: 0 }, settings: { node_name: "buildhost", gpu_ids: ["0"], max_minutes: 30 } }], edges: [] };
+    const run = { kind: "run", owner_user_id: owner, created_at: "2026-10-15 10:00:00", budget: { limit_hours: 2 }, completed_stages: 0, total_stages: 1 };
+    state.runs.push({ ...run, id: "graph-run", output_name: "Owned graph", status: "running", storage_node: "store01", graph,
+      stages: [{ key: "work", label: "Train a model", status: "running", job_ids: [] }] });
+    await page.goto("/training?run=graph-run");
+    const workflow = page.getByRole("region", { name: "Training workflow", exact: true });
+    const notice = page.getByText("Only the owner of this run or an administrator can change it.", { exact: true });
+    await expect(workflow.getByRole("button", { name: "Stop and save", exact: true })).toBeEnabled({ enabled: controls });
+    await expect(workflow.getByRole("checkbox", { name: /Email run events/ })).toBeEnabled({ enabled: controls });
+    await expect(page.getByRole("button", { name: "New run", exact: true })).toBeEnabled();
+    await expect(notice).toHaveCount(controls ? 0 : 1);
+
+    state.runs[0] = { ...run, id: "stage-run", output_name: "Owned stages", status: "running", has_active_stages: false, phase: "Check",
+      stages: [{ key: "check", label: "Check", status: "running", manual: true, job_ids: [] }] };
+    await page.goto("/training?run=stage-run");
+    await expect(page.getByRole("region", { name: "Training cycle", exact: true }).getByRole("button", { name: "Stop and save", exact: true })).toBeEnabled({ enabled: controls });
+    await expect(notice).toHaveCount(controls ? 0 : 1);
+
+    const job = { id: "single-job", output_name: "Single job", method: "dataset_prepare", status: "completed", owner_user_id: owner, created_at: "2026-10-15 10:00:00" };
+    state.executionJobs.push(job); state.runs[0] = { ...job, kind: "job" };
+    await page.goto("/training");
+    await page.locator(".training-run-open").filter({ hasText: "Single job" }).click();
+    for (const name of ["Hide", "Delete"])
+      await expect(page.getByRole("button", { name, exact: true })).toBeEnabled({ enabled: controls });
+    expect(state.errors).toEqual([]);
+  });
+}
+
+test("Training settings show source credentials only to users who can change training", async ({ page }) => {
+  const requests = [];
+  page.on("request", request => { if (request.url().endsWith("/training/credentials")) requests.push(request.url()); });
+  await fixture(page, "user");
+  await page.goto("/settings/training");
+  await expect(page.getByRole("heading", { name: "Executors and access", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Training source credentials", exact: true })).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
 
 test("diagnostic parameters and dependencies remain valid across action selection", async ({ page }) => {
   const { drafts, errors } = await fixture(page);

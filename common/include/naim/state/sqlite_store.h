@@ -1172,6 +1172,9 @@ public:
   std::string LoadOrCreateKnowledgeOwnerSecret();
   bool DeleteModelLibraryDownloadJob(const std::string &job_id);
   bool DeleteModelTrainingJob(const std::string &job_id);
+  void SaveModelTrainingJobOwner(const std::string &job_id, int owner_user_id);
+  // Zero: the job has no user owner.
+  int LoadModelTrainingJobOwner(const std::string &job_id) const;
   bool UpdatePlaneState(const std::string &plane_name,
                         const std::string &state);
   bool UpdatePlaneAppliedGeneration(const std::string &plane_name,
