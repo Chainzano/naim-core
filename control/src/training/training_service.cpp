@@ -1542,8 +1542,6 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto response = HandleUploads(db_path, request))
     return response;
-  if (auto response = HandleStorage(db_path, request))
-    return response;
   if (auto response = HandleWorkflow(db_path, artifacts_root, request)) return response;
   if (auto response = HandleRuns(db_path, request))
     return response;
