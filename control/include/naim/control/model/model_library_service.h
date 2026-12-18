@@ -13,11 +13,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/infra/service_result.h"
 #include "naim/control/model/llama_cpp_tool_paths.h"
 #include "naim/control/model/model_conversion_service.h"
 #include "naim/control/model/model_library_support.h"
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/state/sqlite_store.h"
 
 class ModelLibraryService {
@@ -28,29 +27,32 @@ class ModelLibraryService {
   nlohmann::json BuildPayload(const std::string& db_path) const;
   nlohmann::json BuildJobsPayload(const std::string& db_path) const;
   nlohmann::json BuildHuggingFaceAuthPayload() const;
-  HttpResponse SetHuggingFaceAuth(const HttpRequest& request) const;
-  HttpResponse UpdateMetadata(const std::string &db_path, const HttpRequest &request) const;
-  HttpResponse DeleteEntryByPath(
+  naim::controller::ServiceResult SetHuggingFaceAuth(const nlohmann::json& body) const;
+  naim::controller::ServiceResult UpdateMetadata(const std::string& db_path,
+                                                 const nlohmann::json& body) const;
+  // `path` is the absolute host path of the model entry.
+  naim::controller::ServiceResult DeleteEntryByPath(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse EnqueueDownload(
+      const std::string& path) const;
+  naim::controller::ServiceResult EnqueueDownload(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse EnqueueQuantization(
+      const nlohmann::json& body) const;
+  naim::controller::ServiceResult EnqueueQuantization(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse StopDownloadJob(
+      const nlohmann::json& body) const;
+  // The job operations refuse a missing `job_id` (InvalidRequest).
+  naim::controller::ServiceResult StopDownloadJob(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse ResumeDownloadJob(
+      const std::optional<std::string>& job_id) const;
+  naim::controller::ServiceResult ResumeDownloadJob(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse HideDownloadJob(
+      const std::optional<std::string>& job_id) const;
+  naim::controller::ServiceResult HideDownloadJob(
       const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse DeleteDownloadJob(
+      const std::optional<std::string>& job_id) const;
+  naim::controller::ServiceResult DeleteDownloadJob(
       const std::string& db_path,
-      const HttpRequest& request) const;
+      const std::optional<std::string>& job_id) const;
 
   // Applies the result of a Hostd "model-library-delete" assignment. When the
   // node removed the files, the download job records of the item are removed,
@@ -146,7 +148,6 @@ class ModelLibraryService {
   nlohmann::json BuildJobPayload(const ModelLibraryDownloadJob& job) const;
   void ReconcileRemoteDownloadStorageFailover(const std::string& db_path) const;
   void ResumePersistentJobs(const std::string& db_path) const;
-  std::optional<std::string> ExtractJobId(const HttpRequest& request) const;
   std::optional<ModelLibraryDownloadJob> LoadDownloadJob(
       const std::string& db_path,
       const std::string& job_id) const;
@@ -173,7 +174,7 @@ class ModelLibraryService {
       const std::string& db_path,
       const ModelLibraryDownloadJob& job) const;
   // Queues the delete of files on another node to the Hostd of that node.
-  HttpResponse QueueRemoteDelete(
+  naim::controller::ServiceResult QueueRemoteDelete(
       naim::ControllerStore& store,
       const std::string& node_name,
       const std::string& item_path,

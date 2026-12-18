@@ -8,8 +8,11 @@ enum class ServiceOutcome {
   Ok,
   Accepted,
   InvalidRequest,
+  Unauthorized,
   NotFound,
   Conflict,
+  Unprocessable,
+  InternalError,
   UpstreamFailure,
 };
 

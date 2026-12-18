@@ -10,10 +10,16 @@ int ServiceOutcomeCode::Of(ServiceOutcome outcome) {
     return 202;
   case ServiceOutcome::InvalidRequest:
     return 400;
+  case ServiceOutcome::Unauthorized:
+    return 401;
   case ServiceOutcome::NotFound:
     return 404;
   case ServiceOutcome::Conflict:
     return 409;
+  case ServiceOutcome::Unprocessable:
+    return 422;
+  case ServiceOutcome::InternalError:
+    return 500;
   case ServiceOutcome::UpstreamFailure:
     return 502;
   }

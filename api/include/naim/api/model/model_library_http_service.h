@@ -19,5 +19,12 @@ class ModelLibraryHttpService {
       const HttpRequest& request) const;
 
  private:
+  HttpResponse BuildResultResponse(const naim::controller::ServiceResult& result) const;
+  static nlohmann::json ParseJsonBody(const HttpRequest& request);
+  // The entry path of a delete: the "path" body field, else the query.
+  static std::string EntryPath(const HttpRequest& request);
+  // The job of a job operation: the "job_id" body field, else the query.
+  static std::optional<std::string> JobId(const HttpRequest& request);
+
   ModelLibraryHttpSupport support_;
 };

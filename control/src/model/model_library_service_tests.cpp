@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/model/model_library_http_service.h"
 #include "naim/control/infra/controller_request_support.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/model/model_library_service.h"
@@ -23,6 +24,18 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+// Runs a request through the API handler of the model library, as the
+// controller does.
+HttpResponse CallHttp(const ModelLibraryService& service, const std::string& db_path,
+                      const HttpRequest& request) {
+  const auto response =
+      ModelLibraryHttpService(ModelLibraryHttpSupport(service)).HandleRequest(db_path, request);
+  if (!response.has_value()) {
+    throw std::runtime_error("the model library API has no route for " + request.path);
+  }
+  return *response;
+}
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -498,7 +511,7 @@ int model_library_service_tests() {
         "model source URL must never be interpreted by a command shell");
 
     const fs::path local_hugging_face_root = temp_root / "local-hugging-face";
-    const auto hugging_face_response = service.EnqueueDownload(
+    const auto hugging_face_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -529,7 +542,7 @@ int model_library_service_tests() {
 
     const fs::path local_hugging_face_repo_root =
         temp_root / "local-hugging-face-repo";
-    const auto hugging_face_repo_response = service.EnqueueDownload(
+    const auto hugging_face_repo_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -575,7 +588,7 @@ int model_library_service_tests() {
             !fs::exists(local_hugging_face_repo_root / "gated-model" / "edit.pt"),
         "repository download should skip files that runtimes do not read");
 
-    const auto node_download_response = service.EnqueueDownload(
+    const auto node_download_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -611,7 +624,7 @@ int model_library_service_tests() {
             }),
         "node-aware download should enqueue hostd model-library-download assignment");
 
-    const auto storage_download_response = service.EnqueueDownload(
+    const auto storage_download_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -652,7 +665,7 @@ int model_library_service_tests() {
 
     // The download tool selects the transport. The job, the API and the
     // hostd assignment keep it, so a resumed job uses the same transport.
-    const auto http_download_response = service.EnqueueDownload(
+    const auto http_download_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -683,7 +696,7 @@ int model_library_service_tests() {
       }
     }
     Expect(http_assignment_found, "the hostd assignment did not get the http transport");
-    const auto bad_transport_response = service.EnqueueDownload(
+    const auto bad_transport_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -721,7 +734,7 @@ int model_library_service_tests() {
     stopped_remote_job.phase = "stopped";
     stopped_remote_job.bytes_done = 0;
     store.UpsertModelLibraryDownloadJob(stopped_remote_job);
-    const auto remote_resume_response = service.ResumeDownloadJob(
+    const auto remote_resume_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -749,7 +762,7 @@ int model_library_service_tests() {
                 storage_download_job_id) != std::string::npos,
         "storage-node download resume should enqueue one replacement hostd assignment");
 
-    const auto implicit_storage_root_response = service.EnqueueDownload(
+    const auto implicit_storage_root_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -776,7 +789,7 @@ int model_library_service_tests() {
             implicit_storage_root_job->node_name == "storage-node-a",
         "matching storage_root should resolve to the storage node assignment target");
 
-    const auto preferred_storage_response = service.EnqueueDownload(
+    const auto preferred_storage_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -818,7 +831,7 @@ int model_library_service_tests() {
     Expect(
         !superseded_storage_assignments.empty(),
         "storage failover should supersede the old Storage assignment");
-    const auto worker_failover_response = service.EnqueueDownload(
+    const auto worker_failover_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -860,7 +873,7 @@ int model_library_service_tests() {
         "worker",
         single_storage_root,
         500ULL * 1024ULL * 1024ULL * 1024ULL);
-    const auto implicit_single_node_response = service.EnqueueDownload(
+    const auto implicit_single_node_response = CallHttp(service, 
         single_db_path.string(),
         JsonRequest(
             "POST",
@@ -897,7 +910,7 @@ int model_library_service_tests() {
       std::ofstream out(storage_chat_template);
       out << "{{ messages }}";
     }
-    const auto storage_raw_response = service.EnqueueDownload(
+    const auto storage_raw_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -948,7 +961,7 @@ int model_library_service_tests() {
       std::ofstream out(qwen_tts_model);
       out << "qwen-tts-model";
     }
-    const auto qwen_tts_response = service.EnqueueDownload(
+    const auto qwen_tts_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -992,7 +1005,7 @@ int model_library_service_tests() {
             }),
         "raw storage safetensors download should enqueue a hostd download assignment");
 
-	    const auto low_capacity_response = service.EnqueueDownload(
+	    const auto low_capacity_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1034,7 +1047,7 @@ int model_library_service_tests() {
         .updated_at = now,
     });
 
-    const auto stop_response = service.StopDownloadJob(
+    const auto stop_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1045,7 +1058,7 @@ int model_library_service_tests() {
     Expect(stopped_job.has_value(), "stopped job should remain persisted");
     Expect(stopped_job->status == "stopped", "queued job should become stopped");
 
-    const auto resume_response = service.ResumeDownloadJob(
+    const auto resume_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1067,7 +1080,7 @@ int model_library_service_tests() {
     Expect(resumed_completed, "stopped model library job should complete after resume");
     Expect(fs::exists(second_target_path), "resumed download target should exist");
 
-    const auto hide_response = service.HideDownloadJob(
+    const auto hide_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1088,7 +1101,7 @@ int model_library_service_tests() {
     Expect(hidden_job.has_value(), "hidden job should remain in the database");
     Expect(hidden_job->hidden, "hidden job should be marked as hidden");
 
-    const auto delete_response = service.DeleteDownloadJob(
+    const auto delete_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "DELETE",
@@ -1174,7 +1187,7 @@ int model_library_service_tests() {
     same_target_job.created_at = now;
     same_target_job.updated_at = now;
     store.UpsertModelLibraryDownloadJob(same_target_job);
-    const auto shared_delete = service.DeleteDownloadJob(
+    const auto shared_delete = CallHttp(service, 
         db_path.string(),
         JsonRequest("DELETE", "/api/v1/model-library/jobs", {{"job_id", "job-3"}}));
     Expect(shared_delete.status_code == 200,
@@ -1201,7 +1214,7 @@ int model_library_service_tests() {
       std::ofstream out(recovered_target);
       out << "complete-file";
     }
-    const auto own_delete = service.DeleteDownloadJob(
+    const auto own_delete = CallHttp(service, 
         db_path.string(),
         JsonRequest("DELETE", "/api/v1/model-library/jobs", {{"job_id", "job-3-again"}}));
     Expect(own_delete.status_code == 200, "own partial delete should succeed: " + own_delete.body);
@@ -1257,7 +1270,7 @@ int model_library_service_tests() {
         .created_at = now,
         .updated_at = now,
     });
-    const auto resumable_resume_response = service.ResumeDownloadJob(
+    const auto resumable_resume_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1384,7 +1397,7 @@ int model_library_service_tests() {
       out << "safetensors-payload";
     }
     unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");
-    const auto conversion_response = service.EnqueueDownload(
+    const auto conversion_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1421,7 +1434,7 @@ int model_library_service_tests() {
         "staging directory should be removed after successful conversion");
 
     setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize.string().c_str(), 1);
-    const auto normalized_download_response = service.EnqueueDownload(
+    const auto normalized_download_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1453,7 +1466,7 @@ int model_library_service_tests() {
         !fs::exists(quantized_root / "gemma-4-E2B-Q4_K_M.gguf"),
         "upload flow should no longer emit quantized variants");
 
-    const auto quantized_response = service.EnqueueQuantization(
+    const auto quantized_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1484,7 +1497,7 @@ int model_library_service_tests() {
       std::ofstream out(dst_root / "converted-base" / "gemma-4-E2B-Q8_0.gguf", std::ios::trunc);
       out << "stale-quantized-output";
     }
-    const auto replaced_quantized_response = service.EnqueueQuantization(
+    const auto replaced_quantized_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1508,7 +1521,7 @@ int model_library_service_tests() {
         replaced_quantized_job.job_kind == "quantization",
         "replacement quantization should remain a quantization job");
 
-    const auto normalized_fp16_response = service.EnqueueQuantization(
+    const auto normalized_fp16_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1543,7 +1556,7 @@ int model_library_service_tests() {
       std::ofstream out(storage_base_path);
       out << "storage-node-base-gguf";
     }
-    const auto storage_quantization_response = service.EnqueueQuantization(
+    const auto storage_quantization_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1567,7 +1580,7 @@ int model_library_service_tests() {
       out << "fake-vllm-weights";
     }
     const fs::path vllm_scales_dir = dst_root / "qwen-vllm-fp8-scales";
-    const auto vllm_fp8_response = service.EnqueueQuantization(
+    const auto vllm_fp8_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1618,7 +1631,7 @@ int model_library_service_tests() {
       std::ofstream out(mixed_tokenizer_path);
       out << "{\"tokenizer\":\"fake\"}";
     }
-    const auto mixed_bundle_response = service.EnqueueDownload(
+    const auto mixed_bundle_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1650,7 +1663,7 @@ int model_library_service_tests() {
         "mixed HF metadata bundle should still produce a GGUF output");
 
     setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize_fail.string().c_str(), 1);
-    const auto failed_quantized_response = service.EnqueueQuantization(
+    const auto failed_quantized_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST",
@@ -1796,7 +1809,7 @@ int model_library_service_tests() {
         auth_home / "token", fs::perms::owner_read | fs::perms::owner_write,
         fs::perm_options::replace);
     setenv("HF_HOME", auth_home.string().c_str(), 1);
-    const auto gated_response = service.EnqueueDownload(
+    const auto gated_response = CallHttp(service, 
         db_path.string(),
         JsonRequest(
             "POST", "/api/v1/model-library/download",
@@ -1841,15 +1854,15 @@ int model_library_service_tests() {
     active_model_user.base_model_path = protected_model.string();
     store.UpsertModelTrainingJob(active_model_user);
     const auto delete_input = JsonRequest("DELETE", "/api/v1/model-library", {{"path", protected_model.string()}});
-    Expect(service.DeleteEntryByPath(db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
+    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
            "general deletion removed an active training model");
     active_model_user.base_model_path.clear();
     active_model_user.training_config_json = nlohmann::json{{"executor_inputs", {{"model", {{"path", protected_model.string()}}}}}}.dump();
     store.UpsertModelTrainingJob(active_model_user);
-    Expect(service.DeleteEntryByPath(db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
+    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
            "general deletion ignored a nested executor input");
     active_model_user.status = "completed"; store.UpsertModelTrainingJob(active_model_user);
-    Expect(service.DeleteEntryByPath(db_path.string(), delete_input).status_code == 200 && !fs::exists(protected_model),
+    Expect(CallHttp(service, db_path.string(), delete_input).status_code == 200 && !fs::exists(protected_model),
            "an unused ordinary model could not be deleted");
     unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
 
@@ -1880,7 +1893,7 @@ int model_library_service_tests() {
       return false;
     };
     Expect(catalog_has_remote_item(), "the remote download must be in the catalog");
-    const auto remote_delete = service.DeleteEntryByPath(
+    const auto remote_delete = CallHttp(service, 
         db_path.string(),
         JsonRequest("DELETE", "/api/v1/model-library", {{"path", remote_item}}));
     Expect(remote_delete.status_code == 202,
@@ -1915,7 +1928,7 @@ int model_library_service_tests() {
     Expect(!store.LoadModelLibraryDownloadJob(remote_job.id).has_value() &&
                !catalog_has_remote_item(),
            "an applied remote delete must remove the item from the catalog");
-    Expect(service.DeleteEntryByPath(
+    Expect(CallHttp(service, 
                    db_path.string(),
                    JsonRequest("DELETE", "/api/v1/model-library", {{"path", remote_item}}))
                    .status_code == 404,
@@ -1930,7 +1943,7 @@ int model_library_service_tests() {
     failed_remote_download.target_subdir.clear();
     failed_remote_download.target_paths = {remote_root + "/gguf/partial.gguf"};
     store.UpsertModelLibraryDownloadJob(failed_remote_download);
-    const auto remote_job_delete = service.DeleteDownloadJob(
+    const auto remote_job_delete = CallHttp(service, 
         db_path.string(),
         JsonRequest("DELETE", "/api/v1/model-library/jobs",
                     {{"job_id", failed_remote_download.id}}));

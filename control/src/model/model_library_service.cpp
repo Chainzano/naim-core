@@ -33,6 +33,8 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::ServiceOutcome;
+using naim::controller::ServiceResult;
 using nlohmann::json;
 
 namespace {
@@ -466,26 +468,32 @@ json ModelLibraryService::BuildHuggingFaceAuthPayload() const {
               {"username", username.value_or(std::string{})}};
 }
 
-HttpResponse ModelLibraryService::SetHuggingFaceAuth(
-    const HttpRequest& request) const {
-  const json body = support_.parse_json_request_body(request);
+namespace {
+
+ServiceResult MakeResult(ServiceOutcome outcome, json payload) {
+  return ServiceResult{outcome, std::move(payload)};
+}
+
+}  // namespace
+
+ServiceResult ModelLibraryService::SetHuggingFaceAuth(const json& body) const {
   const std::string token =
       body.is_object() && body.contains("token") && body.at("token").is_string()
           ? body.at("token").get<std::string>()
           : std::string{};
   if (token.size() < 20 || token.size() > 4096 || token.rfind("hf_", 0) != 0) {
-    return support_.build_json_response(
-        400, json{{"status", "bad_request"},
-                  {"message", "Enter a Hugging Face access token"}}, {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest, json{{"status", "bad_request"},
+                  {"message", "Enter a Hugging Face access token"}});
   }
   try {
     const auto username = naim::StoreHuggingFaceToken(token);
-    return support_.build_json_response(
-        200, json{{"connected", true}, {"username", username}}, {});
+    return MakeResult(
+        ServiceOutcome::Ok, json{{"connected", true}, {"username", username}});
   } catch (const std::exception&) {
-    return support_.build_json_response(
-        401, json{{"status", "authentication_failed"},
-                  {"message", "Hugging Face rejected the token or is unavailable"}}, {});
+    return MakeResult(
+        ServiceOutcome::Unauthorized, json{{"status", "authentication_failed"},
+                  {"message", "Hugging Face rejected the token or is unavailable"}});
   }
 }
 
@@ -703,41 +711,28 @@ nlohmann::json ModelLibraryService::BuildJobsPayload(const std::string& db_path)
   };
 }
 
-HttpResponse ModelLibraryService::UpdateMetadata(
-    const std::string &db_path, const HttpRequest &request) const {
+ServiceResult ModelLibraryService::UpdateMetadata(
+    const std::string &db_path, const json &body) const {
   try {
-    const auto body = support_.parse_json_request_body(request);
     const auto id = body.at("model_id").get<std::string>();
     const auto items = BuildPayload(db_path).at("items");
     if (std::none_of(items.begin(), items.end(), [&](const json &item) { return item.at("id") == id; }))
-      return support_.build_json_response(404, {{"message", "Model not found."}}, {});
-    return support_.build_json_response(200,
-      naim::controller::ModelLibraryMetadata(db_path).Update(id, body.at("revision"), body.at("metadata")), {});
+      return MakeResult(ServiceOutcome::NotFound, {{"message", "Model not found."}});
+    return MakeResult(ServiceOutcome::Ok,
+      naim::controller::ModelLibraryMetadata(db_path).Update(id, body.at("revision"), body.at("metadata")));
   } catch (const std::exception &error) {
-    return support_.build_json_response(422, {{"message", error.what()}}, {});
+    return MakeResult(ServiceOutcome::Unprocessable, {{"message", error.what()}});
   }
 }
 
-HttpResponse ModelLibraryService::DeleteEntryByPath(
+ServiceResult ModelLibraryService::DeleteEntryByPath(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  json body = json::object();
-  if (!request.body.empty()) {
-    body = support_.parse_json_request_body(request);
-  }
-  const std::string path = [&]() {
-    if (body.contains("path") && body.at("path").is_string()) {
-      return body.at("path").get<std::string>();
-    }
-    const auto query = support_.find_query_string(request, "path");
-    return query.value_or(std::string{});
-  }();
+    const std::string& path) const {
   if (path.empty() || !IsUsableAbsoluteHostPath(path)) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "path must be an absolute host path"}},
-        {});
+             {"message", "path must be an absolute host path"}});
   }
   const auto entries = ScanEntries(db_path);
   const auto normalized_path = NormalizePathString(path);
@@ -748,18 +743,16 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
         return entry.path == normalized_path;
       });
   if (it == entries.end()) {
-    return support_.build_json_response(
-        404,
-        json{{"status", "not_found"}, {"message", "model entry not found"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::NotFound,
+        json{{"status", "not_found"}, {"message", "model entry not found"}});
   }
   if (!it->deletable) {
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "model is referenced by one or more planes"},
-             {"referenced_by", it->referenced_by}},
-        {});
+             {"referenced_by", it->referenced_by}});
   }
 
   naim::ControllerStore store(db_path);
@@ -779,8 +772,8 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
   for (const auto &job : store.LoadModelTrainingJobs()) {
     if (job.status != "queued" && job.status != "running" && job.status != "stopping") continue;
     if (uses_model(job.base_model_path, 0) || uses_model(json::parse(job.training_config_json), 0))
-      return support_.build_json_response(409,
-          {{"status", "conflict"}, {"message", "This model is used by unfinished training."}, {"job_id", job.id}}, {});
+      return MakeResult(ServiceOutcome::Conflict,
+          {{"status", "conflict"}, {"message", "This model is used by unfinished training."}, {"job_id", job.id}});
   }
 
   const auto node_jobs = NodeDownloadJobsForItem(store, it->paths);
@@ -792,20 +785,18 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
       job_ids_by_node[job.node_name].push_back(job.id);
     }
     if (job_ids_by_node.empty()) {
-      return support_.build_json_response(
-          404,
+      return MakeResult(
+          ServiceOutcome::NotFound,
           json{{"status", "not_found"},
                {"message",
                 "the model files are not on the Controller host, and no node "
-                "has a completed download of them"}},
-          {});
+                "has a completed download of them"}});
     }
     if (job_ids_by_node.size() > 1) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "more than one node has downloads of this model"}},
-          {});
+               {"message", "more than one node has downloads of this model"}});
     }
     const auto& [node_name, job_ids] = *job_ids_by_node.begin();
     return QueueRemoteDelete(store, node_name, it->path, it->paths, job_ids);
@@ -816,20 +807,18 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
   if (it->kind == "directory") {
     std::filesystem::remove_all(it->path, error);
     if (error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"}, {"message", error.message()}},
-          {});
+      return MakeResult(
+          ServiceOutcome::InternalError,
+          json{{"status", "internal_error"}, {"message", error.message()}});
     }
     deleted_paths.push_back(it->path);
   } else {
     for (const auto& current_path : it->paths) {
       std::filesystem::remove(current_path, error);
       if (error) {
-        return support_.build_json_response(
-            500,
-            json{{"status", "internal_error"}, {"message", error.message()}},
-            {});
+        return MakeResult(
+            ServiceOutcome::InternalError,
+            json{{"status", "internal_error"}, {"message", error.message()}});
       }
       deleted_paths.push_back(current_path);
     }
@@ -839,15 +828,14 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
     RemoveDownloadJobMetadata(job);
     store.DeleteModelLibraryDownloadJob(job.id);
   }
-  return support_.build_json_response(
-      200,
+  return MakeResult(
+      ServiceOutcome::Ok,
       json{{"status", "deleted"},
            {"path", it->path},
-           {"deleted_paths", deleted_paths}},
-      {});
+           {"deleted_paths", deleted_paths}});
 }
 
-HttpResponse ModelLibraryService::QueueRemoteDelete(
+ServiceResult ModelLibraryService::QueueRemoteDelete(
     naim::ControllerStore& store,
     const std::string& node_name,
     const std::string& item_path,
@@ -878,15 +866,14 @@ HttpResponse ModelLibraryService::QueueRemoteDelete(
            node_name, std::nullopt, assignment.plane_name)) {
     assignment_id = std::max(assignment_id, queued.id);
   }
-  return support_.build_json_response(
-      202,
+  return MakeResult(
+      ServiceOutcome::Accepted,
       json{{"status", "queued"},
            {"message", "The node " + node_name + " deletes the model files."},
            {"node_name", node_name},
            {"path", item_path},
            {"paths", paths},
-           {"assignment_id", assignment_id}},
-      {});
+           {"assignment_id", assignment_id}});
 }
 
 bool ModelLibraryService::IsStopRequested(
@@ -923,10 +910,9 @@ void ModelLibraryService::ApplyRemoteDeleteResult(
   }
 }
 
-HttpResponse ModelLibraryService::EnqueueDownload(
+ServiceResult ModelLibraryService::EnqueueDownload(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const json body = support_.parse_json_request_body(request);
+    const json& body) const {
   std::string target_root = body.value("target_root", std::string{});
   std::string target_node_name = body.value("target_node_name", std::string{});
   std::string target_subdir = body.value("target_subdir", std::string{});
@@ -938,11 +924,10 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   const std::string transport =
       body.value("transport", std::string(naim::kHuggingFaceXetTransport));
   if (!naim::IsModelDownloadTransport(transport)) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "transport must be xet or http"}},
-        {});
+             {"message", "transport must be xet or http"}});
   }
   std::vector<std::string> source_urls;
   std::vector<std::string> source_relative_paths;
@@ -955,11 +940,10 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   if (source_type == "huggingface_repo" || source_type == "huggingface-repo" ||
       source_type == "hf_repo" || source_type == "hf-repo") {
     if (source_repo.empty()) {
-      return support_.build_json_response(
-          400,
+      return MakeResult(
+          ServiceOutcome::InvalidRequest,
           json{{"status", "bad_request"},
-               {"message", "source_repo is required for huggingface_repo downloads"}},
-          {});
+               {"message", "source_repo is required for huggingface_repo downloads"}});
     }
     try {
       const auto repo_files = ResolveHuggingFaceRepoFiles(source_repo, source_revision);
@@ -978,10 +962,9 @@ HttpResponse ModelLibraryService::EnqueueDownload(
         target_subdir = source_repo;
       }
     } catch (const std::exception& error) {
-      return support_.build_json_response(
-          400,
-          json{{"status", "bad_request"}, {"message", error.what()}},
-          {});
+      return MakeResult(
+          ServiceOutcome::InvalidRequest,
+          json{{"status", "bad_request"}, {"message", error.what()}});
     }
   } else {
     detected_source_format = DetectModelSourceFormat(source_urls);
@@ -1029,51 +1012,46 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     }
   }
   auto apply_target_node =
-      [&](const std::string& node_name) -> std::optional<HttpResponse> {
+      [&](const std::string& node_name) -> std::optional<ServiceResult> {
     const auto host = store.LoadRegisteredHost(node_name);
     if (!host.has_value()) {
-      return support_.build_json_response(
-          404,
+      return MakeResult(
+          ServiceOutcome::NotFound,
           json{{"status", "not_found"},
-               {"message", "target_node_name does not match a registered host"}},
-          {});
+               {"message", "target_node_name does not match a registered host"}});
     }
     const auto summary = ModelLibraryNodePlacement::BuildSummary(*host);
     if (!ModelLibraryNodePlacement::HasFreshSession(summary)) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "target_node_name must reference a connected registered host"}},
-          {});
+               {"message", "target_node_name must reference a connected registered host"}});
     }
     if (!ModelLibraryNodePlacement::AllowsModelPlacementRole(
             summary.derived_role,
             summary.storage_role_enabled,
             false)) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "target_node_name must have storage role enabled or derived_role storage/worker"}},
-          {});
+               {"message", "target_node_name must have storage role enabled or derived_role storage/worker"}});
     }
     if (summary.storage_root.empty() || !IsUsableAbsoluteHostPath(summary.storage_root)) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "target_node_name does not advertise a usable storage_root"}},
-          {});
+               {"message", "target_node_name does not advertise a usable storage_root"}});
     }
     target_node_name = summary.node_name;
     target_root = summary.storage_root;
     if (required_download_bytes.has_value() && summary.has_storage_capacity &&
         summary.storage_free_bytes < *required_download_bytes) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
                {"message", "target_node_name does not have enough free storage capacity"},
                {"required_bytes", *required_download_bytes},
-               {"available_bytes", summary.storage_free_bytes}},
-          {});
+               {"available_bytes", summary.storage_free_bytes}});
     }
     return std::nullopt;
   };
@@ -1126,51 +1104,45 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     }
   }
   if (target_root.empty() || !IsUsableAbsoluteHostPath(target_root)) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "target_node_name or target_root must resolve to an absolute host path"}},
-        {});
+             {"message", "target_node_name or target_root must resolve to an absolute host path"}});
   }
   if (source_urls.empty()) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "source_url or source_urls is required"}},
-        {});
+             {"message", "source_url or source_urls is required"}});
   }
   const bool tts_bundle = desired_output_format == "tts/qwen3-tts";
   if (detected_source_format == "unknown" && !tts_bundle) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "failed to detect source format from source_urls"}},
-        {});
+             {"message", "failed to detect source format from source_urls"}});
   }
   if (desired_output_format != "gguf" && desired_output_format != "safetensors" &&
       desired_output_format != "model-directory" &&
       desired_output_format != "whisper.cpp" && !tts_bundle) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/qwen3-tts, or source"}},
-        {});
+             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/qwen3-tts, or source"}});
   }
   if (detected_source_format == "gguf" && desired_output_format != "gguf" &&
       !tts_bundle) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "gguf sources can only retain GGUF output format"}},
-        {});
+             {"message", "gguf sources can only retain GGUF output format"}});
   }
   if (detected_source_format == "whisper.cpp" && desired_output_format != "whisper.cpp" &&
       !tts_bundle) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "whisper.cpp sources can only retain whisper.cpp output format"}},
-        {});
+             {"message", "whisper.cpp sources can only retain whisper.cpp output format"}});
   }
 
   std::filesystem::path destination_root(target_root);
@@ -1183,11 +1155,10 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     if (detected_source_format == "safetensors" &&
         desired_output_format == "gguf") {
       if (!target_node_name.empty()) {
-        return support_.build_json_response(
-            400,
+        return MakeResult(
+            ServiceOutcome::InvalidRequest,
             json{{"status", "bad_request"},
-                 {"message", "storage-node downloads cannot run safetensors-to-GGUF conversion yet"}},
-            {});
+                 {"message", "storage-node downloads cannot run safetensors-to-GGUF conversion yet"}});
       }
       const std::string job_id = GenerateJobId();
       const std::filesystem::path staging_directory =
@@ -1229,10 +1200,9 @@ HttpResponse ModelLibraryService::EnqueueDownload(
       store.UpsertModelLibraryDownloadJob(job);
       PersistDownloadJobMetadata(job);
       StartDownloadJob(db_path, job_id);
-      return support_.build_json_response(
-          202,
-          json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
-          {});
+      return MakeResult(
+          ServiceOutcome::Accepted,
+          json{{"status", "accepted"}, {"job", BuildJobPayload(job)}});
     }
     target_paths.reserve(source_urls.size());
     for (std::size_t index = 0; index < source_urls.size(); ++index) {
@@ -1251,10 +1221,9 @@ HttpResponse ModelLibraryService::EnqueueDownload(
       target_paths.push_back(NormalizePathString(destination_root / filename));
     }
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", error.what()}},
-        {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", error.what()}});
   }
 
   const std::string job_id = GenerateJobId();
@@ -1279,41 +1248,36 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   store.UpsertModelLibraryDownloadJob(job);
   if (!target_node_name.empty()) {
     EnqueueRemoteDownloadAssignment(db_path, job);
-    return support_.build_json_response(
-        202,
-        json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
-        {});
+    return MakeResult(
+        ServiceOutcome::Accepted,
+        json{{"status", "accepted"}, {"job", BuildJobPayload(job)}});
   }
   PersistDownloadJobMetadata(job);
   StartDownloadJob(db_path, job_id);
-  return support_.build_json_response(
-      202,
-      json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
-      {});
+  return MakeResult(
+      ServiceOutcome::Accepted,
+      json{{"status", "accepted"}, {"job", BuildJobPayload(job)}});
 }
 
-HttpResponse ModelLibraryService::EnqueueQuantization(
+ServiceResult ModelLibraryService::EnqueueQuantization(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const json body = support_.parse_json_request_body(request);
+    const json& body) const {
   const std::string source_path_value = body.value("source_path", std::string{});
   const std::string target_node_name = body.value("target_node_name", std::string{});
   const std::string quantization = Trim(
       body.value("quantization", std::string(kDefaultGgufQuantization)));
   const bool replace_existing = body.value("replace_existing", true);
   if (source_path_value.empty() || !IsUsableAbsoluteHostPath(source_path_value)) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "source_path must be an absolute host path"}},
-        {});
+             {"message", "source_path must be an absolute host path"}});
   }
   if (quantization.empty()) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "quantization must not be empty"}},
-        {});
+             {"message", "quantization must not be empty"}});
   }
   const bool vllm_fp8_scale_quantization = IsVllmFp8ScaleQuantization(quantization);
   const auto normalized_quantizations =
@@ -1326,11 +1290,10 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
            kKnownGgufQuantizations.begin(),
            kKnownGgufQuantizations.end(),
            [&](std::string_view value) { return value == normalized_quantizations.front(); }))) {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "quantization must be a single supported value"}},
-        {});
+             {"message", "quantization must be a single supported value"}});
   }
 
   const std::filesystem::path source_path(source_path_value);
@@ -1345,19 +1308,17 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
   if (!vllm_fp8_scale_quantization &&
       (!source_is_existing_file ||
        !EndsWithIgnoreCase(source_path.filename().string(), ".gguf"))) {
-    return support_.build_json_response(
-        404,
+    return MakeResult(
+        ServiceOutcome::NotFound,
         json{{"status", "not_found"},
-             {"message", "source GGUF model not found"}},
-        {});
+             {"message", "source GGUF model not found"}});
   }
   if (vllm_fp8_scale_quantization &&
       (!source_is_existing_directory || !LooksLikeRecognizedModelDirectory(source_path))) {
-    return support_.build_json_response(
-        404,
+    return MakeResult(
+        ServiceOutcome::NotFound,
         json{{"status", "not_found"},
-             {"message", "source vLLM model directory not found"}},
-        {});
+             {"message", "source vLLM model directory not found"}});
   }
 
   const auto entries = ScanEntries(db_path);
@@ -1373,22 +1334,20 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
         return entry.kind == "file" && entry.format == "gguf" && entry.path == normalized_source_path;
       });
   if (entry_it == entries.end()) {
-    return support_.build_json_response(
-        404,
+    return MakeResult(
+        ServiceOutcome::NotFound,
         json{{"status", "not_found"},
              {"message",
               vllm_fp8_scale_quantization
                   ? "source vLLM model directory entry not found in model library"
-                  : "source GGUF entry not found in model library"}},
-        {});
+                  : "source GGUF entry not found in model library"}});
   }
   const auto source_quantization = entry_it->quantization.empty() ? "base" : entry_it->quantization;
   if (!vllm_fp8_scale_quantization && source_quantization != "base") {
-    return support_.build_json_response(
-        400,
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
         json{{"status", "bad_request"},
-             {"message", "only base GGUF models can be quantized"}},
-        {});
+             {"message", "only base GGUF models can be quantized"}});
   }
 
   naim::ControllerStore store(db_path);
@@ -1408,31 +1367,28 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
   }
   if (!target_node_name.empty()) {
     if (!source_node_summary.has_value() || source_node_summary->node_name != target_node_name) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "target_node_name must match the node that stores source_path"}},
-          {});
+               {"message", "target_node_name must match the node that stores source_path"}});
     }
   }
   if (source_node_summary.has_value()) {
     if (source_node_summary->registration_state != "registered" ||
         source_node_summary->session_state != "connected") {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "quantization source node must be connected"}},
-          {});
+               {"message", "quantization source node must be connected"}});
     }
     if (!ModelLibraryNodePlacement::AllowsModelPlacementRole(
             source_node_summary->derived_role,
             source_node_summary->storage_role_enabled,
             true)) {
-      return support_.build_json_response(
-          409,
+      return MakeResult(
+          ServiceOutcome::Conflict,
           json{{"status", "conflict"},
-               {"message", "quantization requires source_path to live on a worker node"}},
-          {});
+               {"message", "quantization requires source_path to live on a worker node"}});
     }
   }
 
@@ -1451,11 +1407,10 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
             : std::filesystem::path(output_dir_value);
     if (!retained_output_directory.is_absolute() ||
         !IsUsableAbsoluteHostPath(retained_output_directory.string())) {
-      return support_.build_json_response(
-          400,
+      return MakeResult(
+          ServiceOutcome::InvalidRequest,
           json{{"status", "bad_request"},
-               {"message", "output_dir must be an absolute host path"}},
-          {});
+               {"message", "output_dir must be an absolute host path"}});
     }
     const std::string job_id = GenerateJobId();
     const auto staging_directory =
@@ -1495,15 +1450,13 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
       store.UpsertModelLibraryDownloadJob(job);
       PersistDownloadJobMetadata(job);
       StartDownloadJob(db_path, job_id);
-      return support_.build_json_response(
-          202,
-          json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
-          {});
+      return MakeResult(
+          ServiceOutcome::Accepted,
+          json{{"status", "accepted"}, {"job", BuildJobPayload(job)}});
     } catch (const std::exception& calibration_error) {
-      return support_.build_json_response(
-          400,
-          json{{"status", "bad_request"}, {"message", calibration_error.what()}},
-          {});
+      return MakeResult(
+          ServiceOutcome::InvalidRequest,
+          json{{"status", "bad_request"}, {"message", calibration_error.what()}});
     }
   }
 
@@ -1549,48 +1502,41 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
     store.UpsertModelLibraryDownloadJob(job);
     PersistDownloadJobMetadata(job);
     StartDownloadJob(db_path, job_id);
-    return support_.build_json_response(
-        202,
-        json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
-        {});
+    return MakeResult(
+        ServiceOutcome::Accepted,
+        json{{"status", "accepted"}, {"job", BuildJobPayload(job)}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", error.what()}},
-        {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", error.what()}});
   }
 }
 
-HttpResponse ModelLibraryService::StopDownloadJob(
+ServiceResult ModelLibraryService::StopDownloadJob(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const auto job_id = ExtractJobId(request);
+    const std::optional<std::string>& job_id) const {
   if (!job_id.has_value()) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", "job_id is required"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", "job_id is required"}});
   }
   const auto job = LoadDownloadJob(db_path, *job_id);
   if (!job.has_value()) {
-    return support_.build_json_response(
-        404,
-        json{{"status", "not_found"}, {"message", "download job not found"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::NotFound,
+        json{{"status", "not_found"}, {"message", "download job not found"}});
   }
   if (job->status == "completed" || job->status == "failed") {
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "only queued or running downloads can be stopped"},
-             {"job", BuildJobPayload(*job)}},
-        {});
+             {"job", BuildJobPayload(*job)}});
   }
   if (job->status == "stopped" || job->status == "stopping") {
-    return support_.build_json_response(
-        200,
-        json{{"status", "ok"}, {"job", BuildJobPayload(*job)}},
-        {});
+    return MakeResult(
+        ServiceOutcome::Ok,
+        json{{"status", "ok"}, {"job", BuildJobPayload(*job)}});
   }
   if (job->status == "queued") {
     UpdateJob(
@@ -1603,12 +1549,11 @@ HttpResponse ModelLibraryService::StopDownloadJob(
           current.error_message.clear();
         });
     const auto stopped = LoadDownloadJob(db_path, *job_id);
-    return support_.build_json_response(
-        200,
+    return MakeResult(
+        ServiceOutcome::Ok,
         json{{"status", "stopped"},
              {"job", stopped.has_value() ? BuildJobPayload(*stopped)
-                                          : json{{"id", *job_id}}}},
-        {});
+                                          : json{{"id", *job_id}}}});
   }
   RequestStop(*job_id);
   UpdateJob(
@@ -1619,46 +1564,40 @@ HttpResponse ModelLibraryService::StopDownloadJob(
         current.phase = current.phase.empty() ? "stopping" : current.phase;
       });
   const auto stopping = LoadDownloadJob(db_path, *job_id);
-  return support_.build_json_response(
-      202,
+  return MakeResult(
+      ServiceOutcome::Accepted,
       json{{"status", "stopping"},
            {"job", stopping.has_value() ? BuildJobPayload(*stopping)
-                                        : json{{"id", *job_id}}}},
-      {});
+                                        : json{{"id", *job_id}}}});
 }
 
-HttpResponse ModelLibraryService::ResumeDownloadJob(
+ServiceResult ModelLibraryService::ResumeDownloadJob(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const auto job_id = ExtractJobId(request);
+    const std::optional<std::string>& job_id) const {
   if (!job_id.has_value()) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", "job_id is required"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", "job_id is required"}});
   }
   const auto job = LoadDownloadJob(db_path, *job_id);
   if (!job.has_value()) {
-    return support_.build_json_response(
-        404,
-        json{{"status", "not_found"}, {"message", "download job not found"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::NotFound,
+        json{{"status", "not_found"}, {"message", "download job not found"}});
   }
   if (job->status == "running" || job->status == "stopping") {
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "running downloads cannot be resumed"},
-             {"job", BuildJobPayload(*job)}},
-        {});
+             {"job", BuildJobPayload(*job)}});
   }
   if (job->status == "completed") {
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "completed downloads cannot be resumed"},
-             {"job", BuildJobPayload(*job)}},
-        {});
+             {"job", BuildJobPayload(*job)}});
   }
 
   ClearStopRequest(*job_id);
@@ -1678,12 +1617,11 @@ HttpResponse ModelLibraryService::ResumeDownloadJob(
   } else {
     StartDownloadJob(db_path, *job_id);
   }
-  return support_.build_json_response(
-      202,
+  return MakeResult(
+      ServiceOutcome::Accepted,
       json{{"status", "accepted"},
            {"job", resumed.has_value() ? BuildJobPayload(*resumed)
-                                       : json{{"id", *job_id}}}},
-      {});
+                                       : json{{"id", *job_id}}}});
 }
 
 void ModelLibraryService::EnqueueRemoteDownloadAssignment(
@@ -1728,42 +1666,37 @@ void ModelLibraryService::EnqueueRemoteDownloadAssignment(
       "superseded by a newer model library download assignment");
 }
 
-HttpResponse ModelLibraryService::DeleteDownloadJob(
+ServiceResult ModelLibraryService::DeleteDownloadJob(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const auto job_id = ExtractJobId(request);
+    const std::optional<std::string>& job_id) const {
   if (!job_id.has_value()) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", "job_id is required"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", "job_id is required"}});
   }
   const auto job = LoadDownloadJob(db_path, *job_id);
   if (!job.has_value()) {
-    return support_.build_json_response(
-        404,
-        json{{"status", "not_found"}, {"message", "download job not found"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::NotFound,
+        json{{"status", "not_found"}, {"message", "download job not found"}});
   }
   if (job->status == "running" || job->status == "stopping") {
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "stop the download before deleting it"},
-             {"job", BuildJobPayload(*job)}},
-        {});
+             {"job", BuildJobPayload(*job)}});
   }
   if (job->status == "completed") {
     // The files of a completed download are a Model Library item. Delete them
     // through the item, which checks the planes and training jobs that use it.
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message",
               "a completed download can only be hidden; delete its model in the "
               "Model Library"},
-             {"job", BuildJobPayload(*job)}},
-        {});
+             {"job", BuildJobPayload(*job)}});
   }
 
   naim::ControllerStore store(db_path);
@@ -1811,14 +1744,12 @@ HttpResponse ModelLibraryService::DeleteDownloadJob(
     // The record goes at once: the node deletes only partial files, so the
     // list does not wait for the node. The partial path is the queue key, so
     // this delete does not replace a queued delete of the model itself.
-    auto response = QueueRemoteDelete(
+    auto result = QueueRemoteDelete(
         store, job->node_name, job_paths.front(), job_paths, {});
     delete_record();
-    json body = json::parse(response.body);
-    body["job_id"] = *job_id;
-    body["kept_paths"] = kept_paths;
-    response.body = body.dump();
-    return response;
+    result.payload["job_id"] = *job_id;
+    result.payload["kept_paths"] = kept_paths;
+    return result;
   }
 
   std::vector<std::string> deleted_paths;
@@ -1826,49 +1757,43 @@ HttpResponse ModelLibraryService::DeleteDownloadJob(
   for (const auto& path : job_paths) {
     if (!RemovePathIfExists(
             std::filesystem::path(path), &deleted_paths, &delete_error_message)) {
-      return support_.build_json_response(
-          500,
+      return MakeResult(
+          ServiceOutcome::InternalError,
           json{{"status", "internal_error"},
                {"message", delete_error_message},
-               {"job_id", *job_id}},
-          {});
+               {"job_id", *job_id}});
     }
   }
   delete_record();
-  return support_.build_json_response(
-      200,
+  return MakeResult(
+      ServiceOutcome::Ok,
       json{{"status", "deleted"},
            {"job_id", *job_id},
            {"deleted_paths", deleted_paths},
-           {"kept_paths", kept_paths}},
-      {});
+           {"kept_paths", kept_paths}});
 }
 
-HttpResponse ModelLibraryService::HideDownloadJob(
+ServiceResult ModelLibraryService::HideDownloadJob(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const auto job_id = ExtractJobId(request);
+    const std::optional<std::string>& job_id) const {
   if (!job_id.has_value()) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", "job_id is required"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::InvalidRequest,
+        json{{"status", "bad_request"}, {"message", "job_id is required"}});
   }
   const auto job = LoadDownloadJob(db_path, *job_id);
   if (!job.has_value()) {
-    return support_.build_json_response(
-        404,
-        json{{"status", "not_found"}, {"message", "download job not found"}},
-        {});
+    return MakeResult(
+        ServiceOutcome::NotFound,
+        json{{"status", "not_found"}, {"message", "download job not found"}});
   }
   if (job->status == "running" || job->status == "stopping" ||
       job->status == "queued") {
-    return support_.build_json_response(
-        409,
+    return MakeResult(
+        ServiceOutcome::Conflict,
         json{{"status", "conflict"},
              {"message", "only completed, failed, or stopped downloads can be hidden"},
-             {"job", BuildJobPayload(*job)}},
-        {});
+             {"job", BuildJobPayload(*job)}});
   }
 
   UpdateJob(
@@ -1877,10 +1802,9 @@ HttpResponse ModelLibraryService::HideDownloadJob(
       [](ModelLibraryDownloadJob& current) {
         current.hidden = true;
       });
-  return support_.build_json_response(
-      200,
-      json{{"status", "hidden"}, {"job_id", *job_id}},
-      {});
+  return MakeResult(
+      ServiceOutcome::Ok,
+      json{{"status", "hidden"}, {"job_id", *job_id}});
 }
 
 bool ModelLibraryService::EndsWithIgnoreCase(
@@ -2751,28 +2675,6 @@ void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
         {assignment},
         "superseded by model library storage failover");
   }
-}
-
-std::optional<std::string> ModelLibraryService::ExtractJobId(
-    const HttpRequest& request) const {
-  json body = json::object();
-  if (!request.body.empty()) {
-    body = support_.parse_json_request_body(request);
-  }
-  if (body.contains("job_id") && body.at("job_id").is_string()) {
-    const auto value = Trim(body.at("job_id").get<std::string>());
-    if (!value.empty()) {
-      return value;
-    }
-  }
-  if (const auto query = support_.find_query_string(request, "job_id");
-      query.has_value()) {
-    const auto value = Trim(*query);
-    if (!value.empty()) {
-      return value;
-    }
-  }
-  return std::nullopt;
 }
 
 std::optional<ModelLibraryService::ModelLibraryDownloadJob>
