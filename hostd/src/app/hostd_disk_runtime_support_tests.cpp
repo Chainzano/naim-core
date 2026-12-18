@@ -5,10 +5,10 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_desired_state_path_support.h"
-#include "app/hostd_disk_runtime_support.h"
-#include "app/hostd_file_support.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_disk_runtime_support.h"
+#include "naim/host/app/hostd_file_support.h"
 
 namespace {
 

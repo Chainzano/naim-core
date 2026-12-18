@@ -1,4 +1,4 @@
-#include "cli/hostd_cli_request_resolution_support.h"
+#include "naim/host/cli/hostd_cli_request_resolution_support.h"
 
 #include <cctype>
 #include <fstream>

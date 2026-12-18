@@ -1,4 +1,4 @@
-#include "run/hostd_peer_image_catalog.h"
+#include "naim/install/run/hostd_peer_image_catalog.h"
 
 #include <algorithm>
 #include <utility>

@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_kfd_topology.h"
+#include "naim/host/app/hostd_kfd_topology.h"
 
 namespace {
 

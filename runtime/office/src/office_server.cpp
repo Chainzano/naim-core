@@ -1,4 +1,4 @@
-#include "office/office_server.h"
+#include "naim/runtime/office/office_server.h"
 
 #include <algorithm>
 #include <csignal>
@@ -13,10 +13,10 @@
 #include "naim/http/controller_network_manager.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
-#include "office/office_api_error.h"
-#include "office/office_reflection_catalog.h"
-#include "office/office_result_schema.h"
-#include "office/office_roster_request.h"
+#include "naim/runtime/office/office_api_error.h"
+#include "naim/runtime/office/office_reflection_catalog.h"
+#include "naim/runtime/office/office_result_schema.h"
+#include "naim/runtime/office/office_roster_request.h"
 
 namespace naim::office {
 

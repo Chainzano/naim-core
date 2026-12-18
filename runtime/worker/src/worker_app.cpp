@@ -1,7 +1,7 @@
-#include "worker_app.h"
+#include "naim/runtime/worker/worker_app.h"
 
-#include "worker_config_loader.h"
-#include "worker_engine_host.h"
+#include "naim/runtime/worker/worker_config_loader.h"
+#include "naim/runtime/worker/worker_engine_host.h"
 
 #include <exception>
 #include <iostream>

@@ -1,4 +1,4 @@
-#include "interaction/interaction_prompt_budget.h"
+#include "naim/runtime/interaction/interaction_prompt_budget.h"
 
 #include <stdexcept>
 #include <utility>

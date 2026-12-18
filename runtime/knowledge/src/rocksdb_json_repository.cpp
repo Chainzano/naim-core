@@ -1,4 +1,4 @@
-#include "knowledge/rocksdb_json_repository.h"
+#include "naim/runtime/knowledge/rocksdb_json_repository.h"
 
 #include <algorithm>
 #include <cstdlib>

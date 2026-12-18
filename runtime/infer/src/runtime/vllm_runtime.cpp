@@ -1,4 +1,4 @@
-#include "runtime/vllm_runtime.h"
+#include "naim/runtime/infer/runtime/vllm_runtime.h"
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -22,12 +22,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/infer_status_support.h"
-#include "runtime/gpu_memory_preflight.h"
-#include "runtime/infer_control_support.h"
-#include "runtime/infer_prewarm_support.h"
-#include "runtime/local_runtime.h"
-#include "runtime/vllm_launch_argument_builder.h"
+#include "naim/runtime/infer/app/infer_status_support.h"
+#include "naim/runtime/infer/runtime/gpu_memory_preflight.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/infer_prewarm_support.h"
+#include "naim/runtime/infer/runtime/local_runtime.h"
+#include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 
 namespace naim::infer {
 

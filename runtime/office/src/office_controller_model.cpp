@@ -1,11 +1,11 @@
-#include "office/office_controller_model.h"
+#include "naim/runtime/office/office_controller_model.h"
 
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
 
 #include "naim/http/controller_http_transport.h"
-#include "office/office_text.h"
+#include "naim/runtime/office/office_text.h"
 
 namespace naim::office {
 

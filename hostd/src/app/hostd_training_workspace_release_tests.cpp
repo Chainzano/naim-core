@@ -1,4 +1,4 @@
-#include "app/hostd_training_workspace_release.h"
+#include "naim/host/app/hostd_training_workspace_release.h"
 #include "naim/runtime/training_workspace_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"

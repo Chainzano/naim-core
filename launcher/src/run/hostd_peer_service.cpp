@@ -1,4 +1,4 @@
-#include "run/hostd_peer_service.h"
+#include "naim/install/run/hostd_peer_service.h"
 
 #include <algorithm>
 #include <array>
@@ -33,9 +33,9 @@
 #include <ws2tcpip.h>
 #endif
 
-#include "app/hostd_controller_transport_support.h"
-#include "backend/http_hostd_backend.h"
-#include "backend/http_hostd_backend_support.h"
+#include "naim/host/app/hostd_controller_transport_support.h"
+#include "naim/host/backend/http_hostd_backend.h"
+#include "naim/host/backend/http_hostd_backend_support.h"
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"

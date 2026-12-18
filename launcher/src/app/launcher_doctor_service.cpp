@@ -1,4 +1,4 @@
-#include "app/launcher_doctor_service.h"
+#include "naim/install/app/launcher_doctor_service.h"
 
 #include <filesystem>
 #include <iostream>

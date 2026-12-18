@@ -20,13 +20,13 @@
 #include "naim/core/platform_compat.h"
 
 #define private public
-#include "interaction/interaction_runtime_server.h"
+#include "naim/runtime/interaction/interaction_runtime_server.h"
 #undef private
 
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_runtime_request_codec.h"
-#include "interaction/tool_disclosure_service.h"
+#include "naim/runtime/interaction/tool_disclosure_service.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/skills/plane_tools_service.h"

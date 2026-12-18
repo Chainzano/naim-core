@@ -1,4 +1,4 @@
-#include "app/hostd_runtime_telemetry_support.h"
+#include "naim/host/app/hostd_runtime_telemetry_support.h"
 
 #include <algorithm>
 #include <chrono>
@@ -11,10 +11,10 @@
 #include <utility>
 #include <vector>
 
-#include "app/hostd_local_state_path_support.h"
-#include "app/hostd_model_status_admission.h"
-#include "app/hostd_local_state_repository.h"
-#include "app/hostd_system_telemetry_collector.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_model_status_admission.h"
+#include "naim/host/app/hostd_local_state_repository.h"
+#include "naim/host/app/hostd_system_telemetry_collector.h"
 #include "naim/state/state_json.h"
 
 namespace naim::hostd {

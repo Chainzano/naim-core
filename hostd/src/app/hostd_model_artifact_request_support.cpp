@@ -1,4 +1,4 @@
-#include "app/hostd_model_artifact_request_support.h"
+#include "naim/host/app/hostd_model_artifact_request_support.h"
 
 #include <algorithm>
 #include <vector>

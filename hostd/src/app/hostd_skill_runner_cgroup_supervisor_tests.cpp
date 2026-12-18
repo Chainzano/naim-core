@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "app/hostd_skill_runner_cgroup_supervisor.h"
+#include "naim/host/app/hostd_skill_runner_cgroup_supervisor.h"
 
 namespace {
 

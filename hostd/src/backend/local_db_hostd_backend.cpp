@@ -1,4 +1,4 @@
-#include "backend/local_db_hostd_backend.h"
+#include "naim/host/backend/local_db_hostd_backend.h"
 
 #include "naim/runtime/training_publication_control.h"
 #include <stdexcept>

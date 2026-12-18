@@ -1,6 +1,6 @@
-#include "knowledge/knowledge_store.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
 
-#include "knowledge/client_sync_record_policy.h"
+#include "naim/runtime/knowledge/client_sync_record_policy.h"
 #include "naim/knowledge/client_sync_access_codec.h"
 
 #include <algorithm>
@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <rocksdb/write_batch.h>
 
-#include "knowledge/rocksdb_json_repository.h"
+#include "naim/runtime/knowledge/rocksdb_json_repository.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::knowledge_runtime {

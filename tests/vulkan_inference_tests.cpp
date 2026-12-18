@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "runtime/llama_library_engine.h"
+#include "naim/runtime/infer/runtime/llama_library_engine.h"
 
 int main(int argc, char **argv) {
   try {

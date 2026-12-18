@@ -1,4 +1,4 @@
-#include "app/hostd_bootstrap_model_artifact_support.h"
+#include "naim/host/app/hostd_bootstrap_model_artifact_support.h"
 
 #include <filesystem>
 #include <stdexcept>

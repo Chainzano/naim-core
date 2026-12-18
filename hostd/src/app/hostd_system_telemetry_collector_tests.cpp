@@ -1,4 +1,4 @@
-#include "app/hostd_system_telemetry_collector.h"
+#include "naim/host/app/hostd_system_telemetry_collector.h"
 #include "naim/runtime/gpu_telemetry_policy.h"
 
 #include <iostream>

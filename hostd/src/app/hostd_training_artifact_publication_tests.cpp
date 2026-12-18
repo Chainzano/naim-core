@@ -1,5 +1,5 @@
-#include "app/hostd_training_artifact_publication.h"
-#include "app/hostd_training_file_cache.h"
+#include "naim/host/app/hostd_training_artifact_publication.h"
+#include "naim/host/app/hostd_training_file_cache.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <atomic>

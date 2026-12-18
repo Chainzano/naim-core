@@ -5,9 +5,9 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_local_state_path_support.h"
-#include "app/hostd_post_deploy_support.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_post_deploy_support.h"
 
 namespace {
 

@@ -23,7 +23,7 @@
 
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/knowledge/knowledge_owner_identity.h"
-#include "knowledge/knowledge_store.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
 #include "naim/control/interaction/interaction_public_response.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"

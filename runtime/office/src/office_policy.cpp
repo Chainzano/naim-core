@@ -1,8 +1,8 @@
-#include "office/office_policy.h"
+#include "naim/runtime/office/office_policy.h"
 
 #include <algorithm>
 
-#include "office/office_reflection_catalog.h"
+#include "naim/runtime/office/office_reflection_catalog.h"
 
 namespace naim::office {
 

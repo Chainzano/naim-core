@@ -1,4 +1,4 @@
-#include "worker_app.h"
+#include "naim/runtime/worker/worker_app.h"
 
 int main() {
   naim::worker::WorkerApp app;

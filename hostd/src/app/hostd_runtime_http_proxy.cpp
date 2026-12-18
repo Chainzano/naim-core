@@ -1,4 +1,4 @@
-#include "app/hostd_runtime_http_proxy.h"
+#include "naim/host/app/hostd_runtime_http_proxy.h"
 
 #include <algorithm>
 #include <array>

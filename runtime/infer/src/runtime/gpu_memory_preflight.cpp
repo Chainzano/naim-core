@@ -1,4 +1,4 @@
-#include "runtime/gpu_memory_preflight.h"
+#include "naim/runtime/infer/runtime/gpu_memory_preflight.h"
 
 #include <sys/wait.h>
 

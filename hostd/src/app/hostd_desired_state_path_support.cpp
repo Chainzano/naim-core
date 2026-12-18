@@ -1,4 +1,4 @@
-#include "app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
 
 #include "naim/runtime/model_runtime_paths.h"
 

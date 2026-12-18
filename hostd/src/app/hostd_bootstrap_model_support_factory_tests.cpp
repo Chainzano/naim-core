@@ -18,8 +18,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_bootstrap_model_support_factory.h"
-#include "backend/hostd_backend.h"
+#include "naim/host/app/hostd_bootstrap_model_support_factory.h"
+#include "naim/host/backend/hostd_backend.h"
 #include "naim/security/crypto_utils.h"
 
 #if !defined(_WIN32)

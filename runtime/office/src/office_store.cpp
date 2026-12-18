@@ -1,4 +1,4 @@
-#include "office/office_store.h"
+#include "naim/runtime/office/office_store.h"
 
 #include <algorithm>
 #include <array>
@@ -11,8 +11,8 @@
 #include <system_error>
 #include <type_traits>
 
-#include "office/office_reflection_catalog.h"
-#include "office/office_text.h"
+#include "naim/runtime/office/office_reflection_catalog.h"
+#include "naim/runtime/office/office_text.h"
 
 namespace naim::office {
 

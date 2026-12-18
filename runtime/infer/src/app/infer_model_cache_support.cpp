@@ -1,4 +1,4 @@
-#include "app/infer_model_cache_support.h"
+#include "naim/runtime/infer/app/infer_model_cache_support.h"
 
 #include <algorithm>
 #include <cctype>

@@ -9,11 +9,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_desired_state_path_support.h"
-#include "app/hostd_local_runtime_state_support.h"
-#include "app/hostd_local_state_path_support.h"
-#include "app/hostd_local_state_repository.h"
-#include "app/hostd_runtime_telemetry_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_local_runtime_state_support.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_local_state_repository.h"
+#include "naim/host/app/hostd_runtime_telemetry_support.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/desired_state_v2_renderer.h"
 

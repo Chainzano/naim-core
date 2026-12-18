@@ -1,11 +1,11 @@
-#include "backend/hostd_backend_factory.h"
+#include "naim/host/backend/hostd_backend_factory.h"
 
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 
-#include "backend/http_hostd_backend.h"
-#include "backend/local_db_hostd_backend.h"
+#include "naim/host/backend/http_hostd_backend.h"
+#include "naim/host/backend/local_db_hostd_backend.h"
 
 namespace {
 

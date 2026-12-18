@@ -1,12 +1,12 @@
-#include "office/office_reflection_executor.h"
+#include "naim/runtime/office/office_reflection_executor.h"
 
 #include <algorithm>
 #include <exception>
 #include <optional>
 #include <string>
 
-#include "office/office_reflection_catalog.h"
-#include "office/office_text.h"
+#include "naim/runtime/office/office_reflection_catalog.h"
+#include "naim/runtime/office/office_text.h"
 
 namespace naim::office {
 

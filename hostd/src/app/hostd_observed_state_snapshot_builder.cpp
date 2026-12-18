@@ -1,5 +1,5 @@
-#include "app/hostd_observed_state_snapshot_builder.h"
-#include "app/hostd_training_file_cache.h"
+#include "naim/host/app/hostd_observed_state_snapshot_builder.h"
+#include "naim/host/app/hostd_training_file_cache.h"
 
 #include <algorithm>
 #include <chrono>

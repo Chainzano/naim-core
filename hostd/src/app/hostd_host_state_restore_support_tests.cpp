@@ -5,15 +5,15 @@
 
 #include <unistd.h>
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_compose_runtime_support.h"
-#include "app/hostd_desired_state_path_support.h"
-#include "app/hostd_disk_runtime_support.h"
-#include "app/hostd_file_support.h"
-#include "app/hostd_host_state_restore_support.h"
-#include "app/hostd_local_state_path_support.h"
-#include "app/hostd_local_state_repository.h"
-#include "backend/hostd_backend.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_disk_runtime_support.h"
+#include "naim/host/app/hostd_file_support.h"
+#include "naim/host/app/hostd_host_state_restore_support.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_local_state_repository.h"
+#include "naim/host/backend/hostd_backend.h"
 #include "naim/core/platform_compat.h"
 
 namespace {

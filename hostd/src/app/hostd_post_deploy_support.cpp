@@ -1,4 +1,4 @@
-#include "app/hostd_post_deploy_support.h"
+#include "naim/host/app/hostd_post_deploy_support.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -6,7 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "app/hostd_repo_root_support.h"
+#include "naim/host/app/hostd_repo_root_support.h"
 
 namespace naim::hostd {
 

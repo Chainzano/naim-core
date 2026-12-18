@@ -11,7 +11,7 @@
 #include <iostream>
 #include <utility>
 
-#include "runtime/plane_link_relay.h"
+#include "naim/runtime/infer/runtime/plane_link_relay.h"
 
 int main(int argc, char** argv) {
   try {

@@ -1,9 +1,9 @@
-#include "cli/hostd_cli.h"
+#include "naim/host/cli/hostd_cli.h"
 
 #include <iostream>
 #include <stdexcept>
 
-#include "config/node_config_loader.h"
+#include "naim/host/config/node_config_loader.h"
 
 namespace naim::hostd {
 

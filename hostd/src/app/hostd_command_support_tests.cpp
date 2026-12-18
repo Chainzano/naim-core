@@ -8,9 +8,9 @@
 #include <unistd.h>
 #endif
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_compose_runtime_support.h"
-#include "app/hostd_knowledge_vault_command_support.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
+#include "naim/host/app/hostd_knowledge_vault_command_support.h"
 
 namespace {
 

@@ -1,4 +1,4 @@
-#include "app/hostd_compose_runtime_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
 
 #include <filesystem>
 #include <iostream>
@@ -13,7 +13,7 @@
 #include <sys/stat.h>
 #endif
 
-#include "app/hostd_repo_root_support.h"
+#include "naim/host/app/hostd_repo_root_support.h"
 #include "naim/core/platform_compat.h"
 #include "naim/security/crypto_utils.h"
 

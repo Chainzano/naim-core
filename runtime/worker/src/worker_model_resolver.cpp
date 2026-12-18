@@ -1,4 +1,4 @@
-#include "worker_model_resolver.h"
+#include "naim/runtime/worker/worker_model_resolver.h"
 
 #include <algorithm>
 #include <cstdlib>

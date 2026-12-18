@@ -1,14 +1,14 @@
-#include "runtime/local_runtime.h"
+#include "naim/runtime/infer/runtime/local_runtime.h"
 
 #include <chrono>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
 
-#include "runtime/infer_prewarm_support.h"
-#include "runtime/infer_readiness_policy.h"
-#include "runtime/infer_replica_support.h"
-#include "runtime/infer_runtime_support.h"
+#include "naim/runtime/infer/runtime/infer_prewarm_support.h"
+#include "naim/runtime/infer/runtime/infer_readiness_policy.h"
+#include "naim/runtime/infer/runtime/infer_replica_support.h"
+#include "naim/runtime/infer/runtime/infer_runtime_support.h"
 
 namespace naim::infer {
 

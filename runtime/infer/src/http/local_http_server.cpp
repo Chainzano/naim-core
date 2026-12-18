@@ -1,4 +1,4 @@
-#include "http/local_http_server.h"
+#include "naim/runtime/infer/http/local_http_server.h"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 #include <thread>
 #include <unistd.h>
 
-#include "runtime/infer_runtime_support.h"
+#include "naim/runtime/infer/runtime/infer_runtime_support.h"
 
 namespace naim::infer {
 

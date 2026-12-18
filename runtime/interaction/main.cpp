@@ -1,4 +1,4 @@
-#include "interaction/interaction_runtime_server.h"
+#include "naim/runtime/interaction/interaction_runtime_server.h"
 
 #include <cstdlib>
 #include <exception>

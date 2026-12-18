@@ -1,4 +1,4 @@
-#include "app/infer_command_line.h"
+#include "naim/runtime/infer/app/infer_command_line.h"
 
 #include <cstdlib>
 #include <cstring>

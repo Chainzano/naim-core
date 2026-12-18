@@ -1,4 +1,4 @@
-#include "app/hostd_desired_state_apply_support.h"
+#include "naim/host/app/hostd_desired_state_apply_support.h"
 
 #include <netdb.h>
 #include <sodium.h>
@@ -19,10 +19,10 @@
 #include <utility>
 #include <vector>
 
-#include "app/hostd_desired_state_display_support.h"
-#include "app/hostd_file_support.h"
-#include "app/hostd_model_device_admission.h"
-#include "app/hostd_runtime_telemetry_support.h"
+#include "naim/host/app/hostd_desired_state_display_support.h"
+#include "naim/host/app/hostd_file_support.h"
+#include "naim/host/app/hostd_model_device_admission.h"
+#include "naim/host/app/hostd_runtime_telemetry_support.h"
 #include "naim/core/platform_compat.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/planning/planner.h"

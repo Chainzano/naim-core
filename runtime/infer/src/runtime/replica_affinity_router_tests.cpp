@@ -1,4 +1,4 @@
-#include "runtime/replica_affinity_router.h"
+#include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 #include <iostream>
 #include <stdexcept>

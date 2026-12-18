@@ -1,4 +1,4 @@
-#include "platform/signal_manager.h"
+#include "naim/install/platform/signal_manager.h"
 
 #include <algorithm>
 #include <csignal>

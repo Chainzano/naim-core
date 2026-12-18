@@ -1,4 +1,4 @@
-#include "platform/launcher_path_resolver.h"
+#include "naim/install/platform/launcher_path_resolver.h"
 
 #include <stdexcept>
 

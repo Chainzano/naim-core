@@ -1,8 +1,8 @@
-#include "app/hostd_support_component_factory.h"
+#include "naim/host/app/hostd_support_component_factory.h"
 
-#include "app/hostd_app_assignment_support.h"
-#include "app/hostd_app_controller_support.h"
-#include "app/hostd_app_observation_support.h"
+#include "naim/host/app/hostd_app_assignment_support.h"
+#include "naim/host/app/hostd_app_controller_support.h"
+#include "naim/host/app/hostd_app_observation_support.h"
 
 namespace naim::hostd {
 

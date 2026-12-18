@@ -1,11 +1,11 @@
-#include "office/office_result_schema.h"
+#include "naim/runtime/office/office_result_schema.h"
 
 #include <stdexcept>
 #include <utility>
 
 #include <nlohmann/json-schema.hpp>
 
-#include "office/office_text.h"
+#include "naim/runtime/office/office_text.h"
 
 namespace naim::office {
 

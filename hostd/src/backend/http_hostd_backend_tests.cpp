@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-#include "backend/http_hostd_backend.h"
+#include "naim/host/backend/http_hostd_backend.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/security/host_session_protocol.h"
 

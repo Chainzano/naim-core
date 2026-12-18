@@ -1,4 +1,4 @@
-#include "worker_signal_service.h"
+#include "naim/runtime/worker/worker_signal_service.h"
 
 #include <csignal>
 

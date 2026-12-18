@@ -1,10 +1,10 @@
-#include "interaction/interaction_runtime_server.h"
+#include "naim/runtime/interaction/interaction_runtime_server.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
 #include "naim/control/interaction/provided_context_policy.h"
 
 #include "naim/http/scoped_interaction_client_cancellation.h"
-#include "interaction/interaction_prompt_budget.h"
+#include "naim/runtime/interaction/interaction_prompt_budget.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
 #include "naim/control/interaction/provided_context_policy.h"
 
@@ -27,7 +27,7 @@
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_runtime_request_codec.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
-#include "interaction/tool_disclosure_service.h"
+#include "naim/runtime/interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"

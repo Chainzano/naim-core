@@ -1,4 +1,4 @@
-#include "app/hostd_app_assignment_support.h"
+#include "naim/host/app/hostd_app_assignment_support.h"
 
 #include <algorithm>
 #include <chrono>
@@ -16,20 +16,20 @@
 #include <thread>
 #include <vector>
 
-#include "app/hostd_training_artifact_publication.h"
-#include "app/hostd_training_file_cache.h"
-#include "app/hostd_training_gpu_lease.h"
-#include "app/hostd_training_progress_support.h"
-#include "app/hostd_training_runtime_command_support.h"
-#include "app/hostd_training_work_support.h"
-#include "app/hostd_training_workspace_release.h"
+#include "naim/host/app/hostd_training_artifact_publication.h"
+#include "naim/host/app/hostd_training_file_cache.h"
+#include "naim/host/app/hostd_training_gpu_lease.h"
+#include "naim/host/app/hostd_training_progress_support.h"
+#include "naim/host/app/hostd_training_runtime_command_support.h"
+#include "naim/host/app/hostd_training_work_support.h"
+#include "naim/host/app/hostd_training_workspace_release.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/runtime/hugging_face_download.h"
 #include "naim/runtime/training_publication_control.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/security/operator_service_token_reader.h"
-#include "state_apply/hostd_training_paths.h"
-#include "state_apply/hostd_training_storage.h"
+#include "naim/host/state_apply/hostd_training_paths.h"
+#include "naim/host/state_apply/hostd_training_storage.h"
 
 namespace naim::hostd {
 

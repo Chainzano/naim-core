@@ -1,4 +1,4 @@
-#include "runtime/infer_replica_support.h"
+#include "naim/runtime/infer/runtime/infer_replica_support.h"
 
 #include <algorithm>
 #include <map>
@@ -6,7 +6,7 @@
 #include <string>
 #include <utility>
 
-#include "runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
 
 namespace naim::infer::replica_support {
 

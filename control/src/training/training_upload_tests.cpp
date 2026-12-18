@@ -1,5 +1,5 @@
 #include "naim/control/training/training_uploads.h"
-#include "state_apply/hostd_training_upload.h"
+#include "naim/host/state_apply/hostd_training_upload.h"
 #include "naim/security/crypto_utils.h"
 
 #include <chrono>

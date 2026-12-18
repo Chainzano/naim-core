@@ -1,4 +1,4 @@
-#include "skills/skills_server.h"
+#include "naim/runtime/skills/skills_server.h"
 
 #include <cstdlib>
 #include <exception>

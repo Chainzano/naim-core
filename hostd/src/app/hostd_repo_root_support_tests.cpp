@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_repo_root_support.h"
+#include "naim/host/app/hostd_repo_root_support.h"
 
 namespace {
 

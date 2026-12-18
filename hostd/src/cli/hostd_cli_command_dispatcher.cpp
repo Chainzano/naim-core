@@ -1,11 +1,11 @@
-#include "cli/hostd_cli_command_dispatcher.h"
+#include "naim/host/cli/hostd_cli_command_dispatcher.h"
 
 #include <iostream>
 #include <stdexcept>
 
-#include "app/hostd_host_state_restore_support.h"
-#include "observation/hostd_observation_service.h"
-#include "state_apply/hostd_assignment_service.h"
+#include "naim/host/app/hostd_host_state_restore_support.h"
+#include "naim/host/observation/hostd_observation_service.h"
+#include "naim/host/state_apply/hostd_assignment_service.h"
 
 namespace naim::hostd {
 

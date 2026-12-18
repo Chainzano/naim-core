@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "state_apply/hostd_model_library_delete.h"
+#include "naim/host/state_apply/hostd_model_library_delete.h"
 
 namespace {
 

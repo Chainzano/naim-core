@@ -8,7 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_reporting_support.h"
+#include "naim/host/app/hostd_reporting_support.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
 #include "naim/state/state_json.h"

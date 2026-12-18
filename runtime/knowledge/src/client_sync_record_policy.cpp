@@ -1,4 +1,4 @@
-#include "knowledge/client_sync_record_policy.h"
+#include "naim/runtime/knowledge/client_sync_record_policy.h"
 
 #include <stdexcept>
 #include <nlohmann/json.hpp>

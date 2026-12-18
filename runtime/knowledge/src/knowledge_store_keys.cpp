@@ -1,4 +1,4 @@
-#include "knowledge/knowledge_store_keys.h"
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
 
 #include <iomanip>
 #include <sstream>

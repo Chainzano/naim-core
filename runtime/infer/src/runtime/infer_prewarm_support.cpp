@@ -1,4 +1,4 @@
-#include "runtime/infer_prewarm_support.h"
+#include "naim/runtime/infer/runtime/infer_prewarm_support.h"
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -23,9 +23,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "runtime/infer_control_support.h"
-#include "runtime/infer_prewarm_profile.h"
-#include "runtime/infer_replica_support.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/infer_prewarm_profile.h"
+#include "naim/runtime/infer/runtime/infer_replica_support.h"
 
 namespace naim::infer::prewarm_support {
 

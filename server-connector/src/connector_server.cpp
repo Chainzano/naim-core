@@ -1,8 +1,8 @@
-#include "connector_server.h"
+#include "naim/connector/connector_server.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_network_manager.h"
-#include "signal_handler.h"
+#include "naim/connector/signal_handler.h"
 #include <algorithm>
 #include <fstream>
 #include <stdexcept>

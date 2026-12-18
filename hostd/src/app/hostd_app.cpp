@@ -1,6 +1,6 @@
-#include "app/hostd_app.h"
+#include "naim/host/app/hostd_app.h"
 
-#include "app/hostd_composition_root.h"
+#include "naim/host/app/hostd_composition_root.h"
 
 namespace naim::hostd {
 

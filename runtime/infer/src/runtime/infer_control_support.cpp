@@ -1,4 +1,4 @@
-#include "runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
 
 #include <algorithm>
 #include <filesystem>
