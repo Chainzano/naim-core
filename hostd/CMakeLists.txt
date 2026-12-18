@@ -14,7 +14,7 @@ target_include_directories(naim-hostd-core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CUR
 target_link_libraries(naim-hostd-core PUBLIC naim-common)
 if(NAIM_ENABLE_TESTS)
   # Test-only hooks exposed via hostd_runtime_http_proxy.h.
-  target_compile_definitions(naim-hostd-core PUBLIC NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING)
+  target_compile_definitions(naim-hostd-core PUBLIC "$<BUILD_INTERFACE:NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING>")
 endif()
 if(WIN32)
   target_link_libraries(naim-hostd-core PRIVATE ws2_32)

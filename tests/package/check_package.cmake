@@ -2,8 +2,8 @@
 # the consumer project (tests/package) against the installed files only.
 #
 # Variables: parent_build, work, consumer_source, version, generator,
-# compiler, config, ctest, prefixes, toolchain, vcpkg_installed_dir,
-# vcpkg_triplet.
+# compiler, flags, platform, toolset, config, ctest, prefixes, toolchain,
+# vcpkg_installed_dir, vcpkg_triplet.
 cmake_minimum_required(VERSION 3.22)
 
 function(naim_package_check_run)
@@ -32,7 +32,14 @@ set(configure_options
   "-DCMAKE_CXX_COMPILER=${compiler}"
   "-DCMAKE_BUILD_TYPE=${config}"
   "-DNAIM_EXPECTED_VERSION=${version}"
+  "-DCMAKE_CXX_FLAGS=${flags}"
   "-DCMAKE_PREFIX_PATH=${work}/prefix;${prefixes}")
+if(platform)
+  list(APPEND configure_options -A "${platform}")
+endif()
+if(toolset)
+  list(APPEND configure_options -T "${toolset}")
+endif()
 if(toolchain)
   # The third-party packages come from the vcpkg tree of the parent build;
   # the consumer does not install packages.
