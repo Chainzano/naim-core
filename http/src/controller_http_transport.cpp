@@ -104,7 +104,8 @@ SocketHandle ConnectHttpTarget(
                 socket_error == 0;
       }
     }
-    if (ready && naim::platform::SetSocketNonBlocking(fd, false)) {
+    if (ready && !naim::platform::IsSelfConnected(fd) &&
+        naim::platform::SetSocketNonBlocking(fd, false)) {
       break;
     }
     ControllerNetworkManager::CloseSocket(fd);

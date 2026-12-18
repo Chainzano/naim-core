@@ -235,6 +235,34 @@ inline bool GmTime(const std::time_t* time_value, std::tm* output) {
 }
 #endif
 
+// A connection to a closed local port in the ephemeral port range can get the
+// same source port. TCP then connects the socket to itself, and a read waits for
+// a peer that does not exist.
+inline bool IsSelfConnected(const SocketHandle socket_handle) {
+  sockaddr_storage local{};
+  sockaddr_storage peer{};
+  socklen_t local_size = sizeof(local);
+  socklen_t peer_size = sizeof(peer);
+  if (getsockname(socket_handle, reinterpret_cast<sockaddr*>(&local), &local_size) != 0 ||
+      getpeername(socket_handle, reinterpret_cast<sockaddr*>(&peer), &peer_size) != 0 ||
+      local.ss_family != peer.ss_family) {
+    return false;
+  }
+  if (local.ss_family == AF_INET) {
+    const auto& left = reinterpret_cast<const sockaddr_in&>(local);
+    const auto& right = reinterpret_cast<const sockaddr_in&>(peer);
+    return left.sin_port == right.sin_port &&
+           left.sin_addr.s_addr == right.sin_addr.s_addr;
+  }
+  if (local.ss_family == AF_INET6) {
+    const auto& left = reinterpret_cast<const sockaddr_in6&>(local);
+    const auto& right = reinterpret_cast<const sockaddr_in6&>(peer);
+    return left.sin6_port == right.sin6_port &&
+           std::memcmp(&left.sin6_addr, &right.sin6_addr, sizeof(left.sin6_addr)) == 0;
+  }
+  return false;
+}
+
 // A signal can interrupt a blocking socket call without closing the connection.
 // Retry only EINTR. Timeouts, disconnects and partial writes keep their normal
 // results, and the caller retains its existing byte and timeout limits.
