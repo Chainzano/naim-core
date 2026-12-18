@@ -2,8 +2,8 @@
 
 namespace naim::controller {
 
-// The outcome of a control service operation. Naim::Api gives each outcome
-// its HTTP status code (ServiceResultResponse).
+// The outcome of a control service operation. ServiceOutcomeCode gives the
+// HTTP status code of each outcome to the handlers of Naim::Api.
 enum class ServiceOutcome {
   Ok,
   Accepted,

@@ -513,14 +513,6 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   return payload;
 }
 
-namespace {
-
-ServiceResult MakeResult(ServiceOutcome outcome, nlohmann::json payload) {
-  return ServiceResult{outcome, std::move(payload)};
-}
-
-}  // namespace
-
 ServiceResult KnowledgeVaultService::ApplyService(
     const std::string& db_path,
     const nlohmann::json& body) const {
@@ -537,20 +529,20 @@ ServiceResult KnowledgeVaultService::ApplyService(
   }
   const bool read_only = body.value("read_only", previous_read_only);
   if (read_only && record.service_id == "kv_default") {
-    return MakeResult(ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_archive_service_id"},
-                                                  {"message", "the default knowledge vault cannot be read-only"}});
+    return ServiceResult{ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_archive_service_id"},
+                                                  {"message", "the default knowledge vault cannot be read-only"}}};
   }
   if (previous_read_only && !read_only) {
-    return MakeResult(ServiceOutcome::Conflict, nlohmann::json{{"error", "archive_is_read_only"},
-                                                  {"message", "an archive service cannot become writable"}});
+    return ServiceResult{ServiceOutcome::Conflict, nlohmann::json{{"error", "archive_is_read_only"},
+                                                  {"message", "an archive service cannot become writable"}}};
   }
   if (previous.has_value() && body.contains("expected_placement_generation") &&
       body.value("expected_placement_generation", -1) != previous->placement_generation) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::Conflict,
         nlohmann::json{{"status", "placement_changed"},
                        {"message", "Knowledge Vault placement generation must match"},
-                       {"placement_generation", previous->placement_generation}});
+                       {"placement_generation", previous->placement_generation}}};
   }
   auto placement = body;
   if (previous.has_value() && placement.value("node_name", std::string{}).empty()) {
@@ -558,12 +550,12 @@ ServiceResult KnowledgeVaultService::ApplyService(
   }
   record.node_name = SelectStorageNode(db_path, placement);
   if (previous.has_value() && record.node_name != previous->node_name) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::Conflict,
         nlohmann::json{{"status", "migration_required"},
                        {"message", "Knowledge Vault relocation requires a verified migration"},
                        {"node_name", previous->node_name},
-                       {"placement_generation", previous->placement_generation}});
+                       {"placement_generation", previous->placement_generation}}};
   }
   const std::string storage_root = LoadStorageRoot(db_path, record.node_name);
   naim::ControllerStore store(db_path);
@@ -584,11 +576,11 @@ ServiceResult KnowledgeVaultService::ApplyService(
   std::vector<std::string> additional_endpoint_hosts;
   if (body.contains("additional_endpoint_hosts")) {
     if (!body.at("additional_endpoint_hosts").is_array()) {
-      return MakeResult(ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+      return ServiceResult{ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_endpoint_hosts"}}};
     }
     for (const auto& host : body.at("additional_endpoint_hosts")) {
       if (!host.is_string()) {
-        return MakeResult(ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+        return ServiceResult{ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_endpoint_hosts"}}};
       }
     }
     additional_endpoint_hosts =
@@ -601,20 +593,20 @@ ServiceResult KnowledgeVaultService::ApplyService(
     }
   }
   if (additional_endpoint_hosts.size() > 4) {
-    return MakeResult(ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "too_many_endpoint_hosts"}});
+    return ServiceResult{ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "too_many_endpoint_hosts"}}};
   }
   std::set<std::string> unique_endpoint_hosts;
   for (const auto& host : additional_endpoint_hosts) {
     if (!IsPrivateIpv4EndpointHost(host) || host == record.endpoint_host ||
         NormalizeEndpointHost(host) != host || !unique_endpoint_hosts.insert(host).second) {
-      return MakeResult(ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+      return ServiceResult{ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "invalid_endpoint_hosts"}}};
     }
   }
   if (read_only &&
       (record.endpoint_host != "127.0.0.1" || !additional_endpoint_hosts.empty())) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::InvalidRequest, nlohmann::json{{"error", "archive_must_use_loopback"},
-                             {"message", "a read-only archive must use only local loopback"}});
+                             {"message", "a read-only archive must use only local loopback"}}};
   }
   record.status = "starting";
   record.lineage_id = body.value("lineage_id", previous.has_value() ? previous->lineage_id : std::string{});
@@ -681,7 +673,7 @@ ServiceResult KnowledgeVaultService::ApplyService(
   store.EnqueueHostAssignments(
       assignments,
       "superseded by knowledge vault apply");
-  return MakeResult(
+  return ServiceResult{
       ServiceOutcome::Accepted,
       nlohmann::json{
           {"service_id", record.service_id},
@@ -693,7 +685,7 @@ ServiceResult KnowledgeVaultService::ApplyService(
            selected_summary.derived_role == "worker" &&
                !selected_summary.storage_role_enabled},
           {"placement_generation", record.placement_generation},
-      });
+      }};
 }
 
 ServiceResult KnowledgeVaultService::AttachExternalService(
@@ -708,25 +700,25 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
     const auto state = nlohmann::json::parse(
         existing->desired_state_json, nullptr, false);
     if (state.is_object() && state.value("read_only", false)) {
-      return MakeResult(
+      return ServiceResult{
           ServiceOutcome::Conflict, nlohmann::json{{"error", "archive_is_read_only"},
-                               {"message", "an archive service cannot become writable"}});
+                               {"message", "an archive service cannot become writable"}}};
     }
   }
   record.endpoint_host = NormalizeEndpointHost(
       body.value("endpoint_host", std::string{}));
   record.endpoint_port = body.value("port", 18200);
   if (record.endpoint_host.empty() || IsLoopbackEndpointHost(record.endpoint_host)) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::InvalidRequest,
         nlohmann::json{{"status", "invalid_endpoint"},
-                       {"message", "external Knowledge Vault endpoint must be non-loopback"}});
+                       {"message", "external Knowledge Vault endpoint must be non-loopback"}}};
   }
   if (record.endpoint_port < 1 || record.endpoint_port > 65535) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::InvalidRequest,
         nlohmann::json{{"status", "invalid_endpoint"},
-                       {"message", "external Knowledge Vault port is invalid"}});
+                       {"message", "external Knowledge Vault port is invalid"}}};
   }
   record.node_name = body.value("selected_node", std::string("external"));
   record.image = body.value("image", DefaultKnowledgeImage());
@@ -741,17 +733,17 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
   try {
     live = SendDirectRuntime(record, "GET", "/v1/status", "", {});
   } catch (const std::exception& error) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::UpstreamFailure,
-        nlohmann::json{{"status", "unreachable"}, {"message", error.what()}});
+        nlohmann::json{{"status", "unreachable"}, {"message", error.what()}}};
   }
   const auto runtime = nlohmann::json::parse(live.body, nullptr, false);
   if (live.status_code < 200 || live.status_code >= 300 || !runtime.is_object() ||
       runtime.value("status", std::string{}) != "ready") {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::UpstreamFailure,
         nlohmann::json{{"status", "unreachable"},
-                       {"message", "external Knowledge Vault readiness probe failed"}});
+                       {"message", "external Knowledge Vault readiness probe failed"}}};
   }
   const auto live_lineage = runtime.value("lineage_id", std::string{});
   const auto live_head = runtime.value("head_event_hash", std::string{});
@@ -760,11 +752,11 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
   if ((!record.lineage_id.empty() && record.lineage_id != live_lineage) ||
       (!record.head_event_hash.empty() && record.head_event_hash != live_head) ||
       record.latest_event_sequence != live_sequence) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::Conflict,
         nlohmann::json{{"status", "candidate_changed"},
                        {"message", "external Knowledge Vault head changed after election"},
-                       {"runtime", runtime}});
+                       {"runtime", runtime}}};
   }
   record.lineage_id = live_lineage;
   record.head_event_hash = live_head;
@@ -805,7 +797,7 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
     }
   }
   repository.UpsertService(db_path, record);
-  return MakeResult(
+  return ServiceResult{
       ServiceOutcome::Ok,
       nlohmann::json{{"service_id", record.service_id},
                      {"status", "ready"},
@@ -816,7 +808,7 @@ ServiceResult KnowledgeVaultService::AttachExternalService(
                      {"lineage_id", record.lineage_id},
                      {"head_event_hash", record.head_event_hash},
                      {"latest_event_sequence", record.latest_event_sequence},
-                     {"placement_generation", record.placement_generation}});
+                     {"placement_generation", record.placement_generation}}};
 }
 
 ServiceResult KnowledgeVaultService::ListCandidates(
@@ -829,20 +821,20 @@ ServiceResult KnowledgeVaultService::ListCandidates(
     try {
       checkpoint_sequence = std::stoll(*query.checkpoint_sequence);
     } catch (...) {
-      return MakeResult(
-          ServiceOutcome::InvalidRequest, nlohmann::json{{"status", "invalid_checkpoint_sequence"}});
+      return ServiceResult{
+          ServiceOutcome::InvalidRequest, nlohmann::json{{"status", "invalid_checkpoint_sequence"}}};
     }
     if (*checkpoint_sequence < 0) {
-      return MakeResult(
-          ServiceOutcome::InvalidRequest, nlohmann::json{{"status", "invalid_checkpoint_sequence"}});
+      return ServiceResult{
+          ServiceOutcome::InvalidRequest, nlohmann::json{{"status", "invalid_checkpoint_sequence"}}};
     }
   }
   const auto candidates = query.refresh
       ? RefreshCandidates(db_path, service_id, DefaultKnowledgeImage(), checkpoint_sequence)
       : KnowledgeVaultServiceRepository{}.LoadCandidates(db_path, service_id);
-  return MakeResult(
+  return ServiceResult{
       ServiceOutcome::Ok,
-      nlohmann::json{{"service_id", service_id}, {"candidates", candidates}});
+      nlohmann::json{{"service_id", service_id}, {"candidates", candidates}}};
 }
 
 std::vector<nlohmann::json> KnowledgeVaultService::RefreshCandidates(
@@ -1007,10 +999,10 @@ ServiceResult KnowledgeVaultService::ElectService(
   const auto reported_candidates = body.value("candidates", nlohmann::json::array());
   for (const auto& candidate : reported_candidates) {
     if (!candidate.is_object() || candidate.value("node_name", std::string{}).empty()) {
-      return MakeResult(
+      return ServiceResult{
           ServiceOutcome::InvalidRequest,
           nlohmann::json{{"status", "invalid_candidate"},
-                         {"message", "every candidate requires node_name"}});
+                         {"message", "every candidate requires node_name"}}};
     }
     repository.UpsertCandidate(
         db_path, service_id, candidate.value("node_name", std::string{}), candidate);
@@ -1033,10 +1025,10 @@ ServiceResult KnowledgeVaultService::ElectService(
   const std::string forced_node = body.value("selected_node", std::string{});
   const bool force = body.value("force", false);
   if (!forced_node.empty() && !force) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::InvalidRequest,
         nlohmann::json{{"status", "force_confirmation_required"},
-                       {"message", "selected_node requires force=true"}});
+                       {"message", "selected_node requires force=true"}}};
   }
 
   std::set<std::string> lineages;
@@ -1045,12 +1037,12 @@ ServiceResult KnowledgeVaultService::ElectService(
     if (!lineage.empty()) lineages.insert(lineage);
   }
   if (forced_node.empty() && lineages.size() != 1) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::Conflict,
         nlohmann::json{{"status", "selection_required"},
                        {"reason", "multiple_or_missing_lineages"},
                        {"service_id", service_id},
-                       {"candidates", candidates}});
+                       {"candidates", candidates}}};
   }
 
   std::ranges::sort(candidates, [](const auto& left, const auto& right) {
@@ -1067,7 +1059,7 @@ ServiceResult KnowledgeVaultService::ElectService(
       return candidate.value("node_name", std::string{}) == forced_node;
     });
     if (selected_it == candidates.end()) {
-      return MakeResult(ServiceOutcome::NotFound, nlohmann::json{{"status", "candidate_not_found"}});
+      return ServiceResult{ServiceOutcome::NotFound, nlohmann::json{{"status", "candidate_not_found"}}};
     }
     selected_candidate = *selected_it;
   } else {
@@ -1080,20 +1072,20 @@ ServiceResult KnowledgeVaultService::ElectService(
             "latest_event_sequence", naim::knowledge::KnowledgeSequence{0})) {
         if (candidate.value("head_event_hash", std::string{}) !=
             selected_candidate.value("head_event_hash", std::string{})) {
-          return MakeResult(
+          return ServiceResult{
               ServiceOutcome::Conflict,
               nlohmann::json{{"status", "selection_required"},
                              {"reason", "divergent_equal_sequence"},
-                             {"candidates", candidates}});
+                             {"candidates", candidates}}};
         }
       } else if (sequence > 0 &&
                  checkpoints.value(std::to_string(sequence), std::string{}) !=
                      candidate.value("head_event_hash", std::string{})) {
-        return MakeResult(
+        return ServiceResult{
             ServiceOutcome::Conflict,
             nlohmann::json{{"status", "selection_required"},
                            {"reason", "ancestry_not_proven"},
-                           {"candidates", candidates}});
+                           {"candidates", candidates}}};
       }
     }
   }
@@ -1128,9 +1120,9 @@ ServiceResult KnowledgeVaultService::StopService(
   const std::string service_id = body.value("service_id", std::string("kv_default"));
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
   if (!record.has_value()) {
-    return MakeResult(
+    return ServiceResult{
         ServiceOutcome::NotFound,
-        nlohmann::json{{"status", "not_found"}, {"message", "knowledge vault service not found"}});
+        nlohmann::json{{"status", "not_found"}, {"message", "knowledge vault service not found"}}};
   }
 
   naim::HostAssignment assignment;
@@ -1147,9 +1139,9 @@ ServiceResult KnowledgeVaultService::StopService(
   naim::ControllerStore store(db_path);
   store.Initialize();
   store.EnqueueHostAssignments({assignment}, "superseded by knowledge vault stop");
-  return MakeResult(
+  return ServiceResult{
       ServiceOutcome::Accepted,
-      nlohmann::json{{"service_id", service_id}, {"status", "queued"}, {"node_name", record->node_name}});
+      nlohmann::json{{"service_id", service_id}, {"status", "queued"}, {"node_name", record->node_name}}};
 }
 
 HttpResponse KnowledgeVaultService::ProxyServiceRequest(

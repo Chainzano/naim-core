@@ -36,17 +36,9 @@ std::string ModelLibraryHttpService::EntryPath(const HttpRequest& request) {
 }
 
 std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& request) {
-  const auto trim = [](const std::string& value) {
-    const auto first = value.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) {
-      return std::string{};
-    }
-    const auto last = value.find_last_not_of(" \t\r\n");
-    return value.substr(first, last - first + 1);
-  };
   const json body = ParseJsonBody(request);
   if (body.contains("job_id") && body.at("job_id").is_string()) {
-    const auto value = trim(body.at("job_id").get<std::string>());
+    const auto value = ModelLibraryService::Trim(body.at("job_id").get<std::string>());
     if (!value.empty()) {
       return value;
     }
@@ -54,7 +46,7 @@ std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& req
   if (const auto query =
           naim::controller::composition_support::FindQueryString(request, "job_id");
       query.has_value()) {
-    const auto value = trim(*query);
+    const auto value = ModelLibraryService::Trim(*query);
     if (!value.empty()) {
       return value;
     }

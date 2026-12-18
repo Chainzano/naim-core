@@ -67,6 +67,9 @@ class ModelLibraryService {
   // Hostd must not replace this status.
   static bool IsStopRequested(const naim::ModelLibraryDownloadJobRecord& job);
 
+  // Removes leading and trailing spaces, tabs and line ends.
+  static std::string Trim(const std::string& value);
+
  private:
   struct ModelLibraryEntry {
     std::string path;
@@ -98,7 +101,6 @@ class ModelLibraryService {
       const std::string& value,
       const std::string& suffix);
   static bool IsAllDigits(const std::string& value);
-  static std::string Trim(const std::string& value);
   static std::string Lowercase(const std::string& value);
   static std::string NormalizePathString(const std::filesystem::path& path);
   static bool IsUsableAbsoluteHostPath(const std::string& value);

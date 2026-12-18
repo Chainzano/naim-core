@@ -456,7 +456,8 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
     paths.convert_script_path = value;
   } else {
     const auto& source_tree = configured_tools_.source_tree;
-    if (std::filesystem::exists(source_tree / "convert_hf_to_gguf.py")) {
+    if (!source_tree.empty() &&
+        std::filesystem::exists(source_tree / "convert_hf_to_gguf.py")) {
       paths.convert_script_path = source_tree / "convert_hf_to_gguf.py";
     }
     if (paths.convert_script_path.empty()) {
@@ -476,7 +477,7 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
     paths.quantize_executable_path = value;
   } else {
     const auto& quantize_dir = configured_tools_.quantize_dir;
-    if (std::filesystem::exists(quantize_dir / "llama-quantize")) {
+    if (!quantize_dir.empty() && std::filesystem::exists(quantize_dir / "llama-quantize")) {
       paths.quantize_executable_path = quantize_dir / "llama-quantize";
     }
     if (paths.quantize_executable_path.empty()) {
