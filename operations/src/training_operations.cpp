@@ -1,13 +1,15 @@
 #include "naim/operations/training_operations.h"
 
+#include "naim/operations/operation_field_list.h"
+
 namespace naim::operations {
 
-std::vector<OperationField> TrainingOperations::DraftFields() {
+std::vector<OperationField> TrainingOperations::DraftFields(bool needs_name_and_budget) {
   return {
       {.name = "output_name",
        .type = "string",
        .help = "Name shown in History and the saved model.",
-       .required = false},
+       .required = needs_name_and_budget},
       {.name = "graph",
        .type = "object",
        .help = "Nodes and typed edges. Read training.blocks with detail=true for required block "
@@ -20,7 +22,7 @@ std::vector<OperationField> TrainingOperations::DraftFields() {
       {.name = "gpu_budget_hours",
        .type = "number",
        .help = "Total GPU hours for the graph, including retries and checks.",
-       .required = false},
+       .required = needs_name_and_budget},
       {.name = "experiment_budget_id",
        .type = "string",
        .help = "Optional owned shared experiment budget. All connected runs consume its existing "
@@ -82,7 +84,7 @@ std::vector<Operation> TrainingOperations::List() {
        .description = "Create a graph draft with a GPU budget and storage node.",
        .apply = true,
        .body = true,
-       .fields = DraftFields()},
+       .fields = DraftFields(false)},
       {.name = "training.plan.create",
        .module = "training",
        .method = "POST",
@@ -90,30 +92,12 @@ std::vector<Operation> TrainingOperations::List() {
        .description = "Create a graph from a registered plan generator.",
        .apply = true,
        .body = true,
-       .fields = {{.name = "output_name",
-                   .type = "string",
-                   .help = "Name shown in History and the saved model."},
-                  {.name = "graph",
-                   .type = "object",
-                   .help = "Nodes and typed edges. Read training.blocks with detail=true for "
-                           "required block fields.",
-                   .required = false},
-                  {.name = "storage_node",
-                   .type = "string",
-                   .help = "Registered storage node from training.resources.",
-                   .required = false},
-                  {.name = "gpu_budget_hours",
-                   .type = "number",
-                   .help = "Total GPU hours for the graph, including retries and checks."},
-                  {.name = "experiment_budget_id",
-                   .type = "string",
-                   .help = "Optional owned shared experiment budget. All connected runs consume "
-                           "its existing total limit.",
-                   .required = false},
-                  {.name = "parameters",
-                   .type = "object",
-                   .help = "Values from the selected plan's parameters declaration. Read "
-                           "training.plans with options.type=plan id and detail=true."}}},
+       .fields = OperationFieldList::Join(
+           DraftFields(true),
+           {{.name = "parameters",
+             .type = "object",
+             .help = "Values from the selected plan's parameters declaration. Read "
+                     "training.plans with options.type=plan id and detail=true."}})},
       {.name = "training.draft.update",
        .module = "training",
        .method = "PATCH",
@@ -123,7 +107,7 @@ std::vector<Operation> TrainingOperations::List() {
        .apply = true,
        .body = true,
        .revision = 1,
-       .fields = DraftFields()},
+       .fields = DraftFields(false)},
       {.name = "training.validate",
        .module = "training",
        .method = "POST",

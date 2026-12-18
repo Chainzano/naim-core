@@ -227,11 +227,17 @@ int mcp_access_tests() {
             redacted.at("data").at("capabilities_json").at("gpu_count") == 2 &&
             redacted.dump().find("private-fixture") == std::string::npos,
         "serialized JSON leaked credentials or removed public token settings");
+  const auto find_operation =
+      [&](std::string_view name) -> const naim::operations::Operation & {
+    const auto *found = naim::operations::OperationRegistry::Find(name);
+    check(found != nullptr, "an MCP operation is missing");
+    return *found;
+  };
   for (const auto *operation :
        {"training.draft.create", "training.draft.update",
         "training.plan.create"}) {
     const auto schema = naim::operations::OperationInputSchema::Of(
-        *naim::operations::OperationRegistry::Find(operation));
+        find_operation(operation));
     check(schema.at("properties")
               .at("body")
               .at("properties")
@@ -239,8 +245,8 @@ int mcp_access_tests() {
           "MCP draft schema omitted the shared experiment budget");
   }
   const auto &draft =
-      *naim::operations::OperationRegistry::Find("training.draft.read");
-  const auto &recover = *naim::operations::OperationRegistry::Find("training.recover");
+      find_operation("training.draft.read");
+  const auto &recover = find_operation("training.recover");
   const auto recover_schema = naim::operations::OperationInputSchema::Of(recover);
   const auto recovery_request = McpOperationRequest(
       recover, {{"id", "run-one"},

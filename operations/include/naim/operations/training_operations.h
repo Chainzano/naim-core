@@ -12,7 +12,7 @@ class TrainingOperations final {
   static std::vector<Operation> List();
 
  private:
-  static std::vector<OperationField> DraftFields();
+  static std::vector<OperationField> DraftFields(bool needs_name_and_budget);
   static std::vector<OperationField> PlanIdFields();
 };
 

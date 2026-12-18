@@ -26,12 +26,30 @@ void TestEachOperationIsUnique() {
     Expect(operation.path.starts_with("/api/v1/"), operation.name + " has a wrong path");
     Expect(OperationRegistry::Find(operation.name) == &operation,
            "cannot find " + operation.name);
-    Expect(operation.method != "GET" || (!operation.apply && !operation.body),
-           operation.name + " changes data with GET");
+    Expect(operation.method != "GET" || !operation.body, operation.name + " has a body with GET");
     Expect(operation.body || (operation.fields.empty() && !operation.revision),
            operation.name + " has body fields but no body");
   }
   Expect(OperationRegistry::Find("planes.unknown") == nullptr, "found an unknown operation");
+}
+
+// MCP gives an operation without "apply" to keys that can only read.
+void TestWritesAreMarked() {
+  const std::set<std::string> read_with_body{
+      "knowledge.search",
+      "knowledge.context",
+      "knowledge.graph.overview",
+      "knowledge.graph.neighborhood",
+      "knowledge.route",
+      "models.deletion.status",
+      "storage.browse",
+      "training.cleanup.status",
+      "training.storage.status",
+  };
+  for (const auto& operation : OperationRegistry::All()) {
+    const bool reads = operation.method == "GET" || read_with_body.contains(operation.name);
+    Expect(operation.apply != reads, operation.name + " has a wrong apply flag");
+  }
 }
 
 void TestInputSchema() {
@@ -53,6 +71,7 @@ void TestInputSchema() {
 
 int operation_registry_tests() {
   TestEachOperationIsUnique();
+  TestWritesAreMarked();
   TestInputSchema();
   std::cout << "operation_registry_tests passed\n";
   return 0;

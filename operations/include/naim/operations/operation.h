@@ -10,8 +10,10 @@ namespace naim::operations {
 
 // One capability of the platform and its HTTP route.
 struct Operation {
-  // "<module>.<action>", for example "planes.start".
+  // For example "planes.start".
   std::string name;
+  // An MCP key has permissions for each module. The name can start with
+  // another word: storage.policy.read is in the module "training".
   std::string module;
   std::string method;
   // A part in braces is an argument, for example "/api/v1/planes/{id}".
