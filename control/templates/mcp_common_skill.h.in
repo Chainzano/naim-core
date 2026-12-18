@@ -1,0 +1,25 @@
+#pragma once
+
+#include "naim/control/skills/built_in_skill_seed.h"
+
+namespace naim::controller {
+
+inline BuiltInInstructionsSkill McpCommonSkill() {
+  return BuiltInInstructionsSkill{
+      "naim-mcp",
+      "NAIM MCP",
+      "",
+      BuiltInUsage(
+          "Inspect and manage NAIM models, planes, storage and training through an "
+          "authorized MCP connection.",
+          R"NAIM_MCP(@NAIM_MCP_SKILL_CONTENT@
+
+@NAIM_MCP_TRAINING_CONTENT@)NAIM_MCP"),
+  };
+}
+
+inline void EnsureMcpCommonSkillRecord(naim::ControllerStore& store) {
+  EnsureBuiltInInstructionsSkills(store, {McpCommonSkill()});
+}
+
+}  // namespace naim::controller

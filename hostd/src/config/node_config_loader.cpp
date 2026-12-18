@@ -1,4 +1,4 @@
-#include "config/node_config_loader.h"
+#include "naim/host/config/node_config_loader.h"
 
 #include <cctype>
 #include <cstdlib>

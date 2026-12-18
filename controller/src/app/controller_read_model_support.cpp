@@ -1,6 +1,6 @@
-#include "app/controller_read_model_support.h"
+#include "naim/controller/app/controller_read_model_support.h"
 
-#include "app/controller_composition_support.h"
+#include "naim/control/infra/controller_composition_support.h"
 
 namespace naim::controller::read_model_support {
 

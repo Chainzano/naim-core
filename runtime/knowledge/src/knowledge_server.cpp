@@ -1,4 +1,4 @@
-#include "knowledge/knowledge_server.h"
+#include "naim/runtime/knowledge/knowledge_server.h"
 
 #include "naim/knowledge/client_sync_access_codec.h"
 
@@ -9,9 +9,9 @@
 #include <stdexcept>
 #include <thread>
 
-#include "http/controller_http_server_support.h"
-#include "infra/controller_network_manager.h"
-#include "knowledge/knowledge_server_signal_handler.h"
+#include "naim/http/controller_http_server_support.h"
+#include "naim/http/controller_network_manager.h"
+#include "naim/runtime/knowledge/knowledge_server_signal_handler.h"
 #include "naim/security/operator_service_token_reader.h"
 
 namespace naim::knowledge_runtime {

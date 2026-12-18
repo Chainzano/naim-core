@@ -1,10 +1,10 @@
-#include "office/office_agent_profiler.h"
+#include "naim/runtime/office/office_agent_profiler.h"
 
 #include <array>
 #include <regex>
 #include <stdexcept>
 
-#include "office/office_text.h"
+#include "naim/runtime/office/office_text.h"
 
 namespace naim::office {
 

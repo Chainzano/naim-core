@@ -1,5 +1,5 @@
 
-#include <connector_command_line.h>
+#include "naim/connector/connector_command_line.h"
 #include <ostream>
 
 namespace naim::connector_server {

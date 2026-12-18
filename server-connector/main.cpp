@@ -1,5 +1,5 @@
-#include <connector_command_line.h>
-#include <connector_runtime_config_loader.h>
+#include "naim/connector/connector_command_line.h"
+#include "naim/connector/connector_runtime_config_loader.h"
 #include <iostream>
 
 int main(int argc, char **argv) {

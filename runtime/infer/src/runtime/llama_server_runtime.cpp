@@ -1,4 +1,4 @@
-#include "runtime/llama_server_runtime.h"
+#include "naim/runtime/infer/runtime/llama_server_runtime.h"
 
 #include <netdb.h>
 #include <signal.h>
@@ -24,12 +24,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/infer_status_support.h"
+#include "naim/runtime/infer/app/infer_status_support.h"
+#include "naim/runtime/infer/runtime/gpu_memory_preflight.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+#include "naim/runtime/infer/runtime/local_runtime.h"
 #include "naim/runtime/model_adapter.h"
-#include "runtime/gpu_memory_preflight.h"
-#include "runtime/infer_control_support.h"
-#include "runtime/llama_prompt_cache_policy.h"
-#include "runtime/local_runtime.h"
 
 namespace naim::infer {
 

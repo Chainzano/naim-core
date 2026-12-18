@@ -1,14 +1,14 @@
-#include "app/controller_app.h"
+#include "naim/controller/app/controller_app.h"
 
-#include "app/controller_composition_root.h"
-#include "app/controller_main_includes.h"
+#include "naim/controller/app/controller_composition_root.h"
+#include "naim/controller/app/controller_main_includes.h"
 
-#include "app/controller_time_support.h"
-#include "auth/registration_invites.h"
-#include "auth/service_account_scopes.h"
-#include "interaction/service_conversation_admin_service.h"
-#include "training/training_executor_contract.h"
-#include "training/training_controller_link.h"
+#include "naim/control/auth/registration_invites.h"
+#include "naim/control/auth/service_account_scopes.h"
+#include "naim/control/infra/controller_time_support.h"
+#include "naim/control/interaction/service_conversation_admin_service.h"
+#include "naim/control/training/training_controller_link.h"
+#include "naim/control/training/training_executor_contract.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 

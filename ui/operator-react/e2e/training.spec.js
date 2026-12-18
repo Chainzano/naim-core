@@ -75,7 +75,7 @@ test("run status checkboxes and name search combine while progress updates in th
     if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
     if (name.endsWith("/training/blocks")) {
-      const raw=await readFile(new URL("../../../controller/src/training/training_workflow_catalog.inc",import.meta.url),"utf8");
+      const raw=await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc",import.meta.url),"utf8");
       return json(JSON.parse(raw.slice(raw.indexOf("(")+1,raw.lastIndexOf(")CATALOG"))));
     }
     if (name.endsWith("/training/plans")) return json({plans:[]});

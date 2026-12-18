@@ -1,4 +1,4 @@
-#include "cli/launcher_command_line.h"
+#include "naim/install/cli/launcher_command_line.h"
 
 #include <algorithm>
 #include <stdexcept>

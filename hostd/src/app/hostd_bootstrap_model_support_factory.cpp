@@ -1,4 +1,4 @@
-#include "app/hostd_bootstrap_model_support_factory.h"
+#include "naim/host/app/hostd_bootstrap_model_support_factory.h"
 
 namespace naim::hostd {
 

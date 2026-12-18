@@ -1,4 +1,4 @@
-#include "office/office_orchestrator.h"
+#include "naim/runtime/office/office_orchestrator.h"
 
 #include <algorithm>
 #include <iostream>
@@ -6,10 +6,10 @@
 #include <set>
 #include <utility>
 
-#include "office/office_policy.h"
-#include "office/office_result_schema.h"
-#include "office/office_text.h"
-#include "office/office_turn_time.h"
+#include "naim/runtime/office/office_policy.h"
+#include "naim/runtime/office/office_result_schema.h"
+#include "naim/runtime/office/office_text.h"
+#include "naim/runtime/office/office_turn_time.h"
 
 namespace naim::office {
 

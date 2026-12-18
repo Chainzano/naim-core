@@ -1,4 +1,4 @@
-#include "app/hostd_training_gpu_lease.h"
+#include "naim/host/app/hostd_training_gpu_lease.h"
 #include <chrono>
 #include <fstream>
 #include <stdexcept>

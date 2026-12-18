@@ -1,4 +1,4 @@
-#include "app/controller_route_summary_builder.h"
+#include "naim/controller/app/controller_route_summary_builder.h"
 
 namespace naim::controller::serve_support {
 

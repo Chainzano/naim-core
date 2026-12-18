@@ -366,7 +366,7 @@ while True: time.sleep(.1)
     def test_generated_cpp_schema_matches_source(self):
         root = Path(__file__).resolve().parents[2]
         source = (root / "runtime/training/contracts/executor.schema.json").read_text()
-        include = root / "controller/src/training/training_executor_schema.inc"
+        include = root / "control/src/training/training_executor_schema.inc"
         if not include.is_file():
             self.skipTest("source include is checked by the repository gate")
         generated = include.read_text()

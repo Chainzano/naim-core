@@ -1,5 +1,5 @@
-#include "connector_server_tests.h"
-#include <connector_store.h>
+#include "naim/connector/connector_server_tests.h"
+#include "naim/connector/connector_store.h"
 
 #include <chrono>
 #include <cstdio>

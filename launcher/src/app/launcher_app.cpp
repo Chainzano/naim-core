@@ -1,7 +1,7 @@
-#include "app/launcher_app.h"
+#include "naim/install/app/launcher_app.h"
 
-#include "app/launcher_composition_root.h"
-#include "cli/launcher_command_line.h"
+#include "naim/install/app/launcher_composition_root.h"
+#include "naim/install/cli/launcher_command_line.h"
 
 #include <iostream>
 

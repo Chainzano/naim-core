@@ -1,6 +1,6 @@
-#include "app/hostd_desired_state_apply_plan_support.h"
+#include "naim/host/app/hostd_desired_state_apply_plan_support.h"
 
-#include "app/hostd_model_device_admission.h"
+#include "naim/host/app/hostd_model_device_admission.h"
 
 #include <algorithm>
 #include <filesystem>

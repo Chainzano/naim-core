@@ -1,4 +1,4 @@
-#include "worker_config_loader.h"
+#include "naim/runtime/worker/worker_config_loader.h"
 
 #include <algorithm>
 #include <cctype>

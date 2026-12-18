@@ -1,5 +1,5 @@
 
-#include <connector_runtime_config_loader.h>
+#include "naim/connector/connector_runtime_config_loader.h"
 #include <cstdlib>
 
 namespace naim::connector_server {

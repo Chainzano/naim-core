@@ -1,4 +1,4 @@
-#include "app/infer_status_support.h"
+#include "naim/runtime/infer/app/infer_status_support.h"
 
 #include <algorithm>
 #include <array>
@@ -16,11 +16,11 @@
 
 #include <unistd.h>
 
-#include "runtime/infer_control_support.h"
-#include "runtime/infer_readiness_policy.h"
-#include "runtime/infer_replica_support.h"
-#include "runtime/infer_runtime_support.h"
-#include "runtime/vllm_launch_argument_builder.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/infer_readiness_policy.h"
+#include "naim/runtime/infer/runtime/infer_replica_support.h"
+#include "naim/runtime/infer/runtime/infer_runtime_support.h"
+#include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 #include "naim/runtime/runtime_status.h"
 
 namespace naim::infer::status_support {

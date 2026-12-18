@@ -1,5 +1,5 @@
-#include "app/hostd_training_progress_support.h"
-#include "app/hostd_training_work_support.h"
+#include "naim/host/app/hostd_training_progress_support.h"
+#include "naim/host/app/hostd_training_work_support.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -12,12 +12,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_training_runtime_command_support.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_training_runtime_command_support.h"
+#include "naim/host/state_apply/hostd_training_credentials.h"
+#include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
-#include "state_apply/hostd_training_credentials.h"
-#include "state_apply/hostd_training_paths.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;

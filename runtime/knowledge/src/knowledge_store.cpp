@@ -1,6 +1,6 @@
-#include "knowledge/knowledge_store.h"
-#include "knowledge/knowledge_index_links.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
 #include "naim/knowledge/context_budget.h"
+#include "naim/runtime/knowledge/knowledge_index_links.h"
 
 #include "naim/knowledge/client_sync_access_codec.h"
 
@@ -19,11 +19,11 @@
 #include <utility>
 #include <thread>
 #include <rocksdb/write_batch.h>
-#include <knowledge/knowledge_server.h>
+#include "naim/runtime/knowledge/knowledge_server.h"
 
-#include "knowledge/knowledge_store_keys.h"
-#include "knowledge/knowledge_text_processor.h"
-#include "knowledge/rocksdb_json_repository.h"
+#include "naim/runtime/knowledge/knowledge_store_keys.h"
+#include "naim/runtime/knowledge/knowledge_text_processor.h"
+#include "naim/runtime/knowledge/rocksdb_json_repository.h"
 #include "naim/security/crypto_utils.h"
 
 

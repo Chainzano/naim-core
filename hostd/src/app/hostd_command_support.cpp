@@ -1,4 +1,4 @@
-#include "app/hostd_command_support.h"
+#include "naim/host/app/hostd_command_support.h"
 
 #include <array>
 #include <cctype>

@@ -1,10 +1,10 @@
-#include "app/remote_controller_cli_service.h"
+#include "naim/controller/app/remote_controller_cli_service.h"
 
 #include <iostream>
 #include <stdexcept>
 
-#include "http/controller_http_server_support.h"
-#include "infra/controller_remote_client.h"
+#include "naim/control/infra/controller_remote_client.h"
+#include "naim/http/controller_http_server_support.h"
 
 namespace naim::controller {
 

@@ -1,6 +1,6 @@
-#include "app/controller_scheduler_service_factory.h"
+#include "naim/controller/app/controller_scheduler_service_factory.h"
 
-#include "app/controller_scheduler_service_builder.h"
+#include "naim/controller/app/controller_scheduler_service_builder.h"
 
 namespace naim::controller {
 

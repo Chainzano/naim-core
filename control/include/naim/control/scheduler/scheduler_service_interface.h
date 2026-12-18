@@ -1,0 +1,36 @@
+#pragma once
+
+#include <optional>
+#include <string>
+
+namespace naim::controller {
+
+class ISchedulerService {
+ public:
+  virtual ~ISchedulerService() = default;
+
+  virtual int ShowRolloutActions(
+      const std::optional<std::string>& node_name,
+      const std::optional<std::string>& plane_name) const = 0;
+  virtual int ShowRebalancePlan(
+      const std::optional<std::string>& node_name,
+      const std::optional<std::string>& plane_name) const = 0;
+  virtual int ShowEvents(
+      const std::optional<std::string>& plane_name,
+      const std::optional<std::string>& node_name,
+      const std::optional<std::string>& worker_name,
+      const std::optional<std::string>& category,
+      int limit) const = 0;
+  virtual int ApplyRebalanceProposal(const std::string& worker_name) const = 0;
+  virtual int ReconcileRebalanceProposals() const = 0;
+  virtual int SchedulerTick() const = 0;
+  virtual int SetRolloutActionStatus(
+      int action_id,
+      const std::string& requested_status,
+      const std::optional<std::string>& message) const = 0;
+  virtual int EnqueueRolloutEviction(int action_id) const = 0;
+  virtual int ReconcileRolloutActions() const = 0;
+  virtual int ApplyReadyRolloutAction(int action_id) const = 0;
+};
+
+}  // namespace naim::controller

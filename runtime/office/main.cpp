@@ -4,9 +4,9 @@
 #include <iostream>
 #include <sstream>
 
-#include "office/office_controller_model.h"
-#include "office/office_controller_reflection_tools.h"
-#include "office/office_server.h"
+#include "naim/runtime/office/office_controller_model.h"
+#include "naim/runtime/office/office_controller_reflection_tools.h"
+#include "naim/runtime/office/office_server.h"
 
 namespace {
 

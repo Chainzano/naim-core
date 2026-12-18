@@ -1,10 +1,10 @@
-#include "interaction/interaction_prompt_budget.h"
+#include "naim/runtime/interaction/interaction_prompt_budget.h"
 
 #include <stdexcept>
 #include <utility>
 #include <nlohmann/json.hpp>
 
-#include "http/controller_http_transport.h"
+#include "naim/http/controller_http_transport.h"
 #include "naim/runtime/prompt_token_budget.h"
 #include "naim/runtime/prompt_token_budget_error.h"
 

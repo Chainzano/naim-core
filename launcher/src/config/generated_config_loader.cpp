@@ -1,4 +1,4 @@
-#include "config/generated_config_loader.h"
+#include "naim/install/config/generated_config_loader.h"
 
 #include <cctype>
 #include <cstdlib>

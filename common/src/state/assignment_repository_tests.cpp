@@ -1,7 +1,7 @@
 #include "naim/state/assignment_repository.h"
 #include "naim/state/plane_runtime_token.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_statement.h"
+#include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
 #include <algorithm>
@@ -17,9 +17,9 @@
 
 #include <sqlite3.h>
 
-#include "infra/controller_event_service.h"
-#include "infra/controller_print_service.h"
-#include "scheduler/assignment_orchestration_service.h"
+#include "naim/control/infra/controller_event_service.h"
+#include "naim/control/infra/controller_print_service.h"
+#include "naim/control/scheduler/assignment_orchestration_service.h"
 
 namespace {
 

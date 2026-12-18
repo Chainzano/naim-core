@@ -1,6 +1,6 @@
-#include "app/hostd_app_controller_support.h"
+#include "naim/host/app/hostd_app_controller_support.h"
 
-#include "app/hostd_controller_transport_support.h"
+#include "naim/host/app/hostd_controller_transport_support.h"
 
 namespace naim::hostd {
 

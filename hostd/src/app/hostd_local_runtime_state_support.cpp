@@ -1,4 +1,4 @@
-#include "app/hostd_local_runtime_state_support.h"
+#include "naim/host/app/hostd_local_runtime_state_support.h"
 
 #include <algorithm>
 #include <ctime>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <thread>
 
-#include "app/hostd_model_status_admission.h"
+#include "naim/host/app/hostd_model_status_admission.h"
 #include "naim/state/state_json.h"
 
 namespace naim::hostd {

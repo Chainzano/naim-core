@@ -1,11 +1,11 @@
-#include "app/hostd_skill_runner_cgroup_supervisor.h"
+#include "naim/host/app/hostd_skill_runner_cgroup_supervisor.h"
 
 #include <fstream>
 #include <system_error>
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_compose_runtime_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
 
 namespace naim::hostd {
 

@@ -1,4 +1,4 @@
-#include "state_apply/hostd_assignment_lock.h"
+#include "naim/host/state_apply/hostd_assignment_lock.h"
 
 #include <sys/wait.h>
 #include <unistd.h>

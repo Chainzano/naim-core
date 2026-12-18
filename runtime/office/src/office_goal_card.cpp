@@ -1,8 +1,8 @@
-#include "office/office_goal_card.h"
+#include "naim/runtime/office/office_goal_card.h"
 
 #include <stdexcept>
 
-#include "office/office_text.h"
+#include "naim/runtime/office/office_text.h"
 
 namespace naim::office {
 

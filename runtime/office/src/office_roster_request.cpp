@@ -1,4 +1,4 @@
-#include "office/office_roster_request.h"
+#include "naim/runtime/office/office_roster_request.h"
 
 #include <stdexcept>
 #include <utility>

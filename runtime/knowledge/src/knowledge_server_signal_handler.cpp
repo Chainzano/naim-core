@@ -1,4 +1,4 @@
-#include "knowledge/knowledge_server_signal_handler.h"
+#include "naim/runtime/knowledge/knowledge_server_signal_handler.h"
 
 #include <csignal>
 

@@ -1,6 +1,6 @@
-#include "app/hostd_system_telemetry_collector.h"
+#include "naim/host/app/hostd_system_telemetry_collector.h"
 
-#include "app/hostd_vulkan_memory_summary.h"
+#include "naim/host/app/hostd_vulkan_memory_summary.h"
 #include "naim/runtime/gpu_telemetry_policy.h"
 
 #include <algorithm>
@@ -43,7 +43,7 @@
 
 #ifdef NAIM_RUNTIME_ROCM
 #include <amd_smi/amdsmi.h>
-#include "app/hostd_kfd_topology.h"
+#include "naim/host/app/hostd_kfd_topology.h"
 #endif
 
 namespace naim::hostd {

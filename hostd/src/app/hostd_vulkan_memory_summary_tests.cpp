@@ -1,4 +1,4 @@
-#include "app/hostd_vulkan_memory_summary.h"
+#include "naim/host/app/hostd_vulkan_memory_summary.h"
 
 #include <iostream>
 #include <stdexcept>

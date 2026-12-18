@@ -1,4 +1,4 @@
-#include "app/hostd_peer_image_support.h"
+#include "naim/host/app/hostd_peer_image_support.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,7 +22,7 @@
 extern char** environ;
 #endif
 
-#include "app/hostd_image_archive_filter.h"
+#include "naim/host/app/hostd_image_archive_filter.h"
 #include "naim/runtime/peer_image_policy.h"
 
 namespace naim::hostd {

@@ -1,5 +1,5 @@
-#include "backend/local_db_hostd_backend.h"
-#include "state_apply/hostd_assignment_service.h"
+#include "naim/host/backend/local_db_hostd_backend.h"
+#include "naim/host/state_apply/hostd_assignment_service.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>

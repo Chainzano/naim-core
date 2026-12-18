@@ -13,21 +13,21 @@
 #include <string>
 #include <thread>
 
-#include "interaction/provided_context_policy.h"
-#include "office/office_agent_profiler.h"
-#include "office/office_agent_runner.h"
-#include "office/office_config.h"
-#include "office/office_controller_model.h"
-#include "office/office_database.h"
-#include "office/office_goal_card.h"
-#include "office/office_orchestrator.h"
-#include "office/office_policy.h"
-#include "office/office_reflection_tools.h"
-#include "office/office_roster_request.h"
-#include "office/office_server.h"
-#include "office/office_store.h"
-#include "office/office_text.h"
-#include "office/office_turn_time.h"
+#include "naim/control/interaction/provided_context_policy.h"
+#include "naim/runtime/office/office_agent_profiler.h"
+#include "naim/runtime/office/office_agent_runner.h"
+#include "naim/runtime/office/office_config.h"
+#include "naim/runtime/office/office_controller_model.h"
+#include "naim/runtime/office/office_database.h"
+#include "naim/runtime/office/office_goal_card.h"
+#include "naim/runtime/office/office_orchestrator.h"
+#include "naim/runtime/office/office_policy.h"
+#include "naim/runtime/office/office_reflection_tools.h"
+#include "naim/runtime/office/office_roster_request.h"
+#include "naim/runtime/office/office_server.h"
+#include "naim/runtime/office/office_store.h"
+#include "naim/runtime/office/office_text.h"
+#include "naim/runtime/office/office_turn_time.h"
 
 namespace {
 

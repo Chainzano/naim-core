@@ -1,4 +1,4 @@
-#include "app/controller_knowledge_maintenance_service.h"
+#include "naim/controller/app/controller_knowledge_maintenance_service.h"
 
 #include <cerrno>
 #include <iostream>

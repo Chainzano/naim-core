@@ -1,4 +1,4 @@
-#include "knowledge/knowledge_index_links.h"
+#include "naim/runtime/knowledge/knowledge_index_links.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <chrono>

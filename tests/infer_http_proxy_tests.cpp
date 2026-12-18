@@ -1,6 +1,6 @@
-#include "runtime/infer_control_support.h"
-#include "runtime/infer_runtime_support.h"
-#include "runtime/replica_affinity_router.h"
+#include "naim/runtime/infer/runtime/infer_control_support.h"
+#include "naim/runtime/infer/runtime/infer_runtime_support.h"
+#include "naim/runtime/infer/runtime/replica_affinity_router.h"
 
 #include <arpa/inet.h>
 #include <poll.h>

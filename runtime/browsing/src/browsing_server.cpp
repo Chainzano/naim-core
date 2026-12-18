@@ -1,4 +1,4 @@
-#include "browsing/browsing_server.h"
+#include "naim/runtime/browsing/browsing_server.h"
 
 #include <algorithm>
 #include <array>
@@ -30,13 +30,13 @@
 #include <sodium.h>
 #include <zstd.h>
 
-#include "browsing/process_support.h"
-#include "browsing/cef_browser_backend.h"
-#include "browsing/cef_support.h"
+#include "naim/http/controller_http_server_support.h"
+#include "naim/http/controller_network_manager.h"
+#include "naim/runtime/browsing/cef_browser_backend.h"
+#include "naim/runtime/browsing/cef_support.h"
+#include "naim/runtime/browsing/process_support.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
-#include "http/controller_http_server_support.h"
-#include "infra/controller_network_manager.h"
 
 namespace naim::browsing {
 

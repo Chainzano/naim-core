@@ -1,9 +1,9 @@
-#include "app/hostd_training_workspace_release.h"
+#include "naim/host/app/hostd_training_workspace_release.h"
+#include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/runtime/training_workspace_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "state_apply/hostd_training_paths.h"
 
 #include <algorithm>
 #include <cctype>

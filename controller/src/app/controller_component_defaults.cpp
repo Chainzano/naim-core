@@ -1,4 +1,4 @@
-#include "app/controller_component_defaults.h"
+#include "naim/controller/app/controller_component_defaults.h"
 
 #include <filesystem>
 

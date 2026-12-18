@@ -1,4 +1,4 @@
-#include "observation/hostd_observation_service.h"
+#include "naim/host/observation/hostd_observation_service.h"
 
 #include <chrono>
 #include <algorithm>

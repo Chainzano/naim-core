@@ -10,15 +10,15 @@
 #include <utility>
 #include <vector>
 
-#include "office/office_agent_runner.h"
-#include "office/office_config.h"
-#include "office/office_database.h"
-#include "office/office_policy.h"
-#include "office/office_reflection.h"
-#include "office/office_reflection_catalog.h"
-#include "office/office_reflection_executor.h"
-#include "office/office_reflection_tools.h"
-#include "office/office_store.h"
+#include "naim/runtime/office/office_agent_runner.h"
+#include "naim/runtime/office/office_config.h"
+#include "naim/runtime/office/office_database.h"
+#include "naim/runtime/office/office_policy.h"
+#include "naim/runtime/office/office_reflection.h"
+#include "naim/runtime/office/office_reflection_catalog.h"
+#include "naim/runtime/office/office_reflection_executor.h"
+#include "naim/runtime/office/office_reflection_tools.h"
+#include "naim/runtime/office/office_store.h"
 
 namespace {
 

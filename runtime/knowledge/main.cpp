@@ -2,9 +2,9 @@
 #include <iostream>
 #include <string>
 
-#include "knowledge/knowledge_runtime_config_loader.h"
-#include "knowledge/knowledge_server.h"
-#include "knowledge/knowledge_store.h"
+#include "naim/runtime/knowledge/knowledge_runtime_config_loader.h"
+#include "naim/runtime/knowledge/knowledge_server.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
 
 int main(int argc, char** argv) {
   try {

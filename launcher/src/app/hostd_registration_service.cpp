@@ -1,4 +1,4 @@
-#include "app/hostd_registration_service.h"
+#include "naim/install/app/hostd_registration_service.h"
 
 #include <cctype>
 #include <filesystem>

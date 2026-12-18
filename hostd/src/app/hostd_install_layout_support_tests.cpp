@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_install_layout_support.h"
+#include "naim/host/app/hostd_install_layout_support.h"
 
 namespace {
 

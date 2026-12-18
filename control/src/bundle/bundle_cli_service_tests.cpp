@@ -1,0 +1,258 @@
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "naim/control/bundle/bundle_cli_service.h"
+#include "naim/control/infra/controller_print_service.h"
+#include "naim/control/infra/controller_runtime_support_service.h"
+#include "naim/control/infra/controller_time_support.h"
+#include "naim/control/knowledge/knowledge_vault_service_repository.h"
+#include "naim/control/plane/desired_state_policy_service.h"
+#include "naim/control/plane/plane_realization_service.h"
+
+#include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+using nlohmann::json;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+naim::DesiredState BuildRenderedState(int max_num_seqs, bool enable_knowledge_skills = false) {
+  json desired_state_v2{
+                        {"version", 2},
+                        {"plane_name", "apply-runtime-overrides"},
+                        {"plane_mode", "llm"},
+                        {"model",
+                         {
+                          {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+                          {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                          {"served_model_name", "qwen-apply-runtime-overrides"},
+                          }},
+                        {"runtime",
+                         {
+                          {"engine", "llama.cpp"},
+                          {"workers", 1},
+                          {"max_model_len", 4096},
+                          {"llama_ctx_size", 4096},
+                          {"max_num_seqs", max_num_seqs},
+                          {"gpu_memory_utilization", 0.9},
+                          }},
+                        {"placement", {{"execution_node", "gpu-hostd"}}},
+                        {"infer", {{"replicas", 1}}},
+                        {"worker", {{"gpu_device", "0"}}},
+                        {"app", {{"enabled", false}}},
+                        };
+  if (enable_knowledge_skills) {
+    desired_state_v2["skills"] = {
+                                  {"enabled", true},
+                                  {"factory_skill_ids", json::array({"existing-skill"})},
+                                  };
+    desired_state_v2["knowledge"] = {
+                                     {"enabled", true},
+                                     };
+  }
+  naim::DesiredStateV2Validator::ValidateOrThrow(desired_state_v2);
+  auto state = naim::DesiredStateV2Renderer::Render(desired_state_v2);
+  // The controller adds the observed GPU inventory of the host before it
+  // schedules; this test has no host observation.
+  state.nodes.front().gpu_memory_mb["0"] = 24576;
+  return state;
+}
+
+// The plane runs on placement.execution_node gpu-hostd, so the host must be a
+// connected worker. It also keeps model storage.
+void RegisterGpuHost(const std::string& db_path, const fs::path& storage_root) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "gpu-hostd";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "connected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.derived_role = "worker";
+  host.storage_role_enabled = true;
+  host.session_expires_at =
+      naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  host.last_heartbeat_at =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  host.capabilities_json = json{{"storage_root", storage_root.string()}}.dump();
+  store.UpsertRegisteredHost(host);
+}
+
+}  // namespace
+
+int bundle_cli_service_tests() {
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path temp_root =
+    fs::temp_directory_path() / ("naim-bundle-cli-service-tests-" + std::to_string(suffix));
+  const fs::path db_path = temp_root / "controller.sqlite";
+  const fs::path artifacts_root = temp_root / "artifacts";
+  std::error_code error;
+  fs::remove_all(temp_root, error);
+  fs::create_directories(artifacts_root);
+
+  naim::controller::ControllerRuntimeSupportService runtime_support;
+  naim::controller::ControllerPrintService print_service(runtime_support);
+  naim::controller::DesiredStatePolicyService desired_state_policy_service;
+  naim::controller::PlaneRealizationService plane_realization_service(
+    &runtime_support,
+    300);
+  naim::controller::BundleCliService bundle_cli_service(
+    print_service,
+    desired_state_policy_service,
+    plane_realization_service,
+    runtime_support,
+    artifacts_root.string(),
+    300);
+
+  RegisterGpuHost(db_path.string(), temp_root);
+  Expect(
+    bundle_cli_service.ApplyDesiredState(
+      db_path.string(),
+      BuildRenderedState(16),
+      artifacts_root.string(),
+      "test-state-16") == 0,
+    "first apply should succeed");
+  Expect(
+    bundle_cli_service.ApplyDesiredState(
+      db_path.string(),
+      BuildRenderedState(24),
+      artifacts_root.string(),
+      "test-state-24") == 0,
+    "second apply should succeed");
+
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto stored_state = store.LoadDesiredState("apply-runtime-overrides");
+  Expect(stored_state.has_value(), "stored desired state should exist");
+  Expect(
+    stored_state->inference.max_num_seqs == 24,
+    "stored desired state should preserve updated max_num_seqs");
+  Expect(
+    stored_state->inference.llama_ctx_size == 4096,
+    "stored desired state should preserve updated llama_ctx_size");
+  Expect(
+    stored_state->inference.max_model_len == 4096,
+    "stored desired state should preserve updated max_model_len");
+  Expect(
+    std::abs(stored_state->inference.gpu_memory_utilization - 0.9) < 1e-9,
+    "stored desired state should preserve updated gpu_memory_utilization");
+
+  const auto serialized_v2 =
+    nlohmann::json::parse(naim::SerializeDesiredStateV2Json(*stored_state));
+  Expect(
+    serialized_v2.at("runtime").at("max_num_seqs").get<int>() == 24,
+    "projected desired-state.v2 should preserve updated max_num_seqs");
+
+  Expect(
+    bundle_cli_service.ApplyDesiredState(
+      db_path.string(),
+      BuildRenderedState(32, true),
+      artifacts_root.string(),
+      "test-knowledge-skills") == 0,
+    "knowledge skills apply should succeed");
+  const auto knowledge_state = store.LoadDesiredState("apply-runtime-overrides");
+  Expect(knowledge_state.has_value(), "knowledge desired state should exist");
+  Expect(
+    knowledge_state->skills.has_value() &&
+      knowledge_state->skills->factory_skill_ids ==
+        std::vector<std::string>({
+          "existing-skill",
+          "knowledge-vault-replica-search",
+          "knowledge-vault-replica-answer-with-citations",
+          "knowledge-vault-replica-gap-check",
+        }),
+    "Knowledge Vault common skills should auto-attach during apply");
+  Expect(
+    store.LoadSkillsFactorySkill("knowledge-vault-replica-search").has_value(),
+    "Knowledge Vault common skill should be seeded during apply");
+
+  {
+    const auto managed_db = (temp_root / "managed.sqlite").string();
+    const auto managed_artifacts = (temp_root / "managed-artifacts").string();
+    RegisterGpuHost(managed_db, temp_root);
+    naim::ControllerStore managed_store(managed_db);
+    managed_store.Initialize();
+
+    Expect(bundle_cli_service.ApplyDesiredState(
+               managed_db, BuildRenderedState(16, true), managed_artifacts,
+               "managed-rollout-test", false) == 0,
+           "managed rollout should stage without a running hostd");
+    const auto plane = managed_store.LoadPlane("apply-runtime-overrides");
+    Expect(plane.has_value() && plane->generation == 1 &&
+               plane->applied_generation == 0 && plane->state == "stopped",
+           "managed rollout should retain unapplied lifecycle state");
+    Expect(managed_store
+               .LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt)
+               .empty(),
+           "staging must not enqueue runtime probes or service creation");
+    Expect(!naim::controller::KnowledgeVaultServiceRepository{}
+                .LoadService(managed_db, "kv_default")
+                .has_value(),
+           "staging must leave Knowledge Vault admission to start-plane");
+    Expect(!fs::exists(managed_artifacts),
+           "managed staging must not materialize runtime artifacts");
+    Expect(
+        managed_store.LoadSkillsFactorySkill("knowledge-vault-replica-search")
+            .has_value(),
+        "managed staging must still retain the local common Skill records");
+  }
+
+  {
+    const auto lifecycle_state = BuildRenderedState(16);
+    naim::HostObservation failed_observation;
+    failed_observation.node_name = "gpu-hostd";
+    failed_observation.plane_name = lifecycle_state.plane_name;
+    failed_observation.status = naim::HostObservationStatus::Failed;
+
+    const auto assignments = plane_realization_service.BuildHostAssignments(
+      lifecycle_state,
+      artifacts_root.string(),
+      42,
+      {},
+      {failed_observation},
+      naim::EvaluateSchedulingPolicy(lifecycle_state));
+    Expect(
+      assignments.size() == 1,
+      "explicit lifecycle start should still enqueue an assignment for an active node with failed observation");
+    Expect(
+      assignments.front().status_message.find("observation gate: failed") != std::string::npos,
+      "assignment should keep the observation gate reason visible");
+
+    naim::NodeAvailabilityOverride inactive_node;
+    inactive_node.node_name = "gpu-hostd";
+    inactive_node.availability = naim::NodeAvailability::Draining;
+    const auto drained_assignments = plane_realization_service.BuildHostAssignments(
+      lifecycle_state,
+      artifacts_root.string(),
+      43,
+      {inactive_node},
+      {failed_observation},
+      naim::EvaluateSchedulingPolicy(lifecycle_state));
+    Expect(
+      drained_assignments.empty(),
+      "explicit lifecycle start should still respect node availability overrides");
+  }
+
+  std::cout << "bundle_cli_service_tests passed\n";
+  return 0;
+
+}

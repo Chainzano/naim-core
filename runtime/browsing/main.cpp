@@ -1,6 +1,6 @@
-#include "browsing/browsing_server.h"
-#include "browsing/cef_browser_backend.h"
-#include "browsing/cef_support.h"
+#include "naim/runtime/browsing/browsing_server.h"
+#include "naim/runtime/browsing/cef_browser_backend.h"
+#include "naim/runtime/browsing/cef_support.h"
 #include <chrono>
 
 #include <algorithm>

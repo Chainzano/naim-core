@@ -1,4 +1,4 @@
-#include "run/hostd_peer_image_exporter.h"
+#include "naim/install/run/hostd_peer_image_exporter.h"
 
 #include <algorithm>
 #include <array>

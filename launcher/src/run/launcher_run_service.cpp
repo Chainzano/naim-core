@@ -1,4 +1,4 @@
-#include "run/launcher_run_service.h"
+#include "naim/install/run/launcher_run_service.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,14 +30,14 @@
 #include <unistd.h>
 #endif
 
-#include "app/hostd_controller_transport_support.h"
-#include "app/hostd_reporting_support.h"
-#include "backend/hostd_backend_factory.h"
 #include "naim/core/platform_compat.h"
+#include "naim/host/app/hostd_controller_transport_support.h"
+#include "naim/host/app/hostd_reporting_support.h"
+#include "naim/host/backend/hostd_backend_factory.h"
+#include "naim/install/run/hostd_peer_service.h"
+#include "naim/install/run/launcher_runtime_lock.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
-#include "run/hostd_peer_service.h"
-#include "run/launcher_runtime_lock.h"
 
 namespace naim::launcher {
 

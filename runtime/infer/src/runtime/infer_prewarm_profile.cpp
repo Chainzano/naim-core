@@ -1,4 +1,4 @@
-#include "runtime/infer_prewarm_profile.h"
+#include "naim/runtime/infer/runtime/infer_prewarm_profile.h"
 #include <stdexcept>
 
 namespace naim::infer::prewarm_support {

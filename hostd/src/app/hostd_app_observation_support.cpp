@@ -1,17 +1,17 @@
-#include "app/hostd_app_observation_support.h"
+#include "naim/host/app/hostd_app_observation_support.h"
 
 #include <chrono>
 #include <filesystem>
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_compose_runtime_support.h"
-#include "app/hostd_disk_runtime_support.h"
-#include "app/hostd_file_support.h"
-#include "app/hostd_host_state_restore_support.h"
-#include "app/hostd_local_state_path_support.h"
-#include "app/hostd_local_state_repository.h"
-#include "app/hostd_runtime_http_proxy.h"
-#include "app/hostd_skill_runner_cgroup_supervisor.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
+#include "naim/host/app/hostd_disk_runtime_support.h"
+#include "naim/host/app/hostd_file_support.h"
+#include "naim/host/app/hostd_host_state_restore_support.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_local_state_repository.h"
+#include "naim/host/app/hostd_runtime_http_proxy.h"
+#include "naim/host/app/hostd_skill_runner_cgroup_supervisor.h"
 
 namespace naim::hostd {
 

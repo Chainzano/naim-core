@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "platform/process_runner.h"
+#include "naim/install/platform/process_runner.h"
 
 namespace {
 

@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_bootstrap_active_model_support.h"
+#include "naim/host/app/hostd_bootstrap_active_model_support.h"
 
 namespace {
 

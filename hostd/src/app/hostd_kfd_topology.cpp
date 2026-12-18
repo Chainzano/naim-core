@@ -1,4 +1,4 @@
-#include "app/hostd_kfd_topology.h"
+#include "naim/host/app/hostd_kfd_topology.h"
 
 #include <algorithm>
 #include <charconv>

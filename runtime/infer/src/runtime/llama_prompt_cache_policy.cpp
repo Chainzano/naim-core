@@ -1,4 +1,4 @@
-#include "runtime/llama_prompt_cache_policy.h"
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
 
 namespace naim::infer {
 

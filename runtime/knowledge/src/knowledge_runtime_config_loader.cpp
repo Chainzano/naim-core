@@ -1,4 +1,4 @@
-#include "knowledge/knowledge_runtime_config_loader.h"
+#include "naim/runtime/knowledge/knowledge_runtime_config_loader.h"
 
 #include <cstdlib>
 

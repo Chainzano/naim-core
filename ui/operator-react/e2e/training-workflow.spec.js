@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 import axe from "axe-core";
 import { readFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-const raw = await readFile(new URL("../../../controller/src/training/training_workflow_catalog.inc", import.meta.url), "utf8");
+const raw = await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc", import.meta.url), "utf8");
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 

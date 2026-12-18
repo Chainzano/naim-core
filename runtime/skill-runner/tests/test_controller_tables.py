@@ -14,8 +14,8 @@ from pathlib import Path
 from naim_skill._operations import OPERATIONS
 from naim_skill_runner import Limits
 
-HEADER = (Path(__file__).resolve().parents[3] / "controller" / "include" / "skills"
-          / "skill_version_input.h")
+HEADER = (Path(__file__).resolve().parents[3] / "control" / "include" / "naim"
+          / "control" / "skills" / "skill_version_input.h")
 
 
 @unittest.skipUnless(HEADER.is_file(), "no controller source in this checkout")

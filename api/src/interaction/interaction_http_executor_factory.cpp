@@ -1,0 +1,338 @@
+#include "naim/api/interaction/interaction_http_executor_factory.h"
+
+#include "naim/control/interaction/interaction_completion_policy_support.h"
+#include "naim/control/interaction/interaction_continuation_payload_builder.h"
+#include "naim/control/interaction/interaction_dispatch_registry.h"
+#include "naim/control/interaction/interaction_text_post_processor.h"
+#include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
+
+#include <algorithm>
+#include <utility>
+
+using nlohmann::json;
+
+namespace naim::controller {
+
+InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
+    const ::InteractionHttpSupport &support, InteractionRequestClass request_class,
+    int timeout_ms)
+    : support_(support), request_class_(request_class),
+      deadline_(std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::clamp(timeout_ms, 1, 180000))),
+      timeout_ms_(std::clamp(timeout_ms, 1, 180000)) {}
+
+InteractionHttpExecutorFactory::InteractionHttpExecutorFactory(
+    const ::InteractionHttpSupport &support, int timeout_ms,
+    std::chrono::steady_clock::time_point job_deadline)
+    : InteractionHttpExecutorFactory(support, InteractionRequestClass::Background, timeout_ms) {
+  job_deadline_ = job_deadline;
+}
+
+std::chrono::steady_clock::time_point
+InteractionHttpExecutorFactory::DispatchDeadline() const {
+  if (!job_deadline_) return deadline_;
+  return std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms_),
+                  *job_deadline_);
+}
+
+namespace {
+std::shared_ptr<InteractionDispatchQueue::Permit>
+AcquireDispatch(const PlaneInteractionResolution &resolution,
+                InteractionRequestClass request_class,
+                std::chrono::steady_clock::time_point deadline) {
+  const auto queue =
+      InteractionDispatchRegistry::Instance().ForPlane(resolution.desired_state);
+  return queue ? queue->Acquire(
+                     request_class, deadline,
+                     [] { ScopedInteractionClientCancellation::Check(); })
+               : nullptr;
+}
+json DispatchErrorPayload(const InteractionDispatchError &error) {
+  return {{"error",
+           {{"code", error.code},
+            {"message", "Model dispatch did not start"},
+            {"retryable", false}}}};
+}
+} // namespace
+
+HttpResponse InteractionHttpExecutorFactory::SendWithDispatch(
+    const PlaneInteractionResolution &resolution,
+    const ControllerEndpointTarget &target, const std::string &method,
+    const std::string &path, const std::string &body,
+    const std::string &request_id,
+    const std::vector<std::pair<std::string, std::string>> &headers) const {
+  try {
+    const auto permit =
+        method == "POST" && path == "/v1/chat/completions"
+            ? AcquireDispatch(resolution, request_class_, DispatchDeadline())
+            : nullptr;
+    auto response = support_.SendRuntimeHttpRequest(
+        resolution, target, method, path, body, request_id, headers);
+    response.headers["x-naim-dispatch-queue-wait-ms"] =
+        std::to_string(permit ? permit->wait_ms() : 0);
+    return response;
+  } catch (const InteractionDispatchError &error) {
+    return support_.BuildJsonResponse(error.status, DispatchErrorPayload(error),
+                                      {});
+  }
+}
+
+InteractionStreamingUpstreamConnection
+InteractionHttpExecutorFactory::OpenWithDispatch(
+    const PlaneInteractionResolution &resolution,
+    const ControllerEndpointTarget &target, const std::string &request_id,
+    const std::string &body) const {
+  std::shared_ptr<InteractionDispatchQueue::Permit> permit;
+  try {
+    permit = AcquireDispatch(resolution, request_class_, DispatchDeadline());
+  } catch (const InteractionDispatchError &error) {
+    throw InteractionUpstreamHttpError(error.status,
+                                       DispatchErrorPayload(error).dump());
+  }
+  auto stream =
+      support_.OpenRuntimeStream(resolution, target, request_id, body);
+  stream.headers["x-naim-dispatch-queue-wait-ms"] =
+      std::to_string(permit ? permit->wait_ms() : 0);
+  if (permit) {
+    auto close = std::move(stream.close);
+    stream.close = [close = std::move(close), permit] {
+      try {
+        if (close)
+          close();
+      } catch (...) {
+        permit->Release();
+        throw;
+      }
+      permit->Release();
+    };
+  }
+  return stream;
+}
+
+InteractionPlaneResolver InteractionHttpExecutorFactory::MakePlaneResolver() const {
+  return InteractionPlaneResolver(
+      [&](const naim::DesiredState& desired_state) {
+        return support_.FindInferInstanceName(desired_state);
+      },
+      [&](const naim::HostObservation& observation) {
+        return support_.ParseInstanceRuntimeStatuses(observation);
+      },
+      [&](const naim::HostObservation& observation,
+          const std::string& plane_name) {
+        return support_.ObservationMatchesPlane(observation, plane_name);
+      },
+      [&](const naim::DesiredState& desired_state,
+          const naim::HostObservation& observation) {
+        return support_.BuildPlaneScopedRuntimeStatus(desired_state, observation);
+      },
+      [&](const std::string& gateway_listen, int fallback_port) {
+        return support_.ParseInteractionTarget(gateway_listen, fallback_port);
+      },
+      [&](const naim::DesiredState& desired_state) {
+        return support_.ResolvePlaneLocalInteractionTarget(desired_state);
+      },
+      [&](naim::ControllerStore& store,
+          const naim::DesiredState& desired_state) {
+        return support_.CountReadyWorkerMembers(store, desired_state);
+      },
+      [&](const std::optional<ControllerEndpointTarget>& target,
+          const std::string& path) {
+        return support_.ProbeControllerTargetOk(target, path);
+      },
+      [&](const naim::DesiredState& desired_state,
+          const std::string& node_name) {
+        return support_.DescribeUnsupportedControllerLocalRuntime(
+            desired_state, node_name);
+      });
+}
+
+InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor() const {
+  return InteractionSessionExecutor(
+      [&](const PlaneInteractionResolution &resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy &resolved_policy,
+          bool structured_output_json) {
+        return support_.BuildInteractionRuntimeRequestBody(
+            resolution,
+            std::move(payload),
+            force_stream,
+            resolved_policy,
+            structured_output_json);
+      },
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &request_id,
+          const std::string &body) {
+        const ::HttpResponse response =
+            SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
+                             body, request_id,
+                             {{"Accept", "application/json"},
+                              {"X-Naim-Request-Id", request_id}});
+        return InteractionUpstreamResponse{
+            response.status_code,
+            response.body,
+            response.headers,
+        };
+      },
+      [](const json &payload) {
+        return InteractionUpstreamEventParser{}.ExtractInteractionUsage(payload);
+      },
+      [](const json &payload) {
+        return InteractionTextPostProcessor{}.ExtractInteractionText(payload);
+      },
+      [](const json &payload) {
+        return InteractionUpstreamEventParser{}.ExtractInteractionFinishReason(
+            payload);
+      },
+      [](const std::string &input, const std::string &marker,
+         bool *marker_seen) {
+        return InteractionTextPostProcessor{}.RemoveCompletionMarkers(
+            input, marker, marker_seen);
+      },
+      [](const InteractionCompletionPolicy &policy,
+         int total_completion_tokens) {
+        return InteractionCompletionPolicySupport{}.SessionReachedTargetLength(
+            policy, total_completion_tokens);
+      },
+      [](const InteractionCompletionPolicy &policy,
+         const InteractionSegmentSummary &summary) {
+        return InteractionCompletionPolicySupport{}.CanCompleteOnNaturalStop(
+            policy, summary);
+      },
+      [](const json &original_payload, const std::string &accumulated_text,
+         const InteractionCompletionPolicy &policy,
+         bool natural_stop_without_marker, int total_completion_tokens) {
+        return InteractionContinuationPayloadBuilder{}.Build(
+            original_payload,
+            accumulated_text,
+            policy,
+            natural_stop_without_marker,
+            total_completion_tokens);
+      });
+}
+
+InteractionStreamSegmentExecutor
+InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
+  return InteractionStreamSegmentExecutor(
+      [&](const PlaneInteractionResolution &resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy &resolved_policy,
+          bool structured_output_json) {
+        return support_.BuildInteractionRuntimeRequestBody(
+            resolution,
+            std::move(payload),
+            force_stream,
+            resolved_policy,
+            structured_output_json);
+      },
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &request_id,
+          const std::string &body) {
+        return OpenWithDispatch(resolution, target, request_id, body);
+      },
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &request_id,
+          const std::string &body) {
+        const ::HttpResponse response =
+            SendWithDispatch(resolution, target, "POST", "/v1/chat/completions",
+                             body, request_id,
+                             {{"Accept", "application/json"},
+                              {"X-Naim-Request-Id", request_id}});
+        return InteractionUpstreamResponse{
+            response.status_code,
+            response.body,
+            response.headers,
+        };
+      },
+      [](std::string text) {
+        return InteractionTextPostProcessor{}.SanitizeInteractionText(
+            std::move(text));
+      },
+      [](const json &payload) {
+        return InteractionUpstreamEventParser{}.ExtractInteractionUsage(payload);
+      },
+      [](const json &payload) {
+        return InteractionTextPostProcessor{}.ExtractInteractionText(payload);
+      },
+      [](const json &payload) {
+        return InteractionUpstreamEventParser{}.ExtractInteractionFinishReason(
+            payload);
+      });
+}
+
+InteractionProxyExecutor InteractionHttpExecutorFactory::MakeProxyExecutor(
+    ResolveRequestContextFn resolve_request_context) const {
+  return InteractionProxyExecutor(
+      [&](const PlaneInteractionResolution &resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy &resolved_policy,
+          bool structured_output_json) {
+        return support_.BuildInteractionRuntimeRequestBody(
+            resolution,
+            std::move(payload),
+            force_stream,
+            resolved_policy,
+            structured_output_json);
+      },
+      [&](const PlaneInteractionResolution &resolution,
+          const ControllerEndpointTarget &target, const std::string &method,
+          const std::string &path, const std::string &body,
+          const std::string &request_id) {
+        const ::HttpResponse response =
+            SendWithDispatch(resolution, target, method, path, body, request_id,
+                             {{"Accept", "application/json"},
+                              {"X-Naim-Request-Id", request_id}});
+        return InteractionUpstreamResponse{
+            response.status_code,
+            response.body,
+            response.headers,
+        };
+      },
+      std::move(resolve_request_context));
+}
+
+InteractionStreamRequestResolver
+InteractionHttpExecutorFactory::MakeStreamRequestResolver() const {
+  return InteractionStreamRequestResolver(
+      [&](const std::string& db_path, const std::string& plane_name) {
+        return MakePlaneResolver().Resolve(db_path, plane_name);
+      },
+      [](const PlaneInteractionResolution&, InteractionRequestContext*) {
+        return std::optional<InteractionValidationError>{};
+      });
+}
+
+InteractionStreamHttpRequestPreparationService
+InteractionHttpExecutorFactory::MakeStreamRequestPreparationService(
+    ResolveRequestContextFn resolve_request_context) const {
+  return InteractionStreamHttpRequestPreparationService(
+      MakeStreamRequestResolver(),
+      std::move(resolve_request_context));
+}
+
+InteractionStreamSessionExecutor
+InteractionHttpExecutorFactory::MakeStreamSessionExecutor() const {
+  return InteractionStreamSessionExecutor(
+      [](const InteractionCompletionPolicy& policy,
+         int total_completion_tokens) {
+        return InteractionCompletionPolicySupport{}.SessionReachedTargetLength(
+            policy, total_completion_tokens);
+      },
+      [](const InteractionCompletionPolicy& policy,
+         const InteractionSegmentSummary& summary) {
+        return InteractionCompletionPolicySupport{}.CanCompleteOnNaturalStop(
+            policy, summary);
+      },
+      [](const json& original_payload,
+         const std::string& accumulated_text,
+         const InteractionCompletionPolicy& policy,
+         bool natural_stop_without_marker,
+         int total_completion_tokens) {
+        return InteractionContinuationPayloadBuilder{}.Build(
+            original_payload,
+            accumulated_text,
+            policy,
+            natural_stop_without_marker,
+            total_completion_tokens);
+      });
+}
+
+}  // namespace naim::controller

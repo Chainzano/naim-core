@@ -1,4 +1,4 @@
-#include "app/launcher_composition_root.h"
+#include "naim/install/app/launcher_composition_root.h"
 
 #include <cstdlib>
 #include <iostream>

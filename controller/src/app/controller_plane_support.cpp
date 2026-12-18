@@ -1,6 +1,6 @@
-#include "app/controller_plane_support.h"
+#include "naim/controller/app/controller_plane_support.h"
 
-#include "app/controller_composition_support.h"
+#include "naim/control/infra/controller_composition_support.h"
 #include <memory>
 
 namespace naim::controller::plane_support {

@@ -7,15 +7,15 @@
 #include <string>
 #include <vector>
 
-#include "app/hostd_command_support.h"
-#include "app/hostd_compose_runtime_support.h"
-#include "app/hostd_desired_state_apply_plan_support.h"
-#include "app/hostd_desired_state_display_support.h"
-#include "app/hostd_desired_state_path_support.h"
-#include "app/hostd_disk_runtime_support.h"
-#include "app/hostd_file_support.h"
-#include "naim/planning/execution_plan.h"
+#include "naim/host/app/hostd_command_support.h"
+#include "naim/host/app/hostd_compose_runtime_support.h"
+#include "naim/host/app/hostd_desired_state_apply_plan_support.h"
+#include "naim/host/app/hostd_desired_state_display_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_disk_runtime_support.h"
+#include "naim/host/app/hostd_file_support.h"
 #include "naim/planning/compose_renderer.h"
+#include "naim/planning/execution_plan.h"
 #include "naim/planning/planner.h"
 #include "naim/state/demo_state.h"
 #include "naim/state/state_json.h"

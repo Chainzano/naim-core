@@ -1,8 +1,8 @@
 // Explicit opt-in LAN transport benchmark. Fixture grants authorize only
 // generated payloads under a dedicated benchmark storage root. No user keys.
+#include "naim/install/run/hostd_peer_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"
-#include "run/hostd_peer_service.h"
 #include <chrono>
 #include <cstdlib>
 #include <curl/curl.h>

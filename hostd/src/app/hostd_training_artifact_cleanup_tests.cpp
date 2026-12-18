@@ -1,4 +1,4 @@
-#include "app/hostd_training_workspace_release.h"
+#include "naim/host/app/hostd_training_workspace_release.h"
 #include "naim/security/crypto_utils.h"
 #include <chrono>
 #include <filesystem>

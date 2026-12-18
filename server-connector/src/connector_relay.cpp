@@ -1,6 +1,6 @@
-#include "connector_relay.h"
+#include "naim/connector/connector_relay.h"
+#include "naim/control/training/training_controller_transport.h"
 #include "naim/security/crypto_utils.h"
-#include "training/training_controller_transport.h"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>

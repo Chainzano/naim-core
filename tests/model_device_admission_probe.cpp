@@ -1,4 +1,4 @@
-#include "app/hostd_model_device_admission.h"
+#include "naim/host/app/hostd_model_device_admission.h"
 
 #include <exception>
 #include <iostream>

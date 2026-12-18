@@ -1,7 +1,7 @@
-#include "runtime/infer_readiness_policy.h"
-#include "runtime/infer_replica_support.h"
-#include "runtime/llama_prompt_cache_policy.h"
-#include "runtime/vllm_launch_argument_builder.h"
+#include "naim/runtime/infer/runtime/infer_readiness_policy.h"
+#include "naim/runtime/infer/runtime/infer_replica_support.h"
+#include "naim/runtime/infer/runtime/llama_prompt_cache_policy.h"
+#include "naim/runtime/infer/runtime/vllm_launch_argument_builder.h"
 
 #include <algorithm>
 #include <iostream>

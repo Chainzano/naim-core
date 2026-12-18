@@ -1,4 +1,4 @@
-#include "knowledge/knowledge_text_processor.h"
+#include "naim/runtime/knowledge/knowledge_text_processor.h"
 
 #include <algorithm>
 #include <cctype>

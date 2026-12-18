@@ -1,4 +1,4 @@
-#include "app/infer_cli_output_support.h"
+#include "naim/runtime/infer/app/infer_cli_output_support.h"
 
 #include <algorithm>
 #include <filesystem>

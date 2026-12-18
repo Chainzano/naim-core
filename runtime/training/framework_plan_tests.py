@@ -38,7 +38,7 @@ class FrameworkPlanTests(unittest.TestCase):
                     prepare(value)
 
     def test_reference_retention_is_declared_in_the_registered_training_contract(self):
-        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        text = Path(__file__).resolve().parents[2].joinpath("control/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
         manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
         validate_manifest(manifest)
@@ -87,7 +87,7 @@ class FrameworkPlanTests(unittest.TestCase):
             self.assertNotIn("storage", plan["parameters"]["required"])
 
     def test_audio_lora_has_no_frozen_cache_time_setting(self):
-        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        text = Path(__file__).resolve().parents[2].joinpath("control/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
         manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
         for plan in manifest["plans"]:
@@ -97,7 +97,7 @@ class FrameworkPlanTests(unittest.TestCase):
 
     def test_independent_speech_checks_do_not_require_training_rows(self):
         from artifact_contract import validate_port
-        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        text = Path(__file__).resolve().parents[2].joinpath("control/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
         manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
         data = {"kind": "dataset", "format": "naim-speech-dataset-v1", "splits": {"train": 0, "validation": 2, "test": 2}}
@@ -182,7 +182,7 @@ class FrameworkPlanTests(unittest.TestCase):
 
     def test_all_declared_framework_paths_end_in_checked_saving(self):
         root = Path(__file__).resolve().parents[2]
-        raw = (root / "controller/src/training/training_workflow_catalog.inc").read_text()
+        raw = (root / "control/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(raw[raw.index("(") + 1:raw.rindex(")CATALOG")])
         image = "example.invalid/runtime@sha256:" + "a" * 64
         manifests = [*huggingface(image), tabular(image), reinforcement(image), forecasting(image), diffusion(image), video(image), speech(image, catalogue)]

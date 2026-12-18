@@ -6,8 +6,8 @@
 #include <stdexcept>
 #include <string>
 
-#include "app/hostd_desired_state_display_support.h"
-#include "app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_desired_state_display_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
 
 namespace {
 

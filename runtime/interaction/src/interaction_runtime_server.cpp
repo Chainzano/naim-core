@@ -1,12 +1,12 @@
-#include "interaction/interaction_runtime_server.h"
-#include "http/scoped_interaction_client_cancellation.h"
-#include "interaction/interaction_upstream_event_parser.h"
-#include "interaction/provided_context_policy.h"
+#include "naim/runtime/interaction/interaction_runtime_server.h"
+#include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/control/interaction/provided_context_policy.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 
-#include "http/scoped_interaction_client_cancellation.h"
-#include "interaction/interaction_prompt_budget.h"
-#include "interaction/interaction_upstream_event_parser.h"
-#include "interaction/provided_context_policy.h"
+#include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/control/interaction/provided_context_policy.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
+#include "naim/runtime/interaction/interaction_prompt_budget.h"
 
 #include <algorithm>
 #include <array>
@@ -19,19 +19,19 @@
 #include <stdexcept>
 #include <thread>
 
-#include "http/controller_http_server_support.h"
-#include "infra/controller_network_manager.h"
-#include "interaction/interaction_completion_policy_support.h"
-#include "interaction/interaction_response_features.h"
-#include "interaction/interaction_context_compression_service.h"
-#include "interaction/interaction_payload_builder.h"
-#include "interaction/interaction_runtime_request_codec.h"
-#include "interaction/interaction_text_post_processor.h"
-#include "interaction/tool_disclosure_service.h"
-#include "naim/state/state_json.h"
+#include "naim/control/interaction/interaction_completion_policy_support.h"
+#include "naim/control/interaction/interaction_context_compression_service.h"
+#include "naim/control/interaction/interaction_payload_builder.h"
+#include "naim/control/interaction/interaction_response_features.h"
+#include "naim/control/interaction/interaction_runtime_request_codec.h"
+#include "naim/control/interaction/interaction_text_post_processor.h"
+#include "naim/control/skills/plane_skills_service.h"
+#include "naim/http/controller_http_server_support.h"
+#include "naim/http/controller_network_manager.h"
+#include "naim/runtime/interaction/tool_disclosure_service.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
-#include "skills/plane_skills_service.h"
+#include "naim/state/state_json.h"
 
 namespace naim::interaction_runtime {
 

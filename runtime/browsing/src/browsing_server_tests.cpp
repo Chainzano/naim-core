@@ -22,7 +22,7 @@
 #include "naim/security/crypto_utils.h"
 
 #define private public
-#include "browsing/browsing_server.h"
+#include "naim/runtime/browsing/browsing_server.h"
 #undef private
 
 

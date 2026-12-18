@@ -1,18 +1,18 @@
-#include "app/hostd_composition_root.h"
+#include "naim/host/app/hostd_composition_root.h"
 
 #include <memory>
 
-#include "app/hostd_app_assignment_support.h"
-#include "app/hostd_app_controller_support.h"
-#include "app/hostd_app_observation_support.h"
-#include "app/hostd_service_component_factory.h"
-#include "app/hostd_support_component_factory.h"
-#include "backend/hostd_backend_factory.h"
-#include "cli/hostd_cli.h"
-#include "cli/hostd_command_line.h"
-#include "config/node_config_loader.h"
-#include "observation/hostd_observation_service.h"
-#include "state_apply/hostd_assignment_service.h"
+#include "naim/host/app/hostd_app_assignment_support.h"
+#include "naim/host/app/hostd_app_controller_support.h"
+#include "naim/host/app/hostd_app_observation_support.h"
+#include "naim/host/app/hostd_service_component_factory.h"
+#include "naim/host/app/hostd_support_component_factory.h"
+#include "naim/host/backend/hostd_backend_factory.h"
+#include "naim/host/cli/hostd_cli.h"
+#include "naim/host/cli/hostd_command_line.h"
+#include "naim/host/config/node_config_loader.h"
+#include "naim/host/observation/hostd_observation_service.h"
+#include "naim/host/state_apply/hostd_assignment_service.h"
 
 namespace naim::hostd {
 

@@ -1,4 +1,4 @@
-#include "browsing/cef_browser_backend.h"
+#include "naim/runtime/browsing/cef_browser_backend.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,7 +22,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "browsing/cef_support.h"
+#include "naim/runtime/browsing/cef_support.h"
 
 #if NAIM_WITH_CEF
 #include "include/cef_browser.h"

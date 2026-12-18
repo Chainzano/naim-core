@@ -16,11 +16,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_desired_state_path_support.h"
-#include "app/hostd_local_state_path_support.h"
-#include "app/hostd_local_state_repository.h"
-#include "app/hostd_model_status_admission.h"
-#include "app/hostd_runtime_telemetry_support.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_local_state_repository.h"
+#include "naim/host/app/hostd_model_status_admission.h"
+#include "naim/host/app/hostd_runtime_telemetry_support.h"
 #include "naim/planning/execution_plan.h"
 
 namespace {

@@ -1,9 +1,9 @@
-#include "app/controller_read_model_component_factory.h"
+#include "naim/controller/app/controller_read_model_component_factory.h"
 
-#include "app/controller_component_defaults.h"
-#include "app/controller_plane_support.h"
-#include "app/controller_read_model_support.h"
-#include "scheduler/scheduler_domain_support.h"
+#include "naim/control/scheduler/scheduler_domain_support.h"
+#include "naim/controller/app/controller_component_defaults.h"
+#include "naim/controller/app/controller_plane_support.h"
+#include "naim/controller/app/controller_read_model_support.h"
 
 namespace naim::controller {
 

@@ -11,8 +11,8 @@
 #include <string>
 #include <thread>
 
-#include "app/hostd_controller_transport_support.h"
 #include "naim/core/platform_compat.h"
+#include "naim/host/app/hostd_controller_transport_support.h"
 
 namespace {
 

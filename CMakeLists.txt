@@ -107,6 +107,7 @@ function(naim_enable_strict_warnings target_name)
 endfunction()
 
 include(cmake/NaimCEF.cmake)
+include(cmake/NaimPackage.cmake)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -455,6 +456,18 @@ endif()
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/naim-runtime-backend.txt" "${NAIM_RUNTIME_BACKEND}\n")
 
+# The llama block above sets the runtime backend macro with add_definitions.
+# Public headers of Naim::Host read this macro. The installed package gives it
+# to consumers.
+set(NAIM_RUNTIME_BACKEND_DEFINITION "")
+if(NAIM_ENABLE_LLAMA_RUNTIME)
+  if(NAIM_RUNTIME_BACKEND STREQUAL "cpu")
+    set(NAIM_RUNTIME_BACKEND_DEFINITION NAIM_RUNTIME_NONE)
+  else()
+    string(TOUPPER "NAIM_RUNTIME_${NAIM_RUNTIME_BACKEND}" NAIM_RUNTIME_BACKEND_DEFINITION)
+  endif()
+endif()
+
 find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -512,8 +525,8 @@ file(READ "${NAIM_MCP_SKILL_ROOT}/references/training.md" NAIM_MCP_TRAINING_CONT
 # Skills Factory stores one content field, so resolve the archive reference here.
 string(REPLACE "[training.md](references/training.md)" "the Training graphs section below"
   NAIM_MCP_SKILL_CONTENT "${NAIM_MCP_SKILL_CONTENT}")
-configure_file(controller/include/skills/mcp_common_skill.h.in
-  "${CMAKE_CURRENT_BINARY_DIR}/generated/skills/mcp_common_skill.h" @ONLY)
+configure_file(control/templates/mcp_common_skill.h.in
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/naim/control/skills/mcp_common_skill.h" @ONLY)
 
 
 # ---------------------------------------------------------------------------
@@ -524,11 +537,13 @@ configure_file(controller/include/skills/mcp_common_skill.h.in
 # library (static by default; shared when -DBUILD_SHARED_LIBS=ON is passed)
 # and the executables only link it. The dependency tree is:
 #
-#   naim-common
-#   ├─ naim-controller-http ── shared HTTP transport used by the
-#   |   ├─ naim-controller-core ─── naim-controller (exe)
-#   |   ├─ naim-interaction-runtime ─> naim-interactiond (exe)
-#   |   ├─ naim-server-connector-core > naim-server-connector (exe)
+#   naim-common (types, state, planning, storage)
+#   ├─ naim-http (HTTP types, client transport, server support)
+#   |   ├─ naim-control (domain services of the control node)
+#   |   |   ├─ naim-api (router, HTTP handlers, MCP endpoint)
+#   |   |   |   └─ naim-controller-app ── naim-controller (exe)
+#   |   |   ├─ naim-interaction-runtime ─> naim-interactiond (exe)
+#   |   |   └─ naim-server-connector-core > naim-server-connector (exe)
 #   |   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
 #   |   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
 #   |   ├─ naim-office-runtime      ─> naim-officed (exe)
@@ -543,6 +558,9 @@ configure_file(controller/include/skills/mcp_common_skill.h.in
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.
 
 add_subdirectory(common)
+add_subdirectory(http)
+add_subdirectory(control)
+add_subdirectory(api)
 add_subdirectory(controller)
 add_subdirectory(hostd)
 add_subdirectory(launcher)
@@ -552,6 +570,16 @@ add_subdirectory(runtime/knowledge)
 add_subdirectory(runtime/skills)
 add_subdirectory(runtime/interaction)
 add_subdirectory(runtime/office)
+# The execution SDK is also a standalone CMake project (Maglev adds it with
+# FetchContent SOURCE_SUBDIR runtime/execution). Here it joins the Naim
+# package as Naim::Execution.
+# Local hands need Boost.Asio, which is not in the vcpkg manifest of this
+# build. Maglev builds local hands from its own FetchContent copy.
+set(NAIM_EXECUTION_BUILD_HANDS OFF)
+set(NAIM_EXECUTION_INSTALL_SDK ON)
+set(NAIM_EXECUTION_PACKAGE_EXPORT NaimTargets)
+set(NAIM_EXECUTION_PACKAGE_COMPONENT Naim)
+add_subdirectory(runtime/execution)
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   add_subdirectory(runtime/infer)
   add_subdirectory(runtime/worker)
@@ -650,5 +678,7 @@ if(NOT WIN32)
     unset(_naim_voice_module_cmake_args)
   endif()
 endif()
+
+naim_install_package()
 
 add_subdirectory(tests)

@@ -1,4 +1,4 @@
-#include "app/hostd_self_update_support.h"
+#include "naim/host/app/hostd_self_update_support.h"
 
 #include <algorithm>
 #include <cctype>

@@ -1,4 +1,4 @@
-#include "office/office_agent_runner.h"
+#include "naim/runtime/office/office_agent_runner.h"
 
 #include <algorithm>
 #include <chrono>
@@ -6,10 +6,10 @@
 #include <set>
 #include <thread>
 
-#include "office/office_agent_profiler.h"
-#include "office/office_reflection_catalog.h"
-#include "office/office_text.h"
-#include "office/office_turn_time.h"
+#include "naim/runtime/office/office_agent_profiler.h"
+#include "naim/runtime/office/office_reflection_catalog.h"
+#include "naim/runtime/office/office_text.h"
+#include "naim/runtime/office/office_turn_time.h"
 
 namespace naim::office {
 

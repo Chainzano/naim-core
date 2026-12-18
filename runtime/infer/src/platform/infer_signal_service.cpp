@@ -1,4 +1,4 @@
-#include "platform/infer_signal_service.h"
+#include "naim/runtime/infer/platform/infer_signal_service.h"
 
 #include <csignal>
 

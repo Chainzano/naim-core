@@ -1,6 +1,6 @@
-#include "knowledge/knowledge_index_links.h"
-#include "knowledge/knowledge_store.h"
-#include "knowledge/rocksdb_json_repository.h"
+#include "naim/runtime/knowledge/knowledge_index_links.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
+#include "naim/runtime/knowledge/rocksdb_json_repository.h"
 
 #include <algorithm>
 #include <set>
