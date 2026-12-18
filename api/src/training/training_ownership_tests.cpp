@@ -32,9 +32,9 @@ void Expect(bool condition, const std::string& message) {
 }
 
 // Sends requests through the router with one caller per access class.
-class TrainingAccessFixture final {
+class TrainingOwnershipFixture final {
  public:
-  TrainingAccessFixture()
+  TrainingOwnershipFixture()
       : root_(fs::temp_directory_path() /
               ("naim-training-access-" +
                naim::ComputeSha256Hex(naim::RandomTokenBase64(12)).substr(0, 12))),
@@ -53,7 +53,7 @@ class TrainingAccessFixture final {
     AddKey("owner_read", owner_id_, R"(["controller:read"])");
     AddKey("system_write", 0, R"(["controller:read","training:write"])");
   }
-  ~TrainingAccessFixture() {
+  ~TrainingOwnershipFixture() {
     std::error_code ignored;
     fs::remove_all(root_, ignored);
   }
@@ -183,7 +183,7 @@ const std::vector<std::pair<std::string, int>> kRefusedCallers{
 const std::vector<std::string> kAllowedCallers{"owner", "admin", "naim_key_owner_write"};
 
 void TestRunChanges() {
-  TrainingAccessFixture test;
+  TrainingOwnershipFixture test;
   test.AddRun("run", test.owner_id());
   const std::vector<std::pair<std::string, std::string>> changes{
       {"POST", "runs/run/stop"},
@@ -233,7 +233,7 @@ void TestRunChanges() {
 }
 
 void TestJobChanges() {
-  TrainingAccessFixture test;
+  TrainingOwnershipFixture test;
   const std::vector<std::pair<std::string, std::string>> changes{
       {"POST", "/stop"}, {"POST", "/resume"}, {"POST", "/hide"}, {"DELETE", ""}};
   test.AddJob("job", test.owner_id());
@@ -265,7 +265,7 @@ void TestJobChanges() {
 }
 
 void TestRunCannotTakeJob() {
-  TrainingAccessFixture test;
+  TrainingOwnershipFixture test;
   test.AddJob("job", test.owner_id());
   test.AddRun("planned", test.owner_id(), "planned-job");
   const auto run = [](bool reused) {
@@ -300,7 +300,7 @@ void TestRunCannotTakeJob() {
 
 // A release action can name a finished run as its source.
 void TestReleaseSource() {
-  TrainingAccessFixture test;
+  TrainingOwnershipFixture test;
   test.AddRun("source", test.owner_id());
   const json release{
       {"output_name", "Release"},
@@ -334,7 +334,7 @@ void TestReleaseSource() {
 }
 
 void TestRegisteredOwner() {
-  TrainingAccessFixture test;
+  TrainingOwnershipFixture test;
   const json body{{"output_name", "Registered"},
                   {"stages", json::array({{{"key", "stage"}, {"label", "Stage"}}})}};
   const auto create = [&](const std::string& caller, const std::string& id) {
@@ -367,7 +367,7 @@ void TestRegisteredOwner() {
 }
 
 void TestCredentialProfiles() {
-  TrainingAccessFixture test;
+  TrainingOwnershipFixture test;
   test.store().UpsertControllerSetting(
       "training.credentials.v1",
       json::array({{{"id", "private"},
@@ -403,7 +403,7 @@ void TestCredentialProfiles() {
 
 }  // namespace
 
-int training_access_tests() {
+int training_ownership_tests() {
   TestRunChanges();
   TestJobChanges();
   TestRunCannotTakeJob();
