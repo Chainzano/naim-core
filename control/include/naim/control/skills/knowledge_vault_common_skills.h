@@ -4,9 +4,9 @@
 #include <string>
 #include <vector>
 
+#include "naim/control/skills/built_in_skill_seed.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/skills/built_in_skill_seed.h"
 
 namespace naim::controller {
 

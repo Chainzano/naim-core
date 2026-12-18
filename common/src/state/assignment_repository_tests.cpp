@@ -1,7 +1,7 @@
 #include "naim/state/assignment_repository.h"
 #include "naim/state/plane_runtime_token.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_statement.h"
+#include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
 #include <algorithm>

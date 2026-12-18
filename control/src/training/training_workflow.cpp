@@ -1,8 +1,6 @@
-#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_statement.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
@@ -17,6 +15,8 @@
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 #include "naim/control/training/training_workflow_catalog.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>

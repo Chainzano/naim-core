@@ -1,12 +1,12 @@
 #include "naim/api/interaction/interaction_stream_http_request_preparation_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 
-#include "naim/control/infra/controller_composition_support.h"
+#include "naim/api/interaction/interaction_stream_http_error_response_builder.h"
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
-#include "naim/api/interaction/interaction_stream_http_error_response_builder.h"
 
 namespace naim::controller {
 

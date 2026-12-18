@@ -4,11 +4,11 @@
 #include <string>
 #include <vector>
 
-#include "naim/control/read_model/read_model_cli_service_interface.h"
 #include "naim/control/infra/controller_print_service.h"
 #include "naim/control/observation/plane_observation_matcher.h"
-#include "naim/control/scheduler/scheduler_view_service.h"
+#include "naim/control/read_model/read_model_cli_service_interface.h"
 #include "naim/control/read_model/state_aggregate_loader.h"
+#include "naim/control/scheduler/scheduler_view_service.h"
 
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"

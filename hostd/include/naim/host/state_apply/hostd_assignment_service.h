@@ -5,12 +5,12 @@
 #include <string>
 #include <vector>
 
+#include "naim/core/runtime_http_policy.h"
 #include "naim/host/backend/hostd_backend_factory.h"
 #include "naim/host/cli/hostd_command_line.h"
-#include "naim/core/runtime_http_policy.h"
-#include "naim/state/models.h"
 #include "naim/host/observation/hostd_observation_service.h"
 #include "naim/host/state_apply/hostd_service_process_snapshot.h"
+#include "naim/state/models.h"
 
 namespace naim::hostd {
 

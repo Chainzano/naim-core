@@ -1,5 +1,5 @@
-#include "naim/control/interaction/provided_context_policy.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
+#include "naim/control/interaction/provided_context_policy.h"
 
 #include <chrono>
 #include <filesystem>

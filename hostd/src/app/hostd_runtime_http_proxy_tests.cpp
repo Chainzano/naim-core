@@ -9,8 +9,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/host/app/hostd_runtime_http_proxy.h"
 #include "naim/core/platform_compat.h"
+#include "naim/host/app/hostd_runtime_http_proxy.h"
 #include "naim/host/state_apply/hostd_assignment_service.h"
 
 namespace {

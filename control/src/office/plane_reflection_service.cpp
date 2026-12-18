@@ -7,10 +7,10 @@
 #include <utility>
 
 #include "naim/control/knowledge/knowledge_vault_service.h"
-#include "naim/knowledge/knowledge_types.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/control/skills/plane_tools_service.h"
 #include "naim/control/skills/skill_authoring_service.h"
+#include "naim/knowledge/knowledge_types.h"
+#include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
 

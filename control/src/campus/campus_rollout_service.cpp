@@ -7,8 +7,8 @@
 #include <string_view>
 
 #include "naim/control/campus/campus_request_error.h"
-#include "naim/state/sqlite_statement.h"
 #include "naim/control/office/plane_office_service.h"
+#include "naim/state/sqlite_statement.h"
 
 namespace naim::controller {
 

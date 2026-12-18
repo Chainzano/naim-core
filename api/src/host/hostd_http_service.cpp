@@ -26,17 +26,17 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/model/model_library_service.h"
 
+#include "naim/control/training/training_budget.h"
+#include "naim/control/training/training_controller_checks.h"
+#include "naim/control/training/training_native_artifacts.h"
+#include "naim/control/training/training_progress_store.h"
+#include "naim/control/training/training_uploads.h"
 #include "naim/core/host_protocol_limits.h"
 #include "naim/runtime/peer_image_policy.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/training/training_budget.h"
-#include "naim/control/training/training_controller_checks.h"
-#include "naim/control/training/training_native_artifacts.h"
-#include "naim/control/training/training_progress_store.h"
-#include "naim/control/training/training_uploads.h"
 #include <mutex>
 
 using nlohmann::json;

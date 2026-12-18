@@ -1,6 +1,6 @@
+#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_uploads.h"
-#include "naim/control/auth/auth_support_service.h"
 
 namespace naim::controller {
 std::optional<HttpResponse> TrainingService::HandleUploads(

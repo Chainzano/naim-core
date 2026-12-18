@@ -2,8 +2,8 @@
 
 #include <string>
 
-#include "naim/host/cli/hostd_command_line.h"
 #include "naim/host/cli/hostd_cli_request_resolution_support.h"
+#include "naim/host/cli/hostd_command_line.h"
 #include "naim/host/config/node_config_loader.h"
 
 namespace naim::hostd {

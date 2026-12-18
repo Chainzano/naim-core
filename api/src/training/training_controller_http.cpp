@@ -1,10 +1,10 @@
 #include "naim/api/training/training_controller_http.h"
 #include "naim/control/infra/controller_composition_support.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_controller_link_requests.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 namespace {

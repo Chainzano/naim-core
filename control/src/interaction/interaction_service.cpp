@@ -28,12 +28,12 @@
 #include "naim/control/interaction/interaction_runtime_text_support.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/control/skills/plane_skills_service.h"
+#include "naim/control/skills/plane_tools_service.h"
 #include "naim/runtime/model_adapter.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/worker_group_topology.h"
-#include "naim/control/skills/plane_skills_service.h"
-#include "naim/control/skills/plane_tools_service.h"
 
 namespace naim::controller {
 

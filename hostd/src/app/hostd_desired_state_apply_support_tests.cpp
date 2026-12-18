@@ -7,7 +7,6 @@
 #include <string>
 #include <vector>
 
-#include "naim/host/backend/hostd_backend.h"
 #include "naim/host/app/hostd_bootstrap_model_support.h"
 #include "naim/host/app/hostd_bootstrap_model_support_factory.h"
 #include "naim/host/app/hostd_command_support.h"
@@ -23,6 +22,7 @@
 #include "naim/host/app/hostd_local_state_repository.h"
 #include "naim/host/app/hostd_post_deploy_support.h"
 #include "naim/host/app/hostd_reporting_support.h"
+#include "naim/host/backend/hostd_backend.h"
 #include "naim/planning/execution_plan.h"
 #include "naim/planning/planner.h"
 #include "naim/security/crypto_utils.h"

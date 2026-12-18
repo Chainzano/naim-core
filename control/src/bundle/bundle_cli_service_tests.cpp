@@ -8,18 +8,18 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/bundle/bundle_cli_service.h"
 #include "naim/control/infra/controller_print_service.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/plane/desired_state_policy_service.h"
 #include "naim/control/plane/plane_realization_service.h"
 
-#include "naim/state/state_json.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace fs = std::filesystem;
 

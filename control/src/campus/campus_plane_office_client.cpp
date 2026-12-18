@@ -2,8 +2,8 @@
 
 #include <utility>
 
-#include "naim/state/sqlite_store.h"
 #include "naim/control/office/plane_office_service.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

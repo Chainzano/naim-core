@@ -9,9 +9,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/runtime/runtime_status.h"
 #include "naim/control/telemetry/telemetry_live_store_types.h"
 #include "naim/control/telemetry/telemetry_state_types.h"
+#include "naim/runtime/runtime_status.h"
 
 namespace naim::controller {
 

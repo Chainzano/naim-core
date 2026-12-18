@@ -2,8 +2,8 @@
 
 #include "naim/control/infra/controller_request_context.h"
 #include "naim/control/observation/plane_observation_matcher.h"
-#include "naim/state/state_json.h"
 #include "naim/http/controller_network_manager.h"
+#include "naim/state/state_json.h"
 
 #include <iostream>
 

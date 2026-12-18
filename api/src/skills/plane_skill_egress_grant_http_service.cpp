@@ -5,9 +5,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/state/sqlite_store.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/control/skills/plane_skill_egress_grant_service.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 namespace {

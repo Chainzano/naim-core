@@ -6,11 +6,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/control/read_model/read_model_service.h"
 #include "naim/control/read_model/state_aggregate_loader.h"
 #include "naim/control/scheduler/scheduler_view_service.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_http_types.h"
 
 class ReadModelHttpSupport final {
  public:

@@ -5,9 +5,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/interaction/interaction_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/control/interaction/interaction_service.h"
 
 namespace naim::controller {
 

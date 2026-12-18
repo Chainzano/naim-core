@@ -1,7 +1,7 @@
 #include "naim/api/http/controller_http_router.h"
-#include "naim/http/controller_http_transport.h"
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/notifications/email_http.h"
+#include "naim/http/controller_http_transport.h"
 
 #include "naim/api/http/controller_listener_policy.h"
 #include "naim/control/auth/controller_route_scopes.h"
@@ -15,7 +15,10 @@
 #include <limits>
 #include <string_view>
 
-#include "naim/http/controller_http_server_support.h"
+#include "naim/api/interaction/managed_operations_http_service.h"
+#include "naim/api/knowledge/knowledge_vault_http_service.h"
+#include "naim/api/skills/plane_skill_call_http_service.h"
+#include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
@@ -24,24 +27,21 @@
 #include "naim/control/interaction/interaction_response_features.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/control/interaction/managed_inference_policy.h"
-#include "naim/api/interaction/managed_operations_http_service.h"
-#include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/interaction/provided_context_policy.h"
-#include "naim/api/knowledge/knowledge_vault_http_service.h"
-#include "naim/http/controller_network_manager.h"
+#include "naim/control/knowledge/knowledge_vault_service.h"
+#include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/office/plane_office_call_turn.h"
 #include "naim/control/office/plane_office_service.h"
 #include "naim/control/office/plane_office_stream.h"
 #include "naim/control/office/plane_office_transport.h"
-#include "naim/control/knowledge/knowledge_vault_service.h"
-#include "naim/control/knowledge/knowledge_vault_service_repository.h"
+#include "naim/control/skills/skill_authoring_service.h"
+#include "naim/http/controller_http_server_support.h"
+#include "naim/http/controller_network_manager.h"
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_model_members.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/state/plane_runtime_token.h"
-#include "naim/api/skills/plane_skill_call_http_service.h"
-#include "naim/control/skills/skill_authoring_service.h"
+#include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
 

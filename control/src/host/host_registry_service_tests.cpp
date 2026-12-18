@@ -8,11 +8,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/host/host_registry_service.h"
+#include "naim/control/infra/controller_time_support.h"
+#include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/infra/controller_time_support.h"
-#include "naim/control/host/host_registry_service.h"
-#include "naim/control/knowledge/knowledge_vault_service_repository.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;

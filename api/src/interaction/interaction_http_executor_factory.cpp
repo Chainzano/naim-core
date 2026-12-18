@@ -1,12 +1,12 @@
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_continuation_payload_builder.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 
 #include <algorithm>
 #include <utility>

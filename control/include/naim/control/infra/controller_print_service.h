@@ -5,8 +5,8 @@
 #include <vector>
 
 #include "naim/control/infra/controller_runtime_support_service.h"
-#include "naim/state/models.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {

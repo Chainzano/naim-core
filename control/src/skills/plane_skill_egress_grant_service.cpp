@@ -8,9 +8,9 @@
 #include <vector>
 
 #include "naim/control/browsing/plane_browsing_service.h"
+#include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/skills/plane_skill_catalog_service.h"
 
 namespace naim::controller {
 

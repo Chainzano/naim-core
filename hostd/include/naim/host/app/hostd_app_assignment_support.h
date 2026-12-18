@@ -12,7 +12,6 @@
 #include "naim/host/app/hostd_bootstrap_transfer_support.h"
 #include "naim/host/app/hostd_command_support.h"
 #include "naim/host/app/hostd_compose_runtime_support.h"
-#include "naim/host/app/hostd_peer_image_support.h"
 #include "naim/host/app/hostd_container_name_support.h"
 #include "naim/host/app/hostd_desired_state_apply_plan_support.h"
 #include "naim/host/app/hostd_desired_state_apply_support.h"
@@ -26,15 +25,16 @@
 #include "naim/host/app/hostd_local_state_path_support.h"
 #include "naim/host/app/hostd_local_state_repository.h"
 #include "naim/host/app/hostd_model_artifact_request_support.h"
+#include "naim/host/app/hostd_peer_image_support.h"
 #include "naim/host/app/hostd_post_deploy_support.h"
 #include "naim/host/app/hostd_reporting_support.h"
 #include "naim/host/app/hostd_runtime_http_proxy.h"
 #include "naim/host/app/hostd_self_update_support.h"
 #include "naim/host/backend/hostd_backend.h"
 #include "naim/host/cli/hostd_command_line.h"
-#include "naim/state/models.h"
 #include "naim/host/state_apply/hostd_assignment_service.h"
 #include "naim/host/state_apply/hostd_service_process_snapshot.h"
+#include "naim/state/models.h"
 
 namespace naim::hostd {
 

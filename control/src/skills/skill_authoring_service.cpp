@@ -11,10 +11,10 @@
 #include <stdexcept>
 #include <utility>
 
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/skills/skill_version_input.h"
 #include "naim/control/skills/skills_factory_service.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

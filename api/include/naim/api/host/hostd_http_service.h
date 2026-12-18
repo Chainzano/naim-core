@@ -6,9 +6,9 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/host/hostd_http_support.h"
+#include "naim/control/host/host_registry_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/control/host/host_registry_service.h"
 
 class HostdHttpService {
  public:

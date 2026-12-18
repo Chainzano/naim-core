@@ -2,14 +2,14 @@
 #include "naim/runtime/gpu_telemetry_policy.h"
 
 #include "naim/control/browsing/plane_browsing_service.h"
-#include "naim/control/infra/controller_time_support.h"
-#include "naim/http/controller_http_transport.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/interaction/interaction_runtime_support_service.h"
 #include "naim/control/plane/plane_dashboard_skills_summary_service.h"
 #include "naim/control/plane/plane_placement_payload_builder.h"
 #include "naim/control/read_model/state_aggregate_loader.h"
 #include "naim/control/web/web_ui_service.h"
+#include "naim/http/controller_http_transport.h"
 
 #include <algorithm>
 #include <cstdlib>

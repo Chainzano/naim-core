@@ -5,8 +5,8 @@
 #include <optional>
 
 #include "naim/api/interaction/interaction_http_support.h"
-#include "naim/control/interaction/interaction_service.h"
 #include "naim/api/interaction/interaction_stream_http_request_preparation_service.h"
+#include "naim/control/interaction/interaction_service.h"
 
 namespace naim::controller {
 

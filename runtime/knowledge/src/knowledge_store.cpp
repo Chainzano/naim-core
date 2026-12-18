@@ -1,6 +1,6 @@
 #include "naim/runtime/knowledge/knowledge_store.h"
-#include "naim/runtime/knowledge/knowledge_index_links.h"
 #include "naim/knowledge/context_budget.h"
+#include "naim/runtime/knowledge/knowledge_index_links.h"
 
 #include "naim/knowledge/client_sync_access_codec.h"
 

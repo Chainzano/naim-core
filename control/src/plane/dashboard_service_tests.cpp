@@ -13,16 +13,16 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/http/controller_http_transport.h"
 #include "naim/control/infra/controller_runtime_support_service.h"
 #include "naim/control/interaction/interaction_runtime_support_service.h"
-#include "naim/core/platform_compat.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/plane/dashboard_service.h"
 #include "naim/control/read_model/state_aggregate_loader.h"
 #include "naim/control/scheduler/scheduler_domain_service.h"
 #include "naim/control/scheduler/scheduler_domain_support.h"
 #include "naim/control/scheduler/scheduler_view_service.h"
+#include "naim/core/platform_compat.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;

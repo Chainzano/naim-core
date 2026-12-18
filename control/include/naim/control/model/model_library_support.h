@@ -6,9 +6,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/infra/controller_request_support.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/control/infra/controller_request_support.h"
 
 class ModelLibrarySupport final {
  public:

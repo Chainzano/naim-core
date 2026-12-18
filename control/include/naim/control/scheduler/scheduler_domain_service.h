@@ -9,9 +9,9 @@
 #include "naim/control/scheduler/scheduler_domain_support.h"
 #include "naim/control/scheduler/scheduler_view_service.h"
 
-#include "naim/state/models.h"
-#include "naim/runtime/runtime_status.h"
 #include "naim/planning/scheduling_policy.h"
+#include "naim/runtime/runtime_status.h"
+#include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {

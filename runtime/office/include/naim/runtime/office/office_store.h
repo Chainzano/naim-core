@@ -10,10 +10,10 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/runtime/runtime_status.h"
 #include "naim/runtime/office/office_config.h"
 #include "naim/runtime/office/office_database.h"
 #include "naim/runtime/office/office_roster_request.h"
+#include "naim/runtime/runtime_status.h"
 
 namespace naim::office {
 

@@ -5,6 +5,7 @@
 
 #include <unistd.h>
 
+#include "naim/core/platform_compat.h"
 #include "naim/host/app/hostd_command_support.h"
 #include "naim/host/app/hostd_compose_runtime_support.h"
 #include "naim/host/app/hostd_desired_state_path_support.h"
@@ -14,7 +15,6 @@
 #include "naim/host/app/hostd_local_state_path_support.h"
 #include "naim/host/app/hostd_local_state_repository.h"
 #include "naim/host/backend/hostd_backend.h"
-#include "naim/core/platform_compat.h"
 
 namespace {
 

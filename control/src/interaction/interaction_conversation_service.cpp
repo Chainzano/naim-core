@@ -14,9 +14,9 @@
 #include "naim/control/interaction/interaction_conversation_payload_builder.h"
 #include "naim/control/interaction/interaction_conversation_record_builder.h"
 #include "naim/control/interaction/interaction_request_identity_support.h"
+#include "naim/control/skills/plane_skills_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/text/unicode_casefold.h"
-#include "naim/control/skills/plane_skills_service.h"
 
 namespace naim::controller {
 

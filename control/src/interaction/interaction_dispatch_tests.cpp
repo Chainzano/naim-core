@@ -1,6 +1,6 @@
+#include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 #include "naim/control/interaction/interaction_dispatch_policy.h"
-#include "naim/api/interaction/managed_operations_http_service.h"
 #include <atomic>
 #include <future>
 #include <iostream>

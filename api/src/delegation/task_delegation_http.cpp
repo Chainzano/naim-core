@@ -1,15 +1,15 @@
 #include "naim/api/delegation/task_delegation_http.h"
 
-#include "naim/control/infra/controller_request_context.h"
-#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
-#include "naim/planning/node_load.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_store.h"
+#include "naim/control/infra/controller_request_context.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 #include "naim/control/training/training_controller_transport.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/planning/node_load.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 #include <algorithm>
 #include <chrono>
 #include <curl/curl.h>

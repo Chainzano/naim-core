@@ -11,9 +11,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/core/platform_compat.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 

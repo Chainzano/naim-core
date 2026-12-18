@@ -1,6 +1,6 @@
-#include "naim/state/sqlite_statement.h"
 #include "naim/control/notifications/email_service.h"
 #include "naim/control/notifications/mail.hpp"
+#include "naim/state/sqlite_statement.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>

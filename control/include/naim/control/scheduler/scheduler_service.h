@@ -4,8 +4,8 @@
 #include <string>
 #include <vector>
 
-#include "naim/control/scheduler/scheduler_service_interface.h"
 #include "naim/control/infra/controller_action.h"
+#include "naim/control/scheduler/scheduler_service_interface.h"
 #include "naim/control/scheduler/scheduler_view_service.h"
 
 #include "naim/state/models.h"

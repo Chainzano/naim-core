@@ -15,9 +15,9 @@
 #define CPPHTTPLIB_HEADER_MAX_COUNT (std::numeric_limits<std::size_t>::max())
 #include <httplib.h>
 
-#include "naim/http/scoped_interaction_client_cancellation.h"
-#include "naim/http/controller_network_manager.h"
 #include "naim/core/platform_compat.h"
+#include "naim/http/controller_network_manager.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 
 namespace {
 

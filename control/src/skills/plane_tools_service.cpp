@@ -14,11 +14,11 @@
 #include <openssl/rand.h>
 
 #include "naim/control/interaction/interaction_completion_policy_support.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/skills/skill_authoring_service.h"
 #include "naim/control/skills/skill_version_input.h"
 #include "naim/control/skills/skills_factory_service.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

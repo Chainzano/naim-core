@@ -1,10 +1,10 @@
 #include "naim/host/app/hostd_command_support.h"
 #include "naim/host/app/hostd_peer_image_support.h"
 #include "naim/host/backend/hostd_backend.h"
-#include "naim/runtime/peer_image_policy.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/install/run/hostd_peer_image_catalog.h"
 #include "naim/install/run/hostd_peer_service.h"
+#include "naim/runtime/peer_image_policy.h"
+#include "naim/security/crypto_utils.h"
 
 #include <chrono>
 #include <cstdlib>

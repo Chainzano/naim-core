@@ -7,9 +7,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "plane_tools_test_support.h"
 #include "naim/control/office/plane_reflection_knowledge_transport.h"
 #include "naim/control/office/plane_reflection_service.h"
+#include "plane_tools_test_support.h"
 
 namespace {
 

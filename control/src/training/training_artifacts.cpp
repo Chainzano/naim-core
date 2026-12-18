@@ -1,10 +1,10 @@
 #include "naim/control/training/training_artifacts.h"
+#include "naim/control/training/training_executor_contract.h"
 #include "naim/runtime/training_workspace_policy.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/model_training_repository.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "naim/control/training/training_executor_contract.h"
 
 #include <algorithm>
 #include <chrono>

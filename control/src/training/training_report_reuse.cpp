@@ -1,7 +1,7 @@
 #include "naim/control/training/training_report_reuse.h"
+#include "naim/control/training/training_executor_contract.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "naim/control/training/training_executor_contract.h"
 #include <algorithm>
 #include <memory>
 #include <sqlite3.h>

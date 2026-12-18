@@ -1,6 +1,6 @@
-#include "naim/runtime/knowledge/knowledge_store.h"
 #include "naim/knowledge/client_sync_access.h"
 #include "naim/knowledge/client_sync_access_codec.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
 
 #include <algorithm>
 #include <chrono>

@@ -2,8 +2,8 @@
 
 #include <string>
 
-#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/infra/controller_print_service.h"
+#include "naim/control/infra/controller_time_support.h"
 
 namespace naim::controller {
 

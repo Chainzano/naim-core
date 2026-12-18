@@ -1,7 +1,7 @@
 #include "naim/host/app/hostd_training_runtime_command_support.h"
 
-#include "naim/security/crypto_utils.h"
 #include "naim/host/state_apply/hostd_training_paths.h"
+#include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>

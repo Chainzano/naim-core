@@ -5,13 +5,13 @@
 #include <stdexcept>
 #include <string>
 
-#include "naim/state/sqlite_store.h"
 #include "naim/control/host/host_assignment_reconciliation_service.h"
 #include "naim/control/plane/controller_state_service.h"
-#include "naim/control/plane/plane_lifecycle_support.h"
 #include "naim/control/plane/plane_deletion_support.h"
+#include "naim/control/plane/plane_lifecycle_support.h"
 #include "naim/control/plane/plane_service.h"
 #include "naim/control/plane/plane_state_presentation_support.h"
+#include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
 

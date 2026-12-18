@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
-#include "naim/knowledge/knowledge_types.h"
 #include "naim/knowledge/client_sync_access.h"
+#include "naim/knowledge/knowledge_types.h"
 #include "naim/runtime/knowledge/knowledge_index_links.h"
 
 namespace rocksdb {

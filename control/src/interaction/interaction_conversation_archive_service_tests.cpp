@@ -9,12 +9,12 @@
 #include <sqlite3.h>
 #include <zstd.h>
 
+#include "naim/control/interaction/interaction_conversation_archive_service.h"
+#include "naim/control/interaction/interaction_conversation_payload_builder.h"
+#include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/interaction_owner_removal.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/interaction/interaction_conversation_archive_service.h"
-#include "naim/control/interaction/interaction_conversation_service.h"
-#include "naim/control/interaction/interaction_conversation_payload_builder.h"
 
 namespace {
 

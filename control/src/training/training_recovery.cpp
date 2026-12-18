@@ -1,8 +1,8 @@
 #include "naim/control/training/training_recovery.h"
 #include "naim/control/infra/controller_time_support.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_executor_contract.h"
+#include "naim/security/crypto_utils.h"
 
 #include <algorithm>
 #include <functional>

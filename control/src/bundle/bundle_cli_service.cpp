@@ -8,16 +8,16 @@
 #include <stdexcept>
 #include <utility>
 
-#include "naim/planning/compose_renderer.h"
-#include "naim/state/demo_state.h"
-#include "naim/importing/import_bundle.h"
-#include "naim/runtime/infer_runtime_config.h"
-#include "naim/planning/planner.h"
-#include "naim/planning/reconcile.h"
-#include "naim/state/state_json.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/skills/knowledge_vault_common_skills.h"
 #include "naim/control/skills/plane_skills_target_resolver.h"
+#include "naim/importing/import_bundle.h"
+#include "naim/planning/compose_renderer.h"
+#include "naim/planning/planner.h"
+#include "naim/planning/reconcile.h"
+#include "naim/runtime/infer_runtime_config.h"
+#include "naim/state/demo_state.h"
+#include "naim/state/state_json.h"
 
 namespace naim::controller {
 

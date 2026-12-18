@@ -1,5 +1,5 @@
-#include "naim/control/interaction/interaction_response_features.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
+#include "naim/control/interaction/interaction_response_features.h"
 
 #include <cctype>
 #include <vector>

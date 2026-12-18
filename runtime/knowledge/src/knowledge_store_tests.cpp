@@ -1,9 +1,9 @@
+#include "naim/knowledge/context_budget.h"
 #include "naim/runtime/knowledge/knowledge_index_links.h"
 #include "naim/runtime/knowledge/knowledge_store.h"
 #include "naim/runtime/knowledge/knowledge_store_keys.h"
 #include "naim/runtime/knowledge/knowledge_text_processor.h"
 #include "naim/runtime/knowledge/rocksdb_json_repository.h"
-#include "naim/knowledge/context_budget.h"
 #include "naim/security/crypto_utils.h"
 
 #include <rocksdb/perf_context.h>

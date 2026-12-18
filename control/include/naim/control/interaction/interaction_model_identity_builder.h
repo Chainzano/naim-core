@@ -2,8 +2,8 @@
 
 #include <string_view>
 
-#include "naim/runtime/model_adapter.h"
 #include "naim/control/interaction/interaction_service.h"
+#include "naim/runtime/model_adapter.h"
 
 namespace naim::controller {
 

@@ -13,12 +13,12 @@
 #include <thread>
 #include <vector>
 
+#include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
-#include "naim/api/interaction/interaction_http_service.h"
 #include "naim/control/interaction/interaction_reasoning_trace.h"
-#include "naim/control/interaction/interaction_sse_frame_builder.h"
 #include "naim/control/interaction/interaction_service.h"
+#include "naim/control/interaction/interaction_sse_frame_builder.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
 #include "naim/control/interaction/managed_inference_policy.h"

@@ -11,9 +11,9 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/infra/controller_request_support.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/training/training_progress_store.h"
 #include "naim/control/training/training_service.h"
+#include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;

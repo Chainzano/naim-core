@@ -1,12 +1,12 @@
 #include "naim/api/mcp/mcp_http.h"
-#include "naim/control/infra/controller_composition_support.h"
-#include "naim/control/auth/mcp_keys.h"
 #include "naim/api/mcp/mcp_operations.h"
+#include "naim/control/auth/mcp_keys.h"
+#include "naim/control/infra/controller_composition_support.h"
+#include "naim/control/training/training_artifact_cleanup.h"
+#include "naim/control/training/training_budget.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "naim/control/training/training_artifact_cleanup.h"
-#include "naim/control/training/training_budget.h"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>

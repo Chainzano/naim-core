@@ -1,6 +1,6 @@
-#include "naim/security/crypto_utils.h"
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_controller_transport.h"
+#include "naim/security/crypto_utils.h"
 
 #include <atomic>
 #include <chrono>

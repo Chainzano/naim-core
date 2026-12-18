@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <string>
 
-#include "naim/core/platform_compat.h"
 #include "naim/control/office/office_stream_sink.h"
+#include "naim/core/platform_compat.h"
 
 namespace naim::controller {
 

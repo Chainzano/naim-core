@@ -1,10 +1,10 @@
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/auth/mcp_keys.h"
+#include "naim/control/training/training_artifacts.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
 #include "naim/state/state_json.h"
-#include "naim/control/training/training_artifacts.h"
 #include <algorithm>
 #include <filesystem>
 #include <map>

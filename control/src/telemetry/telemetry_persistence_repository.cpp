@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <limits>
 
-#include "naim/state/sqlite_statement.h"
 #include "naim/control/telemetry/telemetry_sqlite_connection.h"
+#include "naim/state/sqlite_statement.h"
 
 namespace naim::controller {
 

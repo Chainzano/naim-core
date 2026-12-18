@@ -5,9 +5,9 @@
 #include <stdexcept>
 #include <string>
 
+#include "naim/api/interaction/interaction_stream_http_request_preparation_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
-#include "naim/api/interaction/interaction_stream_http_request_preparation_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 

@@ -7,8 +7,8 @@
 #include "naim/control/infra/controller_runtime_support_service.h"
 
 #include "naim/planning/execution_plan.h"
-#include "naim/state/models.h"
 #include "naim/planning/scheduling_policy.h"
+#include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {

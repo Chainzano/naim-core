@@ -8,8 +8,8 @@
 #include <stdexcept>
 
 #include "naim/planning/compose_renderer.h"
-#include "naim/runtime/infer_runtime_config.h"
 #include "naim/planning/planner.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/state_json.h"
 
 namespace naim::controller {

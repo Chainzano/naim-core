@@ -9,14 +9,14 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/api/interaction/interaction_http_support.h"
 #include "naim/control/interaction/interaction_response_features.h"
 #include "naim/control/interaction/interaction_types.h"
-#include "naim/core/platform_compat.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/skills/plane_tools_service.h"
+#include "naim/core/platform_compat.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_http_types.h"
+#include "naim/state/sqlite_store.h"
 
 #include "naim/knowledge/knowledge_types.h"
 

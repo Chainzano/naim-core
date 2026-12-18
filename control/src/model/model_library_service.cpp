@@ -25,13 +25,13 @@
 #include <unistd.h>
 #endif
 
+#include "naim/control/model/model_library_node_placement.h"
 #include "naim/core/platform_compat.h"
-#include "naim/runtime/hugging_face_download.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/runtime/hugging_face_auth_header_file.h"
+#include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/model/model_library_node_placement.h"
 
 using nlohmann::json;
 

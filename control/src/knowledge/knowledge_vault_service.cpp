@@ -15,11 +15,11 @@
 #include <set>
 #include <vector>
 
-#include "naim/control/infra/controller_time_support.h"
-#include "naim/http/controller_http_server_support.h"
 #include "naim/control/infra/controller_local_node.h"
+#include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/model/model_library_node_placement.h"
+#include "naim/http/controller_http_server_support.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {

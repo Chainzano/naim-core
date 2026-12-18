@@ -2,9 +2,9 @@
 
 #include <optional>
 
+#include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/state/models.h"
 
 namespace naim::controller {

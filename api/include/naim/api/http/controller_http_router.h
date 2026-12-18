@@ -9,14 +9,14 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/control/infra/controller_health_service.h"
-#include "naim/control/infra/controller_action.h"
 #include "naim/api/http/controller_http_route_handler.h"
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/control/infra/controller_action.h"
+#include "naim/control/infra/controller_health_service.h"
 #include "naim/core/platform_compat.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_http_types.h"
 
 namespace naim::controller {
 

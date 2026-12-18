@@ -6,12 +6,12 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/control/campus/campus_service.h"
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/api/read_model/read_model_http_support.h"
+#include "naim/control/campus/campus_service.h"
 #include "naim/control/read_model/read_model_service.h"
 #include "naim/control/scheduler/scheduler_view_service.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_http_types.h"
 
 class ReadModelHttpService {
  public:

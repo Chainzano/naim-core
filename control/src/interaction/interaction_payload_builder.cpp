@@ -7,17 +7,17 @@
 #include <string>
 #include <vector>
 
+#include "naim/control/browsing/interaction_browsing_service.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_language_support.h"
-#include "naim/control/browsing/interaction_browsing_service.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_model_identity_builder.h"
 #include "naim/control/interaction/interaction_reasoning_trace.h"
 #include "naim/control/interaction/interaction_response_features.h"
 #include "naim/control/interaction/interaction_utf8_payload_sanitizer.h"
-#include "naim/runtime/model_adapter.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/skills/plane_tools_service.h"
+#include "naim/runtime/model_adapter.h"
 
 namespace naim::controller {
 

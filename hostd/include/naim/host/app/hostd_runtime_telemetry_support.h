@@ -9,9 +9,9 @@
 
 #include "naim/host/app/hostd_command_support.h"
 #include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/state_apply/hostd_service_process_snapshot.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/models.h"
-#include "naim/host/state_apply/hostd_service_process_snapshot.h"
 
 namespace naim::hostd {
 

@@ -6,10 +6,10 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/state/models.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/plane/plane_lifecycle_support.h"
 #include "naim/control/plane/plane_registry_query_support.h"
+#include "naim/state/models.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

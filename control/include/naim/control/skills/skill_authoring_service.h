@@ -10,8 +10,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/state/sqlite_store.h"
 #include "naim/control/skills/plane_tools_service.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

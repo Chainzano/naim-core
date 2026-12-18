@@ -1,9 +1,9 @@
+#include "naim/api/training/training_controller_http.h"
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/control/training/training_controller_link.h"
+#include "naim/control/training/training_controller_link_requests.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/api/training/training_controller_http.h"
-#include "naim/control/training/training_controller_link_requests.h"
-#include "naim/control/training/training_controller_link.h"
 #include <filesystem>
 #include <stdexcept>
 

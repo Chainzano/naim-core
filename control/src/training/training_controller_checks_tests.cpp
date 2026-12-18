@@ -1,12 +1,12 @@
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_statement.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_service.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
+#include "naim/state/sqlite_store.h"
 
 #include <filesystem>
 #include <stdexcept>

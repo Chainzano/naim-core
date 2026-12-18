@@ -2,8 +2,8 @@
 
 #include <string>
 
-#include "naim/runtime/readiness_policy.h"
 #include "naim/runtime/infer/runtime/infer_runtime_types.h"
+#include "naim/runtime/readiness_policy.h"
 
 namespace naim::infer {
 

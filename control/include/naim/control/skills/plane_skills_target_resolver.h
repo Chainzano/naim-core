@@ -5,9 +5,9 @@
 #include <utility>
 #include <vector>
 
+#include "naim/control/interaction/interaction_types.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/state/models.h"
-#include "naim/control/interaction/interaction_types.h"
 
 namespace naim::controller {
 

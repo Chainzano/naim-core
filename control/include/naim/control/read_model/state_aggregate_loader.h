@@ -5,8 +5,8 @@
 #include <vector>
 
 #include "naim/control/observation/plane_observation_matcher.h"
-#include "naim/control/plane/desired_state_policy_service.h"
 #include "naim/control/plane/dashboard_service.h"
+#include "naim/control/plane/desired_state_policy_service.h"
 #include "naim/control/scheduler/scheduler_domain_service.h"
 #include "naim/control/scheduler/scheduler_view_service.h"
 

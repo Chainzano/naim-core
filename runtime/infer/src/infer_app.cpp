@@ -1,6 +1,6 @@
 #include "naim/runtime/infer/app/infer_app.h"
-#include "naim/runtime/infer/app/infer_command_line.h"
 #include "naim/runtime/infer/app/infer_cli_output_support.h"
+#include "naim/runtime/infer/app/infer_command_line.h"
 #include "naim/runtime/infer/app/infer_model_cache_support.h"
 #include "naim/runtime/infer/app/infer_status_support.h"
 #include "naim/runtime/infer/http/infer_http_types.h"

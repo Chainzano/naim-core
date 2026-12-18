@@ -3,8 +3,8 @@
 #include <optional>
 #include <string>
 
-#include "naim/http/controller_http_transport.h"
 #include "naim/control/interaction/interaction_types.h"
+#include "naim/http/controller_http_transport.h"
 #include "naim/runtime/prompt_tokenizer.h"
 
 namespace naim::interaction_runtime {

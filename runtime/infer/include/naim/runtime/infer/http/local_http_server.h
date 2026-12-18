@@ -5,8 +5,8 @@
 #include <string>
 #include <thread>
 
-#include "naim/runtime/infer/http/infer_http_types.h"
 #include "naim/core/bounded_http_socket.h"
+#include "naim/runtime/infer/http/infer_http_types.h"
 #include "naim/runtime/infer/platform/infer_signal_service.h"
 #include "naim/runtime/infer/runtime/infer_runtime_types.h"
 #include "naim/runtime/infer/runtime/llama_library_engine.h"

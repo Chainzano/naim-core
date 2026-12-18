@@ -21,22 +21,22 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "naim/api/skills/skills_factory_http_service.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
-#include "naim/control/knowledge/knowledge_owner_identity.h"
-#include "naim/runtime/knowledge/knowledge_store.h"
 #include "naim/control/interaction/interaction_public_response.h"
 #include "naim/control/interaction/interaction_service.h"
 #include "naim/control/interaction/interaction_text_post_processor.h"
 #include "naim/control/interaction/interaction_upstream_event_parser.h"
+#include "naim/control/knowledge/knowledge_owner_identity.h"
+#include "naim/control/plane/plane_mutation_service.h"
+#include "naim/control/skills/plane_skill_catalog_service.h"
+#include "naim/control/skills/plane_tools_service.h"
+#include "naim/control/skills/skills_factory_service.h"
+#include "naim/runtime/knowledge/knowledge_store.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
-#include "naim/control/plane/plane_mutation_service.h"
-#include "naim/control/skills/plane_skill_catalog_service.h"
-#include "naim/control/skills/plane_tools_service.h"
-#include "naim/api/skills/skills_factory_http_service.h"
-#include "naim/control/skills/skills_factory_service.h"
 
 #include "plane_tools_test_support.h"
 

@@ -1,8 +1,8 @@
 #include "naim/control/training/training_controller_link.h"
+#include "naim/control/training/training_controller_transport.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "naim/control/training/training_controller_transport.h"
 
 #include <algorithm>
 #include <chrono>

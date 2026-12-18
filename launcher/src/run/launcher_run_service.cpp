@@ -30,14 +30,14 @@
 #include <unistd.h>
 #endif
 
+#include "naim/core/platform_compat.h"
 #include "naim/host/app/hostd_controller_transport_support.h"
 #include "naim/host/app/hostd_reporting_support.h"
 #include "naim/host/backend/hostd_backend_factory.h"
-#include "naim/core/platform_compat.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/install/run/hostd_peer_service.h"
 #include "naim/install/run/launcher_runtime_lock.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::launcher {
 

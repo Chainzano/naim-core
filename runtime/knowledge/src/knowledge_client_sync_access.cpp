@@ -1,7 +1,7 @@
 #include "naim/runtime/knowledge/knowledge_store.h"
 
-#include "naim/runtime/knowledge/client_sync_record_policy.h"
 #include "naim/knowledge/client_sync_access_codec.h"
+#include "naim/runtime/knowledge/client_sync_record_policy.h"
 
 #include <algorithm>
 #include <map>

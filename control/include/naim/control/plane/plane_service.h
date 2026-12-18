@@ -3,10 +3,10 @@
 #include <memory>
 #include <string>
 #include <nlohmann/json.hpp>
-#include "naim/control/plane/plane_service_interface.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/control/plane/plane_lifecycle_support.h"
+#include "naim/control/plane/plane_service_interface.h"
 #include "naim/control/plane/plane_state_presentation_support.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

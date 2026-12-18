@@ -17,12 +17,12 @@
 
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/interaction_http_support.h"
+#include "naim/control/skills/plane_tools_service.h"
+#include "naim/control/skills/skill_authoring_service.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/sqlite_store.h"
 #include "plane_tools_test_support.h"
-#include "naim/control/skills/plane_tools_service.h"
-#include "naim/control/skills/skill_authoring_service.h"
 
 namespace {
 

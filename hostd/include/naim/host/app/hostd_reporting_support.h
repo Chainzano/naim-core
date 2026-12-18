@@ -8,7 +8,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/host/backend/hostd_backend.h"
 #include "naim/host/app/hostd_desired_state_path_support.h"
 #include "naim/host/app/hostd_local_runtime_state_support.h"
 #include "naim/host/app/hostd_local_state_path_support.h"
@@ -16,8 +15,9 @@
 #include "naim/host/app/hostd_observed_state_snapshot_builder.h"
 #include "naim/host/app/hostd_runtime_telemetry_support.h"
 #include "naim/host/app/hostd_system_telemetry_collector.h"
-#include "naim/state/sqlite_store.h"
+#include "naim/host/backend/hostd_backend.h"
 #include "naim/host/state_apply/hostd_service_process_snapshot.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::hostd {
 

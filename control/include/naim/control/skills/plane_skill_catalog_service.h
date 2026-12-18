@@ -8,8 +8,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/state/sqlite_store.h"
 #include "naim/control/plane/plane_mutation_service.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

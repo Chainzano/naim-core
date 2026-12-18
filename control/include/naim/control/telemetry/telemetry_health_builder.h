@@ -9,8 +9,8 @@
 #include "naim/control/telemetry/telemetry_alert_builder.h"
 #include "naim/control/telemetry/telemetry_frame_matcher.h"
 #include "naim/control/telemetry/telemetry_live_store_types.h"
-#include "naim/control/telemetry/telemetry_plane_aggregate_builder.h"
 #include "naim/control/telemetry/telemetry_persistence_repository.h"
+#include "naim/control/telemetry/telemetry_plane_aggregate_builder.h"
 #include "naim/control/telemetry/telemetry_state_types.h"
 #include "naim/control/telemetry/telemetry_stream_metrics_service.h"
 

@@ -4,11 +4,11 @@
 #include <string>
 #include <vector>
 
-#include "naim/http/controller_http_transport.h"
 #include "naim/control/interaction/interaction_replica_group_summary_builder.h"
+#include "naim/http/controller_http_transport.h"
 
-#include "naim/state/models.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {

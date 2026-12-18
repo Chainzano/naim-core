@@ -9,8 +9,8 @@
 
 #include "naim/api/auth/auth_http_service.h"
 #include "naim/api/auth/auth_http_support.h"
-#include "naim/control/auth/auth_support_service.h"
 #include "naim/api/auth/login_link_http_service.h"
+#include "naim/control/auth/auth_support_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 

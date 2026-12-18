@@ -1,10 +1,10 @@
 #include "naim/controller/app/controller_plane_component_factory.h"
 
+#include "naim/control/infra/controller_composition_support.h"
+#include "naim/control/scheduler/scheduler_domain_support.h"
 #include "naim/controller/app/controller_component_defaults.h"
 #include "naim/controller/app/controller_plane_support.h"
 #include "naim/controller/app/controller_read_model_support.h"
-#include "naim/control/infra/controller_composition_support.h"
-#include "naim/control/scheduler/scheduler_domain_support.h"
 
 namespace naim::controller {
 

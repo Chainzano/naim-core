@@ -17,24 +17,24 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/core/platform_compat.h"
-#include "naim/state/desired_state_v2_renderer.h"
-#include "naim/state/desired_state_v2_validator.h"
-#include "naim/state/sqlite_store.h"
+#include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/browsing/interaction_browsing_service.h"
+#include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_payload_builder.h"
 #include "naim/control/interaction/interaction_service.h"
-#include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/plane/plane_dashboard_skills_summary_service.h"
-#include "naim/control/skills/knowledge_vault_common_skills.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/control/plane/plane_mutation_service.h"
+#include "naim/control/skills/knowledge_vault_common_skills.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
-#include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/skills/plane_skill_egress_grant_service.h"
 #include "naim/control/skills/plane_skills_service.h"
+#include "naim/core/platform_compat.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/desired_state_v2_renderer.h"
+#include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/sqlite_store.h"
 
 namespace {
 

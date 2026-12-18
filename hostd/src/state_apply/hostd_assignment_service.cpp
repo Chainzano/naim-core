@@ -11,22 +11,22 @@
 #include <stdexcept>
 #include <thread>
 
+#include "naim/core/runtime_http_policy.h"
 #include "naim/host/app/hostd_model_device_admission.h"
 #include "naim/host/app/hostd_training_gpu_lease.h"
 #include "naim/host/backend/local_db_hostd_backend.h"
-#include "naim/core/runtime_http_policy.h"
-#include "naim/planning/compose_renderer.h"
-#include "naim/planning/planner.h"
-#include "naim/runtime/hugging_face_auth.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_store.h"
-#include "naim/state/state_json.h"
 #include "naim/host/state_apply/hostd_assignment_lock.h"
 #include "naim/host/state_apply/hostd_model_library_delete.h"
 #include "naim/host/state_apply/hostd_training_credentials.h"
 #include "naim/host/state_apply/hostd_training_paths.h"
 #include "naim/host/state_apply/hostd_training_storage.h"
 #include "naim/host/state_apply/hostd_training_upload.h"
+#include "naim/planning/compose_renderer.h"
+#include "naim/planning/planner.h"
+#include "naim/runtime/hugging_face_auth.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace naim::hostd {
 

@@ -4,11 +4,11 @@
 #include <set>
 #include <vector>
 
+#include "naim/control/skills/plane_skills_target_resolver.h"
 #include "naim/state/desired_state_v2_model_members.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
-#include "naim/control/skills/plane_skills_target_resolver.h"
 
 namespace naim::controller {
 
