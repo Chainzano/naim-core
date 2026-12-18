@@ -29,15 +29,15 @@ class TrainingService final {
 
   void PumpWorkflows(const std::string& db_path, const std::string& artifacts_root) const;
 
+  // The lock of the Training state. Each Training operation holds it.
+  static std::recursive_mutex& Mutex();
+
  private:
   friend class TrainingControllerChecks;
-  static std::recursive_mutex& Mutex();
   static int EnsureHeldControllerCheck(ControllerStore &store,
                                       const ModelTrainingJobRecord &job,
                                       const std::string &artifacts_root);
 
-  std::optional<HttpResponse> HandleBudgets(const std::string &db_path,
-                                           const HttpRequest &request) const;
   std::optional<HttpResponse>
   HandleCredentials(const std::string &db_path,
                     const HttpRequest &request) const;

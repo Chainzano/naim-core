@@ -1,12 +1,13 @@
+#include "naim/api/training/training_budget_http_service.h"
 #include "naim/control/training/training_budget.h"
-#include "naim/control/training/training_service.h"
+#include "naim/state/sqlite_store.h"
 #include "naim/security/crypto_utils.h"
 
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
 
-int training_budget_service_tests() {
+int training_budget_http_service_tests() {
   using Json = nlohmann::json;
   const auto root =
       std::filesystem::temp_directory_path() /
@@ -43,8 +44,7 @@ int training_budget_service_tests() {
       session.expires_at = "2099-01-01 00:00:00";
       store.InsertAuthSession(session);
     }
-    const naim::controller::ControllerRequestSupport support;
-    const naim::controller::TrainingService service(support);
+    const naim::controller::TrainingBudgetHttpService service;
     const auto request =
         [&](const std::string &method, const std::string &suffix,
             const std::string &username, Json body = Json::object(),
@@ -59,7 +59,7 @@ int training_budget_service_tests() {
             input.headers["cookie"] = "naim.sid=budget-web-" + username;
           if (!origin.empty())
             input.headers["origin"] = origin;
-          const auto result = service.HandleRequest(path, root.string(), input);
+          const auto result = service.TryHandle(path, input);
           check(result.has_value(), "the Training budget API was not routed");
           return *result;
         };

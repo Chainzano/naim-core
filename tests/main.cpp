@@ -85,7 +85,7 @@ int training_report_reuse_tests();
 int training_artifacts_tests();
 int training_workspace_lifecycle_tests();
 int training_operator_release_tests();
-int training_budget_service_tests();
+int training_budget_http_service_tests();
 int hostd_training_storage_tests();
 int hostd_bootstrap_active_model_support_tests();
 int hostd_bootstrap_model_artifact_support_tests();
@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
         {"training_workspace_lifecycle_tests",
          training_workspace_lifecycle_tests},
         {"training_operator_release_tests", training_operator_release_tests},
-        {"training_budget_service_tests", training_budget_service_tests},
+        {"training_budget_http_service_tests", training_budget_http_service_tests},
         {"hostd_training_storage_tests", hostd_training_storage_tests},
         {"assignment_repository_tests", assignment_repository_tests},
         {"browsing_server_tests", browsing_server_tests},
@@ -536,7 +536,7 @@ int main(int argc, char** argv) {
     training_artifacts_tests();
     training_workspace_lifecycle_tests();
     training_operator_release_tests();
-    training_budget_service_tests();
+    training_budget_http_service_tests();
     hostd_training_storage_tests();
     hostd_bootstrap_active_model_support_tests();
     hostd_bootstrap_model_artifact_support_tests();

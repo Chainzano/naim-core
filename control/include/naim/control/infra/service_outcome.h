@@ -6,9 +6,11 @@ namespace naim::controller {
 // HTTP status code of each outcome to the handlers of Naim::Api.
 enum class ServiceOutcome {
   Ok,
+  Created,
   Accepted,
   InvalidRequest,
   Unauthorized,
+  Forbidden,
   NotFound,
   Conflict,
   Unprocessable,

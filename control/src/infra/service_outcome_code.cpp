@@ -6,12 +6,16 @@ int ServiceOutcomeCode::Of(ServiceOutcome outcome) {
   switch (outcome) {
   case ServiceOutcome::Ok:
     return 200;
+  case ServiceOutcome::Created:
+    return 201;
   case ServiceOutcome::Accepted:
     return 202;
   case ServiceOutcome::InvalidRequest:
     return 400;
   case ServiceOutcome::Unauthorized:
     return 401;
+  case ServiceOutcome::Forbidden:
+    return 403;
   case ServiceOutcome::NotFound:
     return 404;
   case ServiceOutcome::Conflict:

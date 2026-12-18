@@ -1540,8 +1540,6 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
     return std::nullopt;
   if (auto response = TrainingControllerLinkRequests::Handle(db_path, request)) return response;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
-  if (auto response = HandleBudgets(db_path, request))
-    return response;
   if (auto response = HandleCredentials(db_path, request))
     return response;
   if (auto response = HandleUploads(db_path, request))
