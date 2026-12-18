@@ -1,7 +1,5 @@
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/infra/controller_time_support.h"
-#include "naim/control/training/training_service.h"
-#include "naim/http/http_message_support.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/security/crypto_utils.h"
 
@@ -188,29 +186,4 @@ nlohmann::json ResolveTrainingCredential(ControllerStore &store,
       "Choose an available Training credential profile.");
 }
 
-std::optional<HttpResponse>
-TrainingService::HandleCredentials(const std::string &db_path,
-                                   const HttpRequest &request) const {
-  const std::string prefix = "/api/v1/training/credentials";
-  if (request.path != prefix && !request.path.starts_with(prefix + "/"))
-    return std::nullopt;
-  try {
-    ControllerStore store(db_path);
-    if (request.path == prefix && request.method == "GET")
-      return BuildJson(200, {{"profiles", TrainingCredentialProfiles(store)}});
-    if (request.path.starts_with(prefix + "/") && request.method == "PUT") {
-      const auto input = naim::controller::HttpMessageSupport::ParseJsonBody(request);
-      if (input.at("id").get<std::string>() !=
-          request.path.substr(prefix.size() + 1))
-        throw std::invalid_argument("The profile ID must match its address.");
-      return BuildJson(
-          200, {{"profile", SaveTrainingCredentialProfile(store, input)}});
-    }
-    return BuildJson(
-        405,
-        {{"message", "Use GET to list credentials or PUT to save a profile."}});
-  } catch (const std::exception &error) {
-    return BuildJson(422, {{"message", error.what()}});
-  }
-}
 } // namespace naim::controller

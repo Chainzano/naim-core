@@ -3,7 +3,6 @@
 #include <optional>
 #include <string>
 
-#include "naim/control/infra/service_result.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
@@ -19,8 +18,6 @@ class TrainingBudgetHttpService final {
 
  private:
   static std::optional<HttpResponse> CheckTransport(const HttpRequest& request);
-  static HttpResponse Reply(const ServiceResult& result);
-  static HttpResponse Reply(int status_code, const std::string& message);
 };
 
 }  // namespace naim::controller

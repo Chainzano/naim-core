@@ -38,9 +38,6 @@ class TrainingService final {
                                       const ModelTrainingJobRecord &job,
                                       const std::string &artifacts_root);
 
-  std::optional<HttpResponse>
-  HandleCredentials(const std::string &db_path,
-                    const HttpRequest &request) const;
   std::optional<HttpResponse> HandleUploads(const std::string& db_path,
                                             const HttpRequest& request) const;
   std::optional<HttpResponse> HandleStorage(const std::string &db_path,

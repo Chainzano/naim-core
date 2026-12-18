@@ -1,5 +1,6 @@
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/training/training_budget_http_service.h"
+#include "naim/api/training/training_credential_http_service.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 
 namespace naim::controller {
@@ -53,6 +54,9 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
     const std::string& default_artifacts_root,
     const HttpRequest& request) const {
   if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request)) {
     return response;
   }
   return service_.HandleRequest(db_path, default_artifacts_root, request);
