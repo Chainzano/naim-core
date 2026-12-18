@@ -34,6 +34,9 @@ class KnowledgeVaultHttpService final {
       const std::string& plane_name);
 
  private:
+  static HttpResponse BuildResultResponse(const ServiceResult& result);
+  static nlohmann::json ParseJsonBody(const HttpRequest& request);
+  static KnowledgeVaultCandidatesQuery CandidatesQuery(const HttpRequest& request);
   static bool StartsWith(const std::string& value, const std::string& prefix);
   static std::string StripPrefix(const std::string& value, const std::string& prefix);
 

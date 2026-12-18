@@ -9,6 +9,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/infra/service_result.h"
+#include "naim/control/knowledge/knowledge_vault_candidates_query.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 #include "naim/knowledge/knowledge_types.h"
@@ -42,12 +44,13 @@ class KnowledgeVaultService final {
       const std::string& db_path,
       const naim::DesiredState& desired_state,
       const std::string& source_label) const;
-  HttpResponse ApplyService(const std::string& db_path, const HttpRequest& request) const;
-  HttpResponse AttachExternalService(
-      const std::string& db_path, const HttpRequest& request) const;
-  HttpResponse StopService(const std::string& db_path, const HttpRequest& request) const;
-  HttpResponse ListCandidates(const std::string& db_path, const HttpRequest& request) const;
-  HttpResponse ElectService(const std::string& db_path, const HttpRequest& request) const;
+  ServiceResult ApplyService(const std::string& db_path, const nlohmann::json& body) const;
+  ServiceResult AttachExternalService(
+      const std::string& db_path, const nlohmann::json& body) const;
+  ServiceResult StopService(const std::string& db_path, const nlohmann::json& body) const;
+  ServiceResult ListCandidates(const std::string& db_path,
+                               const KnowledgeVaultCandidatesQuery& query) const;
+  ServiceResult ElectService(const std::string& db_path, const nlohmann::json& body) const;
   HttpResponse ProxyServiceRequest(
       const std::string& db_path,
       const HttpRequest& request,
@@ -96,7 +99,6 @@ class KnowledgeVaultService final {
       const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr,
       const std::vector<std::string>* protected_scopes = nullptr) const;
   HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
-  static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static std::string DefaultKnowledgeImage();
   static std::string HeaderValue(const HttpRequest& request, const std::string& key);
   std::string SelectStorageNode(const std::string& db_path, const nlohmann::json& request) const;

@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include "naim/control/infra/service_outcome_code.h"
 
 namespace naim::controller {
 bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
@@ -158,6 +161,40 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
 KnowledgeVaultHttpService::KnowledgeVaultHttpService(KnowledgeVaultService service)
     : service_(std::move(service)) {}
 
+HttpResponse KnowledgeVaultHttpService::BuildResultResponse(const ServiceResult& result) {
+  return KnowledgeVaultService::BuildJsonResponse(ServiceOutcomeCode::Of(result.outcome),
+                                                  result.payload);
+}
+
+nlohmann::json KnowledgeVaultHttpService::ParseJsonBody(const HttpRequest& request) {
+  if (request.body.empty()) {
+    return nlohmann::json::object();
+  }
+  const auto parsed = nlohmann::json::parse(request.body, nullptr, false);
+  if (parsed.is_discarded()) {
+    throw std::runtime_error("request body is not valid JSON");
+  }
+  return parsed;
+}
+
+KnowledgeVaultCandidatesQuery KnowledgeVaultHttpService::CandidatesQuery(
+    const HttpRequest& request) {
+  KnowledgeVaultCandidatesQuery query;
+  if (const auto selected = request.query_params.find("service_id");
+      selected != request.query_params.end()) {
+    query.service_id = selected->second;
+  }
+  if (const auto refresh = request.query_params.find("refresh");
+      refresh != request.query_params.end()) {
+    query.refresh = refresh->second == "true" || refresh->second == "1";
+  }
+  if (const auto checkpoint = request.query_params.find("checkpoint_sequence");
+      checkpoint != request.query_params.end()) {
+    query.checkpoint_sequence = checkpoint->second;
+  }
+  return query;
+}
+
 std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
     const std::string& db_path,
     const HttpRequest& request) const {
@@ -174,19 +211,20 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
           status.value("status", "") == "not_found" ? 404 : 200, status);
     }
     if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
-      return service_.ListCandidates(db_path, request);
+      return BuildResultResponse(service_.ListCandidates(db_path, CandidatesQuery(request)));
     }
     if (request.path == std::string(kPrefix) + "/elect" && request.method == "POST") {
-      return service_.ElectService(db_path, request);
+      return BuildResultResponse(service_.ElectService(db_path, ParseJsonBody(request)));
     }
     if (request.path == std::string(kPrefix) + "/apply" && request.method == "POST") {
-      return service_.ApplyService(db_path, request);
+      return BuildResultResponse(service_.ApplyService(db_path, ParseJsonBody(request)));
     }
     if (request.path == std::string(kPrefix) + "/attach" && request.method == "POST") {
-      return service_.AttachExternalService(db_path, request);
+      return BuildResultResponse(
+          service_.AttachExternalService(db_path, ParseJsonBody(request)));
     }
     if (request.path == std::string(kPrefix) + "/stop" && request.method == "POST") {
-      return service_.StopService(db_path, request);
+      return BuildResultResponse(service_.StopService(db_path, ParseJsonBody(request)));
     }
     const std::string suffix = StripPrefix(request.path, kPrefix);
     if (suffix.rfind("/blocks", 0) == 0 ||
