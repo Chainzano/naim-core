@@ -1,9 +1,9 @@
-#include "app/controller_http_service_support.h"
+#include "naim/controller/app/controller_http_service_support.h"
 
-#include "app/controller_composition_support.h"
-#include "auth/auth_http_support.h"
-#include "interaction/interaction_http_support.h"
-#include "interaction/interaction_payload_builder.h"
+#include "naim/control/infra/controller_composition_support.h"
+#include "naim/api/auth/auth_http_support.h"
+#include "naim/api/interaction/interaction_http_support.h"
+#include "naim/control/interaction/interaction_payload_builder.h"
 
 namespace naim::controller::http_service_support {
 

@@ -1,6 +1,6 @@
-#include "app/controller_http_component_factory.h"
+#include "naim/controller/app/controller_http_component_factory.h"
 
-#include "app/controller_http_service_support.h"
+#include "naim/controller/app/controller_http_service_support.h"
 
 namespace naim::controller {
 

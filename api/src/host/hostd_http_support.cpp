@@ -1,0 +1,43 @@
+#include "naim/api/host/hostd_http_support.h"
+
+#include "naim/control/infra/controller_composition_support.h"
+#include "naim/control/infra/controller_time_support.h"
+
+HostdHttpSupport::HostdHttpSupport(
+    naim::controller::HostRegistryEventSink host_registry_event_sink)
+    : host_registry_event_sink_(std::move(host_registry_event_sink)) {}
+
+HttpResponse HostdHttpSupport::build_json_response(
+    int status_code,
+    const nlohmann::json& payload,
+    const std::map<std::string, std::string>& headers) const {
+  // A resumed session can race another client for the same host. Keep the
+  // rejection recoverable; the generic HTTP 500 response hides its cause.
+  if (status_code == 500 &&
+      payload.value("message", std::string{}) ==
+          "stale or replayed host session request") {
+    return naim::controller::composition_support::BuildJsonResponse(
+        409, payload, headers);
+  }
+  return naim::controller::composition_support::BuildJsonResponse(
+      status_code,
+      payload,
+      headers);
+}
+
+std::string HostdHttpSupport::utc_now_sql_timestamp() const {
+  return naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+}
+
+std::string HostdHttpSupport::sql_timestamp_after_seconds(int seconds) const {
+  return naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(seconds);
+}
+
+std::optional<long long> HostdHttpSupport::timestamp_age_seconds(
+    const std::string& value) const {
+  return naim::controller::ControllerTimeSupport::TimestampAgeSeconds(value);
+}
+
+const naim::controller::HostRegistryEventSink& HostdHttpSupport::host_registry_event_sink() const {
+  return host_registry_event_sink_;
+}

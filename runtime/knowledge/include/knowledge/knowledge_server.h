@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "http/controller_http_transport.h"
-#include "http/controller_http_types.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_http_types.h"
 #include "knowledge/knowledge_store.h"
 #include "naim/core/bounded_http_socket.h"
 #include "naim/core/platform_compat.h"

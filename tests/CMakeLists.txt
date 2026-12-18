@@ -1,7 +1,7 @@
 # NAIM test suite.
 #
 # Production code is NOT recompiled here: every test executable links the
-# module libraries (naim-common, naim-controller-core, naim-hostd-core, ...)
+# module libraries (naim-common, naim-control, naim-api, naim-hostd-core, ...)
 # and compiles only its own *_tests.cpp sources. The combined naim-tests
 # binary globs all in-tree *_tests.cpp files; each globbed suite is registered
 # as its own ctest test (the binary filters itself: `naim-tests <suite>`).
@@ -19,6 +19,8 @@ if(NAIM_ENABLE_TESTS)
   # ---------------------------------------------------------------------------
   file(GLOB_RECURSE NAIM_TEST_MODULE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/common/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/control/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/launcher/src/*_tests.cpp"
@@ -33,12 +35,18 @@ if(NAIM_ENABLE_TESTS)
   )
   add_executable(naim-tests main.cpp ${NAIM_TEST_MODULE_SOURCES})
   target_include_directories(
-    naim-tests PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    naim-tests
+    PRIVATE
+      "${CMAKE_BINARY_DIR}/generated"
+      # Shared test support headers (plane_tools_test_support.h).
+      "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(
     naim-tests
     PRIVATE
       naim-common
-      naim-controller-core
+      naim-controller-app
+      naim-api
+      naim-control
       naim-hostd-core
       naim-launcher-core
       naim-webgateway-runtime
@@ -124,7 +132,7 @@ if(NAIM_ENABLE_TESTS)
     add_executable(naim-interaction-dispatch-benchmark EXCLUDE_FROM_ALL
       interaction_dispatch_benchmark.cpp)
     target_include_directories(naim-interaction-dispatch-benchmark PRIVATE
-      "${CMAKE_SOURCE_DIR}/controller/include")
+      "${CMAKE_SOURCE_DIR}/control/include")
     target_link_libraries(naim-interaction-dispatch-benchmark PRIVATE
       nlohmann_json::nlohmann_json CURL::libcurl Threads::Threads)
     add_executable(naim-transfer-benchmark EXCLUDE_FROM_ALL
@@ -216,8 +224,8 @@ if(NAIM_ENABLE_TESTS)
     naim-http-transport-probe
     PRIVATE
       naim-common
-      naim-controller-core
-      naim-controller-http
+      naim-api
+      naim-control
       naim-hostd-core
       naim-interaction-runtime
       naim-office-runtime

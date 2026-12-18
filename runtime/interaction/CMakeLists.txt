@@ -2,7 +2,7 @@
 #
 #   naim-interaction-runtime  interaction runtime server and prompt budgeting.
 #                             The interaction services it drives live in
-#                             naim-controller-core.
+#                             naim-control.
 #   naim-interactiond         thin executable (main.cpp), non-Windows only.
 
 file(GLOB_RECURSE NAIM_INTERACTION_RUNTIME_SOURCES CONFIGURE_DEPENDS
@@ -16,7 +16,7 @@ target_link_libraries(
   naim-interaction-runtime
   PUBLIC
     naim-common
-    naim-controller-core
+    naim-control
 )
 naim_enable_strict_warnings(naim-interaction-runtime)
 

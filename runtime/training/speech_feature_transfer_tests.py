@@ -162,7 +162,7 @@ class FeatureTransferTests(unittest.TestCase):
     def test_manifest_exposes_train_only_cache_and_zero_default_loss(self):
         from executors.speech_manifest import build
         from executor_runtime import validate_manifest
-        text = Path(__file__).resolve().parents[2].joinpath('controller/src/training/training_workflow_catalog.inc').read_text()
+        text = Path(__file__).resolve().parents[2].joinpath('control/src/training/training_workflow_catalog.inc').read_text()
         catalogue = json.loads(text[text.index('(') + 1:text.rindex(')CATALOG')])
         manifest = build('example.invalid/runtime@sha256:' + 'a' * 64, catalogue)
         validate_manifest(manifest)

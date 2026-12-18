@@ -17,9 +17,9 @@
 
 #include <sqlite3.h>
 
-#include "infra/controller_event_service.h"
-#include "infra/controller_print_service.h"
-#include "scheduler/assignment_orchestration_service.h"
+#include "naim/control/infra/controller_event_service.h"
+#include "naim/control/infra/controller_print_service.h"
+#include "naim/control/scheduler/assignment_orchestration_service.h"
 
 namespace {
 

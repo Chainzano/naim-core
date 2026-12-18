@@ -1,8 +1,8 @@
-#include "app/controller_cli.h"
+#include "naim/controller/app/controller_cli.h"
 
 #include <iostream>
 
-#include "web/web_ui_service.h"
+#include "naim/control/web/web_ui_service.h"
 
 namespace naim::controller {
 

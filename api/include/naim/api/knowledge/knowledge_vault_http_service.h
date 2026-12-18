@@ -1,0 +1,43 @@
+#pragma once
+
+#include <optional>
+
+#include "naim/http/controller_http_transport.h"
+#include "naim/http/controller_http_types.h"
+#include "naim/control/knowledge/knowledge_vault_service.h"
+#include "naim/state/models.h"
+
+namespace naim::controller {
+
+class KnowledgeVaultHttpService final {
+ public:
+  explicit KnowledgeVaultHttpService(KnowledgeVaultService service = {});
+  static bool IsReadOnlyRequest(const HttpRequest& request);
+
+  std::optional<HttpResponse> HandleRequest(
+      const std::string& db_path,
+      const HttpRequest& request) const;
+  std::optional<HttpResponse> HandlePlaneRequest(
+      const std::string& db_path,
+      const HttpRequest& request,
+      const naim::DesiredState& desired_state,
+      const std::string& plane_name) const;
+  // The private data of owners (subject memory, skill data) is not open
+  // through the generic Knowledge Vault routes for a caller that is not an
+  // administrator: `owner_scope` is removed, and a protected scope in
+  // `scope_ids` / `scope_id` or a subject memory or skill data id (path or
+  // body) is refused. Returns the refusal, else changes `request` in place.
+  static std::optional<HttpResponse> GuardProtectedKnowledge(HttpRequest* request);
+  static HttpRequest BuildPlaneScopedRequest(
+      const HttpRequest& request,
+      const naim::DesiredState& desired_state,
+      const std::string& plane_name);
+
+ private:
+  static bool StartsWith(const std::string& value, const std::string& prefix);
+  static std::string StripPrefix(const std::string& value, const std::string& prefix);
+
+  KnowledgeVaultService service_;
+};
+
+}  // namespace naim::controller

@@ -1,6 +1,6 @@
-#include "app/controller_component_factory.h"
+#include "naim/controller/app/controller_component_factory.h"
 
-#include "app/controller_component_factory_support.h"
+#include "naim/controller/app/controller_component_factory_support.h"
 
 namespace naim::controller {
 

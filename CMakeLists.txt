@@ -512,8 +512,8 @@ file(READ "${NAIM_MCP_SKILL_ROOT}/references/training.md" NAIM_MCP_TRAINING_CONT
 # Skills Factory stores one content field, so resolve the archive reference here.
 string(REPLACE "[training.md](references/training.md)" "the Training graphs section below"
   NAIM_MCP_SKILL_CONTENT "${NAIM_MCP_SKILL_CONTENT}")
-configure_file(controller/include/skills/mcp_common_skill.h.in
-  "${CMAKE_CURRENT_BINARY_DIR}/generated/skills/mcp_common_skill.h" @ONLY)
+configure_file(control/include/naim/control/skills/mcp_common_skill.h.in
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/naim/control/skills/mcp_common_skill.h" @ONLY)
 
 
 # ---------------------------------------------------------------------------
@@ -524,15 +524,16 @@ configure_file(controller/include/skills/mcp_common_skill.h.in
 # library (static by default; shared when -DBUILD_SHARED_LIBS=ON is passed)
 # and the executables only link it. The dependency tree is:
 #
-#   naim-common
-#   ├─ naim-controller-http ── shared HTTP transport used by the
-#   |   ├─ naim-controller-core ─── naim-controller (exe)
+#   naim-common (types, state, planning, HTTP transport)
+#   ├─ naim-control (domain services of the control node)
+#   |   ├─ naim-api (HTTP API, MCP endpoint)
+#   |   |   └─ naim-controller-app ── naim-controller (exe)
 #   |   ├─ naim-interaction-runtime ─> naim-interactiond (exe)
-#   |   ├─ naim-server-connector-core > naim-server-connector (exe)
-#   |   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
-#   |   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
-#   |   ├─ naim-office-runtime      ─> naim-officed (exe)
-#   |   └─ naim-skills-runtime      ─> naim-skillsd (exe)
+#   |   └─ naim-server-connector-core > naim-server-connector (exe)
+#   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
+#   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
+#   ├─ naim-office-runtime      ─> naim-officed (exe)
+#   ├─ naim-skills-runtime      ─> naim-skillsd (exe)
 #   ├─ naim-hostd-core
 #   |   ├─ naim-hostd (exe)
 #   |   └─ naim-launcher-core ──── naim-node (exe)
@@ -543,6 +544,8 @@ configure_file(controller/include/skills/mcp_common_skill.h.in
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.
 
 add_subdirectory(common)
+add_subdirectory(control)
+add_subdirectory(api)
 add_subdirectory(controller)
 add_subdirectory(hostd)
 add_subdirectory(launcher)

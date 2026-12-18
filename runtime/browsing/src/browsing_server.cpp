@@ -35,8 +35,8 @@
 #include "browsing/cef_support.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
-#include "http/controller_http_server_support.h"
-#include "infra/controller_network_manager.h"
+#include "naim/http/controller_http_server_support.h"
+#include "naim/http/controller_network_manager.h"
 
 namespace naim::browsing {
 

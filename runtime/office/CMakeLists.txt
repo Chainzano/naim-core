@@ -1,8 +1,8 @@
 # Agent office runtime module.
 #
 #   naim-office-runtime       office store, scheduler, orchestrator and HTTP
-#                             server. The shared controller HTTP transport is
-#                             linked from naim-controller-http.
+#                             server. The HTTP transport
+#                             comes from naim-common.
 #   naim-officed              thin executable (main.cpp), non-Windows only.
 #                             It ships in the skills-runtime image.
 
@@ -17,7 +17,6 @@ target_link_libraries(
   naim-office-runtime
   PUBLIC
     naim-common
-    naim-controller-http
   PRIVATE
     nlohmann_json_schema_validator::validator
     unofficial::sqlite3::sqlite3

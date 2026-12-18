@@ -1,13 +1,13 @@
-#include "app/controller_component_factory_support.h"
+#include "naim/controller/app/controller_component_factory_support.h"
 
-#include "app/controller_component_defaults.h"
-#include "app/controller_http_component_factory.h"
-#include "app/controller_plane_component_factory.h"
-#include "app/controller_scheduler_component_factory.h"
-#include "app/controller_read_model_component_factory.h"
-#include "app/controller_composition_support.h"
-#include "app/controller_scheduler_service_builder.h"
-#include "app/controller_main_includes.h"
+#include "naim/controller/app/controller_component_defaults.h"
+#include "naim/controller/app/controller_http_component_factory.h"
+#include "naim/controller/app/controller_plane_component_factory.h"
+#include "naim/controller/app/controller_scheduler_component_factory.h"
+#include "naim/controller/app/controller_read_model_component_factory.h"
+#include "naim/control/infra/controller_composition_support.h"
+#include "naim/controller/app/controller_scheduler_service_builder.h"
+#include "naim/controller/app/controller_main_includes.h"
 
 namespace naim::controller {
 

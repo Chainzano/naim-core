@@ -13,7 +13,7 @@
 #include <string>
 #include <thread>
 
-#include "interaction/provided_context_policy.h"
+#include "naim/control/interaction/provided_context_policy.h"
 #include "office/office_agent_profiler.h"
 #include "office/office_agent_runner.h"
 #include "office/office_config.h"

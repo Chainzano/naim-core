@@ -104,7 +104,7 @@ Program version:
  "author": {"model": "...", "session": "...", "createdIn": "background"}}
 ```
 
-Rules (one copy: `controller/src/skills/skill_version_input.cpp`):
+Rules (one copy: `control/src/skills/skill_version_input.cpp`):
 
 - Program usage has the Markdown heading lines `## When to use`, `## Arguments`, `## Result` and
   `## Limits` (or `## Когда применять`, `## Аргументы`, `## Результат`, `## Ограничения`), at most
@@ -216,7 +216,7 @@ card for each call.
 
 Design: naim-docs `NAIM/Architecture/Program Skills.md`, section "Создание скилла". Plane tools,
 results, progress, notices and the job API: "Skill creation" in `external-inference-contract.md`.
-Code: `controller/src/skills/skill_authoring_service.cpp`.
+Code: `control/src/skills/skill_authoring_service.cpp`.
 
 - Switch: `skills.programs.model_authoring.enabled` (default on). Off: the model gets no creation
   tools and uses only the approved skills of the plane. The controller checks the stored desired
@@ -425,7 +425,7 @@ Runner HTTP API (`runtime/skill-runner/naim_skill_runner/server.py`):
 - The service writes `/tmp/naim-ready` while it listens.
 
 The controller calls the runner with `RunPlaneSkill(db_path, plane, request, timeout_ms)`
-(`controller/include/skills/plane_skill_runner_client.h`): direct on the controller node, else
+(`control/include/naim/control/skills/plane_skill_runner_client.h`): direct on the controller node, else
 through the hostd runtime proxy policy `skill-runner` (`GET /v1/health`, `POST /v1/run`, body at
 most 8 MiB, response timeout 60 s). On the proxy route the controller does not send the token:
 hostd drops any `Authorization` header of the request and adds the token of the `skill-runner`

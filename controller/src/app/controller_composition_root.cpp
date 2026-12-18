@@ -1,10 +1,10 @@
-#include "app/controller_composition_root.h"
+#include "naim/controller/app/controller_composition_root.h"
 
-#include "app/controller_component_factory.h"
-#include "app/controller_component_factory_support.h"
-#include "app/controller_main_includes.h"
-#include "app/controller_read_model_support.h"
-#include "app/controller_serve_support.h"
+#include "naim/controller/app/controller_component_factory.h"
+#include "naim/controller/app/controller_component_factory_support.h"
+#include "naim/controller/app/controller_main_includes.h"
+#include "naim/controller/app/controller_read_model_support.h"
+#include "naim/controller/app/controller_serve_support.h"
 
 namespace naim::controller {
 

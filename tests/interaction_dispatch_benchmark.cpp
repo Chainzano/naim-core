@@ -1,4 +1,4 @@
-#include "interaction/interaction_dispatch_queue.h"
+#include "naim/control/interaction/interaction_dispatch_queue.h"
 #include <array>
 #include <chrono>
 #include <curl/curl.h>

@@ -1,13 +1,13 @@
 #include "app/hostd_runtime_http_proxy.h"
-#include "http/controller_http_transport.h"
-#include "http/controller_http_server.h"
-#include "http/scoped_interaction_client_cancellation.h"
-#include "interaction/interaction_dispatch_policy.h"
-#include "interaction/interaction_dispatch_registry.h"
+#include "naim/http/controller_http_transport.h"
+#include "naim/api/http/controller_http_server.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
+#include "naim/control/interaction/interaction_dispatch_policy.h"
+#include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "interaction/interaction_prompt_budget.h"
 #include "naim/security/crypto_utils.h"
-#include "skills/plane_skills_target_resolver.h"
-#include "voice/plane_voice_service.h"
+#include "naim/control/skills/plane_skills_target_resolver.h"
+#include "naim/control/voice/plane_voice_service.h"
 
 #include <iostream>
 #include <atomic>

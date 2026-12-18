@@ -54,7 +54,7 @@ class DecoderAuditTests(unittest.TestCase):
     def test_registered_action_uses_only_development_and_has_no_elapsed_limit(self):
         from executor_runtime import validate_manifest
         from executors.speech_manifest import build
-        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        text = Path(__file__).resolve().parents[2].joinpath("control/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
         manifest = build("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
         validate_manifest(manifest)

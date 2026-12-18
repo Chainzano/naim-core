@@ -16,7 +16,7 @@ test("opening the editor stops hidden history and job streams, and History refre
     if (path.endsWith("/training/jobs/saved-job")) return json({ job });
     if (/\/saved-job\/(metrics|logs|events)$/.test(path)) return json({ events: [] });
     if (path.endsWith("/training/blocks")) {
-      const source = await readFile(new URL("../../../controller/src/training/training_workflow_catalog.inc", import.meta.url), "utf8");
+      const source = await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc", import.meta.url), "utf8");
       return json(JSON.parse(source.slice(source.indexOf("(") + 1, source.lastIndexOf(")CATALOG"))));
     }
     return json({ items: [], nodes: [], jobs: [], observations: [], events: [], plans: [], drafts: [], artifacts: [], datasets: [], models: [] });
@@ -52,7 +52,7 @@ test("an open graph uses one snapshot and does not load editor resources", async
     if (path.endsWith("/selected-graph/snapshot")) { snapshots++;return json({run}); }
     if (/\/training\/(resources|drafts)$/.test(path)) { editorRequests++; return json({}); }
     if (path.endsWith("/training/blocks")) {
-      const source=await readFile(new URL("../../../controller/src/training/training_workflow_catalog.inc",import.meta.url),"utf8");
+      const source=await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc",import.meta.url),"utf8");
       return json(JSON.parse(source.slice(source.indexOf("(")+1,source.lastIndexOf(")CATALOG"))));
     }
     return json({items:[],nodes:[],jobs:[],observations:[],events:[],plans:[],drafts:[],artifacts:[],datasets:[],models:[]});

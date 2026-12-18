@@ -9,8 +9,8 @@
 #include <stdexcept>
 #include <thread>
 
-#include "http/controller_http_server_support.h"
-#include "infra/controller_network_manager.h"
+#include "naim/http/controller_http_server_support.h"
+#include "naim/http/controller_network_manager.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
 #include "office/office_api_error.h"
