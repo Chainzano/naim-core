@@ -205,13 +205,10 @@ int training_report_reuse_tests() {
   store.UpsertModelTrainingJob(source);
   ControllerRequestSupport support;
   TrainingService service(support);
-  HttpRequest request;
-  request.method = "GET";
-  request.path = "/api/v1/training/runs/cached-run";
-  const auto response =
-      service.HandleRequest(store.db_path(), root.string(), request);
-  check(response && response->status_code == 200 &&
-            Json::parse(response->body).at("run").at("status") == "completed",
+  const auto response = service.ReadRun(
+      TrainingCaller::Component("training.report-reuse-tests"), store.db_path(), "cached-run");
+  check(response.outcome == ServiceOutcome::Ok &&
+            response.payload.at("run").at("status") == "completed",
         "report reuse still depended on the source job's live status");
   return 0;
 }

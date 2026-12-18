@@ -97,6 +97,40 @@ class TrainingService final {
                              const std::string& kind,
                              const std::map<std::string, std::string>& query) const;
 
+  // The Training run operations. They check the access of the caller in the
+  // same way as the job operations. They do not check the owner of the run.
+
+  // training.runs: query field view. The list includes the independent jobs.
+  ServiceResult ListRuns(const TrainingCaller& caller,
+                         const std::string& db_path,
+                         const std::map<std::string, std::string>& query) const;
+  // training.run.create
+  ServiceResult CreateRun(const TrainingCaller& caller,
+                          const std::string& db_path,
+                          const nlohmann::json& body) const;
+  // training.run.read
+  ServiceResult ReadRun(const TrainingCaller& caller,
+                        const std::string& db_path,
+                        const std::string& id) const;
+  // training.run.rename: body field output_name.
+  ServiceResult RenameRun(const TrainingCaller& caller,
+                          const std::string& db_path,
+                          const std::string& id,
+                          const nlohmann::json& body) const;
+  // training.run.stage.update: body fields job_id, status and result.
+  ServiceResult UpdateRunStage(const TrainingCaller& caller,
+                               const std::string& db_path,
+                               const std::string& id,
+                               const std::string& key,
+                               const nlohmann::json& body) const;
+  // training.stop, training.resume, training.run.hide and training.run.fail
+  // (action stop, resume, hide or fail). Only fail reads the body: message.
+  ServiceResult ControlRun(const TrainingCaller& caller,
+                           const std::string& db_path,
+                           const std::string& id,
+                           const std::string& action,
+                           const nlohmann::json& body) const;
+
   // The Conflict result when a request caller changes a controller check job
   // (an ID that starts with "rc-"), else nothing.
   static std::optional<ServiceResult> RejectControllerCheckChange(const std::string& job_id);
@@ -125,8 +159,10 @@ class TrainingService final {
                                  bool summary = false) const;
   nlohmann::json WorkflowResources(ControllerStore &store) const;
   static ServiceResult Result(ServiceOutcome outcome, nlohmann::json payload);
-  std::optional<HttpResponse> HandleRuns(const std::string &db_path,
-                                         const HttpRequest &request) const;
+  // Saves a changed run and returns its state.
+  ServiceResult SaveRun(ControllerStore& store,
+                        ModelTrainingRunRecord& record,
+                        nlohmann::json& run) const;
   const ControllerRequestSupport& request_support_;
 };
 

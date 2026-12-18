@@ -2949,11 +2949,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
       continue;
     if (raw.contains("mcp_key_id") && raw.value("control", std::string{}) == "running" &&
         !McpKeys(db_path).CanTrainRun(record.id)) {
-      HttpRequest stop;
-      stop.method = "POST";
-      stop.path = "/api/v1/training/runs/" + record.id + "/stop";
-      stop.body = "{}";
-      HandleRuns(db_path, stop);
+      ControlRun(TrainingCaller::Component("training.workflow"), db_path, record.id, "stop",
+                 Json::object());
       continue;
     }
     db.Renew();
