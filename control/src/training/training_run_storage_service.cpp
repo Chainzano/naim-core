@@ -183,9 +183,10 @@ ServiceResult TrainingRunStorageService::Run(const AuthCredentials& caller,
         owned.run.value("operator", json::object()).value("user_id", 0) != owned.user.id) {
       return not_found;
     }
-    if (auto denied = TrainingAccess::Check(store, caller, TrainingAccess::Need::Read);
-        denied && !change) {
-      return *denied;
+    if (!change) {
+      if (auto denied = TrainingAccess::Check(store, caller, TrainingAccess::Need::Read)) {
+        return *denied;
+      }
     }
     return operation(store, owned);
   } catch (const std::exception& error) {

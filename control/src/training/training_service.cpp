@@ -1395,6 +1395,8 @@ ServiceResult TrainingService::UpdateRunStage(const TrainingCaller& caller,
       return *refused;
     if (auto refused = ownership.RefuseStageJobs(body))
       return *refused;
+    // This also updates the state of the active jobs of the run.
+    BuildRunPayload(store, *record);
     auto it = std::find_if(
         run["stages"].begin(), run["stages"].end(),
         [&](const json &stage) { return stage.at("key") == key; });
@@ -1784,12 +1786,12 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto denied = TrainingAccess::Check(db_path, caller, TrainingAccess::Need::TrainingChange))
     return *denied;
-  {
-    ControllerStore store(db_path);
-    if (auto refused = TrainingOwnership(store, caller).RefuseNewJob(body))
-      return *refused;
-  }
   try {
+    {
+      ControllerStore store(db_path);
+      if (auto refused = TrainingOwnership(store, caller).RefuseNewJob(body))
+        return *refused;
+    }
     ModelTrainingJobRecord job;
     job.id = ReadString(body, "id");
     if (job.id.empty()) {
