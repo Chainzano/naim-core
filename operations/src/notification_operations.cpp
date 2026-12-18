@@ -38,7 +38,6 @@ std::vector<Operation> NotificationOperations::List() {
        .path = "/api/v1/me/notifications/email/test",
        .description = "Send a test email.",
        .apply = true,
-       .body = true,
        .mcp_exclusion = McpExclusion::kNoModule},
   };
 }

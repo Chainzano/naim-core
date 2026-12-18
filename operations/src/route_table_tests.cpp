@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -55,8 +57,13 @@ void TestMatch() {
               "/api/v1/hostd/assignments/{id}/{action}", {{"id", "7"}, {"action", "applied"}});
   // The exact path has only POST. The request is not DELETE {id}.
   ExpectRoute("DELETE", "/api/v1/auth/login-links/redeem", "");
-  for (const auto* path : {"", "/", "/api/v1/planes/", "/api/v1/planes//start", "/api/v1/unknown",
-                           "/api/v1/planes/a/nested/start", "/api/v1/auth/users/3/"}) {
+  // The API does not decode a path, so "%2F" does not divide it.
+  ExpectRoute("GET", "/api/v1/planes/a%2Fstart", "/api/v1/planes/{id}", {{"id", "a%2Fstart"}});
+  ExpectRoute("DELETE", "/api/v1/planes/a%2F..%2Fb", "/api/v1/planes/{id}",
+              {{"id", "a%2F..%2Fb"}});
+  for (const auto* path : {"", "/", "xapi/v1/planes", "/api/v1/planes/", "/api/v1/planes//start",
+                           "/api/v1/unknown", "/api/v1/planes/a/nested/start",
+                           "/api/v1/auth/users/3/"}) {
     ExpectRoute("GET", path, "");
   }
   Expect(RouteTable::Instance().Methods("/api/v1/auth/login-links/redeem") ==
@@ -71,6 +78,8 @@ void TestForwardedPrefix() {
   ExpectRoute("GET", "/api/v1/planes/a/office", office, {{"id", "a"}, {"path", ""}});
   ExpectRoute("PUT", "/api/v1/planes/a/office/goals//1/", office,
               {{"id", "a"}, {"path", "/goals//1/"}});
+  ExpectRoute("GET", "/api/v1/planes/a/office/x%2Fy%20z/", office,
+              {{"id", "a"}, {"path", "/x%2Fy%20z/"}});
   ExpectRoute("GET", "/api/v1/planes/a/office/stream", "/api/v1/planes/{id}/office/stream",
               {{"id", "a"}});
   // The exact path does not have the method, so the office gets the request.
@@ -78,9 +87,10 @@ void TestForwardedPrefix() {
               {{"id", "a"}, {"path", "/stream"}});
 }
 
-// A request of the recorded matrix that the API serves must have a route, and
-// the API must not refuse the method of a route in the table.
-void TestRecordedAnswers() {
+// Gives each request of the recorded matrix to the check.
+void ForEachRecordedAnswer(
+    const std::function<void(const nlohmann::json&, const std::string&, const std::string&)>&
+        check) {
   std::size_t requests = 0;
   for (const auto* group : {"auth", "interaction", "keys", "knowledge", "library", "mesh",
                             "nodes", "office", "planes", "system", "training"}) {
@@ -94,16 +104,69 @@ void TestRecordedAnswers() {
       ++requests;
       const auto request = step.at("request").get<std::string>();
       const auto space = request.find(' ');
-      const int status = step.at("status");
-      const auto match = RouteTable::Instance().Match(
-          request.substr(0, space),
-          request.substr(space + 1, request.find('?') - space - 1));
-      Expect(match || status >= 300, request + " has no route");
-      Expect(!match || match->route->method == "*" || status != 405,
-             request + " has a route, but the API refuses the method");
+      check(step, request.substr(0, space),
+            request.substr(space + 1, request.find('?') - space - 1));
     }
   }
-  Expect(requests > 1000, "the recorded answers are not complete");
+  Expect(requests > 10000, "the recorded answers are not complete");
+}
+
+// A request that a handler answers must have a route, and the API must not
+// refuse the method of a route in the table.
+void TestRecordedAnswers() {
+  ForEachRecordedAnswer([](const auto& step, const auto& method, const auto& path) {
+    const int status = step.at("status");
+    const bool refused = status == 401 || status == 403 || status == 404 || status == 405;
+    // A handler checks other data before it refuses these requests. They never
+    // have a result: a wrong method, no app name, an extra part, no executor id.
+    const bool malformed = path.contains("/subjects/memory") || path.ends_with("/apps") ||
+                           path.contains("/nested/") || path == "/api/v1/training/executors";
+    const auto match = RouteTable::Instance().Match(method, path);
+    Expect(match || refused || (malformed && status >= 400),
+           method + " " + path + " has no route");
+    Expect(!match || match->route->method == "*" || status != 405,
+           method + " " + path + " has a route, but the API refuses the method");
+  });
+}
+
+// The answers for access keys must agree with the scopes of the operations.
+void TestRecordedKeyAccess() {
+  // The scopes of the keys in tests/api_routes/controller_fixture.py.
+  const std::map<std::string, std::set<std::string>> keys{
+      {"reader-key", {"controller:read"}},
+      {"plane-key", {"plane:access"}},
+      {"writer-key",
+       {"controller:read", "model-library:write", "planes:write", "training:write", "hostd:write",
+        "knowledge:read", "knowledge:write", "knowledge:delete", "skills:write", "plane:access"}},
+  };
+  std::size_t opened = 0;
+  std::size_t closed = 0;
+  ForEachRecordedAnswer([&](const auto& step, const auto& method, const auto& path) {
+    const auto key = keys.find(step.at("caller").template get<std::string>());
+    const auto match = RouteTable::Instance().Match(method, path);
+    // Below a forwarded prefix the scope depends on the rest of the path. The
+    // Maglev routes need a plane header that the recorded requests do not have.
+    if (key == keys.end() || !match || match->route->exempt || match->route->method == "*" ||
+        path.starts_with("/api/v1/maglev/")) {
+      return;
+    }
+    const int status = step.at("status");
+    const auto& operation = *match->route->operations.front();
+    const auto has = [&](const std::string& scope) {
+      return scope == "*" || key->second.contains(scope);
+    };
+    if (std::ranges::none_of(operation.scopes, has)) {
+      // A run that the caller cannot see gives 404.
+      Expect(status == 401 || status == 403 || status == 404,
+             operation.name + " does not name the scope that opened it for " + key->first);
+      ++closed;
+    } else if (std::ranges::all_of(operation.scopes, has)) {
+      Expect(status != 401 && status != 403,
+             operation.name + " names a scope that does not open it for " + key->first);
+      ++opened;
+    }
+  });
+  Expect(opened > 50 && closed > 50, "the recorded answers do not check the scopes");
 }
 
 }  // namespace
@@ -113,6 +176,7 @@ int route_table_tests() {
   TestMatch();
   TestForwardedPrefix();
   TestRecordedAnswers();
+  TestRecordedKeyAccess();
   std::cout << "route_table_tests passed\n";
   return 0;
 }

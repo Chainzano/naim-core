@@ -12,7 +12,8 @@ struct McpExclusion final {
       "The permissions of an MCP key have no module for this operation.";
   static constexpr const char* kNoSchema =
       "The operation has no reviewed input schema for MCP clients.";
-  static constexpr const char* kStream = "An MCP call has one answer. It cannot keep a stream open.";
+  static constexpr const char* kStream =
+      "An MCP call has one answer. It cannot keep a stream open.";
   static constexpr const char* kTransfer = "The operation moves files, not JSON.";
 };
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -26,12 +27,36 @@ void TestEachOperationIsUnique() {
     Expect(operation.path.starts_with("/api/v1/"), operation.name + " has a wrong path");
     Expect(OperationRegistry::Find(operation.name) == &operation,
            "cannot find " + operation.name);
-    Expect(operation.method != "GET" || (!operation.apply && !operation.body),
-           operation.name + " changes data with GET");
+    Expect(operation.method != "GET" || !operation.body, operation.name + " has a body with GET");
     Expect(operation.body || (operation.fields.empty() && !operation.revision),
            operation.name + " has body fields but no body");
   }
   Expect(OperationRegistry::Find("planes.unknown") == nullptr, "found an unknown operation");
+}
+
+// MCP gives an operation without "apply" to keys that can only read.
+void TestWritesAreMarked() {
+  const std::set<std::string> read_with_body{
+      "knowledge.search",
+      "knowledge.context",
+      "knowledge.graph.overview",
+      "knowledge.graph.neighborhood",
+      "knowledge.route",
+      "models.deletion.status",
+      "storage.browse",
+      "training.cleanup.status",
+      "training.storage.status",
+      "training.preflight",
+      "training.runs.compare",
+      "bundles.validate",
+      "bundles.preview",
+      "chat.prepare",
+      "chat.memory.search",
+  };
+  for (const auto& operation : OperationRegistry::All()) {
+    const bool reads = operation.method == "GET" || read_with_body.contains(operation.name);
+    Expect(operation.apply != reads, operation.name + " has a wrong apply flag");
+  }
 }
 
 void TestMcpOperations() {
@@ -41,8 +66,12 @@ void TestMcpOperations() {
     Expect(!operation.path.contains("{path*}") || !operation.mcp_exclusion.empty(),
            operation.name + " is a forwarded prefix, so MCP cannot offer it");
   }
-  Expect(OperationRegistry::Find("planes.start")->mcp_exclusion.empty(),
-         "MCP must offer planes.start");
+  // A new operation for MCP clients needs a review of its input schema and of
+  // the module that permits it. Then change this number.
+  Expect(std::ranges::count_if(OperationRegistry::All(), [](const auto& operation) {
+           return operation.mcp_exclusion.empty();
+         }) == 80,
+         "the number of MCP operations is not the reviewed number");
 }
 
 void TestInputSchema() {
@@ -64,6 +93,7 @@ void TestInputSchema() {
 
 int operation_registry_tests() {
   TestEachOperationIsUnique();
+  TestWritesAreMarked();
   TestMcpOperations();
   TestInputSchema();
   std::cout << "operation_registry_tests passed\n";

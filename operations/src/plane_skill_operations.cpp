@@ -43,7 +43,6 @@ std::vector<Operation> PlaneSkillOperations::List() {
        .path = "/api/v1/planes/{id}/skills/{skill_id}/attach",
        .description = "Add a skill from the Skills Factory to a plane.",
        .apply = true,
-       .body = true,
        .scopes = {"plane:access"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "planes.skills.package",

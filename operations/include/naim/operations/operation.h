@@ -10,8 +10,10 @@ namespace naim::operations {
 
 // One capability of the platform and its HTTP route.
 struct Operation {
-  // "<module>.<action>", for example "planes.start".
+  // For example "planes.start".
   std::string name;
+  // An MCP key has permissions for each module. The name can start with
+  // another word: storage.policy.read is in the module "training".
   std::string module;
   // "*": all methods.
   std::string method;
@@ -30,8 +32,9 @@ struct Operation {
   // Text for the argument {id}.
   std::string id_help = {};
   // For information: the access key scopes that the handler of the route asks
-  // for. "*": each key. Empty: no access key opens the route. The handler
-  // checks the access and the combination of the scopes, not this table.
+  // for. "*": each key, also for a public route. Empty: no access key opens
+  // the route. The handler checks the access and the combination of the
+  // scopes, not this table.
   std::vector<std::string> scopes = {};
   // true: the answer is a stream of server-sent events.
   bool stream = false;

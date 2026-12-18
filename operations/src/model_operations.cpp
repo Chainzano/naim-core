@@ -170,6 +170,7 @@ std::vector<Operation> ModelOperations::List() {
        .path = "/api/v1/model-library/jobs",
        .description = "Delete a model job.",
        .apply = true,
+       .body = true,
        .scopes = {"model-library:write"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "models.huggingface.save",

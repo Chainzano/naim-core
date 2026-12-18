@@ -92,6 +92,9 @@ std::vector<std::string_view> RouteTable::Split(std::string_view path) {
 }
 
 std::optional<std::string> RouteTable::Rank(std::string_view pattern, std::string_view path) {
+  if (!path.starts_with('/')) {
+    return std::nullopt;
+  }
   const auto expected = Split(pattern);
   const auto parts = Split(path);
   std::string rank;

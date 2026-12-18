@@ -17,7 +17,6 @@ std::vector<Operation> EventOperations::List() {
        .method = "GET",
        .path = "/api/v1/events/stream",
        .description = "Stream the event log.",
-       .scopes = {"controller:read"},
        .stream = true,
        .mcp_exclusion = McpExclusion::kStream},
   };
