@@ -1,0 +1,24 @@
+#pragma once
+
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+#include "naim/operations/operation.h"
+
+namespace naim::operations {
+
+// The JSON Schema of the arguments of an operation: the path arguments, "body"
+// and "query".
+class OperationInputSchema final {
+ public:
+  static nlohmann::json Of(const Operation& operation);
+  // The names of the arguments in a path, in their order.
+  static std::vector<std::string> PathArguments(const std::string& path);
+
+ private:
+  static nlohmann::json Body(const Operation& operation);
+  static nlohmann::json Field(const OperationField& field);
+};
+
+}  // namespace naim::operations

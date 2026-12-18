@@ -7,6 +7,7 @@
 #include "naim/control/training/training_budget.h"
 #include "naim/http/http_message_support.h"
 #include "naim/http/http_request_reader.h"
+#include "naim/operations/operation_registry.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -136,27 +137,20 @@ Json Discover(const Json &key, const Json &input, bool description) {
   const auto module = input.value("module", std::string{});
   const auto query = input.value("query", std::string{});
   const auto operation = input.value("operation", std::string{});
-  for (auto item : McpOperationCatalog()) {
-    if (!McpOperationAllowed(key, item))
+  for (const auto &candidate : operations::OperationRegistry::All()) {
+    if (!McpOperationAllowed(key, candidate))
       continue;
-    if (!module.empty() && item.at("module") != module)
+    if (!module.empty() && candidate.module != module)
       continue;
-    if (!operation.empty() && item.at("id") != operation)
+    if (!operation.empty() && candidate.name != operation)
       continue;
-    if (!query.empty() &&
-        item.at("id").get<std::string>().find(query) == std::string::npos &&
-        item.at("description").get<std::string>().find(query) ==
-            std::string::npos)
+    if (!query.empty() && candidate.name.find(query) == std::string::npos &&
+        candidate.description.find(query) == std::string::npos)
       continue;
-    if (description) {
-      item.erase("path");
-      item.erase("method");
-    } else
-      item = {{"id", item.at("id")},
-              {"module", item.at("module")},
-              {"manage", item.at("manage")},
-              {"description", item.at("description")}};
-    items.push_back(item);
+    auto item = McpOperationDescription(candidate);
+    if (!description)
+      item.erase("input_schema");
+    items.push_back(std::move(item));
   }
   if (description && items.empty())
     throw std::out_of_range(
@@ -206,15 +200,12 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       if (tool != "naim_read" && tool != "naim_apply")
         return Reply(422, {{"code", "unknown_tool"}});
       const std::string name = input.at("operation");
-      const auto catalog = McpOperationCatalog();
-      const auto found =
-          std::find_if(catalog.begin(), catalog.end(),
-                       [&](const Json &item) { return item.at("id") == name; });
-      if (found == catalog.end() || !McpOperationAllowed(key, *found)) {
+      const auto *found = operations::OperationRegistry::Find(name);
+      if (!found || !McpOperationAllowed(key, *found)) {
         keys.Audit(key.at("id"), name, "", 403);
         return Reply(403, {{"code", "operation_forbidden"}});
       }
-      const bool manage = found->at("manage");
+      const bool manage = found->apply;
       if ((tool == "naim_apply") != manage)
         return Reply(422,
                      {{"code", "use_read_or_apply_for_the_operation_kind"}});

@@ -21,6 +21,7 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/common/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/http/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/control/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/operations/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
@@ -60,6 +61,7 @@ if(NAIM_ENABLE_TESTS)
       naim-http
       naim-controller-app
       naim-api
+      naim-operations
       naim-control
       naim-hostd-core
       naim-launcher-core
