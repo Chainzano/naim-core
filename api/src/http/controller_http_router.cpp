@@ -547,11 +547,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                  [](unsigned char ch) { return std::isxdigit(ch) != 0; }))) {
           return respond(400, "invalid_cursor");
         }
-        HttpRequest upstream;
-        const auto service_id = resolution.desired_state.knowledge.has_value()
+        KnowledgeVaultRequest upstream;
+        upstream.service_id = resolution.desired_state.knowledge.has_value()
             ? resolution.desired_state.knowledge->service_id : std::string{};
-        upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
-        upstream.headers["Content-Type"] = "application/json";
+        upstream.content_type = "application/json";
         upstream.method = "POST";
         upstream.body = json{{"plane_id", plane_name}, {"list_all", true},
                              {"scope_ids", json::array({principal->owner_kind})},
@@ -586,11 +585,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                  {"complete", complete}}, {});
       }
       const std::string block_id = id_prefix + naim::ComputeSha256Hex(key);
-      HttpRequest upstream;
-      const auto service_id = resolution.desired_state.knowledge.has_value()
+      KnowledgeVaultRequest upstream;
+      upstream.service_id = resolution.desired_state.knowledge.has_value()
           ? resolution.desired_state.knowledge->service_id : std::string{};
-      upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
-      upstream.headers["Content-Type"] = "application/json";
+      upstream.content_type = "application/json";
       std::string upstream_path;
       if (searching) {
         if (!payload.contains("query") || !payload.at("query").is_string()) {
@@ -1623,16 +1621,16 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                 return deps_.build_json_response(
                     400, json{{"status", "invalid_client_sync_request"}}, {});
               }
-              // The runtime authority header is supplied only after this check.
-              // Public callers cannot set it through the proxy header allowlist.
+              // The service adds the runtime authority header only from `access`.
+              // KnowledgeVaultRequest has no field for a header of the caller.
               payload.erase("expected_sync_identity");
               if (exporting) payload.erase("protocol_version");
-              HttpRequest internal;
+              KnowledgeVaultRequest internal;
               internal.method = "POST";
               internal.body = payload.dump();
-              internal.headers["Content-Type"] = "application/json";
-              internal.query_params["service_id"] = desired->knowledge.has_value() &&
-                  !desired->knowledge->service_id.empty() ? desired->knowledge->service_id : "kv_default";
+              internal.content_type = "application/json";
+              internal.service_id = desired->knowledge.has_value()
+                  ? desired->knowledge->service_id : std::string{};
               return KnowledgeVaultService{}.ProxyServiceRequest(
                   db_path_, internal, exporting ? "/v1/client-sync/export" : "/v1/client-sync/push",
                   10000, access);

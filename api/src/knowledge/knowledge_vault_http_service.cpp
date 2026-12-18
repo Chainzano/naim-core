@@ -7,7 +7,8 @@
 #include <string_view>
 #include <utility>
 
-#include "naim/control/infra/service_outcome_code.h"
+#include "naim/api/knowledge/knowledge_vault_http_reply.h"
+#include "naim/api/knowledge/knowledge_vault_request_reader.h"
 
 namespace naim::controller {
 bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
@@ -125,7 +126,7 @@ bool NamesPrivateId(const nlohmann::json& body) {
 std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
     HttpRequest* request) {
   const auto refuse = [](const std::string& message) {
-    return KnowledgeVaultService::BuildJsonResponse(
+    return KnowledgeVaultHttpReply::Payload(
         403, nlohmann::json{{"status", "forbidden"},
                             {"code", "protected_knowledge"},
                             {"message", message}});
@@ -160,11 +161,6 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
 
 KnowledgeVaultHttpService::KnowledgeVaultHttpService(KnowledgeVaultService service)
     : service_(std::move(service)) {}
-
-HttpResponse KnowledgeVaultHttpService::BuildResultResponse(const ServiceResult& result) {
-  return KnowledgeVaultService::BuildJsonResponse(ServiceOutcomeCode::Of(result.outcome),
-                                                  result.payload);
-}
 
 nlohmann::json KnowledgeVaultHttpService::ParseJsonBody(const HttpRequest& request) {
   if (request.body.empty()) {
@@ -207,24 +203,24 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
       const auto selected = request.query_params.find("service_id");
       const auto status = service_.BuildStatus(
           db_path, selected == request.query_params.end() ? "kv_default" : selected->second);
-      return KnowledgeVaultService::BuildJsonResponse(
+      return KnowledgeVaultHttpReply::Payload(
           status.value("status", "") == "not_found" ? 404 : 200, status);
     }
     if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
-      return BuildResultResponse(service_.ListCandidates(db_path, CandidatesQuery(request)));
+      return KnowledgeVaultHttpReply::Of(service_.ListCandidates(db_path, CandidatesQuery(request)));
     }
     if (request.path == std::string(kPrefix) + "/elect" && request.method == "POST") {
-      return BuildResultResponse(service_.ElectService(db_path, ParseJsonBody(request)));
+      return KnowledgeVaultHttpReply::Of(service_.ElectService(db_path, ParseJsonBody(request)));
     }
     if (request.path == std::string(kPrefix) + "/apply" && request.method == "POST") {
-      return BuildResultResponse(service_.ApplyService(db_path, ParseJsonBody(request)));
+      return KnowledgeVaultHttpReply::Of(service_.ApplyService(db_path, ParseJsonBody(request)));
     }
     if (request.path == std::string(kPrefix) + "/attach" && request.method == "POST") {
-      return BuildResultResponse(
+      return KnowledgeVaultHttpReply::Of(
           service_.AttachExternalService(db_path, ParseJsonBody(request)));
     }
     if (request.path == std::string(kPrefix) + "/stop" && request.method == "POST") {
-      return BuildResultResponse(service_.StopService(db_path, ParseJsonBody(request)));
+      return KnowledgeVaultHttpReply::Of(service_.StopService(db_path, ParseJsonBody(request)));
     }
     const std::string suffix = StripPrefix(request.path, kPrefix);
     if (suffix.rfind("/blocks", 0) == 0 ||
@@ -250,13 +246,14 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
         suffix.rfind("/graph-overview", 0) == 0 ||
         suffix.rfind("/graph-neighborhood", 0) == 0 ||
         suffix.rfind("/catalog", 0) == 0) {
-      return service_.ProxyServiceRequest(db_path, request, "/v1" + suffix);
+      return service_.ProxyServiceRequest(db_path, KnowledgeVaultRequestReader::From(request),
+                                          "/v1" + suffix);
     }
-    return KnowledgeVaultService::BuildJsonResponse(
+    return KnowledgeVaultHttpReply::Payload(
         404,
         nlohmann::json{{"status", "not_found"}, {"message", "knowledge vault route not found"}});
   } catch (const std::exception& error) {
-    return KnowledgeVaultService::BuildJsonResponse(
+    return KnowledgeVaultHttpReply::Payload(
         500,
         nlohmann::json{{"status", "internal_error"}, {"message", error.what()}});
   }

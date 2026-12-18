@@ -197,16 +197,15 @@ InteractionHttpService::ResolveRequestKnowledge(
   }
   const auto& body = context_request.body;
   const auto& retrieval_trace = context_request.trace;
-  HttpRequest proxy_request;
+  naim::controller::KnowledgeVaultRequest proxy_request;
   proxy_request.method = "POST";
-  proxy_request.path = "/api/v1/knowledge-vault/context";
-  proxy_request.headers["Content-Type"] = "application/json";
+  proxy_request.content_type = "application/json";
   proxy_request.body = body.dump();
   const auto finish_activity = [&](const std::vector<std::string>& block_ids, const std::string& outcome) {
     try {
-      HttpRequest included;
+      naim::controller::KnowledgeVaultRequest included;
       included.method = "POST";
-      included.headers["Content-Type"] = "application/json";
+      included.content_type = "application/json";
       included.body = nlohmann::json{{"block_ids", block_ids}, {"outcome", outcome}}.dump();
       (void)naim::controller::KnowledgeVaultService().ProxyRetrievalRequest(resolution.db_path,
           included, "/v1/retrieval-context-included", 250, retrieval_trace);

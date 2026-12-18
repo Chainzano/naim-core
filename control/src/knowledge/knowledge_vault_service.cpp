@@ -21,7 +21,6 @@
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/model/model_library_node_placement.h"
-#include "naim/http/controller_http_server_support.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -242,10 +241,20 @@ nlohmann::json BuildHeaderArray(const std::map<std::string, std::string>& header
   return result;
 }
 
+// An answer that the service gives without an answer of the runtime.
+HttpResponse LocalAnswer(int status_code, const nlohmann::json& payload) {
+  HttpResponse response;
+  response.status_code = status_code;
+  response.content_type = "application/json";
+  response.body = payload.dump();
+  response.headers["Cache-Control"] = "no-store";
+  return response;
+}
+
 HttpResponse ParseHostdProxyResponsePayload(const nlohmann::json& progress) {
   if (!progress.is_object() || !progress.contains("response") ||
       !progress.at("response").is_object()) {
-    return KnowledgeVaultService::BuildJsonResponse(
+    return LocalAnswer(
         502,
         nlohmann::json{
             {"status", "error"},
@@ -1146,14 +1155,14 @@ ServiceResult KnowledgeVaultService::StopService(
 
 HttpResponse KnowledgeVaultService::ProxyServiceRequest(
     const std::string& db_path,
-    const HttpRequest& request,
+    const KnowledgeVaultRequest& request,
     const std::string& upstream_path,
     int timeout_ms) const {
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr);
 }
 
 HttpResponse KnowledgeVaultService::ProxyServiceRequest(
-    const std::string& db_path, const HttpRequest& request,
+    const std::string& db_path, const KnowledgeVaultRequest& request,
     const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::ClientSyncAccessContext& access) const {
   naim::knowledge::ClientSyncAccessCodec{}.Validate(access);
@@ -1161,14 +1170,15 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
 }
 
 HttpResponse KnowledgeVaultService::ProxyOwnerRequest(
-    const std::string& db_path, const HttpRequest& request, const std::string& upstream_path,
-    int timeout_ms, const std::vector<std::string>& protected_scopes) const {
+    const std::string& db_path, const KnowledgeVaultRequest& request,
+    const std::string& upstream_path, int timeout_ms,
+    const std::vector<std::string>& protected_scopes) const {
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr,
                                        nullptr, &protected_scopes);
 }
 
 HttpResponse KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_path,
-    const HttpRequest& request, const std::string& upstream_path, int timeout_ms,
+    const KnowledgeVaultRequest& request, const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::KnowledgeRetrievalTrace& trace,
     const std::vector<std::string>& protected_scopes) const {
   return ProxyServiceRequestWithAccess(db_path, request, upstream_path, timeout_ms, nullptr, &trace,
@@ -1176,17 +1186,16 @@ HttpResponse KnowledgeVaultService::ProxyRetrievalRequest(const std::string& db_
 }
 
 std::map<std::string, std::string> KnowledgeVaultService::RuntimeHeaders(
-    const HttpRequest& request, const std::string& upstream_path,
+    const KnowledgeVaultRequest& request, const std::string& upstream_path,
     const naim::knowledge::ClientSyncAccessContext* access,
     const naim::knowledge::KnowledgeRetrievalTrace* trace,
     const std::vector<std::string>* protected_scopes) {
   std::map<std::string, std::string> headers;
-  const std::string content_type = HeaderValue(request, "Content-Type");
-  if (!content_type.empty()) {
-    headers["Content-Type"] = content_type;
+  if (!request.content_type.empty()) {
+    headers["Content-Type"] = request.content_type;
   }
-  // Public request auth/context headers are not forwarded. Only this typed parameter
-  // can add a context on the authenticated controller-to-runtime channel.
+  // Only these typed parameters can add a context on the authenticated
+  // controller-to-runtime channel.
   if (access != nullptr) {
     headers["x-naim-knowledge-client-sync-access"] = naim::knowledge::ClientSyncAccessCodec{}.Serialize(*access).dump();
     headers["x-naim-knowledge-client-sync-mode"] = "subject";
@@ -1214,21 +1223,18 @@ std::map<std::string, std::string> KnowledgeVaultService::RuntimeHeaders(
 }
 
 HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
-    const std::string& db_path, const HttpRequest& request,
+    const std::string& db_path, const KnowledgeVaultRequest& request,
     const std::string& upstream_path, int timeout_ms,
     const naim::knowledge::ClientSyncAccessContext* access,
     const naim::knowledge::KnowledgeRetrievalTrace* trace,
     const std::vector<std::string>* protected_scopes) const {
   const int effective_timeout_ms =
       timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
-  auto service_id = std::string("kv_default");
-  if (const auto selected = request.query_params.find("service_id");
-      selected != request.query_params.end() && !selected->second.empty()) {
-    service_id = selected->second;
-  }
+  const auto service_id =
+      request.service_id.empty() ? std::string("kv_default") : request.service_id;
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
   if (!record.has_value()) {
-    return BuildJsonResponse(
+    return LocalAnswer(
         404,
         nlohmann::json{{"status", "not_found"},
                        {"service_id", service_id},
@@ -1236,18 +1242,7 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
   }
   const auto headers =
       RuntimeHeaders(request, upstream_path, access, trace, protected_scopes);
-  std::string path = upstream_path;
-  bool first_query_param = true;
-  for (const auto& [key, value] : request.query_params) {
-    if (key == "service_id") {
-      continue;
-    }
-    path += first_query_param ? "?" : "&";
-    first_query_param = false;
-    path += ControllerHttpServerSupport::UrlEncode(key);
-    path += "=";
-    path += ControllerHttpServerSupport::UrlEncode(value);
-  }
+  const std::string path = upstream_path + request.query.Encoded();
   if (IsControllerLocalRuntime(*record)) {
     auto response = SendDirectRuntime(
         *record, request.method, path, request.body, headers, effective_timeout_ms);
@@ -1274,29 +1269,11 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
   return response;
 }
 
-HttpResponse KnowledgeVaultService::BuildJsonResponse(
-    int status_code,
-    const nlohmann::json& payload) {
-  HttpResponse response;
-  response.status_code = status_code;
-  response.content_type = "application/json";
-  response.body = payload.dump();
-  response.headers["Cache-Control"] = "no-store";
-  return response;
-}
-
 std::string KnowledgeVaultService::DefaultKnowledgeImage() {
   const char* image = std::getenv("NAIM_KNOWLEDGE_IMAGE");
   return image != nullptr && *image != '\0'
              ? std::string(image)
              : std::string("registry.example.org/naim/knowledge-runtime:latest");
-}
-
-std::string KnowledgeVaultService::HeaderValue(
-    const HttpRequest& request,
-    const std::string& key) {
-  const auto it = request.headers.find(key);
-  return it == request.headers.end() ? std::string{} : it->second;
 }
 
 std::string KnowledgeVaultService::SelectStorageNode(
@@ -1375,7 +1352,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     const std::map<std::string, std::string>& headers,
     int timeout_ms) const {
   if (record.node_name.empty()) {
-    return BuildJsonResponse(
+    return LocalAnswer(
         502,
         nlohmann::json{
             {"status", "error"},
@@ -1398,7 +1375,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
         "superseded because knowledge vault hostd route is unavailable");
     auto payload = route.diagnostic;
     payload["superseded_proxy_assignments"] = superseded;
-    return BuildJsonResponse(503, payload);
+    return LocalAnswer(503, payload);
   }
 
   naim::HostAssignment assignment;
@@ -1429,7 +1406,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
       std::nullopt,
       proxy_plane_name);
   if (assignments.empty()) {
-    return BuildJsonResponse(
+    return LocalAnswer(
         500,
         nlohmann::json{
             {"status", "error"},
@@ -1443,7 +1420,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
              .count() < timeout_ms) {
     const auto current = store.LoadHostAssignment(assignment_id);
     if (!current.has_value()) {
-      return BuildJsonResponse(
+      return LocalAnswer(
           500,
           nlohmann::json{
               {"status", "error"},
@@ -1459,7 +1436,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     }
     if (current->status == naim::HostAssignmentStatus::Failed) {
       store.CompactCompletedProxyAssignmentPayload(assignment_id);
-      return BuildJsonResponse(
+      return LocalAnswer(
           502,
           nlohmann::json{
               {"status", "error"},
@@ -1475,7 +1452,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
       naim::HostAssignmentStatus::Superseded,
       "superseded after knowledge vault proxy timeout");
   store.CompactCompletedProxyAssignmentPayload(assignment_id);
-  return BuildJsonResponse(
+  return LocalAnswer(
       504,
       nlohmann::json{
           {"status", "error"},
@@ -1489,7 +1466,7 @@ HttpResponse KnowledgeVaultService::MaintainDefaultVault(
   if (!record.has_value()) {
     // A controller may manage only plane-specific vaults. Do not select a different
     // vault implicitly, especially for the destructive cleanup operation.
-    return BuildJsonResponse(200, {{"status", "skipped"},
+    return LocalAnswer(200, {{"status", "skipped"},
                                    {"reason", "default_vault_not_configured"}});
   }
   try {
@@ -1498,7 +1475,7 @@ HttpResponse KnowledgeVaultService::MaintainDefaultVault(
                                       kHostdRuntimeProxyTimeoutMs)
                : SendDirectRuntime(*record, "POST", path, {}, {});
   } catch (const std::exception&) {
-    return BuildJsonResponse(503, {{"status", "error"},
+    return LocalAnswer(503, {{"status", "error"},
                                    {"code", "knowledge_vault_not_available"},
                                    {"message", "the configured knowledge service is not available"}});
   }

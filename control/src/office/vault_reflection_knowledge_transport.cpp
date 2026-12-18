@@ -10,12 +10,11 @@ HttpResponse VaultReflectionKnowledgeTransport::Send(const std::string& db_path,
                                                      const std::string& path,
                                                      const nlohmann::json& body,
                                                      const std::map<std::string, std::string>& query) const {
-  HttpRequest request;
+  KnowledgeVaultRequest request;
   request.method = method;
-  request.headers["Content-Type"] = "application/json";
-  const auto service_id = state.knowledge ? state.knowledge->service_id : std::string();
-  for (const auto& [key, value] : query) request.query_params[key] = value;
-  request.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
+  request.service_id = state.knowledge ? state.knowledge->service_id : std::string();
+  request.query = KnowledgeRuntimeQuery(query);
+  request.content_type = "application/json";
   if (!body.is_null()) request.body = body.dump();
   return KnowledgeVaultService().ProxyOwnerRequest(db_path, request, path, kTimeoutMs, {});
 }
