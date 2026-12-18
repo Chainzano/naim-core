@@ -20,6 +20,7 @@
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
 #include "naim/api/office/plane_office_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
+#include "naim/api/office/plane_office_stream_server.h"
 #include "naim/api/skills/plane_skill_call_http_service.h"
 #include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/infra/controller_action.h"
@@ -35,7 +36,6 @@
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/office/plane_office_call_turn.h"
 #include "naim/control/office/plane_office_service.h"
-#include "naim/control/office/plane_office_stream.h"
 #include "naim/control/office/plane_office_transport.h"
 #include "naim/control/skills/skill_authoring_service.h"
 #include "naim/http/controller_http_server_support.h"
@@ -1415,7 +1415,7 @@ void ControllerHttpRouter::StreamPlaneOffice(
     refuse(500, "internal_error", "stream authentication failed");
     return;
   }
-  PlaneOfficeStream().Serve(client_fd, db_path_, *plane_name, *after);
+  PlaneOfficeStreamServer::Serve(client_fd, db_path_, *plane_name, *after);
 }
 
 HttpResponse
