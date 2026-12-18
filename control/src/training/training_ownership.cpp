@@ -1,48 +1,43 @@
 #include "naim/control/training/training_ownership.h"
 
 #include <cctype>
-#include <string_view>
 #include <utility>
 
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
-#include "naim/control/training/training_request_credentials.h"
 
 using nlohmann::json;
 
 namespace naim::controller {
 
-namespace {
-
-constexpr std::string_view kRoot = "/api/v1/training/";
-
-}  // namespace
-
-TrainingOwnership::TrainingOwnership(ControllerStore& store,
-                                     const HttpRequest& request)
-    : store_(store), request_(request) {
+TrainingOwnership::TrainingOwnership(ControllerStore& store, const TrainingCaller& caller)
+    : store_(store), component_(!caller.component().empty()) {
+  if (!caller.credentials()) {
+    return;
+  }
+  const auto& credentials = *caller.credentials();
   const AuthSupportService auth;
-  const auto credentials = TrainingRequestCredentials::From(request);
   auto principal = auth.AuthenticateControllerUserSession(store, credentials);
-  if (!principal && !request.mcp_identity) {
-    principal =
-        auth.AuthenticateControllerServiceAccount(store, credentials, "training:write");
+  if (credentials.mcp_identity) {
+    mcp_key_id_ = credentials.mcp_identity->key_id;
+  } else if (!principal) {
+    principal = auth.AuthenticateControllerServiceAccount(store, credentials, "training:write");
   }
   if (principal) {
     caller_ = std::move(principal->first);
   }
 }
 
-bool TrainingOwnership::Authenticated() const { return caller_.has_value(); }
-
 bool TrainingOwnership::CanChangeTraining() const {
+  if (component_) {
+    return true;
+  }
   if (!caller_ || (caller_->role != "admin" && caller_->role != "training_operator" &&
                    caller_->role != "service")) {
     return false;
   }
-  return !request_.mcp_identity ||
-         McpKeys::Allows(McpKeys(store_.db_path()).Read(request_.mcp_identity->key_id),
-                         "training", true);
+  return mcp_key_id_.empty() ||
+         McpKeys::Allows(McpKeys(store_.db_path()).Read(mcp_key_id_), "training", true);
 }
 
 int TrainingOwnership::CallerUserId() const { return caller_ ? caller_->id : 0; }
@@ -74,6 +69,12 @@ std::optional<ModelTrainingRunRecord> TrainingOwnership::OwningRun(
 }
 
 bool TrainingOwnership::OwnsUserRecord(int owner_user_id) const {
+  if (component_) {
+    return true;
+  }
+  if (!caller_) {
+    return false;
+  }
   if (caller_->role == "admin") {
     return true;
   }
@@ -84,15 +85,11 @@ bool TrainingOwnership::OwnsUserRecord(int owner_user_id) const {
          owner_user_id == caller_->id;
 }
 
-bool TrainingOwnership::AllowsRun(const json& run) const {
+bool TrainingOwnership::CanControlRun(const json& run) const {
   // An installation key can start a run for a named operator. It keeps the
   // control of that run.
   return OwnsUserRecord(RunOwner(run)) ||
-         (caller_->role == "service" && run.value("registered_by_user_id", -1) == 0);
-}
-
-bool TrainingOwnership::CanControlRun(const json& run) const {
-  return Authenticated() && AllowsRun(run);
+         (caller_ && caller_->role == "service" && run.value("registered_by_user_id", -1) == 0);
 }
 
 std::string TrainingOwnership::JobId(const json& value) {
@@ -113,7 +110,7 @@ std::string TrainingOwnership::JobId(const json& value) {
 
 bool TrainingOwnership::AllowsJob(const std::string& job_id) const {
   if (const auto run = OwningRun(store_, job_id)) {
-    return AllowsRun(json::parse(run->payload_json));
+    return CanControlRun(json::parse(run->payload_json));
   }
   return !store_.LoadModelTrainingJob(job_id) ||
          OwnsUserRecord(store_.LoadModelTrainingJobOwner(job_id));
@@ -148,53 +145,48 @@ bool TrainingOwnership::AllowsStageJobs(const json& body) const {
   return true;
 }
 
-bool TrainingOwnership::AllowsTarget(const std::string& target) const {
-  const auto slash = target.find('/');
-  const auto kind = target.substr(0, slash);
-  const auto body = json::parse(request_.body, nullptr, false);
-  if (slash == std::string::npos) {
-    if (kind == "jobs") {
-      // A new job can belong to a planned stage of a run.
-      return !body.is_object() || !body.contains("id") || !body.at("id").is_string() ||
-             !OwningRun(store_, JobId(body.at("id"))) || AllowsJob(JobId(body.at("id")));
-    }
-    return AllowsStageJobs(body);
+std::optional<ServiceResult> TrainingOwnership::RefuseRun(const json& run) const {
+  if (CanControlRun(run)) {
+    return std::nullopt;
   }
-  const auto rest = target.substr(slash + 1);
-  const auto id = rest.substr(0, rest.find('/'));
-  if (kind == "jobs") {
-    return AllowsJob(id);
-  }
-  const auto run = store_.LoadModelTrainingRun(id);
-  return !run || (AllowsRun(json::parse(run->payload_json)) && AllowsStageJobs(body));
+  return RunRefusal();
 }
 
-bool TrainingOwnership::Covers(const HttpRequest& request) {
-  if (request.method == "GET" || request.method == "HEAD" ||
-      !request.path.starts_with(kRoot)) {
-    return false;
+std::optional<ServiceResult> TrainingOwnership::RefuseJob(const std::string& job_id) const {
+  if (AllowsJob(job_id)) {
+    return std::nullopt;
   }
-  const auto target = request.path.substr(kRoot.size());
-  if (target == "runs/compare") {
-    return request.method != "POST";
-  }
-  return target == "jobs" || target.starts_with("jobs/") || target == "runs" ||
-         target.starts_with("runs/");
+  return JobRefusal();
 }
 
-std::optional<TrainingOwnership::Refusal> TrainingOwnership::RefuseChange() const {
-  const auto target = request_.path.substr(kRoot.size());
-  const bool job = target.starts_with("jobs");
-  if (!Authenticated()) {
-    return Refusal{401, "Sign in to change Training work."};
+std::optional<ServiceResult> TrainingOwnership::RefuseStageJobs(const json& body) const {
+  if (AllowsStageJobs(body)) {
+    return std::nullopt;
   }
-  if (!AllowsTarget(target)) {
-    return Refusal{403, job ? "Only the owner of this training job or an "
-                              "administrator can change it."
-                            : "Only the owner of this training run or an "
-                              "administrator can change it."};
+  return RunRefusal();
+}
+
+std::optional<ServiceResult> TrainingOwnership::RefuseNewJob(const json& body) const {
+  if (!body.is_object() || !body.contains("id") || !body.at("id").is_string()) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  const auto id = JobId(body.at("id"));
+  if (!OwningRun(store_, id)) {
+    return std::nullopt;
+  }
+  return RefuseJob(id);
+}
+
+ServiceResult TrainingOwnership::RunRefusal() {
+  return {ServiceOutcome::Forbidden,
+          {{"message",
+            "Only the owner of this training run or an administrator can change it."}}};
+}
+
+ServiceResult TrainingOwnership::JobRefusal() {
+  return {ServiceOutcome::Forbidden,
+          {{"message",
+            "Only the owner of this training job or an administrator can change it."}}};
 }
 
 }  // namespace naim::controller

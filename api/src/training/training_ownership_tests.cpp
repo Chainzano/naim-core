@@ -333,6 +333,29 @@ void TestReleaseSource() {
   std::cout << "ok: training-release-source" << '\n';
 }
 
+// A key with only the training:write scope has no read access.
+void TestWriteOnlyKey() {
+  TrainingOwnershipFixture test;
+  const std::string key = "naim_key_system_write";
+  test.AddRun("run", 0);
+  auto job = naim::ModelTrainingJobRecord{};
+  job.id = "job";
+  job.status = "stopped";
+  job.node_name = "worker";
+  job.created_at = job.updated_at = "2026-01-01 00:00:00";
+  job.training_config_json = R"({"gpu_lease_id":"lease"})";
+  test.store().UpsertModelTrainingJob(job);
+  Expect(test.Status(key, "POST", "jobs/job/resume") == 409,
+         "a resume by a write key reaches the job rules");
+  Expect(test.Status(key, "POST", "runs/run/unknown") == 405,
+         "a write key gets the method error of a run");
+  Expect(test.Status(key, "POST", "runs/absent/unknown") == 404,
+         "a write key gets the error of an absent run");
+  Expect(test.Status(key, "POST", "drafts/absent/validate") == 404,
+         "a write key gets the error of an absent draft");
+  std::cout << "ok: training-write-only-key" << '\n';
+}
+
 void TestRegisteredOwner() {
   TrainingOwnershipFixture test;
   const json body{{"output_name", "Registered"},
@@ -409,6 +432,7 @@ int training_ownership_tests() {
   TestRunCannotTakeJob();
   TestReleaseSource();
   TestRegisteredOwner();
+  TestWriteOnlyKey();
   TestCredentialProfiles();
   return 0;
 }

@@ -1,0 +1,4430 @@
+[
+  {
+    "error": {
+      "code": "unauthorized",
+      "message": "authentication required"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 401,
+    "status_text": "error",
+    "step": "presets anonymous"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "presets": [
+        {
+          "dataset_format": "string",
+          "description": "string",
+          "id": "string",
+          "label": "string",
+          "method": "string",
+          "runner_profile": "string",
+          "training_config": {
+            "dataset_text_field": "string",
+            "device_map": "string",
+            "dry_run": "boolean",
+            "gradient_accumulation_steps": "number",
+            "learning_rate": "number",
+            "logging_steps": "number",
+            "max_seq_length": "number",
+            "num_train_epochs": "number",
+            "per_device_train_batch_size": "number",
+            "save_steps": "number",
+            "save_total_limit": "number"
+          }
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "presets viewer"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "presets": [
+        {
+          "dataset_format": "string",
+          "description": "string",
+          "id": "string",
+          "label": "string",
+          "method": "string",
+          "runner_profile": "string",
+          "training_config": {
+            "dataset_text_field": "string",
+            "device_map": "string",
+            "dry_run": "boolean",
+            "gradient_accumulation_steps": "number",
+            "learning_rate": "number",
+            "logging_steps": "number",
+            "max_seq_length": "number",
+            "num_train_epochs": "number",
+            "per_device_train_batch_size": "number",
+            "save_steps": "number",
+            "save_total_limit": "number"
+          }
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "presets operator"
+  },
+  {
+    "error": {
+      "code": "method_not_allowed",
+      "message": "Method Not Allowed"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "presets wrong method"
+  },
+  {
+    "error": {
+      "code": "not_found",
+      "message": "Not Found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "unknown route"
+  },
+  {
+    "error": {
+      "code": "forbidden",
+      "message": "administrator role required for control-plane changes"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "viewer change"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "preflight": {
+        "checks": [
+          {
+            "code": "string",
+            "message": "string",
+            "severity": "string"
+          }
+        ],
+        "dataset_summary": {
+          "available": "boolean",
+          "format": "string",
+          "reason": "string",
+          "source": "string"
+        },
+        "fit_profile": {
+          "fit_risk": "string",
+          "free_gpu_vram_mb": "number",
+          "memory_class": "string",
+          "node_name": "string",
+          "recommended_max_seq_length": "number",
+          "recommended_method": "string",
+          "total_gpu_vram_mb": "number"
+        },
+        "ok": "boolean",
+        "presets": [
+          {
+            "dataset_format": "string",
+            "description": "string",
+            "id": "string",
+            "label": "string",
+            "method": "string",
+            "runner_profile": "string",
+            "training_config": {
+              "dataset_text_field": "string",
+              "device_map": "string",
+              "dry_run": "boolean",
+              "gradient_accumulation_steps": "number",
+              "learning_rate": "number",
+              "logging_steps": "number",
+              "max_seq_length": "number",
+              "num_train_epochs": "number",
+              "per_device_train_batch_size": "number",
+              "save_steps": "number",
+              "save_total_limit": "number"
+            }
+          }
+        ],
+        "recommendation_notes": [
+          "string"
+        ],
+        "recommended_training_config": {
+          "dataset_text_field": "string",
+          "device_map": "string",
+          "dry_run": "boolean",
+          "gradient_accumulation_steps": "number",
+          "learning_rate": "number",
+          "logging_steps": "number",
+          "max_seq_length": "number",
+          "naim_recommended": "boolean",
+          "num_train_epochs": "number",
+          "per_device_train_batch_size": "number",
+          "save_steps": "number",
+          "save_total_limit": "number"
+        }
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "preflight empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "preflight": {
+        "checks": [
+          {
+            "code": "string",
+            "message": "string",
+            "severity": "string"
+          }
+        ],
+        "dataset_summary": {
+          "available": "boolean",
+          "bytes": "number",
+          "detected_format": "string",
+          "format": "string",
+          "invalid_sampled_rows": "number",
+          "kind": "string",
+          "message_rows_in_sample": "number",
+          "messages_field": "string",
+          "preview_rows": [
+            {
+              "line": "number",
+              "shape": "string",
+              "text": "string"
+            }
+          ],
+          "quality": {
+            "duplicate_rows_in_sample": "number",
+            "email_like_rows_in_sample": "number",
+            "long_rows_in_sample": "number",
+            "secret_like_rows_in_sample": "number",
+            "short_rows_in_sample": "number"
+          },
+          "sampled_rows": "number",
+          "source": "string",
+          "text_field": "string",
+          "text_rows_in_sample": "number",
+          "total_rows": "number",
+          "valid_sampled_rows": "number"
+        },
+        "fit_profile": {
+          "fit_risk": "string",
+          "free_gpu_vram_mb": "number",
+          "memory_class": "string",
+          "node_name": "string",
+          "recommended_max_seq_length": "number",
+          "recommended_method": "string",
+          "total_gpu_vram_mb": "number"
+        },
+        "ok": "boolean",
+        "presets": [
+          {
+            "dataset_format": "string",
+            "description": "string",
+            "id": "string",
+            "label": "string",
+            "method": "string",
+            "runner_profile": "string",
+            "training_config": {
+              "dataset_text_field": "string",
+              "device_map": "string",
+              "dry_run": "boolean",
+              "gradient_accumulation_steps": "number",
+              "learning_rate": "number",
+              "logging_steps": "number",
+              "max_seq_length": "number",
+              "num_train_epochs": "number",
+              "per_device_train_batch_size": "number",
+              "save_steps": "number",
+              "save_total_limit": "number"
+            }
+          }
+        ],
+        "recommendation_notes": [
+          "string"
+        ],
+        "recommended_training_config": {
+          "dataset_text_field": "string",
+          "device_map": "string",
+          "dry_run": "boolean",
+          "gradient_accumulation_steps": "number",
+          "learning_rate": "number",
+          "logging_steps": "number",
+          "max_seq_length": "number",
+          "naim_recommended": "boolean",
+          "num_train_epochs": "number",
+          "per_device_train_batch_size": "number",
+          "save_steps": "number",
+          "save_total_limit": "number"
+        }
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "preflight valid"
+  },
+  {
+    "error": {
+      "code": "bad_request",
+      "message": "[json.exception.parse_error.101] parse error at line 1, column 2: syntax error while parsing object key - invalid literal; last read: '{b'; expected string literal"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 400,
+    "status_text": "error",
+    "step": "preflight bad json"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "inspection": {
+        "checks": [
+          {
+            "code": "string",
+            "message": "string",
+            "severity": "string"
+          }
+        ],
+        "dataset_summary": {
+          "available": "boolean",
+          "bytes": "number",
+          "detected_format": "string",
+          "format": "string",
+          "invalid_sampled_rows": "number",
+          "kind": "string",
+          "message_rows_in_sample": "number",
+          "messages_field": "string",
+          "preview_rows": [
+            {
+              "line": "number",
+              "messages": "number",
+              "shape": "string",
+              "text": "string"
+            }
+          ],
+          "quality": {
+            "duplicate_rows_in_sample": "number",
+            "email_like_rows_in_sample": "number",
+            "long_rows_in_sample": "number",
+            "secret_like_rows_in_sample": "number",
+            "short_rows_in_sample": "number"
+          },
+          "sampled_rows": "number",
+          "source": "string",
+          "text_field": "string",
+          "text_rows_in_sample": "number",
+          "total_rows": "number",
+          "valid_sampled_rows": "number"
+        },
+        "ok": "boolean",
+        "recommended_dataset_format": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "dataset inspect"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "inspection": {
+        "checks": [
+          {
+            "code": "string",
+            "message": "string",
+            "severity": "string"
+          }
+        ],
+        "dataset_summary": {
+          "available": "boolean",
+          "format": "string",
+          "reason": "string",
+          "source": "string"
+        },
+        "ok": "boolean",
+        "recommended_dataset_format": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "dataset inspect empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "preparation": {
+        "checks": [
+          {
+            "code": "string",
+            "message": "string",
+            "severity": "string"
+          }
+        ],
+        "ok": "boolean",
+        "prepared_dataset": {
+          "format": "string",
+          "input_files": "number",
+          "path": "string",
+          "rows": "number",
+          "skipped_rows": "number"
+        }
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "dataset prepare"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "preparation": {
+        "checks": [
+          {
+            "code": "string",
+            "message": "string",
+            "severity": "string"
+          }
+        ],
+        "ok": "boolean"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "dataset prepare empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "jobs": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "jobs list empty"
+  },
+  {
+    "error": {
+      "code": "validation_error",
+      "message": "base_model_path is required"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "job create missing model"
+  },
+  {
+    "error": {
+      "code": "validation_error",
+      "message": "runner profile and training method are not compatible"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "job create bad runner"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 202,
+    "status_text": "queued",
+    "step": "job create"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "jobs": [
+        {
+          "adapter_artifact_path": "string",
+          "base_model_path": "string",
+          "created_at": "string",
+          "dataset_format": "string",
+          "dataset_source": "string",
+          "error_message": "string",
+          "hidden": "boolean",
+          "id": "string",
+          "method": "string",
+          "model_id": "string",
+          "node_name": "string",
+          "output_name": "string",
+          "output_root": "string",
+          "phase": "string",
+          "progress_store_path": "string",
+          "runner_profile": "string",
+          "status": "string",
+          "training_config": {
+            "dry_run": "boolean",
+            "max_seq_length": "number"
+          },
+          "updated_at": "string"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "jobs list"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "jobs": [
+        {
+          "adapter_artifact_path": "string",
+          "base_model_path": "string",
+          "created_at": "string",
+          "dataset_format": "string",
+          "dataset_source": "string",
+          "error_message": "string",
+          "hidden": "boolean",
+          "id": "string",
+          "method": "string",
+          "model_id": "string",
+          "node_name": "string",
+          "output_name": "string",
+          "output_root": "string",
+          "phase": "string",
+          "progress_store_path": "string",
+          "runner_profile": "string",
+          "status": "string",
+          "training_config": {
+            "dry_run": "boolean",
+            "max_seq_length": "number"
+          },
+          "updated_at": "string"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "jobs list other"
+  },
+  {
+    "error": {
+      "code": "method_not_allowed",
+      "message": "Method Not Allowed"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "jobs delete all"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "assignment_progress": {},
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job read"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "assignment_progress": {},
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job read other"
+  },
+  {
+    "error": {
+      "code": "not_found",
+      "message": "Not Found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "job_id": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "job read missing"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "events": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job metrics"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "events": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job logs"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "events": [
+        {
+          "kind": "string",
+          "payload": {
+            "kind": "string",
+            "message": "string",
+            "phase": "string",
+            "sequence": "number",
+            "ts": "number"
+          },
+          "sequence": "number"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job events"
+  },
+  {
+    "error": {
+      "code": "not_found",
+      "message": "Not Found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "job unknown action"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "invalid inspection id"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 400,
+    "status_text": "error",
+    "step": "job inspection missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Control this controller check from its source training graph."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "remote job change"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job stop"
+  },
+  {
+    "error": {
+      "code": "conflict",
+      "message": "only stopped or failed training can resume"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "job resume"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job stop again"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 200,
+    "status_text": "ok",
+    "step": "job hide"
+  },
+  {
+    "error": {
+      "code": "conflict",
+      "message": "stop training before deleting its metadata"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "job delete"
+  },
+  {
+    "error": {
+      "code": "not_found",
+      "message": "Not Found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "job delete missing"
+  },
+  {
+    "error": {
+      "code": "unauthorized",
+      "message": "authentication required"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 401,
+    "status_text": "error",
+    "step": "budgets anonymous"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Sign in as a Training operator to manage experiment budgets."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "budgets viewer"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "budgets": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "budgets operator"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "budget": {
+        "confirmation_pending_count": "number",
+        "created_at_ms": "number",
+        "creator_user_id": "number",
+        "id": "string",
+        "limit_exceeded": "boolean",
+        "limit_gpu_ms": "number",
+        "limit_hours": "number",
+        "name": "string",
+        "owner_user_id": "number",
+        "remaining_gpu_ms": "number",
+        "remaining_hours": "number",
+        "reserved_gpu_ms": "number",
+        "reserved_hours": "number",
+        "updated_at_ms": "number",
+        "used_gpu_ms": "number",
+        "used_hours": "number"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 201,
+    "step": "budget create"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Complete the budget name and numeric GPU-hour limit."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "budget create bad"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Complete the budget name and numeric GPU-hour limit."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "budget create bad json"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "budget": {
+        "confirmation_pending_count": "number",
+        "created_at_ms": "number",
+        "creator_user_id": "number",
+        "id": "string",
+        "limit_exceeded": "boolean",
+        "limit_gpu_ms": "number",
+        "limit_hours": "number",
+        "name": "string",
+        "owner_user_id": "number",
+        "remaining_gpu_ms": "number",
+        "remaining_hours": "number",
+        "reserved_gpu_ms": "number",
+        "reserved_hours": "number",
+        "updated_at_ms": "number",
+        "used_gpu_ms": "number",
+        "used_hours": "number"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "budget update"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training budget not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "budget update other"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "changes": [
+        {
+          "actor_user_id": "number",
+          "actor_username": "string",
+          "at_ms": "number",
+          "event": "string",
+          "id": "number",
+          "limit_gpu_ms": "number",
+          "limit_hours": "number",
+          "previous_gpu_ms": "number",
+          "previous_hours": "number"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "budget history"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "leases": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "budget leases"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training budget not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "budget history other"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training budget not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "budget history missing"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "budgets": [
+        {
+          "confirmation_pending_count": "number",
+          "created_at_ms": "number",
+          "creator_user_id": "number",
+          "id": "string",
+          "limit_exceeded": "boolean",
+          "limit_gpu_ms": "number",
+          "limit_hours": "number",
+          "name": "string",
+          "owner_user_id": "number",
+          "remaining_gpu_ms": "number",
+          "remaining_hours": "number",
+          "reserved_gpu_ms": "number",
+          "reserved_hours": "number",
+          "updated_at_ms": "number",
+          "used_gpu_ms": "number",
+          "used_hours": "number"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "budgets admin"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use GET to read the budget or PUT to increase its limit."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "budget wrong method"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "profiles": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "credentials operator"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "profiles": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "credentials admin"
+  },
+  {
+    "error": {
+      "code": "forbidden",
+      "message": "administrator role required for control-plane changes"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "credential update operator"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'id' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "credential update bad"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'id' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "credential update unknown"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Sign in as a Training operator to upload files."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "uploads viewer"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "uploads": []
+    },
+    "status": 200,
+    "step": "uploads operator"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Complete the required upload fields."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "upload create empty"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Select a valid upload."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "upload read missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Select a valid upload."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "upload cancel missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Select a valid upload."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "upload command missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use GET to list uploads or POST to create one."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "uploads wrong method"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'node_name' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "storage browse empty"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Choose a registered storage node."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "storage browse unknown node"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use POST to browse storage."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "storage list wrong method"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Choose a valid storage listing."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "storage listing bad id"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Storage listing not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "storage listing missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Administrator access is required."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "storage policy read"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Node not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "storage policy update"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Administrator access is required."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "storage policy update operator"
+  },
+  {
+    "error": {
+      "code": "unauthorized",
+      "message": "authentication required"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 401,
+    "status_text": "error",
+    "step": "links anonymous"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Administrator access is required for controller links."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "links operator"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "peers": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "links admin"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "identity": {
+        "fingerprint": "string",
+        "protocol": "string",
+        "public_key_base64": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "link identity"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "The controller approval has invalid or missing fields."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "link create empty"
+  },
+  {
+    "error": {
+      "code": "forbidden",
+      "message": "administrator role required for control-plane changes"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "link create operator"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "This controller link has not been approved or has been revoked."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "link revoke missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "This controller link has not been approved or has been revoked."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "link check missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use POST for a signed controller exchange."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "link exchange get"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "A current signed message from an approved controller is required."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "link exchange empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "plans": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "plans"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "artifacts": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "artifacts"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "executors": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "executors"
+  },
+  {
+    "error": {
+      "code": "forbidden",
+      "message": "administrator role required for control-plane changes"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "executor register operator"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "At  of {} - required property 'schema_version' not found in object\n"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "executor register bad"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use PUT to register an executor version."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "executors wrong method"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "blocks": [
+        {
+          "category": "string",
+          "completion_policy": "string",
+          "description": "string",
+          "fields": [
+            {
+              "default": "string",
+              "help": "string",
+              "key": "string",
+              "label": "string",
+              "type": "string"
+            }
+          ],
+          "inputs": [],
+          "label": "string",
+          "output": "string",
+          "type": "string",
+          "version": "number"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "schema_version": "number"
+    },
+    "status": 200,
+    "step": "blocks"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "artifacts": [],
+      "checkpoint_jobs": [],
+      "completed_runs": [
+        {
+          "id": "string",
+          "name": "string"
+        }
+      ],
+      "credential_profiles": [],
+      "datasets": [],
+      "models": [],
+      "native_sources": [],
+      "packages": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "storage_nodes": [
+        {
+          "connected": "boolean",
+          "node_name": "string"
+        }
+      ]
+    },
+    "status": 200,
+    "step": "resources"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "image": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "scope": "string"
+    },
+    "status": 200,
+    "step": "runtime read"
+  },
+  {
+    "error": {
+      "code": "forbidden",
+      "message": "administrator role required for control-plane changes"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "runtime update operator"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'image' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "runtime update bad"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use GET or PUT for the Training runtime."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "runtime wrong method"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "drafts": [],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "drafts"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "draft": {
+        "id": "string",
+        "revision": "number",
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 201,
+    "step": "draft create empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "draft": {
+        "id": "string",
+        "revision": "number",
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "draft read"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "draft": {
+        "id": "string",
+        "revision": "number",
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "draft read other"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'graph' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "draft estimate"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Draft changed. Reload it before saving."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "draft update"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "draft": {
+        "id": "string",
+        "output_name": "string",
+        "revision": "number",
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "draft update saved"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Save the current draft before starting."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "draft validate"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Save the current draft before starting."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "draft start"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Draft not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "draft read missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Method not allowed."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "draft delete"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Enter an experiment name and a nonnegative total GPU-hour allowance."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "plan start empty"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Enter an experiment name and a nonnegative total GPU-hour allowance."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "plan start missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Select a registered training plan."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "plan draft"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Draft not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "plan draft estimate"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Draft not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "plan draft validate"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Draft not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "plan draft start"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'parameters' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "plan start"
+  },
+  {
+    "error": {
+      "code": "unauthorized",
+      "message": "authentication required"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 401,
+    "status_text": "error",
+    "step": "runs anonymous"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "runs": [
+        {
+          "budget": {
+            "limit_hours": "number"
+          },
+          "can_continue": "boolean",
+          "completed_stages": "number",
+          "control": "string",
+          "graph": {
+            "edges": [],
+            "nodes": [
+              {
+                "id": "string",
+                "type": "string"
+              }
+            ]
+          },
+          "has_active_stages": "boolean",
+          "id": "string",
+          "kind": "string",
+          "operator": {
+            "user_id": "number"
+          },
+          "output_name": "string",
+          "owner_user_id": "number",
+          "phase": "string",
+          "stages": [
+            {
+              "job_ids": [],
+              "key": "string",
+              "label": "string",
+              "manual": "boolean",
+              "manual_status": "string",
+              "status": "string"
+            }
+          ],
+          "status": "string",
+          "total_stages": "number"
+        }
+      ]
+    },
+    "status": 200,
+    "step": "runs"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "runs": [
+        {
+          "completed_stages": "number",
+          "has_active_stages": "boolean",
+          "id": "string",
+          "kind": "string",
+          "output_name": "string",
+          "phase": "string",
+          "status": "string",
+          "total_stages": "number"
+        }
+      ]
+    },
+    "status": 200,
+    "step": "runs summary"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "provide a valid run ID, name and 1 to 100 stages"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "run create empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "job": {
+        "adapter_artifact_path": "string",
+        "base_model_path": "string",
+        "created_at": "string",
+        "dataset_format": "string",
+        "dataset_source": "string",
+        "error_message": "string",
+        "hidden": "boolean",
+        "id": "string",
+        "method": "string",
+        "model_id": "string",
+        "node_name": "string",
+        "output_name": "string",
+        "output_root": "string",
+        "phase": "string",
+        "progress_store_path": "string",
+        "runner_profile": "string",
+        "status": "string",
+        "training_config": {
+          "dry_run": "boolean",
+          "max_seq_length": "number"
+        },
+        "updated_at": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 202,
+    "status_text": "queued",
+    "step": "job create for run"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "stage keys must be distinct and labels must not be empty"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "run create bad stage"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 201,
+    "step": "run create"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "run ID already exists"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "run create again"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "method not allowed"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "runs wrong method"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 200,
+    "step": "run read"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 200,
+    "step": "run read other"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "training run not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run read missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "run name is required"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "run rename empty"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 200,
+    "step": "run rename"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "stage not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run stage missing"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 200,
+    "step": "run stage review"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 200,
+    "step": "run stage confirm"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'graph' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "run snapshot"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'graph' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "run results"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "enabled": "boolean",
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "run notifications"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run snapshot missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run storage status"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run storage status other"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run storage retention"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run storage plan"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run cleanup plan"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run cleanup status"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "run cleanup missing"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'run_ids' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "runs compare empty"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "runs compare"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "method not allowed"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "run unknown action"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "stop the run before hiding it"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "run hide active"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "created_at": "string",
+        "error_message": "string",
+        "has_active_stages": "boolean",
+        "hidden": "boolean",
+        "id": "string",
+        "kind": "string",
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "registered_at": "string",
+        "registered_by_user_id": "number",
+        "stages": [
+          {
+            "confirmation_required": "boolean",
+            "confirmed": "boolean",
+            "connection": {
+              "execution_confirmed": "boolean",
+              "last_heartbeat_at": "string",
+              "state": "string"
+            },
+            "job": {
+              "adapter_artifact_path": "string",
+              "base_model_path": "string",
+              "created_at": "string",
+              "dataset_format": "string",
+              "dataset_source": "string",
+              "error_message": "string",
+              "hidden": "boolean",
+              "id": "string",
+              "method": "string",
+              "model_id": "string",
+              "node_name": "string",
+              "output_name": "string",
+              "output_root": "string",
+              "phase": "string",
+              "progress_store_path": "string",
+              "runner_profile": "string",
+              "status": "string",
+              "training_config": {
+                "dry_run": "boolean",
+                "max_seq_length": "number"
+              },
+              "updated_at": "string"
+            },
+            "job_id": "string",
+            "job_ids": [
+              "string"
+            ],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "resource_wait": {
+              "message": "string",
+              "type": "string"
+            },
+            "reused": "boolean",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number",
+        "updated_at": "string"
+      }
+    },
+    "status": 200,
+    "step": "run stop"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Only the owner of this training run or an administrator can change it."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "run stop other"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "only stopped or failed runs can resume"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "run resume"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "provide the stage failure reason"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "run fail"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Method not allowed."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "run recover"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "stop the run before hiding it"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 409,
+    "status_text": "error",
+    "step": "run hide"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'created_at' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 400,
+    "status_text": "error",
+    "step": "runs after hide"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "budget": {
+          "limit_hours": "number"
+        },
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "graph": {
+          "edges": [],
+          "nodes": [
+            {
+              "id": "string",
+              "type": "string"
+            }
+          ]
+        },
+        "has_active_stages": "boolean",
+        "id": "string",
+        "kind": "string",
+        "operator": {
+          "user_id": "number"
+        },
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "stages": [
+          {
+            "job_ids": [],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number"
+      }
+    },
+    "status": 200,
+    "step": "graph run read"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "run": {
+        "budget": {
+          "limit_hours": "number"
+        },
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "graph": {
+          "edges": [],
+          "nodes": [
+            {
+              "id": "string",
+              "type": "string"
+            }
+          ]
+        },
+        "has_active_stages": "boolean",
+        "id": "string",
+        "kind": "string",
+        "operator": {
+          "user_id": "number"
+        },
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "stages": [
+          {
+            "job_ids": [],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number"
+      }
+    },
+    "status": 200,
+    "step": "graph run snapshot"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "results": [],
+      "run": {
+        "budget": {
+          "limit_hours": "number"
+        },
+        "can_continue": "boolean",
+        "completed_stages": "number",
+        "control": "string",
+        "graph": {
+          "edges": [],
+          "nodes": [
+            {
+              "id": "string",
+              "type": "string"
+            }
+          ]
+        },
+        "has_active_stages": "boolean",
+        "id": "string",
+        "kind": "string",
+        "operator": {
+          "user_id": "number"
+        },
+        "output_name": "string",
+        "owner_user_id": "number",
+        "phase": "string",
+        "stages": [
+          {
+            "job_ids": [],
+            "key": "string",
+            "label": "string",
+            "manual": "boolean",
+            "manual_status": "string",
+            "status": "string"
+          }
+        ],
+        "status": "string",
+        "total_stages": "number"
+      }
+    },
+    "status": 200,
+    "step": "graph run results"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "enabled": "boolean",
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "graph run notifications"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "nodes": [
+        {
+          "measurement_status": "string",
+          "node_name": "string",
+          "policy": {
+            "automatic_cleanup": "boolean",
+            "reserve_gib": "number",
+            "reserve_percent": "number"
+          },
+          "reserved_bytes": "number"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "graph run storage status"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Training run not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 404,
+    "status_text": "error",
+    "step": "graph run storage status other"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "nodes": [
+        {
+          "measurement_status": "string",
+          "node_name": "string",
+          "policy": {
+            "automatic_cleanup": "boolean",
+            "reserve_gib": "number",
+            "reserve_percent": "number"
+          },
+          "reserved_bytes": "number"
+        }
+      ],
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "stuck_releases": []
+    },
+    "status": 200,
+    "step": "graph run storage status admin"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "workspaces": []
+    },
+    "status": 200,
+    "step": "graph run storage retention"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use storage status, plan or execute."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "graph run storage retention update"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "plan": {
+        "id": "string",
+        "items": [],
+        "mcp_key_id": "string",
+        "owner_user_id": "number",
+        "retained": [],
+        "run_id": "string",
+        "state": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "graph run storage plan"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'plan_id' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "graph run storage execute"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'plan_id' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "graph run storage cancel"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use storage status, plan or execute."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "graph run storage unknown"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'keep_artifact_id' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "graph run cleanup plan"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "[json.exception.out_of_range.403] key 'plan_id' not found"
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "graph run cleanup execute"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Cleanup plan not found."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "graph run cleanup status"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Only the owner of this training run or an administrator can change it."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "graph run cleanup other"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "runs": [
+        {
+          "budget": {
+            "limit_hours": "number"
+          },
+          "id": "string",
+          "output_name": "string",
+          "stages": [
+            {
+              "job_ids": [],
+              "key": "string",
+              "label": "string",
+              "manual": "boolean",
+              "manual_status": "string",
+              "status": "string"
+            }
+          ],
+          "status": "string"
+        }
+      ]
+    },
+    "status": 200,
+    "step": "graph runs compare"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Method not allowed."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "graph run recover"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Only the owner of this training run or an administrator can change it."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 403,
+    "status_text": "error",
+    "step": "graph run recover other"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "assignment_id": "number",
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 202,
+    "status_text": "pending",
+    "step": "storage browse node"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Choose a visible location inside storage."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "storage browse hidden path"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "policy": {
+        "automatic_cleanup": "boolean",
+        "reserve_gib": "number",
+        "reserve_percent": "number"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "storage policy read node"
+  },
+  {
+    "shape": {
+      "api_version": "string",
+      "policy": {
+        "automatic_cleanup": "boolean",
+        "reserve_gib": "number",
+        "reserve_percent": "number"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      }
+    },
+    "status": 200,
+    "step": "storage policy update node"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use automatic_cleanup, reserve_gib or reserve_percent within their allowed range."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 422,
+    "status_text": "error",
+    "step": "storage policy update bad"
+  },
+  {
+    "error": {
+      "code": "error",
+      "message": "Use GET or PUT for storage policy."
+    },
+    "shape": {
+      "api_version": "string",
+      "error": {
+        "code": "string",
+        "message": "string"
+      },
+      "request": {
+        "method": "string",
+        "path": "string"
+      },
+      "status": "string"
+    },
+    "status": 405,
+    "status_text": "error",
+    "step": "storage policy wrong method"
+  }
+]

@@ -1,4 +1,13 @@
 #include "naim/api/http/controller_http_route_handlers.h"
+#include "naim/api/training/training_budget_http_service.h"
+#include "naim/api/training/training_controller_link_http_service.h"
+#include "naim/api/training/training_credential_http_service.h"
+#include "naim/api/training/training_job_http_service.h"
+#include "naim/api/training/training_run_http_service.h"
+#include "naim/api/training/training_run_storage_http_service.h"
+#include "naim/api/training/training_storage_http_service.h"
+#include "naim/api/training/training_upload_http_service.h"
+#include "naim/api/training/training_workflow_http_service.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 
 namespace naim::controller {
@@ -51,7 +60,32 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
     const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, default_artifacts_root, request);
+  if (auto response = TrainingControllerLinkHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response = TrainingStorageHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response = TrainingUploadHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response =
+          TrainingJobHttpService(service_).TryHandle(db_path, default_artifacts_root, request)) {
+    return response;
+  }
+  if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request)) {
+    return response;
+  }
+  return TrainingRunHttpService(service_).TryHandle(db_path, request);
 }
 
 KnowledgeVaultHttpRouteHandler::KnowledgeVaultHttpRouteHandler(

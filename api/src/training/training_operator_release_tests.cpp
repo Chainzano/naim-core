@@ -1,5 +1,5 @@
+#include "naim/api/training/training_run_storage_http_service.h"
 #include "naim/control/training/training_artifacts.h"
-#include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 #include "naim/runtime/training_workspace_policy.h"
 #include "naim/security/crypto_utils.h"
@@ -299,10 +299,9 @@ struct Fixture {
     return request;
   }
   HttpResponse Send(const HttpRequest &request) {
-    const naim::controller::ControllerRequestSupport support;
-    const naim::controller::TrainingService service(support);
     const auto response =
-        service.HandleRequest(store.db_path(), directory.string(), request);
+        naim::controller::TrainingRunStorageHttpService().TryHandle(
+            store.db_path(), request);
     Check(response.has_value(), "the storage route did not respond");
     return *response;
   }

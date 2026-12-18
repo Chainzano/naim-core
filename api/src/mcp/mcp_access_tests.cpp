@@ -1,3 +1,4 @@
+#include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/mcp/mcp_operations.h"
 #include "naim/control/auth/mcp_keys.h"
@@ -396,7 +397,8 @@ int mcp_access_tests() {
     request.body = body.dump();
     return *HandleMcpRequest(database, auth, request,
         [&](const HttpRequest &domain) {
-          const auto routed = training.HandleRequest(database, path.string(), domain);
+          const auto routed =
+              TrainingHttpRouteHandler(training).TryHandle(database, path.string(), domain);
           check(routed.has_value(), "MCP Training request was not routed");
           return *routed;
         });

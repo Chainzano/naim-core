@@ -444,10 +444,7 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
       {"controller_source_request", source_request}};
   PrepareTrainingExecutorInputs(store, host->node_name, root,
                                 config["executor_inputs"], config, true);
-  HttpRequest request;
-  request.method = "POST";
-  request.path = "/api/v1/training/jobs";
-  request.body = Json{
+  const Json job_request{
       {"id", job_id},
       {"method", "executor_run"},
       {"runner_profile", "naim-executor"},
@@ -462,7 +459,7 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
                              .value("path", root)},
       {"dataset_format", "artifact"},
       {"training_config",
-       config}}.dump();
+       config}};
   ControllerRequestSupport support;
   TrainingService service(support);
   if (const auto existing = store.LoadModelTrainingJob(job_id)) {
@@ -478,12 +475,13 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
           "The target job identity already belongs to different work.");
     service.EnsureHeldControllerCheck(store, *existing, artifacts_);
   } else {
-    const auto created = service.CreateJob(database_, artifacts_, request,
-                                           HostAssignmentStatus::Held);
-    if (created.status_code != 202)
+    const auto created =
+        service.CreateJob(TrainingCaller::Component("training.controller-checks"), database_,
+                          artifacts_, job_request, HostAssignmentStatus::Held);
+    if (created.outcome != ServiceOutcome::Accepted)
       throw std::runtime_error(
           "The target controller could not prepare this check: " +
-          created.body);
+          TrainingService::FailureMessage(created, "unknown error"));
   }
   const auto assignments = store.LoadHostAssignments(
       host->node_name, std::nullopt, "training:" + job_id);
@@ -768,8 +766,9 @@ Json TrainingControllerChecks::Stop(const Json &peer, const Json &message) {
     ControllerRequestSupport support;
     TrainingService service(support);
     const auto stopped =
-        service.UpdateJobStatus(database_, job->id, "stopping", "stopping");
-    if (stopped.status_code != 200)
+        service.UpdateJobStatus(TrainingCaller::Component("training.controller-checks"),
+                                database_, job->id, "stopping", "stopping");
+    if (stopped.outcome != ServiceOutcome::Ok)
       throw std::runtime_error("The target worker stop request was refused.");
   }
   return Status(peer, message);

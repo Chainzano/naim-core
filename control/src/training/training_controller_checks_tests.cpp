@@ -1,4 +1,3 @@
-#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_controller_checks.h"
@@ -214,18 +213,11 @@ int training_controller_checks_tests() {
   const auto assignment_id = prepared.at("assignment_id").get<int>();
   ControllerRequestSupport request_support;
   TrainingService service(request_support);
-  HttpRequest direct_resume;
-  direct_resume.method = "POST";
-  direct_resume.path = "/api/v1/training/jobs/" +
-                       prepared.at("job_id").get<std::string>() + "/resume";
-  direct_resume.headers["cookie"] =
-      "naim.sid=" + AuthSupportService().CreateControllerSession(
-                        target, target.LoadUserByUsername("operator")->id, "web");
   check(
-      service.HandleRequest(target_path,
-                            (temporary.root / "target-artifacts").string(),
-                            direct_resume)
-              ->status_code == 409,
+      service
+              .UpdateJobStatus(TrainingCaller::Request(AuthCredentials{}), target_path,
+                               prepared.at("job_id").get<std::string>(), "queued", "queued")
+              .outcome == ServiceOutcome::Conflict,
       "A direct job request bypassed the source graph's held check controls.");
 
   check(prepared.at("state") == "prepared" &&

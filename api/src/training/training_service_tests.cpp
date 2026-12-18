@@ -10,7 +10,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/control/auth/auth_support_service.h"
+#include "training_route_test_client.h"
+
 #include "naim/control/infra/controller_request_support.h"
 #include "naim/control/training/training_progress_store.h"
 #include "naim/control/training/training_service.h"
@@ -20,8 +21,6 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 namespace {
-
-std::string TestSession;
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -46,7 +45,6 @@ HttpRequest JsonRequest(
   request.path = path;
   request.body = body.dump();
   request.headers["Content-Type"] = "application/json";
-  request.headers["cookie"] = "naim.sid=" + TestSession;
   return request;
 }
 
@@ -93,13 +91,12 @@ int training_service_tests() {
 
   naim::ControllerStore store(db_path.string());
   store.Initialize();
-  TestSession = AuthSupportService().CreateControllerSession(
-      store, store.CreateBootstrapAdmin("training-admin").id, "web");
   naim::controller::ControllerRequestSupport request_support;
   naim::controller::TrainingService service(request_support);
+  const naim::controller::TrainingRouteTestClient client(service);
 
   const auto presets_response =
-      service.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/presets"));
+      client.Send(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/presets"));
   Expect(
       presets_response.has_value() && presets_response->status_code == 200,
       "training presets should be readable");
@@ -107,7 +104,7 @@ int training_service_tests() {
       Body(*presets_response).at("presets").size() >= 4,
       "training presets should expose operator choices");
 
-  const auto dataset_inspection_response = service.HandleRequest(
+  const auto dataset_inspection_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -129,7 +126,7 @@ int training_service_tests() {
       dataset_inspection.at("dataset_summary").at("quality").contains("short_rows_in_sample"),
       "training dataset inspection should expose dataset quality counters");
 
-  const auto dataset_prepare_response = service.HandleRequest(
+  const auto dataset_prepare_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -148,7 +145,7 @@ int training_service_tests() {
       dataset_preparation.at("prepared_dataset").at("format").get<std::string>() == "json",
       "training dataset preparation should produce json dataset format");
 
-  const auto missing_preflight_response = service.HandleRequest(
+  const auto missing_preflight_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest("POST", "/api/v1/training/preflight", json::object()));
@@ -159,7 +156,7 @@ int training_service_tests() {
       Body(*missing_preflight_response).at("preflight").at("ok").get<bool>() == false,
       "training preflight should reject missing required fields");
 
-  const auto valid_preflight_response = service.HandleRequest(
+  const auto valid_preflight_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -206,7 +203,7 @@ int training_service_tests() {
       "valid preflight without node should warn that assignment will not run "
       "automatically");
 
-  const auto missing_model_response = service.HandleRequest(
+  const auto missing_model_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -217,7 +214,7 @@ int training_service_tests() {
       missing_model_response.has_value() && missing_model_response->status_code == 422,
       "training create should reject missing base model");
 
-  const auto invalid_runner_response = service.HandleRequest(
+  const auto invalid_runner_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -230,7 +227,7 @@ int training_service_tests() {
       invalid_runner_response.has_value() && invalid_runner_response->status_code == 422,
       "training create should reject unsupported runner");
 
-  const auto invalid_method_response = service.HandleRequest(
+  const auto invalid_method_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -243,7 +240,7 @@ int training_service_tests() {
       invalid_method_response.has_value() && invalid_method_response->status_code == 422,
       "training create should reject unsupported method");
 
-  const auto create_response = service.HandleRequest(
+  const auto create_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest(
@@ -293,7 +290,7 @@ int training_service_tests() {
                                   "worker accepted input verification");
   Expect(store.UpdateHostAssignmentProgress(training_assignment->id, archive_progress.dump()),
          "a claimed input check must accept progress");
-  const auto preparing_job = service.HandleRequest(db_path.string(), artifacts_root.string(),
+  const auto preparing_job = client.Send(db_path.string(), artifacts_root.string(),
       GetRequest("/api/v1/training/jobs/" + job_id));
   Expect(preparing_job && Body(*preparing_job).at("job").at("assignment_progress") == archive_progress,
          "job details must expose live archive progress before runtime metrics exist");
@@ -307,13 +304,13 @@ int training_service_tests() {
   }
 
   const auto list_response =
-      service.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs"));
+      client.Send(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs"));
   Expect(list_response.has_value() && list_response->status_code == 200,
          "training job list should work");
   Expect(Body(*list_response).at("jobs").size() == 1, "training job list should include one job");
   auto summary_request = GetRequest("/api/v1/training/jobs");
   summary_request.query_params["view"] = "summary";
-  const auto summary_response = service.HandleRequest(db_path.string(), artifacts_root.string(), summary_request);
+  const auto summary_response = client.Send(db_path.string(), artifacts_root.string(), summary_request);
   Expect(summary_response && summary_response->status_code == 200,
          "compact job history should load");
   const auto compact_job = Body(*summary_response).at("jobs")[0];
@@ -325,7 +322,7 @@ int training_service_tests() {
          "job summaries changed status or retained full execution settings");
 
 
-  const auto metrics_response = service.HandleRequest(
+  const auto metrics_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       GetRequest("/api/v1/training/jobs/" + job_id + "/metrics"));
@@ -339,7 +336,7 @@ int training_service_tests() {
   Expect(measured_events.at(1).at("payload").at("ts") == 1792260000,
          "the source progress time must stay unchanged");
 
-  const auto paged_metrics_response = service.HandleRequest(
+  const auto paged_metrics_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       GetRequest(
@@ -352,7 +349,7 @@ int training_service_tests() {
       Body(*paged_metrics_response).at("events").size() == 1,
       "training metrics cursor read should respect limit");
 
-  const auto stop_response = service.HandleRequest(
+  const auto stop_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/stop", json::object()));
@@ -366,12 +363,12 @@ int training_service_tests() {
   stopped_job.phase = "stopped";
   stopped_job.error_message = "previous attempt error";
   store.UpsertModelTrainingJob(stopped_job);
-  Expect(service.HandleRequest(db_path.string(), artifacts_root.string(),
+  Expect(client.Send(db_path.string(), artifacts_root.string(),
       JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/resume", json::object()))->status_code == 409,
       "metadata-only stop must not permit duplicate compute");
   for (const auto& assignment : store.LoadHostAssignments(stopped_job.node_name, std::nullopt, "training:" + job_id))
     if (assignment.assignment_type == "model-training-run") store.UpdateHostAssignmentStatus(assignment.id, naim::HostAssignmentStatus::Applied, "worker acknowledged stop");
-  const auto resume_response = service.HandleRequest(
+  const auto resume_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/resume", json::object()));
@@ -382,7 +379,7 @@ int training_service_tests() {
   Expect(Body(*resume_response).at("job").at("error_message").get<std::string>().empty(),
          "training resume should clear the previous error");
 
-  const auto hide_response = service.HandleRequest(
+  const auto hide_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/hide", json::object()));
@@ -390,14 +387,14 @@ int training_service_tests() {
       hide_response.has_value() && hide_response->status_code == 200,
       "training hide should work");
   const auto hidden_list_response =
-      service.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs"));
+      client.Send(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs"));
   Expect(
       hidden_list_response.has_value() && hidden_list_response->status_code == 200,
       "training list after hide should work");
   Expect(
       Body(*hidden_list_response).at("jobs").empty(),
       "hidden training jobs should be excluded from list");
-  const auto hidden_get_response = service.HandleRequest(
+  const auto hidden_get_response = client.Send(
       db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs/" + job_id));
   Expect(
       hidden_get_response.has_value() && hidden_get_response->status_code == 200,
@@ -406,7 +403,7 @@ int training_service_tests() {
   stopped_job = store.LoadModelTrainingJob(job_id).value();
   stopped_job.status = "stopped";
   store.UpsertModelTrainingJob(stopped_job);
-  const auto delete_response = service.HandleRequest(
+  const auto delete_response = client.Send(
       db_path.string(),
       artifacts_root.string(),
       JsonRequest("DELETE", "/api/v1/training/jobs/" + job_id, json::object()));
@@ -416,8 +413,8 @@ int training_service_tests() {
   // A prepared dataset is a stage, not a completed end-to-end experiment.
   const auto invoke = [&](const std::string &method, const std::string &path,
                           const json &body = json::object()) {
-    return service
-        .HandleRequest(db_path.string(), artifacts_root.string(),
+    return client
+        .Send(db_path.string(), artifacts_root.string(),
                        JsonRequest(method, "/api/v1/training/" + path, body))
         .value();
   };
@@ -462,7 +459,7 @@ int training_service_tests() {
          "history must contain one parent, without member duplicates");
   auto cycle_summary_request = GetRequest("/api/v1/training/runs");
   cycle_summary_request.query_params["view"] = "summary";
-  const auto cycle_summary_response = service.HandleRequest(db_path.string(), artifacts_root.string(), cycle_summary_request);
+  const auto cycle_summary_response = client.Send(db_path.string(), artifacts_root.string(), cycle_summary_request);
   Expect(cycle_summary_response && cycle_summary_response->status_code == 200,
          "compact cycle history should load");
   const auto compact_run = Body(*cycle_summary_response).at("runs")[0];
@@ -503,7 +500,7 @@ int training_service_tests() {
   // New service/store instances read the persisted stop latch.
   naim::controller::TrainingService restarted(request_support);
   auto durable =
-      restarted.HandleRequest(db_path.string(), artifacts_root.string(),
+      naim::controller::TrainingRouteTestClient(restarted).Send(db_path.string(), artifacts_root.string(),
                               GetRequest("/api/v1/training/runs/full-cycle"));
   Expect(Body(*durable).at("run").at("status") == "stopped",
          "run control must survive a controller restart");
