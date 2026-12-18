@@ -1,7 +1,7 @@
 # Knowledge vault runtime module.
 #
 #   naim-knowledge-runtime    knowledge graph/store and HTTP server. The HTTP
-#                             transport comes from naim-common.
+#                             transport comes from naim-http.
 #   naim-knowledged           thin executable (main.cpp), non-Windows only.
 
 file(GLOB_RECURSE NAIM_KNOWLEDGE_RUNTIME_SOURCES CONFIGURE_DEPENDS
@@ -15,6 +15,7 @@ target_link_libraries(
   naim-knowledge-runtime
   PUBLIC
     naim-common
+    naim-http
   PRIVATE
     RocksDB::rocksdb
 )

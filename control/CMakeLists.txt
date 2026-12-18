@@ -24,6 +24,7 @@ target_link_libraries(
   naim-control
   PUBLIC
     naim-common
+    naim-http
   PRIVATE
     CURL::libcurl
     OpenSSL::Crypto

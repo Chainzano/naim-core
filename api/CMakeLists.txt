@@ -17,6 +17,7 @@ target_link_libraries(
   PUBLIC
     naim-control
     naim-common
+    naim-http
   PRIVATE
     CURL::libcurl
     nlohmann_json_schema_validator::validator

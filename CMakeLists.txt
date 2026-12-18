@@ -537,16 +537,17 @@ configure_file(control/templates/mcp_common_skill.h.in
 # library (static by default; shared when -DBUILD_SHARED_LIBS=ON is passed)
 # and the executables only link it. The dependency tree is:
 #
-#   naim-common (types, state, planning, HTTP transport)
-#   ├─ naim-control (domain services of the control node)
-#   |   ├─ naim-api (HTTP API, MCP endpoint)
-#   |   |   └─ naim-controller-app ── naim-controller (exe)
-#   |   ├─ naim-interaction-runtime ─> naim-interactiond (exe)
-#   |   └─ naim-server-connector-core > naim-server-connector (exe)
-#   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
-#   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
-#   ├─ naim-office-runtime      ─> naim-officed (exe)
-#   ├─ naim-skills-runtime      ─> naim-skillsd (exe)
+#   naim-common (types, state, planning, storage)
+#   ├─ naim-http (HTTP types, client transport, server support)
+#   |   ├─ naim-control (domain services of the control node)
+#   |   |   ├─ naim-api (router, HTTP handlers, MCP endpoint)
+#   |   |   |   └─ naim-controller-app ── naim-controller (exe)
+#   |   |   ├─ naim-interaction-runtime ─> naim-interactiond (exe)
+#   |   |   └─ naim-server-connector-core > naim-server-connector (exe)
+#   |   ├─ naim-webgateway-runtime  ─> naim-webgatewayd (exe)
+#   |   ├─ naim-knowledge-runtime   ─> naim-knowledged (exe)
+#   |   ├─ naim-office-runtime      ─> naim-officed (exe)
+#   |   └─ naim-skills-runtime      ─> naim-skillsd (exe)
 #   ├─ naim-hostd-core
 #   |   ├─ naim-hostd (exe)
 #   |   └─ naim-launcher-core ──── naim-node (exe)
@@ -557,6 +558,7 @@ configure_file(control/templates/mcp_common_skill.h.in
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.
 
 add_subdirectory(common)
+add_subdirectory(http)
 add_subdirectory(control)
 add_subdirectory(api)
 add_subdirectory(controller)

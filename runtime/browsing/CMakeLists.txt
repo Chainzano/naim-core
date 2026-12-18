@@ -1,7 +1,7 @@
 # Webgateway (CEF browsing) runtime module.
 #
 #   naim-webgateway-runtime   browsing server + CEF backend. The HTTP
-#                             transport comes from naim-common.
+#                             transport comes from naim-http.
 #   naim-webgatewayd          thin executable (main.cpp), non-Windows only.
 
 file(GLOB_RECURSE NAIM_WEBGATEWAY_RUNTIME_SOURCES CONFIGURE_DEPENDS
@@ -15,6 +15,7 @@ target_link_libraries(
   naim-webgateway-runtime
   PUBLIC
     naim-common
+    naim-http
   PRIVATE
     Boost::regex
 )

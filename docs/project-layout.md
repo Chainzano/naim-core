@@ -8,7 +8,8 @@ naim-node/
 ├── vcpkg.json              Third-party dependencies (sqlite3, rocksdb, curl, boost-*)
 ├── cmake/                  Build helpers: GIT, ccache, CEF, runtime library paths, Naim package
 │
-├── common/                 Naim::Common — types, config, state, telemetry, HTTP transport
+├── common/                 Naim::Common — types, config, state, telemetry, storage
+├── http/                   Naim::Http — HTTP types, client transport, network manager, server support
 ├── control/                Naim::Control — control node domain services (no HTTP server or router)
 ├── api/                    Naim::Api — HTTP server, router, route handlers, MCP endpoint
 ├── controller/             naim-controller — composition root, CLI, serve wiring + thin main.cpp
@@ -54,13 +55,14 @@ naim-node/
 `cmake --install <build> --component Naim --prefix <prefix>` installs the `Naim` CMake package:
 
 ```cmake
-find_package(Naim CONFIG REQUIRED COMPONENTS Common Control Api Host)
+find_package(Naim CONFIG REQUIRED COMPONENTS Common Http Control Api Host)
 target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 ```
 
 | Component | Target | CMake target in the tree |
 | --- | --- | --- |
 | Common | `Naim::Common` | `naim-common` |
+| Http | `Naim::Http` | `naim-http` |
 | Control | `Naim::Control` | `naim-control` |
 | Api | `Naim::Api` | `naim-api` |
 | Host | `Naim::Host` | `naim-hostd-core` |
@@ -75,10 +77,11 @@ target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 
 ```
 naim-common (Naim::Common)
-├── naim-control (Naim::Control) ──> naim-interaction-runtime, naim-server-connector-core
-│   └── naim-api (Naim::Api)
-│       └── naim-controller-app ──> naim-controller
-├── naim-webgateway-runtime, naim-knowledge-runtime, naim-skills-runtime, naim-office-runtime
+├── naim-http (Naim::Http)
+│   ├── naim-control (Naim::Control) ──> naim-interaction-runtime, naim-server-connector-core
+│   │   └── naim-api (Naim::Api)
+│   │       └── naim-controller-app ──> naim-controller
+│   └── naim-webgateway-runtime, naim-knowledge-runtime, naim-skills-runtime, naim-office-runtime
 ├── naim-hostd-core (Naim::Host) ──> naim-hostd
 │   └── naim-launcher-core (Naim::Install) ──> naim-node
 ├── naim-infer-runtime ────> naim-inferctl
@@ -87,4 +90,4 @@ naim-common (Naim::Common)
 
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. Some domain services of `naim-control` still read `HttpRequest` and return `HttpResponse` from `naim-common`.
 
-Open item: the C++ namespaces do not follow the components yet. `naim-common` HTTP types, `naim-control` and `naim-api` all use `naim::controller`. The target namespaces are `naim::http`, `naim::control` and `naim::api`.
+Open item: the C++ namespaces do not follow the components yet. `naim-http`, `naim-control` and `naim-api` all use `naim::controller`. The target namespaces are `naim::http`, `naim::control` and `naim::api`.

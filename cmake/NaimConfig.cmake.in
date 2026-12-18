@@ -1,9 +1,10 @@
 # Naim package: the NAIM platform library.
 #
-#   find_package(Naim CONFIG REQUIRED COMPONENTS Common Control Api Host)
+#   find_package(Naim CONFIG REQUIRED COMPONENTS Common Http Control Api Host)
 #
 # Components and targets:
-#   Common       Naim::Common                 types, state, planning, HTTP transport
+#   Common       Naim::Common                 types, state, planning, storage
+#   Http         Naim::Http                   HTTP types, client transport, server support
 #   Control      Naim::Control                control node domain services
 #   Api          Naim::Api                    HTTP API and MCP endpoint
 #   Host         Naim::Host                   node realization and telemetry
@@ -56,6 +57,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/NaimTargets.cmake")
 
 set(_naim_component_targets
   "Common=Naim::Common"
+  "Http=Naim::Http"
   "Control=Naim::Control"
   "Api=Naim::Api"
   "Host=Naim::Host"

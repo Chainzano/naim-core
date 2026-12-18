@@ -16,6 +16,7 @@ target_link_libraries(
   naim-interaction-runtime
   PUBLIC
     naim-common
+    naim-http
     naim-control
 )
 naim_enable_strict_warnings(naim-interaction-runtime)

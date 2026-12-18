@@ -1,7 +1,7 @@
 # Skills runtime module.
 #
 #   naim-skills-runtime       skills catalog/store and HTTP server. The HTTP
-#                             transport comes from naim-common.
+#                             transport comes from naim-http.
 #   naim-skillsd              thin executable (main.cpp), non-Windows only.
 
 file(GLOB_RECURSE NAIM_SKILLS_RUNTIME_SOURCES CONFIGURE_DEPENDS
@@ -15,6 +15,7 @@ target_link_libraries(
   naim-skills-runtime
   PUBLIC
     naim-common
+    naim-http
   PRIVATE
     unofficial::sqlite3::sqlite3
 )

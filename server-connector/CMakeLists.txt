@@ -1,7 +1,7 @@
 # Server connector module (task delegation relay).
 #
 #   naim-server-connector-core   relay/store/relay-transport logic. The HTTP
-#                                transport comes from naim-common, the
+#                                transport comes from naim-http, the
 #                                training controller transport from
 #                                naim-control.
 #   naim-server-connector        thin executable (main.cpp).
@@ -17,6 +17,7 @@ target_link_libraries(
   naim-server-connector-core
   PUBLIC
     naim-common
+    naim-http
     naim-control
   PRIVATE
     CURL::libcurl

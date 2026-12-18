@@ -17,6 +17,7 @@ target_link_libraries(
     naim-api
     naim-control
     naim-common
+    naim-http
   PRIVATE
     CURL::libcurl
 )

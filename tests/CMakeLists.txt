@@ -19,6 +19,7 @@ if(NAIM_ENABLE_TESTS)
   # ---------------------------------------------------------------------------
   file(GLOB_RECURSE NAIM_TEST_MODULE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/common/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/http/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/control/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
@@ -44,6 +45,7 @@ if(NAIM_ENABLE_TESTS)
     naim-tests
     PRIVATE
       naim-common
+      naim-http
       naim-controller-app
       naim-api
       naim-control
