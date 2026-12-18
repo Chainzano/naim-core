@@ -16,7 +16,7 @@
 #   Browsing     Naim::Runtime::Browsing      only in a package built without CEF
 #   Infer        Naim::Runtime::Infer         llama.cpp: build tree only
 #   Worker       Naim::Runtime::Worker        llama.cpp: build tree only
-#   Execution    Naim::Execution, Naim::Execution::LocalHands
+#   Execution    Naim::Execution (LocalHands only in a standalone execution build)
 #
 # Without COMPONENTS all installed targets are available.
 

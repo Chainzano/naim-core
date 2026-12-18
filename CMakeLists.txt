@@ -571,6 +571,9 @@ add_subdirectory(runtime/office)
 # The execution SDK is also a standalone CMake project (Maglev adds it with
 # FetchContent SOURCE_SUBDIR runtime/execution). Here it joins the Naim
 # package as Naim::Execution.
+# Local hands need Boost.Asio, which is not in the vcpkg manifest of this
+# build. Maglev builds local hands from its own FetchContent copy.
+set(NAIM_EXECUTION_BUILD_HANDS OFF)
 set(NAIM_EXECUTION_INSTALL_SDK ON)
 set(NAIM_EXECUTION_PACKAGE_EXPORT NaimTargets)
 set(NAIM_EXECUTION_PACKAGE_COMPONENT Naim)

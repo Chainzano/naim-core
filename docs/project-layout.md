@@ -69,7 +69,7 @@ target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 | Interaction, Knowledge, Skills, Office | `Naim::Runtime::<Name>` | `naim-<name>-runtime` |
 | Browsing | `Naim::Runtime::Browsing` (installed only without CEF) | `naim-webgateway-runtime` |
 | Infer, Worker | `Naim::Runtime::Infer`, `Naim::Runtime::Worker` (build tree only: llama.cpp) | `naim-infer-runtime`, `naim-worker-runtime` |
-| Execution | `Naim::Execution`, `Naim::Execution::LocalHands` | `naim_execution_runtime`, `naim_execution_hands` |
+| Execution | `Naim::Execution` (`Naim::Execution::LocalHands` only in a standalone build of `runtime/execution`) | `naim_execution_runtime` |
 
 ## Dependencies (simplified)
 
