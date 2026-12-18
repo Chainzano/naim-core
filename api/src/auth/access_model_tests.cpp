@@ -18,6 +18,7 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/controller_route_scopes.h"
 #include "naim/control/auth/service_account_scopes.h"
+#include "naim/operations/operation_registry.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
@@ -439,6 +440,28 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
   std::cout << "ok: interaction-runtime-forwards-with-plane-token" << '\n';
 }
 
+// The operations name the scope that the access check asks for.
+void TestOperationsNameTheCheckedScope() {
+  for (const auto &operation : naim::operations::OperationRegistry::All()) {
+    const auto below = [&](std::string_view prefix) {
+      return operation.path.starts_with("/api/v1/" + std::string(prefix));
+    };
+    // These routes have their own checks.
+    if (operation.name == "system.status" || below("auth/") || below("user-storage") ||
+        below("mcp/") || below("me/") || below("delegation/") || below("maglev/") ||
+        below("knowledge-vault/") ||
+        (below("planes/{id}/") && !operation.path.ends_with("/start") &&
+         !operation.path.ends_with("/stop") && !operation.path.ends_with("/dashboard"))) {
+      continue;
+    }
+    const auto scope = naim::controller::RequiredControllerServiceScope(operation.method,
+                                                                        operation.path);
+    Expect(operation.scopes ==
+               (scope ? std::vector<std::string>{*scope} : std::vector<std::string>{}),
+           operation.name + " names a wrong scope");
+  }
+}
+
 void TestControllerRouteScopeMatrix() {
   using naim::controller::RequiredControllerServiceScope;
   Expect(RequiredControllerServiceScope("GET", "/api/v1/planes") == "controller:read" &&
@@ -531,6 +554,7 @@ int access_model_tests() {
   TestUserAdministrationApi();
   TestPlaneApiAlwaysNeedsCredential();
   TestInteractionRuntimeForwardsWithPlaneToken();
+  TestOperationsNameTheCheckedScope();
   TestControllerRouteScopeMatrix();
   std::cout << "access_model_tests passed" << '\n';
   return 0;

@@ -34,6 +34,17 @@ void TestEachOperationIsUnique() {
   Expect(OperationRegistry::Find("planes.unknown") == nullptr, "found an unknown operation");
 }
 
+void TestMcpOperations() {
+  for (const auto& operation : OperationRegistry::All()) {
+    Expect(!operation.stream || !operation.mcp_exclusion.empty(),
+           operation.name + " is a stream, so MCP cannot offer it");
+    Expect(!operation.path.contains("{path*}") || !operation.mcp_exclusion.empty(),
+           operation.name + " is a forwarded prefix, so MCP cannot offer it");
+  }
+  Expect(OperationRegistry::Find("planes.start")->mcp_exclusion.empty(),
+         "MCP must offer planes.start");
+}
+
 void TestInputSchema() {
   const auto recover = OperationInputSchema::Of(*OperationRegistry::Find("training.recover"));
   Expect(recover.at("required") == nlohmann::json::array({"id", "action_id", "body"}),
@@ -53,6 +64,7 @@ void TestInputSchema() {
 
 int operation_registry_tests() {
   TestEachOperationIsUnique();
+  TestMcpOperations();
   TestInputSchema();
   std::cout << "operation_registry_tests passed\n";
   return 0;

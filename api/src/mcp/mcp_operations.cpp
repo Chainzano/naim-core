@@ -71,6 +71,8 @@ Json McpOperationDescription(const operations::Operation &operation) {
 }
 bool McpOperationAllowed(const Json &key,
                          const operations::Operation &operation) {
+  if (!operation.mcp_exclusion.empty())
+    return false;
   const bool manage = operation.apply;
   const std::string &module = operation.module;
   if (!McpKeys::Allows(key, module, manage))

@@ -13,8 +13,11 @@ struct Operation {
   // "<module>.<action>", for example "planes.start".
   std::string name;
   std::string module;
+  // "*": all methods.
   std::string method;
-  // A part in braces is an argument, for example "/api/v1/planes/{id}".
+  // A part in braces is an argument, for example "/api/v1/planes/{id}". The
+  // last part "{path*}" is the rest of the path, which can be empty: another
+  // service defines the routes below this prefix.
   std::string path;
   std::string description;
   // false: the operation only reads.
@@ -26,6 +29,14 @@ struct Operation {
   std::vector<OperationField> fields = {};
   // Text for the argument {id}.
   std::string id_help = {};
+  // For information: the access key scopes that the handler of the route asks
+  // for. "*": each key. Empty: no access key opens the route. The handler
+  // checks the access and the combination of the scopes, not this table.
+  std::vector<std::string> scopes = {};
+  // true: the answer is a stream of server-sent events.
+  bool stream = false;
+  // Why MCP does not offer the operation. Empty: MCP offers it.
+  std::string mcp_exclusion = {};
 };
 
 }  // namespace naim::operations

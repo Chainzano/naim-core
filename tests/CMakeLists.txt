@@ -48,6 +48,9 @@ if(NAIM_ENABLE_TESTS)
   set_source_files_properties("${naim_runtime_proxy_test}_tests.cpp" PROPERTIES
     COMPILE_DEFINITIONS
       "NAIM_RUNTIME_PROXY_GOLDEN_FILE=\"${naim_runtime_proxy_test}.golden.json\"")
+  set_source_files_properties("${CMAKE_SOURCE_DIR}/operations/src/route_table_tests.cpp" PROPERTIES
+    COMPILE_DEFINITIONS
+      "NAIM_API_ROUTES_GOLDEN_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/api_routes/golden\"")
   target_include_directories(
     naim-tests
     PRIVATE

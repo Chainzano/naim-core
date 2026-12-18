@@ -8,7 +8,8 @@ std::vector<Operation> StorageOperations::List() {
        .module = "storage",
        .method = "GET",
        .path = "/api/v1/training/resources",
-       .description = "Datasets and storage nodes; no local path is required."},
+       .description = "Datasets and storage nodes; no local path is required.",
+       .scopes = {"controller:read"}},
       {.name = "storage.browse",
        .module = "storage",
        .method = "POST",
@@ -21,12 +22,14 @@ std::vector<Operation> StorageOperations::List() {
                   {.name = "relative_path",
                    .type = "string",
                    .help = "Directory relative to the managed storage root.",
-                   .required = false}}},
+                   .required = false}},
+       .scopes = {"training:write"}},
       {.name = "storage.listing",
        .module = "storage",
        .method = "GET",
        .path = "/api/v1/training/storage/browse/{id}",
-       .description = "Read a requested storage listing."},
+       .description = "Read a requested storage listing.",
+       .scopes = {"controller:read"}},
   };
 }
 
