@@ -6,6 +6,7 @@
 
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
+#include "naim/control/training/training_request_credentials.h"
 
 using nlohmann::json;
 
@@ -21,10 +22,11 @@ TrainingOwnership::TrainingOwnership(ControllerStore& store,
                                      const HttpRequest& request)
     : store_(store), request_(request) {
   const AuthSupportService auth;
-  auto principal = auth.AuthenticateControllerUserSession(store, request);
+  const auto credentials = TrainingRequestCredentials::From(request);
+  auto principal = auth.AuthenticateControllerUserSession(store, credentials);
   if (!principal && !request.mcp_identity) {
     principal =
-        auth.AuthenticateControllerServiceAccount(store, request, "training:write");
+        auth.AuthenticateControllerServiceAccount(store, credentials, "training:write");
   }
   if (principal) {
     caller_ = std::move(principal->first);
