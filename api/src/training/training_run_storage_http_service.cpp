@@ -61,6 +61,10 @@ HttpResponse TrainingRunStorageHttpService::HandleStorage(const TrainingRunStora
   try {
     body = HttpMessageSupport::ParseJsonBody(request);
   } catch (const std::exception& error) {
+    if (request.mcp_identity && (action == "inspect" || action == "release")) {
+      // The operation refuses an MCP key before it reads the body.
+      return TrainingHttpReply::Of(storage.Inspect(caller, run_id, nlohmann::json::object()));
+    }
     return Reject(storage, request, run_id, 422, error.what());
   }
   if (action == "inspect") {

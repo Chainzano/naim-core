@@ -38,6 +38,10 @@ class TrainingWorkflowHttpService final {
   std::optional<HttpResponse> HandleRuns(const std::string& db_path,
                                          const HttpRequest& request,
                                          const std::string& suffix) const;
+  // The check of TrainingService::FindRun with the message of these routes.
+  ServiceResult FindRun(const std::string& db_path,
+                        const HttpRequest& request,
+                        const std::string& id) const;
   HttpResponse HandleRun(const std::string& db_path,
                          const HttpRequest& request,
                          const std::string& id,

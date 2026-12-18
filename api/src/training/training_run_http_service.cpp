@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/training/training_http_access.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/control/training/training_caller.h"
 #include "naim/http/http_message_support.h"
@@ -87,8 +88,9 @@ HttpResponse TrainingRunHttpService::RejectRun(const std::string& db_path,
                                                const std::string& id,
                                                int status_code,
                                                const std::string& message) const {
-  const auto run = training_.ReadRun(
-      TrainingCaller::Request(AuthRequestCredentials::From(request)), db_path, id);
+  const auto run = training_.FindRun(
+      TrainingCaller::Request(AuthRequestCredentials::From(request)), db_path,
+      TrainingHttpAccess::Need(request), id);
   if (run.outcome != ServiceOutcome::Ok) {
     return TrainingHttpReply::Of(run);
   }

@@ -1345,6 +1345,18 @@ ServiceResult TrainingService::ReadRun(const TrainingCaller& caller,
   }
 }
 
+ServiceResult TrainingService::FindRun(const TrainingCaller& caller,
+                                       const std::string& db_path,
+                                       TrainingAccess::Need need,
+                                       const std::string& id) const {
+  if (auto denied = TrainingAccess::Check(db_path, caller, need))
+    return *denied;
+  std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
+  if (!ControllerStore(db_path).LoadModelTrainingRun(id))
+    return Result(ServiceOutcome::NotFound, json{{"message", "training run not found"}});
+  return Result(ServiceOutcome::Ok, json::object());
+}
+
 ServiceResult TrainingService::RenameRun(const TrainingCaller& caller,
                                          const std::string& db_path,
                                          const std::string& id,
@@ -1358,6 +1370,8 @@ ServiceResult TrainingService::RenameRun(const TrainingCaller& caller,
     if (!record)
       return Result(ServiceOutcome::NotFound, json{{"message", "training run not found"}});
     auto run = json::parse(record->payload_json);
+    // This also updates the state of the active jobs of the run.
+    BuildRunPayload(store, *record);
     const auto name = ReadString(body, "output_name");
     if (name.empty())
       return Result(ServiceOutcome::Unprocessable, json{{"message", "run name is required"}});
@@ -2108,7 +2122,10 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
     }
     if (job->node_name.empty())
       return Result(ServiceOutcome::Conflict, json{{"message", "training node is required"}});
-    const auto detail = GetJob(caller, db_path, job_id).payload.at("job");
+    // The caller has the right to change the job. A key with only the
+    // training:write scope has no read access.
+    const auto detail =
+        GetJob(TrainingCaller::Component("training.jobs"), db_path, job_id).payload.at("job");
     const auto report = detail.value("result", json::object());
     for (const auto& assignment : store.LoadHostAssignments(job->node_name, std::nullopt, "training:" + job_id)) {
       if (assignment.assignment_type != "model-training-run") continue;

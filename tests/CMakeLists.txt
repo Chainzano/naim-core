@@ -34,7 +34,8 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/runtime/infer/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/worker/src/*_tests.cpp"
   )
-  add_executable(naim-tests main.cpp ${NAIM_TEST_MODULE_SOURCES})
+  add_executable(naim-tests
+    main.cpp training_route_test_client.cpp ${NAIM_TEST_MODULE_SOURCES})
   target_include_directories(
     naim-tests
     PRIVATE

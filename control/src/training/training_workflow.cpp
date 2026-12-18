@@ -2085,6 +2085,17 @@ ServiceResult TrainingService::ReadDraft(const AuthCredentials& caller,
   });
 }
 
+ServiceResult TrainingService::FindDraft(const AuthCredentials& caller,
+                                         const std::string& db_path,
+                                         TrainingAccess::Need need,
+                                         const std::string& id) const {
+  return WorkflowOperation(caller, db_path, need, [&](ControllerStore&) -> ServiceResult {
+    if (WorkflowDb(db_path).Draft(id).is_null())
+      return Result(ServiceOutcome::NotFound, {{"message", "Draft not found."}});
+    return Result(ServiceOutcome::Ok, Json::object());
+  });
+}
+
 ServiceResult TrainingService::EstimateDraft(const AuthCredentials& caller,
                                              const std::string& db_path,
                                              const std::string& id) const {
@@ -2463,6 +2474,8 @@ ServiceResult TrainingService::ReadRunNotifications(const AuthCredentials& calle
     if (!record)
       return Result(ServiceOutcome::NotFound, {{"message", "Run not found."}});
     auto raw = Json::parse(record->payload_json);
+    // This also updates the state of the active jobs of the run.
+    BuildRunPayload(store, *record);
     return Result(ServiceOutcome::Ok, raw.value("notifications", Json{{"enabled", false}}));
   });
 }
@@ -2478,6 +2491,8 @@ ServiceResult TrainingService::UpdateRunNotifications(const AuthCredentials& cal
     if (!record)
       return Result(ServiceOutcome::NotFound, {{"message", "Run not found."}});
     auto raw = Json::parse(record->payload_json);
+    // This also updates the state of the active jobs of the run.
+    BuildRunPayload(store, *record);
     auto settings = input;
     if (!settings.is_object() || !settings.contains("enabled") ||
         !settings["enabled"].is_boolean())

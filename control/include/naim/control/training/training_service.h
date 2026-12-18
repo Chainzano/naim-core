@@ -108,6 +108,12 @@ class TrainingService final {
   ServiceResult ReadRun(const TrainingCaller& caller,
                         const std::string& db_path,
                         const std::string& id) const;
+  // Ok when the caller has the access that the request needs and the run exists.
+  // The HTTP handlers use it before they refuse a request that is not valid.
+  ServiceResult FindRun(const TrainingCaller& caller,
+                        const std::string& db_path,
+                        TrainingAccess::Need need,
+                        const std::string& id) const;
   // training.run.rename: body field output_name.
   ServiceResult RenameRun(const TrainingCaller& caller,
                           const std::string& db_path,
@@ -167,6 +173,11 @@ class TrainingService final {
   // training.draft.read
   ServiceResult ReadDraft(const AuthCredentials& caller,
                           const std::string& db_path,
+                          const std::string& id) const;
+  // The same check as FindRun, for a draft.
+  ServiceResult FindDraft(const AuthCredentials& caller,
+                          const std::string& db_path,
+                          TrainingAccess::Need need,
                           const std::string& id) const;
   // training.draft.estimate
   ServiceResult EstimateDraft(const AuthCredentials& caller,

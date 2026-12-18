@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/training/training_http_access.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/http/http_message_support.h"
 
@@ -153,12 +154,12 @@ HttpResponse TrainingWorkflowHttpService::HandleDraft(const std::string& db_path
   const bool update = request.method == "PATCH" && action.empty();
   const bool check = request.method == "POST" && (action == "validate" || action == "start");
   if (!update && !check) {
-    return Reject(training_.ReadDraft(caller, db_path, id),
+    return Reject(training_.FindDraft(caller, db_path, TrainingHttpAccess::Need(request), id),
                   TrainingHttpReply::Message(405, kMethodNotAllowed));
   }
   nlohmann::json body;
   if (const auto rejected = ParseBody(request, body)) {
-    return Reject(training_.ReadDraft(caller, db_path, id), *rejected);
+    return Reject(training_.FindDraft(caller, db_path, TrainingHttpAccess::Need(request), id), *rejected);
   }
   if (update) {
     return TrainingHttpReply::Of(training_.UpdateDraft(caller, db_path, id, body));
@@ -194,6 +195,17 @@ std::optional<HttpResponse> TrainingWorkflowHttpService::HandleRuns(
   return HandleRun(db_path, request, rest.substr(0, split), rest.substr(split + 1));
 }
 
+ServiceResult TrainingWorkflowHttpService::FindRun(const std::string& db_path,
+                                                   const HttpRequest& request,
+                                                   const std::string& id) const {
+  auto run = training_.FindRun(TrainingCaller::Request(AuthRequestCredentials::From(request)),
+                               db_path, TrainingHttpAccess::Need(request), id);
+  if (run.outcome == ServiceOutcome::NotFound) {
+    run.payload["message"] = kRunNotFound;
+  }
+  return run;
+}
+
 HttpResponse TrainingWorkflowHttpService::HandleRun(const std::string& db_path,
                                                     const HttpRequest& request,
                                                     const std::string& id,
@@ -213,12 +225,12 @@ HttpResponse TrainingWorkflowHttpService::HandleRun(const std::string& db_path,
                        action.ends_with(kRecoverSuffix) &&
                        action.size() >= kBlockPrefix.size() + kRecoverSuffix.size();
   if (!notify && !recover) {
-    return Reject(training_.ReadRunNotifications(caller, db_path, id),
+    return Reject(FindRun(db_path, request, id),
                   TrainingHttpReply::Message(405, kMethodNotAllowed));
   }
   nlohmann::json body;
   if (const auto rejected = ParseBody(request, body)) {
-    return Reject(training_.ReadRunNotifications(caller, db_path, id), *rejected);
+    return Reject(FindRun(db_path, request, id), *rejected);
   }
   if (notify) {
     return TrainingHttpReply::Of(training_.UpdateRunNotifications(caller, db_path, id, body));
