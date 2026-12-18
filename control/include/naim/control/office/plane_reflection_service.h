@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/infra/service_result.h"
 #include "naim/control/office/plane_reflection_knowledge_transport.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -36,8 +37,8 @@ class PlaneReflectionService final {
 
   // The request body is {"tool", "arguments"}. The caller has checked that the
   // office of `plane_name` sent it.
-  HttpResponse Handle(const std::string& db_path, const std::string& plane_name,
-                      const HttpRequest& request) const;
+  ServiceResult Handle(const std::string& db_path, const std::string& plane_name,
+                       const nlohmann::json& body) const;
   // Runs one tool. Throws std::invalid_argument for an unknown tool.
   nlohmann::json Run(const std::string& db_path, const naim::DesiredState& state,
                      const std::string& tool, const nlohmann::json& arguments) const;

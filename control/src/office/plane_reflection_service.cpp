@@ -35,31 +35,26 @@ std::string PlaneReflectionService::JobOwner(const std::string& plane_name) {
   return "service_account:plane-office:" + plane_name;
 }
 
-HttpResponse PlaneReflectionService::Handle(const std::string& db_path,
-                                            const std::string& plane_name,
-                                            const HttpRequest& request) const {
-  if (request.method != "POST") {
-    return KnowledgeVaultService::BuildJsonResponse(405, {{"error", "method_not_allowed"}});
-  }
-  const auto body = json::parse(request.body, nullptr, false);
+ServiceResult PlaneReflectionService::Handle(const std::string& db_path,
+                                             const std::string& plane_name,
+                                             const json& body) const {
   if (!body.is_object() || !body.value("tool", json()).is_string() ||
       !body.value("arguments", json::object()).is_object()) {
-    return KnowledgeVaultService::BuildJsonResponse(
-        400, {{"error", "invalid_request"}, {"message", "the body is {tool, arguments}"}});
+    return {ServiceOutcome::InvalidRequest,
+            {{"error", "invalid_request"}, {"message", "the body is {tool, arguments}"}}};
   }
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto state = store.LoadDesiredState(plane_name);
   if (!state) {
-    return KnowledgeVaultService::BuildJsonResponse(404, {{"error", "plane_not_found"}});
+    return {ServiceOutcome::NotFound, {{"error", "plane_not_found"}}};
   }
   try {
-    return KnowledgeVaultService::BuildJsonResponse(
-        200, Run(db_path, *state, body.at("tool").get<std::string>(),
-                 body.value("arguments", json::object())));
+    return {ServiceOutcome::Ok, Run(db_path, *state, body.at("tool").get<std::string>(),
+                                    body.value("arguments", json::object()))};
   } catch (const std::invalid_argument& error) {
-    return KnowledgeVaultService::BuildJsonResponse(
-        400, {{"error", "invalid_request"}, {"message", error.what()}});
+    return {ServiceOutcome::InvalidRequest,
+            {{"error", "invalid_request"}, {"message", error.what()}}};
   }
 }
 

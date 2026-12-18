@@ -235,22 +235,19 @@ void SkillTools() {
          "a job of another owner was read");
 }
 
-// The route answers only POST {tool, arguments} of a known plane.
+// The service answers only {tool, arguments} of a known plane.
 void Route() {
   const auto db_path =
       (std::filesystem::temp_directory_path() / "naim-plane-reflection-tests.sqlite").string();
   std::filesystem::remove(db_path);
   FakeVault vault;
   const PlaneReflectionService service(vault);
-  HttpRequest request;
-  request.method = "GET";
-  Expect(service.Handle(db_path, "alpha", request).status_code == 405, "GET was accepted");
-  request.method = "POST";
-  request.body = R"({"arguments":{}})";
-  Expect(service.Handle(db_path, "alpha", request).status_code == 400,
+  Expect(service.Handle(db_path, "alpha", nlohmann::json::parse(R"({"arguments":{}})")).outcome ==
+             naim::controller::ServiceOutcome::InvalidRequest,
          "a body without a tool was accepted");
-  request.body = R"({"tool":"naim_skill_list","arguments":{}})";
-  Expect(service.Handle(db_path, "alpha", request).status_code == 404,
+  Expect(service.Handle(db_path, "alpha",
+                        nlohmann::json::parse(R"({"tool":"naim_skill_list","arguments":{}})"))
+                 .outcome == naim::controller::ServiceOutcome::NotFound,
          "an unknown plane was accepted");
   std::filesystem::remove(db_path);
 }
