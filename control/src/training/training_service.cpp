@@ -25,6 +25,7 @@
 
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/http/http_message_support.h"
 #include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
@@ -1262,7 +1263,7 @@ TrainingService::HandleRuns(const std::string &db_path,
       }
       if (request.method != "POST")
         return BuildJson(405, json{{"message", "method not allowed"}});
-      const auto body = request_support_.ParseJsonRequestBody(request);
+      const auto body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
       auto id = ReadString(body, "id");
       if (id.empty())
         id = GenerateTrainingJobId();
@@ -1351,12 +1352,12 @@ TrainingService::HandleRuns(const std::string &db_path,
     auto run = json::parse(record->payload_json);
     auto current = BuildRunPayload(store, *record);
     if (action.empty() && request.method == "PATCH") {
-      const auto name = ReadString(request_support_.ParseJsonRequestBody(request), "output_name");
+      const auto name = ReadString(naim::controller::HttpMessageSupport::ParseJsonBody(request), "output_name");
       if (name.empty()) return BuildJson(422, json{{"message", "run name is required"}});
       run["output_name"] = name;
     } else if (action.starts_with("stages/") && request.method == "PATCH") {
       const auto key = action.substr(7);
-      const auto body = request_support_.ParseJsonRequestBody(request);
+      const auto body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
       auto it = std::find_if(
           run["stages"].begin(), run["stages"].end(),
           [&](const json &stage) { return stage.at("key") == key; });
@@ -1454,7 +1455,7 @@ TrainingService::HandleRuns(const std::string &db_path,
         run["control"] = action == "resume" ? "running" : "stopped";
         run["error_message"] =
             action == "fail"
-                ? ReadString(request_support_.ParseJsonRequestBody(request),
+                ? ReadString(naim::controller::HttpMessageSupport::ParseJsonBody(request),
                              "message")
                 : "";
         if (action == "fail" && run["error_message"].get<std::string>().empty())
@@ -1643,7 +1644,7 @@ HttpResponse TrainingService::BuildJson(
     int status_code,
     const json& payload,
     const std::map<std::string, std::string>& headers) const {
-  return composition_support::BuildJsonResponse(status_code, payload, headers);
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(status_code, payload, headers);
 }
 
 json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job, bool summary) const {
@@ -1726,7 +1727,7 @@ HttpResponse TrainingService::PreflightJob(
     const std::string& artifacts_root,
     const HttpRequest& request) const {
   try {
-    const json body = request_support_.ParseJsonRequestBody(request);
+    const json body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
     const json preflight = BuildTrainingPreflight(artifacts_root, body);
     return BuildJson(200, json{{"status", "ok"}, {"preflight", preflight}});
   } catch (const std::exception& error) {
@@ -1736,7 +1737,7 @@ HttpResponse TrainingService::PreflightJob(
 
 HttpResponse TrainingService::InspectDataset(const std::string& db_path, const HttpRequest& request) const {
   try {
-    const json body = request_support_.ParseJsonRequestBody(request);
+    const json body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
     const auto node = ReadString(body, "node_name");
     if (!node.empty()) {
       if (ReadString(body, "dataset_source").empty()) return BuildJson(422, json{{"message", "dataset_source is required"}});
@@ -1762,7 +1763,7 @@ HttpResponse TrainingService::PrepareDatasetRequest(
     const std::string& artifacts_root,
     const HttpRequest& request) const {
   try {
-    const json body = request_support_.ParseJsonRequestBody(request);
+    const json body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
     const json prepared = PrepareDataset(artifacts_root, body);
     return BuildJson(200, json{{"status", "ok"}, {"preparation", prepared}});
   } catch (const std::exception& error) {
@@ -1775,7 +1776,7 @@ HttpResponse TrainingService::CreateJob(
     const std::string& artifacts_root,
     const HttpRequest& request, HostAssignmentStatus initial_status) const {
   try {
-    const json body = request_support_.ParseJsonRequestBody(request);
+    const json body = naim::controller::HttpMessageSupport::ParseJsonBody(request);
     ModelTrainingJobRecord job;
     job.id = ReadString(body, "id");
     if (job.id.empty()) {

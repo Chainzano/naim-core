@@ -8,6 +8,7 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/training/training_controller_link.h"
 #include "naim/control/training/training_request_credentials.h"
+#include "naim/http/http_message_support.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -18,7 +19,7 @@ constexpr auto Root = TrainingControllerLinkRequests::kRoot;
 
 HttpResponse TrainingControllerLinkRequests::Reply(int status,
                                                    const Json &value) {
-  return composition_support::BuildJsonResponse(status, value, {});
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(status, value, {});
 }
 
 std::optional<HttpResponse>

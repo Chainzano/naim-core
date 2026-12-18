@@ -1,6 +1,7 @@
 #include "naim/api/read_model/read_model_http_support.h"
 
 #include "naim/control/infra/controller_composition_support.h"
+#include "naim/http/http_message_support.h"
 
 ReadModelHttpSupport::ReadModelHttpSupport(
     const naim::controller::ReadModelService& read_model_service,
@@ -16,7 +17,7 @@ HttpResponse ReadModelHttpSupport::build_json_response(
     int status_code,
     const nlohmann::json& payload,
     const std::map<std::string, std::string>& headers) const {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       headers);
@@ -25,13 +26,13 @@ HttpResponse ReadModelHttpSupport::build_json_response(
 std::optional<std::string> ReadModelHttpSupport::find_query_string(
     const HttpRequest& request,
     const std::string& key) const {
-  return naim::controller::composition_support::FindQueryString(request, key);
+  return naim::controller::HttpMessageSupport::FindQueryString(request, key);
 }
 
 std::optional<int> ReadModelHttpSupport::find_query_int(
     const HttpRequest& request,
     const std::string& key) const {
-  return naim::controller::composition_support::FindQueryInt(request, key);
+  return naim::controller::HttpMessageSupport::FindQueryInt(request, key);
 }
 
 int ReadModelHttpSupport::default_stale_after_seconds() const {

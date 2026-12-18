@@ -1,6 +1,7 @@
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/training/training_service.h"
+#include "naim/http/http_message_support.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/security/crypto_utils.h"
 
@@ -198,7 +199,7 @@ TrainingService::HandleCredentials(const std::string &db_path,
     if (request.path == prefix && request.method == "GET")
       return BuildJson(200, {{"profiles", TrainingCredentialProfiles(store)}});
     if (request.path.starts_with(prefix + "/") && request.method == "PUT") {
-      const auto input = request_support_.ParseJsonRequestBody(request);
+      const auto input = naim::controller::HttpMessageSupport::ParseJsonBody(request);
       if (input.at("id").get<std::string>() !=
           request.path.substr(prefix.size() + 1))
         throw std::invalid_argument("The profile ID must match its address.");

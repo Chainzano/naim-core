@@ -2,6 +2,7 @@
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
+#include "naim/http/http_message_support.h"
 #include "naim/http/http_request_reader.h"
 
 #include <algorithm>
@@ -52,7 +53,7 @@ TrainingService::HandleBudgets(const std::string &db_path,
     }
     TrainingBudgetLedger ledger(db_path);
     const auto body = request.method == "POST" || request.method == "PUT"
-                          ? request_support_.ParseJsonRequestBody(request)
+                          ? naim::controller::HttpMessageSupport::ParseJsonBody(request)
                           : Json::object();
     if (request.path == prefix) {
       if (request.method == "GET")

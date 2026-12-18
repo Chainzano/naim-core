@@ -3,6 +3,7 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/http/http_message_support.h"
 #include "naim/http/http_request_reader.h"
 
 AuthHttpSupport::AuthHttpSupport(AuthSupportService& auth_support) : auth_support_(auth_support) {}
@@ -11,7 +12,7 @@ HttpResponse AuthHttpSupport::BuildJsonResponse(
     int status_code,
     const nlohmann::json& payload,
     const std::map<std::string, std::string>& headers) const {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       headers);

@@ -10,7 +10,6 @@
 #include "naim/api/http/controller_listener_policy.h"
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 #include "naim/control/infra/controller_composition_support.h"
-#include "naim/control/infra/controller_request_context.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
 #include "naim/control/interaction/interaction_request_identity_support.h"
@@ -18,11 +17,13 @@
 #include "naim/controller/app/controller_knowledge_maintenance_service.h"
 #include "naim/controller/app/controller_route_summary_builder.h"
 #include "naim/http/controller_network_manager.h"
+#include "naim/http/controller_request_context.h"
 
 #include "naim/api/communication/communication_http_service.h"
 #include "naim/api/delegation/controller_connector_service.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/skills/skill_authoring_service.h"
+#include "naim/http/http_message_support.h"
 
 namespace naim::controller::serve_support {
 
@@ -162,7 +163,7 @@ int ServeControllerHttp(
           [&](int status_code,
               const json& payload,
               const std::map<std::string, std::string>& headers) {
-            return composition_support::BuildJsonResponse(status_code, payload, headers);
+            return naim::controller::HttpMessageSupport::BuildJsonResponse(status_code, payload, headers);
           },
           [&](const std::filesystem::path& root, const std::string& request_path) {
             return controller_ui_service.ResolveRequestPath(root, request_path);
@@ -266,7 +267,7 @@ int ServeSkillsFactoryHttp(
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);
         if (request.path == "/health" || request.path == "/api/v1/health") {
-          return composition_support::BuildJsonResponse(
+          return naim::controller::HttpMessageSupport::BuildJsonResponse(
               200,
               json{{"service", "naim-skills-factory"}, {"status", "ok"}},
               {});
@@ -276,7 +277,7 @@ int ServeSkillsFactoryHttp(
             response.has_value()) {
           return *response;
         }
-        return composition_support::BuildJsonResponse(404, json{{"status", "not_found"}}, {});
+        return naim::controller::HttpMessageSupport::BuildJsonResponse(404, json{{"status", "not_found"}}, {});
       },
       [](SocketHandle client_fd, const std::string&, const HttpRequest&) {
         ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);

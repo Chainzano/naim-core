@@ -16,6 +16,7 @@
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 #include "naim/control/training/training_workflow_catalog.h"
+#include "naim/http/http_message_support.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -1929,7 +1930,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
   try {
     ControllerStore store(db_path);
     WorkflowDb db(db_path);
-    auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
+    auto body = [&] { return naim::controller::HttpMessageSupport::ParseJsonBody(request); };
     if (suffix.starts_with("runs/") &&
         suffix.find("/storage/") != std::string::npos) {
       const auto split = suffix.find("/storage/");

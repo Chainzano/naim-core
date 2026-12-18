@@ -7,6 +7,7 @@
 
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/service_outcome_code.h"
+#include "naim/http/http_message_support.h"
 
 using nlohmann::json;
 
@@ -31,7 +32,7 @@ std::string ModelLibraryHttpService::EntryPath(const HttpRequest& request) {
   if (body.contains("path") && body.at("path").is_string()) {
     return body.at("path").get<std::string>();
   }
-  return naim::controller::composition_support::FindQueryString(request, "path")
+  return naim::controller::HttpMessageSupport::FindQueryString(request, "path")
       .value_or(std::string{});
 }
 
@@ -44,7 +45,7 @@ std::optional<std::string> ModelLibraryHttpService::JobId(const HttpRequest& req
     }
   }
   if (const auto query =
-          naim::controller::composition_support::FindQueryString(request, "job_id");
+          naim::controller::HttpMessageSupport::FindQueryString(request, "job_id");
       query.has_value()) {
     const auto value = ModelLibraryService::Trim(*query);
     if (!value.empty()) {

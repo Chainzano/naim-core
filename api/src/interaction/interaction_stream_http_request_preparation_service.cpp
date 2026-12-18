@@ -8,6 +8,7 @@
 #include "naim/control/interaction/interaction_completion_policy_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
+#include "naim/http/http_message_support.h"
 
 namespace naim::controller {
 
@@ -29,7 +30,7 @@ InteractionStreamHttpRequestPreparationService::Prepare(
       db_path, request.method, request.path, request.body, request_id);
   if (initial.error_response.has_value()) {
     return InteractionStreamHttpRequestPreparationResult{
-        composition_support::BuildJsonResponse(
+        naim::controller::HttpMessageSupport::BuildJsonResponse(
             initial.error_response->status_code,
             initial.error_response->payload,
             request_contract_support.BuildInteractionResponseHeaders(

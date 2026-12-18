@@ -2,6 +2,7 @@
 #include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_uploads.h"
+#include "naim/http/http_message_support.h"
 
 namespace naim::controller {
 std::optional<HttpResponse> TrainingService::HandleUploads(
@@ -16,7 +17,7 @@ std::optional<HttpResponse> TrainingService::HandleUploads(
     if (!user || (user->first.role != "admin" && user->first.role != "training_operator"))
       return BuildJson(403, {{"message", "Sign in as a Training operator to upload files."}});
     TrainingUploads uploads(store, db_path);
-    const auto body = request.method == "POST" ? request_support_.ParseJsonRequestBody(request) : Json::object();
+    const auto body = request.method == "POST" ? naim::controller::HttpMessageSupport::ParseJsonBody(request) : Json::object();
     if (request.path == prefix) {
       if (request.method == "GET") return BuildJson(200, {{"uploads", uploads.List(user->first.id, false)}});
       if (request.method == "POST") return BuildJson(201, {{"upload", uploads.Create(user->first.id, body)}});

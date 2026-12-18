@@ -2,6 +2,7 @@
 
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_request_contract_support.h"
+#include "naim/http/http_message_support.h"
 
 namespace naim::controller {
 
@@ -30,7 +31,7 @@ namespace naim::controller {
                 message,
                 retryable,
                 plane_name);
-  return composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       InteractionRequestContractSupport{}.BuildInteractionResponseHeaders(

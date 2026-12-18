@@ -1,6 +1,7 @@
 #include "naim/api/model/model_library_http_support.h"
 
 #include "naim/control/infra/controller_composition_support.h"
+#include "naim/http/http_message_support.h"
 
 ModelLibraryHttpSupport::ModelLibraryHttpSupport(
     const ModelLibraryService& model_library_service)
@@ -10,7 +11,7 @@ HttpResponse ModelLibraryHttpSupport::build_json_response(
     int status_code,
     const nlohmann::json& payload,
     const std::map<std::string, std::string>& headers) const {
-  return naim::controller::composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status_code,
       payload,
       headers);

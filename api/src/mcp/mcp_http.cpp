@@ -5,6 +5,7 @@
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_budget.h"
+#include "naim/http/http_message_support.h"
 #include "naim/http/http_request_reader.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
@@ -21,7 +22,7 @@ namespace {
 using Json = nlohmann::json;
 using Statement = naim::SqliteStatement;
 HttpResponse Reply(int status, const Json &body) {
-  return composition_support::BuildJsonResponse(
+  return naim::controller::HttpMessageSupport::BuildJsonResponse(
       status, body,
       {{"Cache-Control", "no-store"}, {"X-Content-Type-Options", "nosniff"}});
 }
