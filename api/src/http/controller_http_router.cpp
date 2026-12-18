@@ -17,6 +17,7 @@
 
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
+#include "naim/api/office/plane_office_stream_request.h"
 #include "naim/api/skills/plane_skill_call_http_service.h"
 #include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/infra/controller_action.h"
@@ -1390,8 +1391,8 @@ void ControllerHttpRouter::StreamPlaneOffice(
             {}));
     ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
   };
-  const auto plane_name = PlaneOfficeStream::PlaneName(request);
-  const auto after = PlaneOfficeStream::StartAfter(request);
+  const auto plane_name = PlaneOfficeStreamRequest::PlaneName(request);
+  const auto after = PlaneOfficeStreamRequest::StartAfter(request);
   if (!plane_name.has_value()) {
     refuse(404, "not_found", "unknown office stream");
     return;

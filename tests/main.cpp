@@ -140,6 +140,7 @@ int interaction_runtime_server_tests();
 int office_runtime_tests();
 int office_reflection_tests();
 int plane_office_service_tests();
+int plane_office_stream_request_tests();
 int plane_reflection_service_tests();
 int hostd_disk_runtime_support_tests();
 int hostd_host_state_restore_support_tests();
@@ -225,6 +226,7 @@ int main(int argc, char** argv) {
         {"office_runtime_tests", office_runtime_tests},
         {"office_reflection_tests", office_reflection_tests},
         {"plane_office_service_tests", plane_office_service_tests},
+        {"plane_office_stream_request_tests", plane_office_stream_request_tests},
         {"plane_reflection_service_tests", plane_reflection_service_tests},
         {"model_adapter_tests", model_adapter_tests},
         {"execution_plan_tests", execution_plan_tests},
@@ -562,6 +564,7 @@ int main(int argc, char** argv) {
     office_runtime_tests();
     office_reflection_tests();
     plane_office_service_tests();
+    plane_office_stream_request_tests();
     plane_reflection_service_tests();
     hostd_disk_runtime_support_tests();
     hostd_host_state_restore_support_tests();

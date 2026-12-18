@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "naim/api/interaction/managed_operations_http_service.h"
+#include "naim/api/office/plane_office_stream_request.h"
 #include "naim/control/interaction/interaction_dispatch_policy.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
 #include "naim/control/office/plane_office_stream.h"
@@ -767,7 +768,7 @@ int ControllerHttpServer::Serve(const Config& config) {
         return;
       }
       if (deps.stream_plane_office_sse &&
-          PlaneOfficeStream::PlaneName(request).has_value()) {
+          PlaneOfficeStreamRequest::PlaneName(request).has_value()) {
         deps.stream_plane_office_sse(client_fd, db_path, request);
         return;
       }
