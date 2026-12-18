@@ -59,13 +59,6 @@ std::string TrimCopy(const std::string &value) {
   return value.substr(begin, end - begin + 1);
 }
 
-std::string LowercaseCopy(std::string value) {
-  std::transform(
-      value.begin(), value.end(), value.begin(),
-      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-  return value;
-}
-
 std::optional<std::string> GetEnvString(const char *key) {
   if (const char *value = std::getenv(key);
       value != nullptr && value[0] != '\0') {
@@ -103,49 +96,6 @@ std::string SqlTimestampAfterSeconds(int seconds) {
   return out.str();
 }
 
-std::optional<std::string> FindHeaderString(const HttpRequest &request,
-                                            const std::string &key) {
-  const auto it = request.headers.find(LowercaseCopy(key));
-  if (it == request.headers.end()) {
-    return std::nullopt;
-  }
-  return it->second;
-}
-
-std::optional<std::string> FindCookieValue(const HttpRequest &request,
-                                           const std::string &name) {
-  const auto cookie_header = FindHeaderString(request, "cookie");
-  if (!cookie_header.has_value()) {
-    return std::nullopt;
-  }
-  std::istringstream stream(*cookie_header);
-  std::string item;
-  while (std::getline(stream, item, ';')) {
-    const auto eq = item.find('=');
-    if (eq == std::string::npos) {
-      continue;
-    }
-    const std::string cookie_name = TrimCopy(item.substr(0, eq));
-    if (cookie_name != name) {
-      continue;
-    }
-    return TrimCopy(item.substr(eq + 1));
-  }
-  return std::nullopt;
-}
-
-std::optional<std::string> FindBearerToken(const HttpRequest &request) {
-  const auto authorization = FindHeaderString(request, "authorization");
-  if (!authorization.has_value()) {
-    return std::nullopt;
-  }
-  const std::string lowered = LowercaseCopy(*authorization);
-  if (lowered.rfind("bearer ", 0) != 0) {
-    return std::nullopt;
-  }
-  return TrimCopy(authorization->substr(7));
-}
-
 // The interaction runtime of a plane forwards a direct client request to the
 // controller with the plane runtime token, so the request gets the plane skill
 // index and plane tools. The office service of the plane calls the model with
@@ -153,7 +103,7 @@ std::optional<std::string> FindBearerToken(const HttpRequest &request) {
 // its plane and only for an interaction or office instance of that plane.
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
-                                 const HttpRequest &request,
+                                 const naim::controller::AuthCredentials &request,
                                  const std::string &plane_name) {
   const std::string route = "/api/v1/planes/" + plane_name + "/interaction/chat/completions";
   // The office also runs the reflection tools of the plane.
@@ -163,11 +113,11 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
        request.path != route + "/prepare" && !reflection)) {
     return std::nullopt;
   }
-  const auto bearer = FindBearerToken(request);
-  const auto role = FindHeaderString(request, "x-naim-plane-runtime-role");
-  const auto header_plane = FindHeaderString(request, "x-naim-plane-runtime-plane");
-  const auto instance_name = FindHeaderString(request, "x-naim-plane-runtime-instance");
-  const auto node_name = FindHeaderString(request, "x-naim-plane-runtime-node");
+  const auto& bearer = request.bearer_token;
+  const auto& role = request.plane_runtime_role;
+  const auto& header_plane = request.plane_runtime_plane;
+  const auto& instance_name = request.plane_runtime_instance;
+  const auto& node_name = request.plane_runtime_node;
   // The office service of the plane calls the same route with its own role.
   const bool office = role.has_value() && *role == "office";
   if (!bearer.has_value() || !role.has_value() || (*role != "interaction" && !office) ||
@@ -207,17 +157,14 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
 }
 
 std::optional<std::string>
-FindControllerSessionToken(const HttpRequest &request) {
-  if (const auto header_token =
-          FindHeaderString(request, "x-naim-session-token");
-      header_token.has_value()) {
-    return header_token;
+FindControllerSessionToken(const naim::controller::AuthCredentials &request) {
+  if (request.session_header_token.has_value()) {
+    return request.session_header_token;
   }
-  if (const auto cookie_token = FindCookieValue(request, "naim.sid");
-      cookie_token.has_value()) {
-    return cookie_token;
+  if (request.session_cookie_token.has_value()) {
+    return request.session_cookie_token;
   }
-  return FindBearerToken(request);
+  return request.bearer_token;
 }
 
 bool RunCommand(const std::string &command) {
@@ -238,37 +185,6 @@ std::string EscapeShellArg(const std::string &value) {
   return escaped;
 }
 
-bool IsLoopbackAddress(const std::string &address) {
-  return address == "127.0.0.1" || address == "::1";
-}
-
-bool IsTrustedProxyAddress(const std::string &address) {
-  const char *trust_proxy_headers = std::getenv("NAIM_TRUST_PROXY_HEADERS");
-  if (trust_proxy_headers == nullptr ||
-      (std::string(trust_proxy_headers) != "1" &&
-       LowercaseCopy(trust_proxy_headers) != "true")) {
-    return false;
-  }
-  if (IsLoopbackAddress(address) || address.rfind("10.", 0) == 0 ||
-      address.rfind("192.168.", 0) == 0) {
-    return true;
-  }
-  if (address.rfind("172.", 0) != 0) {
-    return false;
-  }
-  const auto second_dot = address.find('.', 4);
-  if (second_dot == std::string::npos) {
-    return false;
-  }
-  try {
-    const int second_octet = std::stoi(address.substr(4, second_dot - 4));
-    return second_octet >= 16 && second_octet <= 31;
-  } catch (...) {
-    return false;
-  }
-}
-
-std::string RequestScheme(const HttpRequest &request);
 
 // A system key has no user owner, so it acts as a synthetic service user.
 // A key owned by a disabled user, or a key whose owner role does not allow
@@ -308,83 +224,11 @@ AccessKeyPrincipal(naim::ControllerStore &store,
   return std::make_pair(*std::move(user), std::move(session));
 }
 
-std::string RequestHostHeader(const HttpRequest &request) {
-  if (IsTrustedProxyAddress(request.remote_address)) {
-    if (const auto forwarded = FindHeaderString(request, "x-forwarded-host");
-        forwarded.has_value()) {
-      return *forwarded;
-    }
-  }
-  if (const auto host = FindHeaderString(request, "host"); host.has_value()) {
-    return *host;
-  }
-  return "127.0.0.1:18081";
-}
-
-std::string RequestOriginHeader(const HttpRequest &request) {
-  const std::string scheme = RequestScheme(request);
-  return scheme + "://" + RequestHostHeader(request);
-}
-
-std::string HostWithoutPort(const std::string &host_header) {
-  if (host_header.empty()) {
-    return host_header;
-  }
-  if (host_header.front() == '[') {
-    const auto close = host_header.find(']');
-    return close == std::string::npos ? host_header
-                                      : host_header.substr(1, close - 1);
-  }
-  const auto colon = host_header.find(':');
-  return colon == std::string::npos ? host_header
-                                    : host_header.substr(0, colon);
-}
-
-std::string RequestScheme(const HttpRequest &request) {
-  if (!IsTrustedProxyAddress(request.remote_address)) {
-    return "http";
-  }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-proto");
-      forwarded.has_value()) {
-    const auto first = TrimCopy(forwarded->substr(0, forwarded->find(',')));
-    if (!first.empty()) {
-      return LowercaseCopy(first);
-    }
-  }
-  if (const auto forwarded = FindHeaderString(request, "forwarded");
-      forwarded.has_value()) {
-    const std::string lowered = LowercaseCopy(*forwarded);
-    const auto proto_pos = lowered.find("proto=");
-    if (proto_pos != std::string::npos) {
-      const auto value_begin = proto_pos + 6;
-      const auto value_end = lowered.find_first_of(";,\t ", value_begin);
-      const auto value =
-          TrimCopy(lowered.substr(value_begin, value_end - value_begin));
-      if (!value.empty()) {
-        return value;
-      }
-    }
-  }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-ssl");
-      forwarded.has_value()) {
-    if (LowercaseCopy(TrimCopy(*forwarded)) == "on") {
-      return "https";
-    }
-  }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-port");
-      forwarded.has_value()) {
-    if (TrimCopy(*forwarded) == "443") {
-      return "https";
-    }
-  }
-  return "http";
-}
-
 } // namespace
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
-    naim::ControllerStore &store, const HttpRequest &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
     const std::optional<std::string> &session_kind) const {
   if (request.mcp_identity) {
     const auto user = store.LoadUserById(request.mcp_identity->owner_user_id);
@@ -413,7 +257,7 @@ AuthSupportService::AuthenticateControllerUserSession(
 }
 
 std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
-    naim::ControllerStore &store, const HttpRequest &request) const {
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &request) const {
   const auto session = AuthenticateControllerUserSession(store, request);
   if (!session.has_value() || session->first.role != "admin") {
     return std::nullopt;
@@ -422,7 +266,7 @@ std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
 }
 
 bool AuthSupportService::HasActiveAccessKey(naim::ControllerStore &store,
-                                            const HttpRequest &request) const {
+                                            const naim::controller::AuthCredentials &request) const {
   const auto token = FindControllerSessionToken(request);
   return token.has_value() && naim::controller::IsAccessKeyToken(*token) &&
          store.LoadActiveServiceAccountByTokenHash(naim::ComputeSha256Hex(*token))
@@ -430,28 +274,12 @@ bool AuthSupportService::HasActiveAccessKey(naim::ControllerStore &store,
 }
 
 void AuthSupportService::RevokeControllerSession(
-    naim::ControllerStore &store, const HttpRequest &request) const {
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &request) const {
   const auto token = FindControllerSessionToken(request);
   if (token.has_value() && !naim::controller::IsAccessKeyToken(*token)) {
     store.RevokeAuthSession(naim::ComputeSha256Hex(*token),
                             UtcNowSqlTimestamp());
   }
-}
-
-std::string
-AuthSupportService::ResolveWebAuthnRpId(const HttpRequest &request) const {
-  if (const auto env = GetEnvString("NAIM_WEBAUTHN_RP_ID"); env.has_value()) {
-    return *env;
-  }
-  return HostWithoutPort(RequestHostHeader(request));
-}
-
-std::string
-AuthSupportService::ResolveWebAuthnOrigin(const HttpRequest &request) const {
-  if (const auto env = GetEnvString("NAIM_WEBAUTHN_ORIGIN"); env.has_value()) {
-    return *env;
-  }
-  return RequestOriginHeader(request);
 }
 
 std::string AuthSupportService::ResolveWebAuthnRpName() const {
@@ -486,61 +314,9 @@ std::string AuthSupportService::BuildPublicPath(const std::string &path) const {
   return base + normalized;
 }
 
-std::string
-AuthSupportService::BuildRegistrationUrl(const HttpRequest &request,
-                                         const std::string &token) const {
-  return ResolveWebAuthnOrigin(request) + BuildPublicPath("/register/" + token);
-}
-
 json AuthSupportService::RunWebAuthnHelper(const std::string &action,
                                            const json &payload) const {
   return naim::controller::auth::WebAuthnService().Run(action, payload);
-}
-
-std::string
-AuthSupportService::SessionCookieHeader(const std::string &token,
-                                        const HttpRequest &request) const {
-  std::string value =
-      "naim.sid=" + token + "; Path=" +
-      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
-      "; HttpOnly; SameSite=Strict";
-  if (RequestScheme(request) == "https") {
-    value += "; Secure";
-  }
-  return value;
-}
-
-std::string
-AuthSupportService::ClearSessionCookieHeader(const HttpRequest &request) const {
-  std::string value =
-      "naim.sid=; Path=" +
-      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
-      "; HttpOnly; SameSite=Strict; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
-  if (RequestScheme(request) == "https") {
-    value += "; Secure";
-  }
-  return value;
-}
-
-bool AuthSupportService::IsSecureRequestTransport(
-    const HttpRequest &request) const {
-  return RequestScheme(request) == "https" ||
-         IsLoopbackAddress(request.remote_address);
-}
-
-std::string AuthSupportService::ResolveRequestRemoteAddress(
-    const HttpRequest &request) const {
-  if (IsTrustedProxyAddress(request.remote_address)) {
-    if (const auto forwarded = FindHeaderString(request, "x-forwarded-for");
-        forwarded.has_value()) {
-      return TrimCopy(forwarded->substr(0, forwarded->find(',')));
-    }
-    if (const auto real_ip = FindHeaderString(request, "x-real-ip");
-        real_ip.has_value()) {
-      return TrimCopy(*real_ip);
-    }
-  }
-  return request.remote_address;
 }
 
 std::string AuthSupportService::CreateControllerSession(
@@ -749,7 +525,7 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
 namespace {
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthenticateScopedServiceAccount(
-    naim::ControllerStore &store, const HttpRequest &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
     const std::string &required_scope, const std::string& plane_name) {
   const auto token = FindControllerSessionToken(request);
   if (!token.has_value() || !naim::controller::IsAccessKeyToken(*token)) {
@@ -766,21 +542,21 @@ AuthenticateScopedServiceAccount(
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerServiceAccount(
-    naim::ControllerStore& store, const HttpRequest& request,
+    naim::ControllerStore& store, const naim::controller::AuthCredentials& request,
     const std::string& required_scope) const {
   return AuthenticateScopedServiceAccount(store, request, required_scope, "");
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneServiceAccount(
-    naim::ControllerStore& store, const HttpRequest& request,
+    naim::ControllerStore& store, const naim::controller::AuthCredentials& request,
     const std::string& plane_name, const std::string& required_scope) const {
   if (plane_name.empty()) return std::nullopt;
   return AuthenticateScopedServiceAccount(store, request, required_scope, plane_name);
 }
 
 bool AuthSupportService::AuthenticatePlaneOffice(
-    naim::ControllerStore &store, const HttpRequest &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
     const std::string &plane_name) const {
   const auto principal = PlaneRuntimeInteractionPrincipal(store, request, plane_name);
   return principal.has_value() &&
@@ -789,7 +565,7 @@ bool AuthSupportService::AuthenticatePlaneOffice(
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneRequest(
-    naim::ControllerStore &store, const HttpRequest &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
     const std::string &plane_name) const {
   if (auto runtime = PlaneRuntimeInteractionPrincipal(store, request, plane_name);
       runtime.has_value()) {

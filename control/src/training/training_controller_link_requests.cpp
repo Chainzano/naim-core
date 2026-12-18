@@ -7,6 +7,7 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/training/training_controller_link.h"
+#include "naim/control/training/training_request_credentials.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -32,7 +33,7 @@ TrainingControllerLinkRequests::Handle(const std::string &database,
     ControllerStore store(database);
     store.Initialize();
     const auto user =
-        AuthSupportService().AuthenticateControllerUserSession(store, request);
+        AuthSupportService().AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
     if (!user)
       return Reply(
           401, {{"message",

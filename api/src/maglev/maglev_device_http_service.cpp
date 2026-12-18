@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
@@ -496,9 +497,9 @@ std::optional<HttpResponse> MaglevDeviceHttpService::HandleRequest(
         plane_name.has_value()
             ? auth_support_.AuthenticatePlaneRequest(
                   store,
-                  request,
+                  AuthRequestCredentials::From(request),
                   *plane_name)
-            : auth_support_.AuthenticateControllerUserSession(store, request);
+            : auth_support_.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
     if (!authenticated.has_value()) {
       return BuildJsonResponse(
           401,

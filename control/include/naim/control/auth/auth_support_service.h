@@ -8,10 +8,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/auth/auth_credentials.h"
 #include "naim/control/auth/auth_pending_flows.h"
 #include "naim/control/auth/login_link_redeem_limiter.h"
-#include "naim/http/controller_http_types.h"
-
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
@@ -19,49 +18,40 @@ class AuthSupportService {
 public:
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerUserSession(
-      naim::ControllerStore &store, const HttpRequest &request,
+      naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
       const std::optional<std::string> &session_kind =
           std::optional<std::string>("web")) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerServiceAccount(naim::ControllerStore &store,
-                                       const HttpRequest &request,
+                                       const naim::controller::AuthCredentials &request,
                                        const std::string &required_scope) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticatePlaneServiceAccount(naim::ControllerStore& store,
-                                  const HttpRequest& request,
+                                  const naim::controller::AuthCredentials& request,
                                   const std::string& plane_name,
                                   const std::string& required_scope) const;
 
   std::optional<naim::UserRecord>
   RequireControllerAdminUser(naim::ControllerStore &store,
-                             const HttpRequest &request) const;
+                             const naim::controller::AuthCredentials &request) const;
 
   // True when the request carries an active access key. The router uses it
   // to answer 403 instead of 401 when the key does not have the scope.
   bool HasActiveAccessKey(naim::ControllerStore &store,
-                          const HttpRequest &request) const;
+                          const naim::controller::AuthCredentials &request) const;
 
   // Ends the session that the request carries. Service account tokens are
   // not sessions and stay valid.
   void RevokeControllerSession(naim::ControllerStore &store,
-                               const HttpRequest &request) const;
+                               const naim::controller::AuthCredentials &request) const;
 
-  std::string ResolveWebAuthnRpId(const HttpRequest &request) const;
-  std::string ResolveWebAuthnOrigin(const HttpRequest &request) const;
   std::string ResolveWebAuthnRpName() const;
   std::string ResolvePublicBasePath() const;
   std::string BuildPublicPath(const std::string &path) const;
-  std::string BuildRegistrationUrl(const HttpRequest &request,
-                                   const std::string &token) const;
   nlohmann::json RunWebAuthnHelper(const std::string &action,
                                    const nlohmann::json &payload) const;
-  std::string SessionCookieHeader(const std::string &token,
-                                  const HttpRequest &request) const;
-  std::string ClearSessionCookieHeader(const HttpRequest &request) const;
-  bool IsSecureRequestTransport(const HttpRequest &request) const;
-  std::string ResolveRequestRemoteAddress(const HttpRequest &request) const;
   // Returns the session token. The store keeps only its SHA-256 hash.
   std::string CreateControllerSession(
       naim::ControllerStore &store, int user_id,
@@ -99,14 +89,14 @@ public:
   // service, SSH or secured-connection session.
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticatePlaneRequest(naim::ControllerStore &store,
-                           const HttpRequest &request,
+                           const naim::controller::AuthCredentials &request,
                            const std::string &plane_name) const;
 
   // The office service of the plane sends the request with the plane runtime
   // token (POST /api/v1/planes/<plane>/reflection). No other credential is
   // accepted on that route.
   bool AuthenticatePlaneOffice(naim::ControllerStore &store,
-                               const HttpRequest &request,
+                               const naim::controller::AuthCredentials &request,
                                const std::string &plane_name) const;
 
 private:

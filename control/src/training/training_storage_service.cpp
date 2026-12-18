@@ -1,4 +1,5 @@
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 
@@ -17,7 +18,7 @@ TrainingService::HandleStorage(const std::string &db_path,
   if (request.path.starts_with("/api/v1/training/storage/policy/")) {
     ControllerStore store(db_path);
     const auto principal =
-        AuthSupportService().AuthenticateControllerUserSession(store, request);
+        AuthSupportService().AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
     if (!principal || principal->first.role != "admin")
       return BuildJson(403, {{"message", "Administrator access is required."}});
     const auto node = request.path.substr(

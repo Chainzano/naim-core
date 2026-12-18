@@ -1,4 +1,5 @@
 #include "naim/api/notifications/email_http.h"
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/notifications/email_service.h"
 #include <cstdlib>
@@ -15,7 +16,7 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
   };
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto session = auth.AuthenticateControllerUserSession(store, request);
+  const auto session = auth.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
   if (!session)
     return response(401, {{"status", "unauthorized"}});
   if (session->second.session_kind != "web" || session->first.id <= 0)

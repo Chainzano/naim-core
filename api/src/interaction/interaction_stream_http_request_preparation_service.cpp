@@ -1,6 +1,7 @@
 #include "naim/api/interaction/interaction_stream_http_request_preparation_service.h"
 #include "naim/control/interaction/interaction_dispatch_identity.h"
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/interaction/interaction_stream_http_error_response_builder.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_composition_support.h"
@@ -45,7 +46,7 @@ InteractionStreamHttpRequestPreparationService::Prepare(
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto authenticated =
-        auth_support.AuthenticatePlaneRequest(store, request, plane_name);
+        auth_support.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name);
     if (!authenticated.has_value()) {
       return InteractionStreamHttpRequestPreparationResult{
           error_response_builder.Build(

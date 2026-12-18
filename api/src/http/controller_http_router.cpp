@@ -15,6 +15,7 @@
 #include <limits>
 #include <string_view>
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
@@ -38,6 +39,7 @@
 #include "naim/control/skills/skill_authoring_service.h"
 #include "naim/http/controller_http_server_support.h"
 #include "naim/http/controller_network_manager.h"
+#include "naim/http/http_request_reader.h"
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_model_members.h"
@@ -342,7 +344,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
     try {
       naim::ControllerStore store(db_path_);
       store.Initialize();
-      if (!auth_support_.AuthenticatePlaneRequest(store, request, plane_name)
+      if (!auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name)
                .has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       kPlaneCredentialMessage, false);
@@ -429,7 +431,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
     try {
       naim::ControllerStore store(db_path_);
       store.Initialize();
-      if (!auth_support_.AuthenticatePlaneRequest(store, request, plane_name)
+      if (!auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name)
                .has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       kPlaneCredentialMessage, false);
@@ -489,7 +491,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       naim::ControllerStore store(db_path_);
       store.Initialize();
       const auto authenticated = auth_support_.AuthenticatePlaneRequest(
-          store, request, plane_name);
+          store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) return respond(401, "unauthorized");
       const auto principal = ResolveInteractionSubjectPrincipal(
           store, authenticated, plane_name, InteractionSubjectId(request));
@@ -739,7 +741,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       naim::ControllerStore store(db_path_);
       store.Initialize();
       const auto authenticated = auth_support_.AuthenticatePlaneRequest(
-          store, request, plane_name);
+          store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) {
         return build_error(401, "unauthorized", "plane authentication required");
       }
@@ -778,7 +780,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         return respond_error(404, "plane_not_found", "plane '" + plane_name + "' not found");
       }
       const auto authenticated =
-          auth_support_.AuthenticatePlaneRequest(store, request, plane_name);
+          auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) {
         return respond_error(401, "unauthorized", kPlaneCredentialMessage);
       }
@@ -847,7 +849,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         return build_error(404, "plane_not_found", "plane '" + plane_name + "' not found");
       }
       const auto authenticated =
-          auth_support_.AuthenticatePlaneRequest(store, request, plane_name);
+          auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) {
         return build_error(401, "unauthorized", kPlaneCredentialMessage);
       }
@@ -936,7 +938,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       naim::ControllerStore store(db_path_);
       store.Initialize();
       const auto authenticated = auth_support_.AuthenticatePlaneRequest(
-          store, request, plane_name);
+          store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       "authenticated user session is required",
@@ -1001,7 +1003,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       naim::ControllerStore store(db_path_);
       store.Initialize();
       const auto authenticated = auth_support_.AuthenticatePlaneRequest(
-          store, request, plane_name);
+          store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       "authenticated user session is required",
@@ -1113,7 +1115,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
       naim::ControllerStore store(db_path_);
       store.Initialize();
       const auto authenticated =
-          auth_support_.AuthenticatePlaneRequest(store, request, plane_name);
+          auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name);
       if (!authenticated.has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       kPlaneCredentialMessage, false);
@@ -1327,7 +1329,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
 
 HttpResponse ControllerHttpRouter::MissingCredentialResponse(
     naim::ControllerStore &store, const HttpRequest &request) const {
-  if (auth_support_.HasActiveAccessKey(store, request)) {
+  if (auth_support_.HasActiveAccessKey(store, AuthRequestCredentials::From(request))) {
     return deps_.build_json_response(
         403,
         json{{"status", "forbidden"},
@@ -1337,7 +1339,7 @@ HttpResponse ControllerHttpRouter::MissingCredentialResponse(
   return deps_.build_json_response(
       401,
       json{{"status", "unauthorized"}, {"message", "authentication required"}},
-      {{"Set-Cookie", auth_support_.ClearSessionCookieHeader(request)}});
+      {{"Set-Cookie", HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath())}});
 }
 
 std::optional<HttpResponse>
@@ -1345,7 +1347,7 @@ ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const 
   try {
     naim::ControllerStore store(db_path_);
     store.Initialize();
-    if (auth_support_.AuthenticateControllerUserSession(store, request)
+    if (auth_support_.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request))
             .has_value()) {
       return std::nullopt;
     }
@@ -1359,7 +1361,7 @@ ControllerHttpRouter::AuthorizeOperatorStream(const HttpRequest &request) const 
   return deps_.build_json_response(
       401,
       json{{"status", "unauthorized"}, {"message", "authentication required"}},
-      {{"Set-Cookie", auth_support_.ClearSessionCookieHeader(request)}});
+      {{"Set-Cookie", HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath())}});
 }
 
 bool ControllerHttpRouter::AuthenticateOfficeReader(
@@ -1371,7 +1373,7 @@ bool ControllerHttpRouter::AuthenticateOfficeReader(
     return false;
   }
   return auth_support_
-      .AuthenticatePlaneServiceAccount(store, request, plane_name,
+      .AuthenticatePlaneServiceAccount(store, AuthRequestCredentials::From(request), plane_name,
                                        "agents:invoke")
       .has_value();
 }
@@ -1404,7 +1406,7 @@ void ControllerHttpRouter::StreamPlaneOffice(
   try {
     naim::ControllerStore store(db_path_);
     store.Initialize();
-    if (!auth_support_.AuthenticatePlaneRequest(store, request, *plane_name)
+    if (!auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), *plane_name)
              .has_value() &&
         !AuthenticateOfficeReader(store, request, *plane_name, "/stream")) {
       refuse(401, "unauthorized", kPlaneCredentialMessage);
@@ -1442,11 +1444,11 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       naim::ControllerStore store(db_path_);
       store.Initialize();
       const auto user =
-          auth_support_.AuthenticateControllerUserSession(store, request);
+          auth_support_.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
       const auto service =
           user.has_value() ? std::nullopt
                            : auth_support_.AuthenticateControllerServiceAccount(
-                                 store, request,
+                                 store, AuthRequestCredentials::From(request),
                                  RequiredControllerServiceScope(request.method,
                                                                 request.path)
                                      .value_or(std::string{}));
@@ -1530,8 +1532,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
             selected_state.value("read_only", false);
         auto authenticated =
             plane_name.has_value()
-                ? auth_support_.AuthenticatePlaneRequest(store, request, *plane_name)
-                : auth_support_.AuthenticateControllerUserSession(store, request);
+                ? auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), *plane_name)
+                : auth_support_.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
         if (!authenticated.has_value() && !plane_name.has_value() &&
             (request.path == "/api/v1/knowledge-vault/candidates" ||
              request.path == "/api/v1/knowledge-vault/status" ||
@@ -1539,18 +1541,18 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
              request.path == "/api/v1/knowledge-vault/apply" ||
              request.path == "/api/v1/knowledge-vault/attach")) {
           authenticated = auth_support_.AuthenticateControllerServiceAccount(
-              store, request, "knowledge:reconcile");
+              store, AuthRequestCredentials::From(request), "knowledge:reconcile");
         }
         if (!authenticated.has_value() && !plane_name.has_value() &&
             archive_request && content_request) {
           authenticated = auth_support_.AuthenticateControllerServiceAccount(
-              store, request, "knowledge:archive:read");
+              store, AuthRequestCredentials::From(request), "knowledge:archive:read");
         }
         if (!authenticated.has_value() && !plane_name.has_value() && request.method == "POST" &&
             (request.path == "/api/v1/knowledge-vault/graph-activity" ||
              request.path == "/api/v1/knowledge-vault/graph-overview" ||
              request.path == "/api/v1/knowledge-vault/graph-neighborhood")) {
-          authenticated = auth_support_.AuthenticateControllerServiceAccount(store, request, "knowledge:read");
+          authenticated = auth_support_.AuthenticateControllerServiceAccount(store, AuthRequestCredentials::From(request), "knowledge:read");
         }
         if (!authenticated.has_value()) {
           return deps_.build_json_response(
@@ -1737,7 +1739,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         const auto plane_name =
             ExtractPlaneFeatureRequestName(request.path, "/reflection");
         if (!plane_name.has_value() ||
-            !auth_support_.AuthenticatePlaneOffice(store, request,
+            !auth_support_.AuthenticatePlaneOffice(store, AuthRequestCredentials::From(request),
                                                    *plane_name)) {
           return deps_.build_json_response(
               401,
@@ -1760,14 +1762,14 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         naim::ControllerStore store(db_path_);
         store.Initialize();
         const auto authenticated_user =
-            auth_support_.AuthenticateControllerUserSession(store, request);
+            auth_support_.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
         const auto required_service_scope =
             RequiredControllerServiceScope(request.method, request.path);
         const auto authenticated_service =
             !authenticated_user.has_value() &&
                     required_service_scope.has_value()
                 ? auth_support_.AuthenticateControllerServiceAccount(
-                      store, request, *required_service_scope)
+                      store, AuthRequestCredentials::From(request), *required_service_scope)
                 : std::nullopt;
         if (!authenticated_user.has_value() &&
             !authenticated_service.has_value()) {
@@ -1835,7 +1837,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           const auto authenticated =
               trusted_runtime_sync
                   ? std::nullopt
-                  : auth_support_.AuthenticatePlaneRequest(store, request,
+                  : auth_support_.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request),
                                                            *plane_name);
           if (!trusted_runtime_sync && !authenticated.has_value() &&
               !(office_request &&

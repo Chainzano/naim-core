@@ -1,6 +1,8 @@
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/training/training_budget.h"
+#include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
+#include "naim/http/http_request_reader.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -16,7 +18,7 @@ TrainingService::HandleBudgets(const std::string &db_path,
   try {
     ControllerStore store(db_path);
     AuthSupportService auth;
-    const auto session = auth.AuthenticateControllerUserSession(store, request);
+    const auto session = auth.AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
     if (!session || (session->first.role != "admin" &&
                      session->first.role != "training_operator"))
       return BuildJson(
@@ -38,7 +40,7 @@ TrainingService::HandleBudgets(const std::string &db_path,
             configured && *configured ? configured
             : host == request.headers.end()
                 ? ""
-                : std::string(auth.IsSecureRequestTransport(request)
+                : std::string(HttpRequestReader::IsSecureTransport(request)
                                   ? "https://"
                                   : "http://") +
                       host->second;

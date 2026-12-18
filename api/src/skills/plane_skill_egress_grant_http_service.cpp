@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/auth/auth_request_credentials.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/control/skills/plane_skill_egress_grant_service.h"
 #include "naim/state/sqlite_store.h"
@@ -75,7 +76,7 @@ std::optional<HttpResponse> PlaneSkillEgressGrantHttpService::TryHandle(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto authenticated = auth.AuthenticatePlaneRequest(store, request, plane_name);
+    const auto authenticated = auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name);
     if (!authenticated.has_value()) {
       return Error(401, "unauthorized", "a plane credential is required");
     }
