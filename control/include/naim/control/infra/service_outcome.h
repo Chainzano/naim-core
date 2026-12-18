@@ -16,6 +16,7 @@ enum class ServiceOutcome {
   Unprocessable,
   InternalError,
   UpstreamFailure,
+  Unavailable,
 };
 
 } // namespace naim::controller

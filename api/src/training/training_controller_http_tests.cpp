@@ -1,7 +1,7 @@
 #include "naim/api/training/training_controller_http.h"
+#include "naim/api/training/training_controller_link_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/training/training_controller_link.h"
-#include "naim/control/training/training_controller_link_requests.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include <filesystem>
@@ -26,11 +26,11 @@ int training_controller_http_tests() {
   AuthSupportService auth;
   HttpRequest request;
   request.path = "/api/v1/training/controller-links/identity";
-  check(TrainingControllerLinkRequests::Handle(path, request)->status_code == 401,
+  check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 401,
         "link identity accepted an unauthenticated browser");
   request.headers["x-naim-session-token"] =
       auth.CreateControllerSession(store, admin.id, "web");
-  const auto identity_response = TrainingControllerLinkRequests::Handle(path, request);
+  const auto identity_response = TrainingControllerLinkHttpService().TryHandle(path, request);
   check(identity_response->status_code == 200,
         "administrator could not get controller identity");
   const auto local_identity =
@@ -43,7 +43,7 @@ int training_controller_http_tests() {
         "operator setup failed");
   request.headers["x-naim-session-token"] =
       auth.CreateControllerSession(store, operator_user.id, "web");
-  check(TrainingControllerLinkRequests::Handle(path, request)->status_code == 403,
+  check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 403,
         "a training operator could manage controller trust");
   request.headers["x-naim-session-token"] = administrator_session;
   TrainingControllerLink local(path), remote(remote_path);
@@ -69,10 +69,10 @@ int training_controller_http_tests() {
   request.method = "POST";
   request.path = "/api/v1/training/controller-links";
   request.body = "{";
-  check(TrainingControllerLinkRequests::Handle(path, request)->status_code == 422,
+  check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 422,
         "an invalid approval document did not return a field error");
   request.body = approval(remote_identity, true).dump();
-  check(TrainingControllerLinkRequests::Handle(path, request)->status_code == 201,
+  check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 201,
         "administrator could not approve peer");
   remote.Approve(approval(local_identity, false), "remote-admin");
   const std::string local_id = local_identity.at("fingerprint"),
@@ -116,11 +116,11 @@ int training_controller_http_tests() {
         "An authenticated domain refusal lost its signed response binding.");
   request.method = "PUT";
   request.body = "{}";
-  check(TrainingControllerLinkRequests::Handle(path, request)->status_code == 405,
+  check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 405,
         "unsupported root method did not return method error");
   request.method = "DELETE";
   request.path += "/" + remote_id;
-  check(TrainingControllerLinkRequests::Handle(path, request)->status_code == 200,
+  check(TrainingControllerLinkHttpService().TryHandle(path, request)->status_code == 200,
         "administrator could not revoke peer");
   packet.body = remote.Seal(local_id, {{"action", "ping"}}).dump();
   check(exchange.TryHandle(path, "", packet)->status_code == 403,

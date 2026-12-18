@@ -26,6 +26,8 @@ int ServiceOutcomeCode::Of(ServiceOutcome outcome) {
     return 500;
   case ServiceOutcome::UpstreamFailure:
     return 502;
+  case ServiceOutcome::Unavailable:
+    return 503;
   }
   return 500;
 }

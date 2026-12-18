@@ -2,7 +2,6 @@
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_controller_checks.h"
-#include "naim/control/training/training_controller_link_requests.h"
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_native_artifacts.h"
@@ -1538,7 +1537,6 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
     const HttpRequest& request) const {
   if (!request.path.starts_with("/api/v1/training/"))
     return std::nullopt;
-  if (auto response = TrainingControllerLinkRequests::Handle(db_path, request)) return response;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto response = HandleWorkflow(db_path, artifacts_root, request)) return response;
   if (auto response = HandleRuns(db_path, request))
