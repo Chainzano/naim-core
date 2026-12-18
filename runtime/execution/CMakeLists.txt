@@ -15,10 +15,10 @@ find_package(nlohmann_json 3.11 CONFIG REQUIRED)
 option(NAIM_EXECUTION_BUILD_TESTS "Build native execution runtime checks" OFF)
 option(NAIM_EXECUTION_INSTALL_SDK "Install execution development headers and archives" ${PROJECT_IS_TOP_LEVEL})
 # The root naim-node build sets NAIM_EXECUTION_PACKAGE_EXPORT and
-# NAIM_EXECUTION_PACKAGE_COMPONENT: the SDK then joins the Naim package
-# (Naim::Execution). A standalone build (and Maglev, which adds this folder
-# with FetchContent SOURCE_SUBDIR) installs its own NaimExecution package with
-# the same Naim:: target names.
+# NAIM_EXECUTION_PACKAGE_COMPONENT. Then the SDK is part of the Naim package.
+# A standalone build installs its own NaimExecution package. Maglev adds this
+# folder with FetchContent SOURCE_SUBDIR. Both packages use the same Naim::
+# target names.
 if(NAIM_EXECUTION_PACKAGE_EXPORT)
   set(naim_execution_export ${NAIM_EXECUTION_PACKAGE_EXPORT})
   set(naim_execution_component ${NAIM_EXECUTION_PACKAGE_COMPONENT})
@@ -121,7 +121,7 @@ if(WIN32)
   add_executable(Naim::Execution::SkillSandbox ALIAS naim-skill-sandbox)
   target_link_libraries(naim-skill-sandbox PRIVATE Naim::Execution userenv advapi32)
   install(TARGETS naim-skill-sandbox
-    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution COMPONENT NaimExecution)
+    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/naim-execution COMPONENT ${naim_execution_component})
 endif()
 
 if(NAIM_EXECUTION_BUILD_HANDS)
@@ -132,7 +132,7 @@ if(NAIM_EXECUTION_BUILD_HANDS)
   target_link_libraries(naim_execution_hands PUBLIC Naim::Execution
     PRIVATE Boost::headers Threads::Threads OpenSSL::Crypto)
   install(FILES LICENSES/BSL-1.0.txt
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/boost COMPONENT NaimExecution)
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/boost COMPONENT ${naim_execution_component})
   if(WIN32)
     add_executable(naim-hands-windows windows_hands_main.cpp)
     add_executable(naim-workspace-owner workspace_owner_windows_main.cpp)
@@ -189,7 +189,7 @@ if(NAIM_EXECUTION_INSTALL_SDK)
     install(EXPORT NaimExecutionTargets NAMESPACE Naim:: DESTINATION ${package_dir} COMPONENT NaimExecution)
   endif()
 endif()
-install(FILES ${naim_execution_vterm_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/libvterm COMPONENT NaimExecution)
+install(FILES ${naim_execution_vterm_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/naim-execution/libvterm COMPONENT ${naim_execution_component})
 
 if(NAIM_EXECUTION_BUILD_TESTS)
   enable_testing()

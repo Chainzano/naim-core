@@ -9,7 +9,7 @@ naim-node/
 ├── cmake/                  Build helpers: GIT, ccache, CEF, runtime library paths, Naim package
 │
 ├── common/                 Naim::Common — types, config, state, telemetry, HTTP transport
-├── control/                Naim::Control — control node domain services (no HTTP server code)
+├── control/                Naim::Control — control node domain services (no HTTP server or router)
 ├── api/                    Naim::Api — HTTP server, router, route handlers, MCP endpoint
 ├── controller/             naim-controller — composition root, CLI, serve wiring + thin main.cpp
 ├── hostd/                  Naim::Host — host daemon library; naim-hostd (thin main.cpp)
@@ -33,8 +33,8 @@ naim-node/
 ├── tests/                  naim-tests runner (main.cpp) + the few tests that keep their
 │                           own main() (self-reexecuting storage test, llama/vulkan
 │                           conditional tests) + helper probes for the Python contract tests
-│   └── package/            consumer project of the installed Naim package (ctest
-│                           naim-package-consumer)
+│   └── package/            consumer project of the installed Naim package (root ctest
+│                           test naim-package-consumer)
 ├── tools/devtool/          naim-devtool — developer utility
 └── var/                    Vendored llama.cpp fork (turboquant)
 ```
@@ -42,9 +42,9 @@ naim-node/
 ## Module Rules
 
 - Every module has its own `CMakeLists.txt`: `file(GLOB ... CONFIGURE_DEPENDS)`, no explicit file lists and no `REMOVE_ITEM` - a source file always lives in its owning target's directory.
-- Public headers live in `<module>/include/naim/<module>/...` (`common` uses `include/naim/<area>/`). Include them with the full path, for example `#include "naim/control/plane/plane_service.h"`.
+- Public headers live in `<module>/include/naim/<component>/`. `<component>` is the package component name in lower case (`control`, `api`, `host`, `install`, `connector`, `runtime/<name>`). `common` uses `include/naim/<area>/`. Include headers with the full path, for example `#include "naim/control/plane/plane_service.h"`.
 - Libraries: no `STATIC`/`SHARED` — static by default, shared with `-DBUILD_SHARED_LIBS=ON`.
-- Each package library calls `naim_package_library(<target> <export name>)` (`cmake/NaimPackage.cmake`): it gets the `Naim::<export name>` alias and is installed and exported. `IN_TREE_ONLY` keeps a library out of the installed package (llama.cpp runtimes, the CEF browsing runtime).
+- Each package library calls `naim_package_library(<target> <export name>)` from `cmake/NaimPackage.cmake`. The function adds the `Naim::<export name>` alias. It also installs and exports the library. `IN_TREE_ONLY` keeps the library out of the installed package (llama.cpp runtimes, the CEF browsing runtime).
 - Executables are thin: the entry point `main.cpp` sits at the module root next to `CMakeLists.txt` (in `runtime/execution` - entry points of separate apps at the project root).
 - Test files `*_tests.cpp` live next to the code they test (module `src/` dirs), are excluded from libraries and compiled into `naim-tests` (which has its own `main`). Each globbed suite is registered as its own ctest test: the binary filters itself via `naim-tests <suite>` (the `named_tests` map in `tests/main.cpp`), so `ctest -R <suite>` isolates a single suite and suites run in parallel.
 - Platform-specific code lives in dedicated directories (`src/posix/`, `src/windows/`, `src/linux/`); platform selection is a glob of the directory.
@@ -85,4 +85,6 @@ naim-common (Naim::Common)
 └── naim-worker-runtime ───> naim-workerd
 ```
 
-`naim-control` does not depend on `naim-api`.
+`naim-control` does not depend on `naim-api`. It has no HTTP server or router. Some domain services of `naim-control` still read `HttpRequest` and return `HttpResponse` from `naim-common`.
+
+Open item: the C++ namespaces do not follow the components yet. `naim-common` HTTP types, `naim-control` and `naim-api` all use `naim::controller`. The target namespaces are `naim::http`, `naim::control` and `naim::api`.

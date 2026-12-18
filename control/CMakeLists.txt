@@ -2,9 +2,10 @@
 #
 #   naim-control   planes, models, training, skills, knowledge, office,
 #                  campus, auth, scheduler, telemetry and the other domains.
-#                  It has no HTTP server, router or route handler code: these
-#                  are in Naim::Api (api/). It uses the HTTP client transport
-#                  of Naim::Common to call the runtime services.
+#                  It has no HTTP server or router. These are in Naim::Api
+#                  (api/). Some domain services read HttpRequest from
+#                  Naim::Common. It uses the HTTP client transport of
+#                  Naim::Common to call the runtime services.
 
 file(GLOB_RECURSE NAIM_CONTROL_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
@@ -16,7 +17,7 @@ target_include_directories(
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   PRIVATE
-    # Generated MCP skill header (include/naim/control/skills/mcp_common_skill.h.in).
+    # Generated MCP skill header (templates/mcp_common_skill.h.in).
     "${CMAKE_BINARY_DIR}/generated"
 )
 target_link_libraries(

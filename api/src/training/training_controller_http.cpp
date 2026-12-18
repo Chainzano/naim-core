@@ -3,12 +3,13 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_controller_link.h"
+#include "naim/control/training/training_controller_link_requests.h"
 #include "naim/control/training/training_executor_contract.h"
 
 namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
-constexpr auto Root = "/api/v1/training/controller-links";
+constexpr auto Root = TrainingControllerLinkRequests::kRoot;
 HttpResponse Reply(int status, const Json &value) {
   return composition_support::BuildJsonResponse(status, value, {});
 }

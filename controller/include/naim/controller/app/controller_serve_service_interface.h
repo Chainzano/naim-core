@@ -14,7 +14,7 @@ class IControllerServeService {
                     const std::optional<std::string> &skills_factory_upstream,
                     const std::optional<std::string> &internal_listen_host) = 0;
   virtual int ServeSkillsFactory(
-      const std::string& listen_host,
+      const std::string &listen_host,
       int listen_port) = 0;
 };
 

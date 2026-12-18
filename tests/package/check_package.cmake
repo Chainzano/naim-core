@@ -6,7 +6,7 @@
 # vcpkg_triplet.
 cmake_minimum_required(VERSION 3.22)
 
-function(run)
+function(naim_package_check_run)
   execute_process(COMMAND ${ARGV} RESULT_VARIABLE result)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "Installed Naim package check failed (${result}): ${ARGV}")
@@ -24,7 +24,7 @@ if(config)
   list(APPEND test_config --build-config "${config}")
 endif()
 
-run("${CMAKE_COMMAND}" --install "${parent_build}" --prefix "${work}/prefix"
+naim_package_check_run("${CMAKE_COMMAND}" --install "${parent_build}" --prefix "${work}/prefix"
   --component Naim ${build_config})
 
 set(configure_options
@@ -42,7 +42,7 @@ if(toolchain)
     "-DVCPKG_TARGET_TRIPLET=${vcpkg_triplet}"
     "-DVCPKG_MANIFEST_MODE=OFF")
 endif()
-run("${CMAKE_COMMAND}" ${configure_options})
-run("${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --
+naim_package_check_run("${CMAKE_COMMAND}" ${configure_options})
+naim_package_check_run("${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --
   "${CMAKE_COMMAND}" --build "${work}/build" ${build_config} -j 2)
-run("${ctest}" --test-dir "${work}/build" ${test_config} --output-on-failure)
+naim_package_check_run("${ctest}" --test-dir "${work}/build" ${test_config} --output-on-failure)

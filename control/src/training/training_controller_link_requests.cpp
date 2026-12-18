@@ -12,11 +12,13 @@
 namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
-constexpr auto Root = "/api/v1/training/controller-links";
-HttpResponse Reply(int status, const Json &value) {
+constexpr auto Root = TrainingControllerLinkRequests::kRoot;
+} // namespace
+
+HttpResponse TrainingControllerLinkRequests::Reply(int status,
+                                                   const Json &value) {
   return composition_support::BuildJsonResponse(status, value, {});
 }
-} // namespace
 
 std::optional<HttpResponse>
 TrainingControllerLinkRequests::Handle(const std::string &database,

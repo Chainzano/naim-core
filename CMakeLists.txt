@@ -456,9 +456,9 @@ endif()
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/naim-runtime-backend.txt" "${NAIM_RUNTIME_BACKEND}\n")
 
-# The runtime backend macro of the llama block above (add_definitions). Public
-# headers of Naim::Host read it, so the installed package gives it to the
-# consumers too.
+# The llama block above sets the runtime backend macro with add_definitions.
+# Public headers of Naim::Host read this macro. The installed package gives it
+# to consumers.
 set(NAIM_RUNTIME_BACKEND_DEFINITION "")
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   if(NAIM_RUNTIME_BACKEND STREQUAL "cpu")
@@ -525,7 +525,7 @@ file(READ "${NAIM_MCP_SKILL_ROOT}/references/training.md" NAIM_MCP_TRAINING_CONT
 # Skills Factory stores one content field, so resolve the archive reference here.
 string(REPLACE "[training.md](references/training.md)" "the Training graphs section below"
   NAIM_MCP_SKILL_CONTENT "${NAIM_MCP_SKILL_CONTENT}")
-configure_file(control/include/naim/control/skills/mcp_common_skill.h.in
+configure_file(control/templates/mcp_common_skill.h.in
   "${CMAKE_CURRENT_BINARY_DIR}/generated/naim/control/skills/mcp_common_skill.h" @ONLY)
 
 
