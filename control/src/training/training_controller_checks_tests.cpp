@@ -1,3 +1,4 @@
+#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
 #include "naim/control/training/training_controller_checks.h"
@@ -217,6 +218,9 @@ int training_controller_checks_tests() {
   direct_resume.method = "POST";
   direct_resume.path = "/api/v1/training/jobs/" +
                        prepared.at("job_id").get<std::string>() + "/resume";
+  direct_resume.headers["cookie"] =
+      "naim.sid=" + AuthSupportService().CreateControllerSession(
+                        target, target.LoadUserByUsername("operator")->id, "web");
   check(
       service.HandleRequest(target_path,
                             (temporary.root / "target-artifacts").string(),

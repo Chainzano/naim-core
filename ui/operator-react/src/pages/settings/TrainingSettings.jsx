@@ -43,6 +43,7 @@ function SharedBudgets({ canManage }) {
 export default function TrainingSettings() {
   const { authState } = useOperator();
   const role = authState.user?.role;
+  const canManage = ["admin", "training_operator"].includes(role);
   return (
     <div className="dashboard-stack">
       <section className="subpanel" aria-labelledby="training-executors-title">
@@ -50,14 +51,14 @@ export default function TrainingSettings() {
           <h3 id="training-executors-title">Executors and access</h3>
           <span className="subpanel-meta">Runtime image, source credentials, controller links and executors</span>
         </div>
-        <TrainingExecutors fetchJson={fetchJson} path={trainingPath} canRegister={role === "admin"} Help={FieldHelp} onRegistered={async () => {}} />
+        <TrainingExecutors fetchJson={fetchJson} path={trainingPath} canManage={canManage} canRegister={role === "admin"} Help={FieldHelp} onRegistered={async () => {}} />
       </section>
       <section className="subpanel" aria-labelledby="training-budgets-title">
         <div className="subpanel-header">
           <h3 id="training-budgets-title">Shared budgets</h3>
           <span className="subpanel-meta">GPU-hour limits that several runs share</span>
         </div>
-        <SharedBudgets canManage={["admin", "training_operator"].includes(role)} />
+        <SharedBudgets canManage={canManage} />
       </section>
     </div>
   );

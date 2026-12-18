@@ -30,6 +30,7 @@ export function TrainingPage() {
       <TrainingWorkspace
         canManage={["admin", "training_operator"].includes(role)}
         canRegister={role === "admin"}
+        userId={authState.user?.id}
         jobs={trainingJobs}
         nodes={planeNodeOptions}
         models={modelLibrary.items}
