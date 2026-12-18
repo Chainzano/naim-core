@@ -36,6 +36,12 @@ if(NAIM_ENABLE_TESTS)
   )
   add_executable(naim-tests
     main.cpp training_route_test_client.cpp ${NAIM_TEST_MODULE_SOURCES})
+  # The test cannot use __FILE__: CCACHE_BASEDIR makes it a relative path.
+  set(naim_training_routes_test
+    "${CMAKE_SOURCE_DIR}/api/src/training/training_routes_characterization")
+  set_source_files_properties("${naim_training_routes_test}_tests.cpp" PROPERTIES
+    COMPILE_DEFINITIONS
+      "NAIM_TRAINING_ROUTES_GOLDEN_FILE=\"${naim_training_routes_test}.golden.json\"")
   target_include_directories(
     naim-tests
     PRIVATE

@@ -601,8 +601,7 @@ void Expect(bool condition, const std::string& message) {
 }  // namespace
 
 int training_routes_characterization_tests() {
-  const fs::path golden =
-      fs::path(__FILE__).parent_path() / "training_routes_characterization.golden.json";
+  const fs::path golden = NAIM_TRAINING_ROUTES_GOLDEN_FILE;
   const fs::path root =
       fs::temp_directory_path() /
       ("naim-training-routes-" +
