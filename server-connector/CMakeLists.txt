@@ -12,7 +12,7 @@ list(FILTER NAIM_SERVER_CONNECTOR_CORE_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-server-connector-core ${NAIM_SERVER_CONNECTOR_CORE_SOURCES})
 target_include_directories(
-  naim-server-connector-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  naim-server-connector-core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-server-connector-core
   PUBLIC
@@ -22,6 +22,7 @@ target_link_libraries(
     CURL::libcurl
 )
 naim_enable_strict_warnings(naim-server-connector-core)
+naim_package_library(naim-server-connector-core Connector)
 
 add_executable(naim-server-connector main.cpp)
 target_link_libraries(naim-server-connector PRIVATE naim-server-connector-core)

@@ -10,7 +10,7 @@ list(FILTER NAIM_WEBGATEWAY_RUNTIME_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-webgateway-runtime ${NAIM_WEBGATEWAY_RUNTIME_SOURCES})
 target_include_directories(
-  naim-webgateway-runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  naim-webgateway-runtime PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-webgateway-runtime
   PUBLIC
@@ -30,6 +30,13 @@ if(NAIM_WITH_CEF)
     naim-webgateway-runtime PRIVATE NAIM_WITH_CEF=1 USING_CEF_SHARED=1)
 endif()
 naim_enable_strict_warnings(naim-webgateway-runtime)
+if(NAIM_WITH_CEF)
+  # The package does not install CEF, so a CEF build keeps the runtime in the
+  # build tree only.
+  naim_package_library(naim-webgateway-runtime Runtime::Browsing IN_TREE_ONLY)
+else()
+  naim_package_library(naim-webgateway-runtime Runtime::Browsing)
+endif()
 
 if(NOT WIN32)
   add_executable(naim-webgatewayd main.cpp)

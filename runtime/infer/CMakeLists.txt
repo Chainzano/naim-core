@@ -17,7 +17,7 @@ list(FILTER NAIM_INFER_RUNTIME_SOURCES EXCLUDE REGEX "/plane_link_relay\\.cpp$")
 
 add_library(naim-infer-runtime ${NAIM_INFER_RUNTIME_SOURCES})
 target_include_directories(
-  naim-infer-runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  naim-infer-runtime PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 # llama.cpp is an external dependency; its headers must win over the system
 # ones for the engine sources.
 target_include_directories(
@@ -33,6 +33,9 @@ target_link_libraries(
     llama
 )
 naim_enable_strict_warnings(naim-infer-runtime)
+# llama.cpp is built in this tree and is not part of the installed package,
+# so the runtime is available in the build tree only.
+naim_package_library(naim-infer-runtime Runtime::Infer IN_TREE_ONLY)
 
 if(NOT WIN32)
   add_executable(naim-inferctl main.cpp)

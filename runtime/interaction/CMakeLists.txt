@@ -11,7 +11,7 @@ list(FILTER NAIM_INTERACTION_RUNTIME_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-interaction-runtime ${NAIM_INTERACTION_RUNTIME_SOURCES})
 target_include_directories(
-  naim-interaction-runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  naim-interaction-runtime PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-interaction-runtime
   PUBLIC
@@ -19,6 +19,7 @@ target_link_libraries(
     naim-control
 )
 naim_enable_strict_warnings(naim-interaction-runtime)
+naim_package_library(naim-interaction-runtime Runtime::Interaction)
 
 if(NOT WIN32)
   add_executable(naim-interactiond main.cpp)

@@ -10,7 +10,7 @@ file(GLOB_RECURSE NAIM_LAUNCHER_CORE_SOURCES CONFIGURE_DEPENDS
 list(FILTER NAIM_LAUNCHER_CORE_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-launcher-core ${NAIM_LAUNCHER_CORE_SOURCES})
-target_include_directories(naim-launcher-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(naim-launcher-core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-launcher-core
   PUBLIC
@@ -22,6 +22,7 @@ if(NAIM_ENABLE_TESTS)
   target_compile_definitions(naim-launcher-core PUBLIC NAIM_HOSTD_PEER_SERVICE_TESTING)
 endif()
 naim_enable_strict_warnings(naim-launcher-core)
+naim_package_library(naim-launcher-core Install)
 
 add_executable(naim-node main.cpp)
 target_link_libraries(

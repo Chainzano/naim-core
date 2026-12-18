@@ -11,7 +11,7 @@ file(GLOB_RECURSE NAIM_API_SOURCES CONFIGURE_DEPENDS
 list(FILTER NAIM_API_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-api ${NAIM_API_SOURCES})
-target_include_directories(naim-api PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(naim-api PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-api
   PUBLIC
@@ -22,3 +22,4 @@ target_link_libraries(
     nlohmann_json_schema_validator::validator
 )
 naim_enable_strict_warnings(naim-api)
+naim_package_library(naim-api Api)

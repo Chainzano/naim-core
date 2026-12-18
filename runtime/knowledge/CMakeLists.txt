@@ -10,7 +10,7 @@ list(FILTER NAIM_KNOWLEDGE_RUNTIME_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-knowledge-runtime ${NAIM_KNOWLEDGE_RUNTIME_SOURCES})
 target_include_directories(
-  naim-knowledge-runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  naim-knowledge-runtime PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-knowledge-runtime
   PUBLIC
@@ -19,6 +19,7 @@ target_link_libraries(
     RocksDB::rocksdb
 )
 naim_enable_strict_warnings(naim-knowledge-runtime)
+naim_package_library(naim-knowledge-runtime Runtime::Knowledge)
 
 if(NOT WIN32)
   add_executable(naim-knowledged main.cpp)

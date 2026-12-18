@@ -472,7 +472,7 @@ client runs it again with the longer journal (the same replay as the plane).
   (`ri_phys_footprint`) every 100 ms and stops the program above `memory_mb` + 64 MiB with the
   task error `memory_limit`; it checks that the child was not reaped before it stops it.
 - `--launcher appcontainer` (Windows, `sandbox_windows.py`): `--sandbox-helper
-  naim-skill-sandbox.exe` (`runtime/execution`, target `NaimExecution::SkillSandbox`) starts
+  naim-skill-sandbox.exe` (`runtime/execution`, target `Naim::Execution::SkillSandbox`) starts
   Python in the less privileged AppContainer `Maglev.SkillExec` without capabilities, in a job
   with the memory, CPU time, one process and UI limits, with separate stdin, stdout and stderr.
   The packages and `naim_skill` are copied into the call folder (read only for the profile); the

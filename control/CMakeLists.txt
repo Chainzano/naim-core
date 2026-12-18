@@ -14,7 +14,7 @@ add_library(naim-control ${NAIM_CONTROL_SOURCES})
 target_include_directories(
   naim-control
   PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   PRIVATE
     # Generated MCP skill header (include/naim/control/skills/mcp_common_skill.h.in).
     "${CMAKE_BINARY_DIR}/generated"
@@ -42,3 +42,4 @@ target_compile_definitions(
     NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
 )
 naim_enable_strict_warnings(naim-control)
+naim_package_library(naim-control Control)

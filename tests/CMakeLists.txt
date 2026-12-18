@@ -148,6 +148,27 @@ if(NAIM_ENABLE_TESTS)
     )
   endif()
 
+  # The installed Naim package: install it into a new prefix and build the
+  # consumer project (tests/package) against it.
+  # A list argument of add_test becomes several arguments: pass "|" instead.
+  string(REPLACE ";" "|" naim_package_prefixes "${CMAKE_PREFIX_PATH}")
+  add_test(NAME naim-package-consumer
+    COMMAND "${CMAKE_COMMAND}"
+      "-Dparent_build=${CMAKE_BINARY_DIR}"
+      "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/package-check"
+      "-Dconsumer_source=${CMAKE_CURRENT_SOURCE_DIR}/package"
+      "-Dversion=${PROJECT_VERSION}"
+      "-Dgenerator=${CMAKE_GENERATOR}"
+      "-Dcompiler=${CMAKE_CXX_COMPILER}"
+      "-Dconfig=$<CONFIG>"
+      "-Dctest=${CMAKE_CTEST_COMMAND}"
+      "-Dprefixes=${naim_package_prefixes}"
+      "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"
+      "-Dvcpkg_installed_dir=${VCPKG_INSTALLED_DIR}"
+      "-Dvcpkg_triplet=${VCPKG_TARGET_TRIPLET}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/package/check_package.cmake")
+  set_tests_properties(naim-package-consumer PROPERTIES TIMEOUT 900)
+
   add_executable(naim-skills-factory-storage-tests
     skills_factory_repository_tests.cpp)
   target_link_libraries(

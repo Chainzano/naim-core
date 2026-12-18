@@ -9,11 +9,13 @@ file(GLOB_RECURSE NAIM_COMMON_SOURCES CONFIGURE_DEPENDS
 list(FILTER NAIM_COMMON_SOURCES EXCLUDE REGEX "_tests\\.cpp$")
 
 add_library(naim-common ${NAIM_COMMON_SOURCES})
-target_include_directories(naim-common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(naim-common PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_link_libraries(
   naim-common
   PUBLIC
-    naim-http-decoder-headers
+    # Header-only HTTP decoder for the sources of the modules. No public
+    # header includes it, so the installed package does not need it.
+    $<BUILD_INTERFACE:naim-http-decoder-headers>
     nlohmann_json::nlohmann_json
     OpenSSL::Crypto
     unofficial-sodium::sodium
@@ -28,3 +30,4 @@ if(WIN32)
   target_link_libraries(naim-common PRIVATE ws2_32)
 endif()
 naim_enable_strict_warnings(naim-common)
+naim_package_library(naim-common Common)
