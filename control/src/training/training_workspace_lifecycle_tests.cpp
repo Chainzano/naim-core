@@ -449,6 +449,14 @@ int training_workspace_lifecycle_tests() {
     check(expired == SQLITE_OK, "workflow lease fixture could not expire");
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
+    naim::AuthSessionRecord session;
+    session.token_hash = naim::ComputeSha256Hex("workspace-lifecycle-tests");
+    session.user_id = store.CreateBootstrapAdmin("admin").id;
+    session.session_kind = "web";
+    session.expires_at = "2099-01-01 00:00:00";
+    store.InsertAuthSession(session);
+    naim::controller::AuthCredentials resources_caller;
+    resources_caller.session_cookie_token = "workspace-lifecycle-tests";
     service.PumpWorkflows(store.db_path(), directory.string());
     const auto saved =
         Json::parse(store.LoadModelTrainingRun(maintenance.id)->payload_json);
@@ -517,14 +525,12 @@ int training_workspace_lifecycle_tests() {
       source_run["workflow_finished"] = state != "running";
       source_run["stages"][1]["manual_status"] = state;
       store.UpsertModelTrainingRun({"source-run", source_run.dump()});
-      HttpRequest resources_request;
-      resources_request.method = "GET";
-      resources_request.path = "/api/v1/training/resources";
-      const auto resources_response = service.HandleRequest(
-          store.db_path(), directory.string(), resources_request);
-      check(resources_response && resources_response->status_code == 200,
+      const auto resources_response =
+          service.ListResources(resources_caller, store.db_path());
+      check(resources_response.outcome ==
+                naim::controller::ServiceOutcome::Ok,
             "finished workspace sources were unavailable");
-      const auto resources = Json::parse(resources_response->body);
+      const auto resources = resources_response.payload;
       const auto &sources = resources.at("completed_runs");
       check(std::any_of(sources.begin(), sources.end(),
                         [](const Json &item) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -8,12 +9,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/auth/auth_credentials.h"
 #include "naim/control/infra/controller_request_support.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/control/training/training_access.h"
 #include "naim/control/training/training_caller.h"
 #include "naim/control/training/training_progress_store.h"
-#include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -23,11 +24,6 @@ class TrainingControllerChecks;
 class TrainingService final {
  public:
   explicit TrainingService(const ControllerRequestSupport& request_support);
-
-  std::optional<HttpResponse> HandleRequest(
-      const std::string& db_path,
-      const std::string& artifacts_root,
-      const HttpRequest& request) const;
 
   void PumpWorkflows(const std::string& db_path, const std::string& artifacts_root) const;
 
@@ -131,6 +127,93 @@ class TrainingService final {
                            const std::string& action,
                            const nlohmann::json& body) const;
 
+  // The Training workflow operations. They check the access of the caller in
+  // the same way as the job operations. They do not check the owner of the run
+  // or the draft.
+
+  // training.runtime.read and training.runtime.update: the image of new runs. An
+  // update needs an administrator. Body field image.
+  ServiceResult ReadRuntime(const AuthCredentials& caller, const std::string& db_path) const;
+  ServiceResult UpdateRuntime(const AuthCredentials& caller,
+                              const std::string& db_path,
+                              const nlohmann::json& profile) const;
+  // training.artifacts
+  ServiceResult ListArtifacts(const AuthCredentials& caller, const std::string& db_path) const;
+  // training.executors
+  ServiceResult ListExecutors(const AuthCredentials& caller, const std::string& db_path) const;
+  // training.executor.register: needs an administrator. The ID must match the ID
+  // of the executor manifest.
+  ServiceResult RegisterExecutor(const AuthCredentials& caller,
+                                 const std::string& db_path,
+                                 const std::string& id,
+                                 const nlohmann::json& executor) const;
+  // training.plans
+  ServiceResult ListPlans(const AuthCredentials& caller, const std::string& db_path) const;
+  // training.plan.create: makes a draft from a registered plan generator.
+  ServiceResult CreatePlanDraft(const AuthCredentials& caller,
+                                const std::string& db_path,
+                                const std::string& type,
+                                const nlohmann::json& input) const;
+  // training.blocks
+  ServiceResult ListBlocks(const AuthCredentials& caller, const std::string& db_path) const;
+  // training.resources
+  ServiceResult ListResources(const AuthCredentials& caller, const std::string& db_path) const;
+  // training.drafts
+  ServiceResult ListDrafts(const AuthCredentials& caller, const std::string& db_path) const;
+  // training.draft.create
+  ServiceResult CreateDraft(const AuthCredentials& caller,
+                            const std::string& db_path,
+                            const nlohmann::json& input) const;
+  // training.draft.read
+  ServiceResult ReadDraft(const AuthCredentials& caller,
+                          const std::string& db_path,
+                          const std::string& id) const;
+  // training.draft.estimate
+  ServiceResult EstimateDraft(const AuthCredentials& caller,
+                              const std::string& db_path,
+                              const std::string& id) const;
+  // training.draft.update: body field revision is necessary.
+  ServiceResult UpdateDraft(const AuthCredentials& caller,
+                            const std::string& db_path,
+                            const std::string& id,
+                            const nlohmann::json& input) const;
+  // training.validate and training.start: body field revision. A start with an
+  // experiment budget needs the owner or the creator of the budget, or an
+  // administrator.
+  ServiceResult ValidateDraft(const AuthCredentials& caller,
+                              const std::string& db_path,
+                              const std::string& id,
+                              const nlohmann::json& input) const;
+  ServiceResult StartDraft(const AuthCredentials& caller,
+                           const std::string& db_path,
+                           const std::string& id,
+                           const nlohmann::json& input) const;
+  // training.runs.compare: body field run_ids.
+  ServiceResult CompareRuns(const AuthCredentials& caller,
+                            const std::string& db_path,
+                            const nlohmann::json& input) const;
+  // training.run.notifications.read and training.run.notifications.update
+  ServiceResult ReadRunNotifications(const AuthCredentials& caller,
+                                     const std::string& db_path,
+                                     const std::string& id) const;
+  ServiceResult UpdateRunNotifications(const AuthCredentials& caller,
+                                       const std::string& db_path,
+                                       const std::string& id,
+                                       const nlohmann::json& input) const;
+  // training.run.snapshot and training.results
+  ServiceResult ReadRunSnapshot(const AuthCredentials& caller,
+                                const std::string& db_path,
+                                const std::string& id) const;
+  ServiceResult ReadRunResults(const AuthCredentials& caller,
+                               const std::string& db_path,
+                               const std::string& id) const;
+  // training.recover: recovers the graph action with the key.
+  ServiceResult RecoverBlock(const AuthCredentials& caller,
+                             const std::string& db_path,
+                             const std::string& id,
+                             const std::string& key,
+                             const nlohmann::json& recovery) const;
+
   // The Conflict result when a request caller changes a controller check job
   // (an ID that starts with "rc-"), else nothing.
   static std::optional<ServiceResult> RejectControllerCheckChange(const std::string& job_id);
@@ -146,12 +229,6 @@ class TrainingService final {
                                       const ModelTrainingJobRecord &job,
                                       const std::string &artifacts_root);
 
-  std::optional<HttpResponse> HandleWorkflow(const std::string& db_path,
-      const std::string& artifacts_root, const HttpRequest& request) const;
-  HttpResponse BuildJson(
-      int status_code,
-      const nlohmann::json& payload,
-      const std::map<std::string, std::string>& headers = {}) const;
   nlohmann::json BuildJobPayload(const naim::ModelTrainingJobRecord& job,
                                   bool summary = false) const;
   nlohmann::json BuildRunPayload(ControllerStore &store,
@@ -159,6 +236,24 @@ class TrainingService final {
                                  bool summary = false) const;
   nlohmann::json WorkflowResources(ControllerStore &store) const;
   static ServiceResult Result(ServiceOutcome outcome, nlohmann::json payload);
+  // Checks the access, then runs a workflow operation under the Training lock. A
+  // conflict gives Conflict, another exception gives Unprocessable.
+  ServiceResult WorkflowOperation(
+      const AuthCredentials& caller,
+      const std::string& db_path,
+      TrainingAccess::Need need,
+      const std::function<ServiceResult(ControllerStore&)>& operation) const;
+  // Validates the draft. With start, it also starts a run of a valid draft.
+  ServiceResult CheckDraft(const AuthCredentials& caller,
+                           const std::string& db_path,
+                           const std::string& id,
+                           const nlohmann::json& input,
+                           bool start) const;
+  // The run with its jobs and recovery options, and optionally its results.
+  ServiceResult DescribeRun(const AuthCredentials& caller,
+                            const std::string& db_path,
+                            const std::string& id,
+                            bool with_results) const;
   // Saves a changed run and returns its state.
   ServiceResult SaveRun(ControllerStore& store,
                         ModelTrainingRunRecord& record,

@@ -26,7 +26,6 @@
 
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/infra/controller_time_support.h"
-#include "naim/http/http_message_support.h"
 #include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
@@ -1573,24 +1572,6 @@ ServiceResult TrainingService::SaveRun(ControllerStore& store,
   record.payload_json = run.dump();
   store.UpsertModelTrainingRun(record);
   return Result(ServiceOutcome::Ok, json{{"run", BuildRunPayload(store, record)}});
-}
-
-std::optional<HttpResponse> TrainingService::HandleRequest(
-    const std::string& db_path,
-    const std::string& artifacts_root,
-    const HttpRequest& request) const {
-  if (!request.path.starts_with("/api/v1/training/"))
-    return std::nullopt;
-  std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
-  if (auto response = HandleWorkflow(db_path, artifacts_root, request)) return response;
-  return std::nullopt;
-}
-
-HttpResponse TrainingService::BuildJson(
-    int status_code,
-    const json& payload,
-    const std::map<std::string, std::string>& headers) const {
-  return naim::controller::HttpMessageSupport::BuildJsonResponse(status_code, payload, headers);
 }
 
 json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job, bool summary) const {

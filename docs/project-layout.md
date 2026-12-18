@@ -91,9 +91,9 @@ naim-common (Naim::Common)
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` for two reasons:
 
 - The services that are HTTP clients of runtimes and nodes (the knowledge, office, voice and browsing proxies, the campus and skill-runner transports, the remote controller client) use the HTTP types and the transport.
-- Two parts still read `HttpRequest` or return `HttpResponse`. Their conversion is a separate change:
-  - the training domain (`TrainingService` and its handlers). `TrainingRequestCredentials` reads the credentials of a training request until the training route dispatch moves to `naim-api`;
-  - the Web UI static file service (`ControllerUiService`), which goes with the Web UI stage.
+- The Web UI static file service (`ControllerUiService`) returns `HttpResponse`. Its conversion goes with the Web UI stage.
+
+The training domain does not use the HTTP types. The `Training*HttpService` classes in `naim-api` read the requests. Each training operation in `naim-control` takes the identity of the caller and checks the access itself. `TrainingCaller` is the credentials of a request or the name of a controller component, for example the workflow pump.
 
 `AuthSupportService` takes `AuthCredentials` (session tokens, bearer token, plane runtime headers, MCP identity). `AuthRequestCredentials` in `naim-api` makes them from the HTTP request. `HttpRequestReader` in `naim-http` reads headers, cookies, the origin and the remote address of a request. `HttpMessageSupport` in `naim-http` makes JSON responses and reads query parameters and JSON bodies.
 

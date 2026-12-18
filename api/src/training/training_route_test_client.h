@@ -7,8 +7,8 @@
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/control/training/training_service.h"
 #include "naim/http/controller_http_types.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
 

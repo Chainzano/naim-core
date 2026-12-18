@@ -7,6 +7,7 @@
 #include "naim/api/training/training_run_storage_http_service.h"
 #include "naim/api/training/training_storage_http_service.h"
 #include "naim/api/training/training_upload_http_service.h"
+#include "naim/api/training/training_workflow_http_service.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
 
 namespace naim::controller {
@@ -81,7 +82,7 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
   if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = service_.HandleRequest(db_path, default_artifacts_root, request)) {
+  if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request)) {
     return response;
   }
   return TrainingRunHttpService(service_).TryHandle(db_path, request);
