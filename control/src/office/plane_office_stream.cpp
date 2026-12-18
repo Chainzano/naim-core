@@ -6,9 +6,6 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/office/plane_office_service.h"
-#include "naim/control/office/plane_office_transport.h"
-#include "naim/control/office/socket_office_stream_sink.h"
-#include "naim/http/controller_network_manager.h"
 
 namespace naim::controller {
 
@@ -119,18 +116,6 @@ void PlaneOfficeStream::Run(OfficeTransport& transport,
       return;
     }
   }
-}
-
-void PlaneOfficeStream::Serve(naim::platform::SocketHandle client_fd,
-                              const std::string& db_path,
-                              const std::string& plane_name,
-                              std::int64_t after) const {
-  SocketOfficeStreamSink sink(client_fd);
-  if (sink.Start()) {
-    PlaneOfficeTransport transport(db_path, plane_name);
-    Run(transport, sink, after);
-  }
-  ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
 }
 
 }  // namespace naim::controller

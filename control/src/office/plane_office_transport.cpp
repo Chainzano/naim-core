@@ -13,11 +13,12 @@ HttpResponse PlaneOfficeTransport::Send(const std::string& method,
                                         const std::string& suffix,
                                         const std::map<std::string, std::string>& query,
                                         const std::string& body) {
-  HttpRequest request;
+  PlaneOfficeRequest request;
   request.method = method;
-  request.query_params = query;
+  request.path_suffix = suffix;
+  request.query = query;
   request.body = body;
-  return PlaneOfficeService().Proxy(db_path_, plane_name_, request, suffix);
+  return PlaneOfficeService().Proxy(db_path_, plane_name_, request).AsAnswer();
 }
 
 }  // namespace naim::controller

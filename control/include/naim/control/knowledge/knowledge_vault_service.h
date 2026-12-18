@@ -11,8 +11,8 @@
 
 #include "naim/control/infra/service_result.h"
 #include "naim/control/knowledge/knowledge_vault_candidates_query.h"
+#include "naim/control/knowledge/knowledge_vault_request.h"
 #include "naim/http/controller_http_transport.h"
-#include "naim/http/controller_http_types.h"
 #include "naim/knowledge/knowledge_types.h"
 #include "naim/state/models.h"
 
@@ -53,11 +53,11 @@ class KnowledgeVaultService final {
   ServiceResult ElectService(const std::string& db_path, const nlohmann::json& body) const;
   HttpResponse ProxyServiceRequest(
       const std::string& db_path,
-      const HttpRequest& request,
+      const KnowledgeVaultRequest& request,
       const std::string& upstream_path,
       int timeout_ms = 120000) const;
   HttpResponse ProxyServiceRequest(
-      const std::string& db_path, const HttpRequest& request,
+      const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext& access) const;
 
@@ -65,25 +65,23 @@ class KnowledgeVaultService final {
   // protected scopes: the runtime shows their private blocks to it. Only
   // this typed parameter sets naim::knowledge::kProtectedScopesHeader.
   HttpResponse ProxyOwnerRequest(
-      const std::string& db_path, const HttpRequest& request,
+      const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const std::vector<std::string>& protected_scopes) const;
 
-  HttpResponse ProxyRetrievalRequest(const std::string& db_path, const HttpRequest& request,
+  HttpResponse ProxyRetrievalRequest(
+      const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::KnowledgeRetrievalTrace& trace,
       const std::vector<std::string>& protected_scopes = {}) const;
 
-  static HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload);
-
   // The headers of a runtime request: the content type of `request` and the
-  // typed controller contexts. No other header of `request` is forwarded.
+  // typed controller contexts.
   static std::map<std::string, std::string> RuntimeHeaders(
-      const HttpRequest& request, const std::string& upstream_path,
+      const KnowledgeVaultRequest& request, const std::string& upstream_path,
       const naim::knowledge::ClientSyncAccessContext* access,
       const naim::knowledge::KnowledgeRetrievalTrace* trace,
       const std::vector<std::string>* protected_scopes);
-
 
   HttpResponse RecalculationUsageIndexs(
     const std::string& db_path) const;
@@ -93,14 +91,16 @@ class KnowledgeVaultService final {
 
  private:
   HttpResponse ProxyServiceRequestWithAccess(
-      const std::string& db_path, const HttpRequest& request,
+      const std::string& db_path, const KnowledgeVaultRequest& request,
       const std::string& upstream_path, int timeout_ms,
       const naim::knowledge::ClientSyncAccessContext* access,
       const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr,
       const std::vector<std::string>* protected_scopes = nullptr) const;
   HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
+  // An answer that the service gives without an answer of the runtime.
+  static HttpResponse LocalAnswer(int status_code, const nlohmann::json& payload);
+  static HttpResponse ParseHostdProxyResponsePayload(const nlohmann::json& progress);
   static std::string DefaultKnowledgeImage();
-  static std::string HeaderValue(const HttpRequest& request, const std::string& key);
   std::string SelectStorageNode(const std::string& db_path, const nlohmann::json& request) const;
   std::string LoadStorageRoot(
       const std::string& db_path,

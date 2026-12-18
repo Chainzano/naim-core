@@ -3,9 +3,9 @@
 #   naim-control   planes, models, training, skills, knowledge, office,
 #                  campus, auth, scheduler, telemetry and the other domains.
 #                  It has no HTTP server or router. These are in Naim::Api
-#                  (api/). Some domain services read HttpRequest from
-#                  Naim::Common. It uses the HTTP client transport of
-#                  Naim::Common to call the runtime services.
+#                  (api/). No service takes an HttpRequest. The services use
+#                  the HTTP client transport of Naim::Http to call the
+#                  runtime services.
 
 file(GLOB_RECURSE NAIM_CONTROL_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")

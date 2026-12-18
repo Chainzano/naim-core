@@ -8,9 +8,10 @@
 #include <utility>
 #include <sqlite3.h>
 
+#include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
+#include "naim/api/knowledge/knowledge_vault_request_reader.h"
 #include "naim/control/infra/controller_time_support.h"
-#include "naim/control/infra/service_outcome_code.h"
 #include "naim/control/knowledge/knowledge_vault_service.h"
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/state/sqlite_store.h"
@@ -26,8 +27,7 @@ nlohmann::json Body(const HttpRequest& request) {
 
 // The HTTP response that the API handler builds from a service result.
 HttpResponse ToResponse(const naim::controller::ServiceResult& result) {
-  return naim::controller::KnowledgeVaultService::BuildJsonResponse(
-      naim::controller::ServiceOutcomeCode::Of(result.outcome), result.payload);
+  return naim::controller::KnowledgeVaultHttpReply::Of(result);
 }
 
 void Expect(bool condition, const std::string& message) {
@@ -676,7 +676,7 @@ void TestProxyFailsFastWhenHostdIsStale() {
   const auto response =
       naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
           db_path,
-          request,
+          naim::controller::KnowledgeVaultRequestReader::From(request),
           "/v1/search",
           1);
   const auto payload = nlohmann::json::parse(response.body);
@@ -709,7 +709,7 @@ void TestProxyTimeoutSupersedesQueuedAssignment() {
   const auto response =
       naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
           db_path,
-          request,
+          naim::controller::KnowledgeVaultRequestReader::From(request),
           "/v1/context",
           1);
   Expect(response.status_code == 504,
@@ -1061,7 +1061,7 @@ void TestProxyRejectsUnknownSelectedService() {
   request.body = R"({"query":"probe"})";
   const auto response = naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
       db_path,
-      request,
+      naim::controller::KnowledgeVaultRequestReader::From(request),
       "/v1/search",
       1);
   const auto payload = nlohmann::json::parse(response.body);
@@ -1246,13 +1246,14 @@ void TestRepositoryWaitsForConcurrentWriter() {
 }  // namespace
 
 void TestOwnerRequestNamesOnlyTypedProtectedScopes() {
-  HttpRequest request;
-  request.method = "POST";
-  request.headers["Content-Type"] = "application/json";
+  HttpRequest public_request;
+  public_request.method = "POST";
+  public_request.headers["Content-Type"] = "application/json";
   // A public header with the same name never reaches the runtime.
-  request.headers[std::string(naim::knowledge::kProtectedScopesHeader)] =
+  public_request.headers[std::string(naim::knowledge::kProtectedScopesHeader)] =
       R"(["owner:forged"])";
-  request.body = R"({"query":"alpha","owner_scope":"owner:abc"})";
+  public_request.body = R"({"query":"alpha","owner_scope":"owner:abc"})";
+  const auto request = naim::controller::KnowledgeVaultRequestReader::From(public_request);
   using Service = naim::controller::KnowledgeVaultService;
   const auto generic = Service::RuntimeHeaders(request, "/v1/search", nullptr, nullptr, nullptr);
   Expect(generic.size() == 1 && generic.contains("Content-Type"),
@@ -1266,7 +1267,42 @@ void TestOwnerRequestNamesOnlyTypedProtectedScopes() {
   Expect(!Service::RuntimeHeaders(request, "/v1/search", nullptr, nullptr, &none)
               .contains(std::string(naim::knowledge::kProtectedScopesHeader)),
          "an owner request without a protected scope sends no header");
+  const std::string trace_header = "x-naim-knowledge-retrieval-trace";
+  public_request.headers[trace_header] = R"({"trace_id":"forged"})";
+  const auto retrieval = naim::controller::KnowledgeVaultRequestReader::From(public_request);
+  Expect(!Service::RuntimeHeaders(retrieval, "/v1/context", nullptr, nullptr, nullptr)
+              .contains(trace_header),
+         "a public retrieval trace never reaches the runtime");
+  naim::knowledge::KnowledgeRetrievalTrace trace;
+  trace.trace_id = "trace-1";
+  trace.plane_id = "plane-a";
+  const auto traced = Service::RuntimeHeaders(retrieval, "/v1/context", nullptr, &trace, nullptr);
+  const auto sent = nlohmann::json::parse(traced.at(trace_header));
+  Expect(traced.at("Content-Type") == "application/json" && sent.at("trace_id") == "trace-1" &&
+             sent.at("plane_id") == "plane-a" && sent.at("origin") == "model_retrieval",
+         "a retrieval request sends only its typed trace");
   std::cout << "ok: knowledge-vault-owner-request-header" << '\n';
+}
+
+void TestRequestReaderTakesOnlyListedValues() {
+  HttpRequest public_request;
+  public_request.method = "GET";
+  public_request.headers["Content-Type"] = "application/json";
+  public_request.body = "{}";
+  public_request.query_params = {{"service_id", "kv_one"}, {"term", "a&b"}, {"plane_id", "alpha"},
+                                 {"checkpoint_sequence", "7"}, {"status", "ready"},
+                                 {"selected_knowledge_ids", "a,b"}, {"owner_scope", "owner:x"}};
+  const auto request = naim::controller::KnowledgeVaultRequestReader::From(public_request);
+  Expect(request.method == "GET" && request.service_id == "kv_one" &&
+             request.content_type == "application/json" && request.body == "{}",
+         "the reader must take the method, service, content type and body");
+  Expect(request.query.Encoded() ==
+             "?checkpoint_sequence=7&plane_id=alpha&selected_knowledge_ids=a%2Cb&status=ready"
+             "&term=a%26b",
+         "only the query parameters that the runtime reads go to the runtime");
+  Expect(naim::controller::KnowledgeRuntimeQuery().Encoded().empty(),
+         "a request without parameters has no query");
+  std::cout << "ok: knowledge-vault-request-reader" << '\n';
 }
 
 void TestGuardProtectedKnowledge() {
@@ -1373,6 +1409,7 @@ int knowledge_vault_service_tests() {
   TestProxyFailsFastWhenHostdIsStale();
   TestProxyTimeoutSupersedesQueuedAssignment();
   TestOwnerRequestNamesOnlyTypedProtectedScopes();
+  TestRequestReaderTakesOnlyListedValues();
   TestGuardProtectedKnowledge();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
   TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault();

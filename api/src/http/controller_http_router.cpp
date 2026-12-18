@@ -18,7 +18,9 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
+#include "naim/api/office/plane_office_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
+#include "naim/api/office/plane_office_stream_server.h"
 #include "naim/api/skills/plane_skill_call_http_service.h"
 #include "naim/api/skills/plane_skill_egress_grant_http_service.h"
 #include "naim/control/infra/controller_action.h"
@@ -34,7 +36,6 @@
 #include "naim/control/knowledge/knowledge_vault_service_repository.h"
 #include "naim/control/office/plane_office_call_turn.h"
 #include "naim/control/office/plane_office_service.h"
-#include "naim/control/office/plane_office_stream.h"
 #include "naim/control/office/plane_office_transport.h"
 #include "naim/control/skills/skill_authoring_service.h"
 #include "naim/http/controller_http_server_support.h"
@@ -547,11 +548,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                  [](unsigned char ch) { return std::isxdigit(ch) != 0; }))) {
           return respond(400, "invalid_cursor");
         }
-        HttpRequest upstream;
-        const auto service_id = resolution.desired_state.knowledge.has_value()
+        KnowledgeVaultRequest upstream;
+        upstream.service_id = resolution.desired_state.knowledge.has_value()
             ? resolution.desired_state.knowledge->service_id : std::string{};
-        upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
-        upstream.headers["Content-Type"] = "application/json";
+        upstream.content_type = "application/json";
         upstream.method = "POST";
         upstream.body = json{{"plane_id", plane_name}, {"list_all", true},
                              {"scope_ids", json::array({principal->owner_kind})},
@@ -586,11 +586,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                  {"complete", complete}}, {});
       }
       const std::string block_id = id_prefix + naim::ComputeSha256Hex(key);
-      HttpRequest upstream;
-      const auto service_id = resolution.desired_state.knowledge.has_value()
+      KnowledgeVaultRequest upstream;
+      upstream.service_id = resolution.desired_state.knowledge.has_value()
           ? resolution.desired_state.knowledge->service_id : std::string{};
-      upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
-      upstream.headers["Content-Type"] = "application/json";
+      upstream.content_type = "application/json";
       std::string upstream_path;
       if (searching) {
         if (!payload.contains("query") || !payload.at("query").is_string()) {
@@ -1416,7 +1415,7 @@ void ControllerHttpRouter::StreamPlaneOffice(
     refuse(500, "internal_error", "stream authentication failed");
     return;
   }
-  PlaneOfficeStream().Serve(client_fd, db_path_, *plane_name, *after);
+  PlaneOfficeStreamServer::Serve(client_fd, db_path_, *plane_name, *after);
 }
 
 HttpResponse
@@ -1623,16 +1622,16 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                 return deps_.build_json_response(
                     400, json{{"status", "invalid_client_sync_request"}}, {});
               }
-              // The runtime authority header is supplied only after this check.
-              // Public callers cannot set it through the proxy header allowlist.
+              // The service adds the runtime authority header only from `access`.
+              // KnowledgeVaultRequest has no field for this header.
               payload.erase("expected_sync_identity");
               if (exporting) payload.erase("protocol_version");
-              HttpRequest internal;
+              KnowledgeVaultRequest internal;
               internal.method = "POST";
               internal.body = payload.dump();
-              internal.headers["Content-Type"] = "application/json";
-              internal.query_params["service_id"] = desired->knowledge.has_value() &&
-                  !desired->knowledge->service_id.empty() ? desired->knowledge->service_id : "kv_default";
+              internal.content_type = "application/json";
+              internal.service_id = desired->knowledge.has_value()
+                  ? desired->knowledge->service_id : std::string{};
               return KnowledgeVaultService{}.ProxyServiceRequest(
                   db_path_, internal, exporting ? "/v1/client-sync/export" : "/v1/client-sync/push",
                   10000, access);
@@ -1854,7 +1853,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           if (office_request && authenticated.has_value() &&
               PlaneOfficeService::IsApprovalDecision(request.method,
                                                      office_suffix())) {
-            return PlaneOfficeService().Proxy(
+            return PlaneOfficeHttpService::Handle(
                 db_path_, *plane_name, request, office_suffix(),
                 PlaneOfficeService::DeciderOf(authenticated->first,
                                               authenticated->second));

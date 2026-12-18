@@ -15,6 +15,7 @@
 #include "naim/control/office/plane_office_call_turn.h"
 #include "naim/control/office/plane_office_service.h"
 #include "naim/control/office/plane_office_stream.h"
+#include "naim/control/office/plane_office_transport.h"
 #include "naim/control/office/plane_office_turn.h"
 #include "naim/http/scoped_interaction_client_cancellation.h"
 
@@ -90,17 +91,28 @@ void ProxyErrors() {
   const auto db_path =
       (std::filesystem::temp_directory_path() / "naim-plane-office-service-tests.sqlite").string();
   std::filesystem::remove(db_path);
-  HttpRequest request;
-  request.method = "DELETE";
-  auto response = PlaneOfficeService().Proxy(db_path, "alpha", request, "/goals/1");
-  Expect(response.status_code == 405, "the office proxy must accept only GET and POST");
-  request.method = "GET";
-  response = PlaneOfficeService().Proxy(db_path, "alpha", request, "/../health");
-  Expect(response.status_code == 400, "the office proxy must refuse an unsafe path");
-  response = PlaneOfficeService().Proxy(db_path, "alpha", request, "");
-  Expect(response.status_code == 404 &&
-             nlohmann::json::parse(response.body).at("error").at("code") == "plane_not_found",
+  using naim::controller::ServiceOutcome;
+  const auto refused = [&](const naim::controller::PlaneOfficeRequest& request,
+                           ServiceOutcome outcome, const std::string& code) {
+    const auto result = PlaneOfficeService().Proxy(db_path, "alpha", request);
+    return result.refusal() != nullptr && result.refusal()->outcome == outcome &&
+           result.refusal()->payload.at("error").at("code") == code;
+  };
+  Expect(refused({.method = "DELETE", .path_suffix = "/goals/1"}, ServiceOutcome::MethodNotAllowed,
+                 "method_not_allowed"),
+         "the office proxy must accept only GET and POST");
+  Expect(refused({.method = "GET", .path_suffix = "/../health"}, ServiceOutcome::InvalidRequest,
+                 "invalid_office_request"),
+         "the office proxy must refuse an unsafe path");
+  Expect(refused({.method = "GET", .query = {{"token", "x"}}}, ServiceOutcome::InvalidRequest,
+                 "invalid_office_request"),
+         "the office proxy must refuse an unknown query parameter");
+  Expect(refused({.method = "GET"}, ServiceOutcome::NotFound, "plane_not_found"),
          "the office proxy must report an unknown plane");
+  const auto answer =
+      naim::controller::PlaneOfficeTransport(db_path, "alpha").Send("GET", "", {}, "");
+  Expect(answer.status_code == 404 && PlaneOfficeService::ErrorCode(answer) == "plane_not_found",
+         "a transport must give a refusal as an answer with its status and code");
   std::filesystem::remove(db_path);
 }
 

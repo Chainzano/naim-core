@@ -90,8 +90,10 @@ naim-common (Naim::Common)
 
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` for two reasons:
 
-- The services that are HTTP clients of runtimes and nodes (the knowledge, office, voice and browsing proxies, the campus and skill-runner transports, the remote controller client) use the HTTP types and the transport.
+- The services that are HTTP clients of runtimes and nodes (the knowledge, office, voice and browsing proxies, the campus and skill-runner transports, the remote controller client) use the transport and return the answer of the runtime as `HttpResponse`.
 - The Web UI static file service (`ControllerUiService`) returns `HttpResponse`. Its conversion goes with the Web UI stage.
+
+No service in `naim-control` takes an `HttpRequest`. The knowledge and office proxies take `KnowledgeVaultRequest` and `PlaneOfficeRequest`. These types name each value of a client that can go to a runtime, and they have no field for client headers other than the content type. `KnowledgeVaultRequestReader` and `PlaneOfficeHttpService` in `naim-api` read the HTTP request. The controller sets the protected scopes, the client sync context and the retrieval trace only from typed parameters after its own checks. `runtime_proxy_characterization_tests` fails if a client header sets one of them. The event stream of an office is `PlaneOfficeStream` in `naim-control`, and `PlaneOfficeStreamServer` in `naim-api` writes it to the client socket.
 
 The training domain does not use the HTTP types. The `Training*HttpService` classes in `naim-api` read the requests. Each training operation in `naim-control` takes the identity of the caller and checks the access itself. `TrainingCaller` is the credentials of a request or the name of a controller component, for example the workflow pump.
 

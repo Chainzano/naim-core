@@ -12,6 +12,7 @@ enum class ServiceOutcome {
   Unauthorized,
   Forbidden,
   NotFound,
+  MethodNotAllowed,
   Conflict,
   Unprocessable,
   InternalError,

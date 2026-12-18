@@ -18,6 +18,8 @@ int ServiceOutcomeCode::Of(ServiceOutcome outcome) {
     return 403;
   case ServiceOutcome::NotFound:
     return 404;
+  case ServiceOutcome::MethodNotAllowed:
+    return 405;
   case ServiceOutcome::Conflict:
     return 409;
   case ServiceOutcome::Unprocessable:

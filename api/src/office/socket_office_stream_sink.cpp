@@ -1,4 +1,4 @@
-#include "naim/control/office/socket_office_stream_sink.h"
+#include "naim/api/office/socket_office_stream_sink.h"
 
 #include "naim/http/controller_network_manager.h"
 

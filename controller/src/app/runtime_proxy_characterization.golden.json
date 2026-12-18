@@ -1,0 +1,1464 @@
+[
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/search",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge search",
+    "upstream": [
+      {
+        "body": {
+          "query": "alpha"
+        },
+        "headers": {},
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "unauthorized",
+          "message": "knowledge vault authentication required"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/api/v1/knowledge-vault/search"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 401
+    },
+    "step": "knowledge search writer",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "unauthorized",
+          "message": "knowledge vault authentication required"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/api/v1/knowledge-vault/search"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 401
+    },
+    "step": "knowledge search anonymous",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/search",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge search empty body",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks/b1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge block read",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/blocks/b1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks/b1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge block write",
+    "upstream": [
+      {
+        "body": {
+          "title": "t"
+        },
+        "headers": {},
+        "method": "PUT",
+        "path": "/v1/blocks/b1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks/b1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge block delete",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "DELETE",
+        "path": "/v1/blocks/b1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/jobs?status=in+progress",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge jobs",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/jobs?status=in+progress"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/catalog?term=a%26b",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge catalog",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/catalog?term=a%26b"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/replica-merges/status?plane_id=alpha",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge merges",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/replica-merges/status?plane_id=alpha"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/graph-neighborhood?plane_id=alpha&selected_knowledge_ids=a%2Cb",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge graph query",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/graph-neighborhood?plane_id=alpha&selected_knowledge_ids=a%2Cb"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/status?checkpoint_sequence=7",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge checkpoint query",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/client-sync/status?checkpoint_sequence=7"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/export",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge export operator",
+    "upstream": [
+      {
+        "body": {
+          "cursor": "c1"
+        },
+        "headers": {
+          "x-naim-knowledge-client-sync-mode": "operator"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/export"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/push",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge push operator",
+    "upstream": [
+      {
+        "body": {},
+        "headers": {
+          "x-naim-knowledge-client-sync-mode": "operator"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/push"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "error": "unknown_item"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 404
+    },
+    "step": "knowledge runtime error",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/blocks/runtime-missing"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": "plain text",
+      "content_type": "text/plain",
+      "headers": {
+        "Content-Type": "text/plain",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "knowledge runtime text",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/blocks/runtime-text"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "code": "knowledge_vault_proxy_failed",
+        "message": "the node cannot reach the runtime",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 502
+    },
+    "step": "knowledge node failure",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {},
+        "method": "GET",
+        "path": "/v1/blocks/runtime-fail"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "message": "knowledge vault service not configured",
+        "service_id": "kv_missing",
+        "status": "not_found"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "status": 404
+    },
+    "step": "knowledge unknown service",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "code": "knowledge_vault_hostd_unavailable",
+        "fresh_heartbeat_seconds": 180,
+        "heartbeat_age_seconds": "<time>",
+        "last_heartbeat_at": "<time>",
+        "message": "knowledge vault storage hostd is unavailable or stale",
+        "node_name": "node-stale",
+        "registration_state": "registered",
+        "service_id": "kv_stale",
+        "session_expires_at": "<time>",
+        "session_state": "connected",
+        "status": "error",
+        "superseded_proxy_assignments": 0
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 503
+    },
+    "step": "knowledge stale node",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "message": "knowledge vault route not found",
+        "status": "not_found"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "status": 404
+    },
+    "step": "knowledge unknown route",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "code": "protected_knowledge",
+        "message": "private owner data is not open through this route",
+        "status": "forbidden"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "status": 403
+    },
+    "step": "plane private block",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "code": "protected_knowledge",
+        "message": "protected scopes are not open through this route",
+        "status": "forbidden"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "status": 403
+    },
+    "step": "plane private scope",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/search",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane search owner scope",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "protected_plane": false,
+          "query": "alpha"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/search",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane search",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "protected_plane": false,
+          "query": "alpha"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/context",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane context",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "protected_plane": false,
+          "query": "alpha",
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/context"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/search",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "plane service override",
+    "upstream": [
+      {
+        "body": {
+          "plane_id": "alpha",
+          "protected_plane": false
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/export",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "subject export",
+    "upstream": [
+      {
+        "body": {
+          "cursor": "c1"
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-client-sync-access": "{\"may_delete\":true,\"may_read\":true,\"may_write\":true,\"owner_scope\":\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\",\"plane_id\":\"alpha\",\"selected_knowledge_ids\":[\"knowledge.alpha\"]}",
+          "x-naim-knowledge-client-sync-mode": "subject"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/export"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/client-sync/push",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "subject push",
+    "upstream": [
+      {
+        "body": {
+          "cursor": "c1",
+          "protocol_version": 2
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-client-sync-access": "{\"may_delete\":true,\"may_read\":true,\"may_write\":true,\"owner_scope\":\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\",\"plane_id\":\"alpha\",\"selected_knowledge_ids\":[\"knowledge.alpha\"]}",
+          "x-naim-knowledge-client-sync-mode": "subject"
+        },
+        "method": "POST",
+        "path": "/v1/client-sync/push"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "sync_identity_changed",
+          "message": "Conflict"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/api/v1/planes/alpha/knowledge-vault/client-sync/export"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 409
+    },
+    "step": "subject export identity changed",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "forbidden",
+          "message": "subject-scoped accounts must use the subjects API"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/api/v1/planes/alpha/knowledge-vault/search"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 403
+    },
+    "step": "subject search refused",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "subject memory write",
+    "upstream": [
+      {
+        "body": {
+          "block_id": "subject-memory-254d15f782c007a887dc70239776fd8d-74284d9dcbcc09928ca5d7d6187270a62ac1b58ccdc4a44b81e47257ffa53b9e",
+          "body": "blue",
+          "confidence": 1.0,
+          "created_by": "id-subject",
+          "knowledge_id": "subject-memory-254d15f782c007a887dc70239776fd8d-74284d9dcbcc09928ca5d7d6187270a62ac1b58ccdc4a44b81e47257ffa53b9e",
+          "payload": {
+            "expires_at_epoch_ms": 0,
+            "source": "",
+            "value": "blue"
+          },
+          "plane_id": "alpha",
+          "scope_ids": [
+            "external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4"
+          ],
+          "title": "color",
+          "type": "subject_memory"
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-protected-scopes": "[\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\"]"
+        },
+        "method": "POST",
+        "path": "/v1/blocks"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "not_found",
+          "message": "Not Found"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/planes/alpha/subjects/memory"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 404
+    },
+    "step": "subject memory read",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-protected-scopes": "[\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\"]"
+        },
+        "method": "GET",
+        "path": "/v1/blocks/subject-memory-254d15f782c007a887dc70239776fd8d-74284d9dcbcc09928ca5d7d6187270a62ac1b58ccdc4a44b81e47257ffa53b9e"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "complete": true,
+        "entries": [],
+        "next_cursor": "",
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/planes/alpha/subjects/memory"
+        }
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 200
+    },
+    "step": "subject memory list",
+    "upstream": [
+      {
+        "body": {
+          "limit": 5,
+          "list_all": true,
+          "plane_id": "alpha",
+          "scope_ids": [
+            "external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4"
+          ],
+          "start_after": "blocks:subject-memory-254d15f782c007a887dc70239776fd8d-"
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-protected-scopes": "[\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\"]"
+        },
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "request": {
+          "method": "POST",
+          "path": "/api/v1/planes/alpha/subjects/memory/search"
+        },
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 200
+    },
+    "step": "subject memory search",
+    "upstream": [
+      {
+        "body": {
+          "limit": 100,
+          "plane_id": "alpha",
+          "query": "color",
+          "scope_ids": [
+            "external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-protected-scopes": "[\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\"]"
+        },
+        "method": "POST",
+        "path": "/v1/search"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "key": "color",
+        "request": {
+          "method": "DELETE",
+          "path": "/api/v1/planes/alpha/subjects/memory"
+        },
+        "status": "deleted"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 200
+    },
+    "step": "subject memory delete",
+    "upstream": [
+      {
+        "body": {
+          "reason": "subject_memory_deleted"
+        },
+        "headers": {
+          "Content-Type": "application/json",
+          "x-naim-knowledge-protected-scopes": "[\"external_subject:id-subject:fbabf7c8dc98c495880ab514d49dc62b015590def264eb0e5bab8b65ff3da2e4\"]"
+        },
+        "method": "DELETE",
+        "path": "/v1/blocks/subject-memory-254d15f782c007a887dc70239776fd8d-74284d9dcbcc09928ca5d7d6187270a62ac1b58ccdc4a44b81e47257ffa53b9e"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "error": "knowledge_unavailable",
+        "message": "The Knowledge Vault did not answer the scan",
+        "ok": false
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "status": 200
+    },
+    "step": "reflection scan",
+    "upstream": [
+      {
+        "body": {
+          "limit": 3,
+          "plane_id": "alpha",
+          "selected_knowledge_ids": [
+            "knowledge.alpha"
+          ]
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/structure-scan"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "error": "invalid_request",
+        "message": "unknown reflection tool: nothing"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Cache-Control": "no-store"
+      },
+      "status": 400
+    },
+    "step": "reflection unknown tool",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "unauthorized",
+          "message": "only the office of the plane runs reflection tools"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/planes/alpha/reflection"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 401
+    },
+    "step": "reflection wrong method",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office state",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/events?after=3&limit=2",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office events",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office/events?after=3&limit=2"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/tasks",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office task",
+    "upstream": [
+      {
+        "body": {
+          "title": "t"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/office/tasks"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/approvals/a1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office approval user",
+    "upstream": [
+      {
+        "body": {
+          "decided_by": "user:1",
+          "decision": "approve"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/office/approvals/a1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/approvals/a1/",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office approval service",
+    "upstream": [
+      {
+        "body": {
+          "decided_by": "service:id-writer",
+          "decision": "approve"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/office/approvals/a1/"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/approvals/a1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office approval text body",
+    "upstream": [
+      {
+        "body": "not json",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/office/approvals/a1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "error": "unknown_item"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake"
+      },
+      "status": 404
+    },
+    "step": "office runtime error",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office/runtime-missing"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": "plain text",
+      "content_type": "text/plain",
+      "headers": {
+        "Content-Type": "text/plain",
+        "X-Runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "office runtime text",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office/runtime-text"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "code": "skills_runtime_proxy_failed",
+        "message": "the node cannot reach the runtime",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 502
+    },
+    "step": "office node failure",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office/runtime-fail"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "method_not_allowed",
+          "message": "the office accepts only GET and POST"
+        },
+        "message": "the office accepts only GET and POST",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 405
+    },
+    "step": "office wrong method",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "invalid_office_request",
+          "message": "the office path or query is not valid"
+        },
+        "message": "the office path or query is not valid",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 400
+    },
+    "step": "office unsafe path",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "invalid_office_request",
+          "message": "the office path or query is not valid"
+        },
+        "message": "the office path or query is not valid",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 400
+    },
+    "step": "office unknown query",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "api_version": "v1",
+        "error": {
+          "code": "unauthorized",
+          "message": "plane API requires a browser session or an access key with plane:access"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/planes/alpha/office"
+        },
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {},
+      "status": 401
+    },
+    "step": "office anonymous",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "plane_not_found",
+          "message": "plane 'missing' not found"
+        },
+        "message": "plane 'missing' not found",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 404
+    },
+    "step": "office unknown plane",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "office_disabled",
+          "message": "the plane has no office"
+        },
+        "message": "the plane has no office",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 404
+    },
+    "step": "office disabled",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "office_not_ready",
+          "message": "the office of the plane has no runtime token yet"
+        },
+        "message": "the office of the plane has no runtime token yet",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 503
+    },
+    "step": "office without token",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "error": {
+          "code": "office_unavailable",
+          "message": "the office did not answer: failed to connect to controller target 'http://127.0.0.1:22988'"
+        },
+        "message": "the office did not answer: failed to connect to controller target 'http://127.0.0.1:22988'",
+        "status": "error"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "status": 503
+    },
+    "step": "office unreachable",
+    "upstream": []
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "connection": "close",
+        "content-length": "38",
+        "content-type": "application/json",
+        "x-runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "local office state",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "authorization": "Bearer <token of local>",
+          "content-type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/events?after=3&wait_ms=5",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "connection": "close",
+        "content-length": "63",
+        "content-type": "application/json",
+        "x-runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "local office events",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "authorization": "Bearer <token of local>",
+          "content-type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office/events?after=3&wait_ms=5"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/office/approvals/a1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "connection": "close",
+        "content-length": "51",
+        "content-type": "application/json",
+        "x-runtime": "fake"
+      },
+      "status": 200
+    },
+    "step": "local office approval",
+    "upstream": [
+      {
+        "body": {
+          "decided_by": "user:1",
+          "decision": "reject"
+        },
+        "headers": {
+          "authorization": "Bearer <token of local>",
+          "content-type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/office/approvals/a1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "error": "unknown_item"
+      },
+      "content_type": "application/json",
+      "headers": {
+        "connection": "close",
+        "content-length": "24",
+        "content-type": "application/json",
+        "x-runtime": "fake"
+      },
+      "status": 404
+    },
+    "step": "local office runtime error",
+    "upstream": [
+      {
+        "body": "",
+        "headers": {
+          "authorization": "Bearer <token of local>",
+          "content-type": "application/json"
+        },
+        "method": "GET",
+        "path": "/v1/office/runtime-missing"
+      }
+    ]
+  }
+]

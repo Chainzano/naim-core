@@ -106,10 +106,10 @@ bool Expired(const json& block) {
 HttpResponse SendThroughVaultService(const PlaneToolsScope& scope, const std::string& method,
                                      const std::string& path, const json& body,
                                      int timeout_ms) {
-  HttpRequest request;
+  KnowledgeVaultRequest request;
   request.method = method;
-  request.headers["Content-Type"] = "application/json";
-  request.query_params["service_id"] = KnowledgeServiceId(scope.desired_state);
+  request.service_id = KnowledgeServiceId(scope.desired_state);
+  request.content_type = "application/json";
   if (!body.is_null()) request.body = body.dump();
   // The controller checked the call owner: the runtime may show its private
   // data.
