@@ -10,8 +10,8 @@
 
 namespace naim::controller {
 
-// The Training credential profiles. A caller with read access may list the
-// profiles; only an administrator may save one (TrainingAccess).
+// The Training credential profiles. A caller that has the Training change right
+// may list the profiles; only an administrator may save one.
 class TrainingCredentialService final {
  public:
   static constexpr std::string_view kList = "training.credentials.list";

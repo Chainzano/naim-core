@@ -708,7 +708,7 @@ void HttpApprovalNeedsSignedInPerson() {
           std::string("an MCP key could use ") + action);
     request.mcp_identity.reset();
     request.headers.erase("cookie");
-    Check(test.Send(request).status_code == 404,
+    Check(test.Send(request).status_code == 401,
           std::string("a request without sign-in could use ") + action);
   }
   const auto retention = test.Send(test.Request("GET", "retention"));

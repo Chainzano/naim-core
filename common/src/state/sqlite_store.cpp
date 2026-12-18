@@ -413,6 +413,12 @@ CREATE TABLE IF NOT EXISTS model_training_jobs (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- The user that submitted a job. A job without a row has no user owner.
+CREATE TABLE IF NOT EXISTS model_training_job_owners (
+    job_id TEXT PRIMARY KEY,
+    owner_user_id INTEGER NOT NULL
+);
+
 -- The skill records are in the canonical skills RocksDB store. This table is
 -- only the ID index for the foreign keys of plane_skill_bindings.
 CREATE TABLE IF NOT EXISTS skills_factory_skills (
@@ -2106,6 +2112,16 @@ bool ControllerStore::DeleteModelLibraryDownloadJob(const std::string &job_id) {
 
 bool ControllerStore::DeleteModelTrainingJob(const std::string &job_id) {
   return ModelTrainingRepository(AsSqlite(db_)).DeleteModelTrainingJob(job_id);
+}
+
+void ControllerStore::SaveModelTrainingJobOwner(const std::string &job_id,
+                                                int owner_user_id) {
+  ModelTrainingRepository(AsSqlite(db_))
+      .SaveModelTrainingJobOwner(job_id, owner_user_id);
+}
+
+int ControllerStore::LoadModelTrainingJobOwner(const std::string &job_id) const {
+  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJobOwner(job_id);
 }
 
 bool ControllerStore::UpdatePlaneState(const std::string &plane_name,

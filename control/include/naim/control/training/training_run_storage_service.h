@@ -15,8 +15,9 @@ namespace naim::controller {
 
 // The local workspaces and the extra artifacts of one Training run. Only a
 // signed-in administrator or the responsible operator of the run may use the
-// operations; another caller gets NotFound. Then TrainingAccess applies: a read
-// needs read access, a change needs a Training change.
+// operations. TrainingAccess applies: a read needs read access, a change needs a
+// Training change. Another operator gets NotFound for a read and Forbidden for a
+// change.
 class TrainingRunStorageService final {
  public:
   static constexpr std::string_view kNodes = "training.storage.nodes";
@@ -35,7 +36,8 @@ class TrainingRunStorageService final {
 
   // The error of a caller that cannot use the run, else nothing.
   std::optional<ServiceResult> CheckAccess(const AuthCredentials& caller,
-                                           const std::string& run_id) const;
+                                           const std::string& run_id,
+                                           bool change) const;
 
   // training.storage.nodes: an administrator also gets the stuck releases.
   ServiceResult Nodes(const AuthCredentials& caller, const std::string& run_id) const;

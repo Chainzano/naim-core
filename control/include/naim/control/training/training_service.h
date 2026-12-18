@@ -32,7 +32,8 @@ class TrainingService final {
 
   // The Training job and dataset operations. Each operation checks the access
   // of the caller (TrainingAccess): a read needs read access, a change needs a
-  // Training change.
+  // Training change. A change of a job also needs its owner or an administrator
+  // (TrainingOwnership).
 
   // training.presets
   ServiceResult ListPresets(const TrainingCaller& caller, const std::string& db_path) const;
@@ -94,7 +95,8 @@ class TrainingService final {
                              const std::map<std::string, std::string>& query) const;
 
   // The Training run operations. They check the access of the caller in the
-  // same way as the job operations. They do not check the owner of the run.
+  // same way as the job operations. A change also needs the owner of the run or
+  // an administrator (TrainingOwnership).
 
   // training.runs: query field view. The list includes the independent jobs.
   ServiceResult ListRuns(const TrainingCaller& caller,
@@ -134,8 +136,8 @@ class TrainingService final {
                            const nlohmann::json& body) const;
 
   // The Training workflow operations. They check the access of the caller in
-  // the same way as the job operations. They do not check the owner of the run
-  // or the draft.
+  // the same way as the job operations. A change of a run also needs its owner
+  // or an administrator (TrainingOwnership). The owner of a draft is not checked.
 
   // training.runtime.read and training.runtime.update: the image of new runs. An
   // update needs an administrator. Body field image.

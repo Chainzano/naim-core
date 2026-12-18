@@ -6,6 +6,7 @@
 #include "naim/control/training/training_credentials.h"
 #include "naim/control/training/training_executor_contract.h"
 #include "naim/control/training/training_native_artifacts.h"
+#include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_recovery.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_workflow_catalog.h"
@@ -40,26 +41,6 @@ std::recursive_mutex training_run_mutex;
 
 bool ActiveTrainingStatus(const std::string &status) {
   return status == "queued" || status == "running" || status == "stopping";
-}
-
-std::optional<ModelTrainingRunRecord> OwningRun(ControllerStore &store,
-                                                const std::string &job_id,
-                                                std::string *block_id = nullptr) {
-  for (const auto &run : store.LoadModelTrainingRuns()) {
-    const auto payload = json::parse(run.payload_json);
-    for (const auto &stage : payload.at("stages")) {
-      if (stage.value("reused", false))
-        continue;
-      for (const auto &id : stage.at("job_ids")) {
-        if (id == job_id) {
-          if (block_id)
-            *block_id = stage.at("key").get<std::string>();
-          return run;
-        }
-      }
-    }
-  }
-  return std::nullopt;
 }
 
 std::string Trim(std::string value) {
@@ -1069,6 +1050,7 @@ json TrainingService::BuildRunPayload(
     ControllerStore &store, const ModelTrainingRunRecord &record, bool summary) const {
   auto run = json::parse(record.payload_json);
   run["kind"] = "run";
+  run["owner_user_id"] = TrainingOwnership::RunOwner(run);
   if (!summary && run.contains("executors"))
     run["catalogue"] = TrainingWorkflowCatalog(run.at("executors"));
   std::size_t complete = 0;
@@ -1233,6 +1215,7 @@ ServiceResult TrainingService::ListRuns(const TrainingCaller& caller,
       ReconcileTrainingJob(store, job);
       auto item = BuildJobPayload(job, summary);
       item["kind"] = "job";
+      item["owner_user_id"] = store.LoadModelTrainingJobOwner(job.id);
       runs.push_back(std::move(item));
     }
     std::sort(runs.begin(), runs.end(), [](const json &a, const json &b) {
@@ -1253,6 +1236,9 @@ ServiceResult TrainingService::CreateRun(const TrainingCaller& caller,
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   try {
     ControllerStore store(db_path);
+    const TrainingOwnership ownership(store, caller);
+    if (auto refused = ownership.RefuseStageJobs(body))
+      return *refused;
     const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
     auto id = ReadString(body, "id");
     if (id.empty())
@@ -1283,7 +1269,7 @@ ServiceResult TrainingService::CreateRun(const TrainingCaller& caller,
             !jobs.insert(item.get<std::string>()).second)
           return Result(ServiceOutcome::Unprocessable,
               json{{"message", "stage job IDs must be valid and distinct"}});
-        if (!reused && OwningRun(store, item.get<std::string>()))
+        if (!reused && TrainingOwnership::OwningRun(store, item.get<std::string>()))
           return Result(ServiceOutcome::Conflict, json{{"message", "a job can belong to only one run"}});
         if (!reused) {
           const auto job =
@@ -1318,6 +1304,7 @@ ServiceResult TrainingService::CreateRun(const TrainingCaller& caller,
              {"stages", stages},
              {"created_at", started_at},
              {"registered_at", now},
+             {"registered_by_user_id", ownership.CallerUserId()},
              {"updated_at", now},
              {"hidden", false}};
     ModelTrainingRunRecord record{id, run.dump()};
@@ -1352,8 +1339,13 @@ ServiceResult TrainingService::FindRun(const TrainingCaller& caller,
   if (auto denied = TrainingAccess::Check(db_path, caller, need))
     return *denied;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
-  if (!ControllerStore(db_path).LoadModelTrainingRun(id))
+  ControllerStore store(db_path);
+  const auto record = store.LoadModelTrainingRun(id);
+  if (!record)
     return Result(ServiceOutcome::NotFound, json{{"message", "training run not found"}});
+  if (need != TrainingAccess::Need::Read)
+    if (auto refused = TrainingOwnership(store, caller).RefuseRun(json::parse(record->payload_json)))
+      return *refused;
   return Result(ServiceOutcome::Ok, json::object());
 }
 
@@ -1370,6 +1362,8 @@ ServiceResult TrainingService::RenameRun(const TrainingCaller& caller,
     if (!record)
       return Result(ServiceOutcome::NotFound, json{{"message", "training run not found"}});
     auto run = json::parse(record->payload_json);
+    if (auto refused = TrainingOwnership(store, caller).RefuseRun(run))
+      return *refused;
     // This also updates the state of the active jobs of the run.
     BuildRunPayload(store, *record);
     const auto name = ReadString(body, "output_name");
@@ -1396,6 +1390,11 @@ ServiceResult TrainingService::UpdateRunStage(const TrainingCaller& caller,
     if (!record)
       return Result(ServiceOutcome::NotFound, json{{"message", "training run not found"}});
     auto run = json::parse(record->payload_json);
+    const TrainingOwnership ownership(store, caller);
+    if (auto refused = ownership.RefuseRun(run))
+      return *refused;
+    if (auto refused = ownership.RefuseStageJobs(body))
+      return *refused;
     auto it = std::find_if(
         run["stages"].begin(), run["stages"].end(),
         [&](const json &stage) { return stage.at("key") == key; });
@@ -1410,7 +1409,7 @@ ServiceResult TrainingService::UpdateRunStage(const TrainingCaller& caller,
         return Result(ServiceOutcome::Unprocessable, json{{"message", "invalid stage job ID"}});
       if (std::find(stage["job_ids"].begin(), stage["job_ids"].end(),
                     job_id) == stage["job_ids"].end()) {
-        if (stage["job_ids"].size() >= 100 || OwningRun(store, job_id))
+        if (stage["job_ids"].size() >= 100 || TrainingOwnership::OwningRun(store, job_id))
           return Result(ServiceOutcome::Conflict,
                            json{{"message", "job is already assigned or the "
                                             "attempt limit was reached"}});
@@ -1484,6 +1483,8 @@ ServiceResult TrainingService::ControlRun(const TrainingCaller& caller,
       return Result(ServiceOutcome::NotFound, json{{"message", "training run not found"}});
     const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
     auto run = json::parse(record->payload_json);
+    if (auto refused = TrainingOwnership(store, caller).RefuseRun(run))
+      return *refused;
     auto current = BuildRunPayload(store, *record);
     const auto status = current.at("status").get<std::string>();
     if (action == "hide") {
@@ -1783,6 +1784,11 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto denied = TrainingAccess::Check(db_path, caller, TrainingAccess::Need::TrainingChange))
     return *denied;
+  {
+    ControllerStore store(db_path);
+    if (auto refused = TrainingOwnership(store, caller).RefuseNewJob(body))
+      return *refused;
+  }
   try {
     ModelTrainingJobRecord job;
     job.id = ReadString(body, "id");
@@ -1869,7 +1875,7 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
       ControllerStore registry(db_path);
       auto allowed = TrainingExecutors(registry);
       std::string block_id;
-      if (const auto owner = OwningRun(registry, job.id, &block_id))
+      if (const auto owner = TrainingOwnership::OwningRun(registry, job.id, &block_id))
         allowed = TrainingStageExecutors(json::parse(owner->payload_json), block_id);
       const auto &manifest = configuration.at("executor_manifest");
       const auto found = std::find(allowed.begin(), allowed.end(), manifest);
@@ -1950,7 +1956,7 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
       return Result(ServiceOutcome::Unprocessable, json{{"message", "speech training requires speech_jsonl"}});
     }
     ControllerStore duplicate_store(db_path);
-    if (const auto run = OwningRun(duplicate_store, job.id)) {
+    if (const auto run = TrainingOwnership::OwningRun(duplicate_store, job.id)) {
       const auto parent = json::parse(run->payload_json);
       if (parent.value("control", "running") != "running" ||
           parent.value("hidden", false))
@@ -1998,6 +2004,7 @@ ServiceResult TrainingService::CreateJob(const TrainingCaller& caller,
         json{{"phase", "queued"}, {"message", "Training job was queued."}});
 
     ControllerStore store(db_path);
+    store.SaveModelTrainingJobOwner(job.id, TrainingOwnership(store, caller).CallerUserId());
     TrainingArtifacts(store).CommitJob(job);
     if (!job.node_name.empty()) {
       QueueTrainingRun(store, job, artifacts_root, initial_status);
@@ -2052,6 +2059,7 @@ ServiceResult TrainingService::GetJob(const TrainingCaller& caller,
   }
   ReconcileTrainingJob(store, *job);
   json payload = BuildJobPayload(*job);
+  payload["owner_user_id"] = store.LoadModelTrainingJobOwner(job_id);
   if(const auto host=store.LoadRegisteredHost(job->node_name))payload["connection"]={{"state",host->session_state},{"last_heartbeat_at",host->last_heartbeat_at}};
   for(const auto& probe:store.LoadHostAssignments(job->node_name,std::nullopt,"training-reconcile:"+job_id)) {
     if(!payload.contains("reconciliation") || probe.id>payload["reconciliation"].value("id",0)) {
@@ -2103,13 +2111,15 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
   if (auto denied = TrainingAccess::Check(db_path, caller, TrainingAccess::Need::TrainingChange))
     return *denied;
   ControllerStore store(db_path);
+  if (auto refused = TrainingOwnership(store, caller).RefuseJob(job_id))
+    return *refused;
   auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return Result(ServiceOutcome::NotFound, json{{"status", "not_found"}, {"job_id", job_id}});
   }
   ReconcileTrainingJob(store, *job);
   if (status == "queued") {
-    if (const auto run = OwningRun(store, job_id)) {
+    if (const auto run = TrainingOwnership::OwningRun(store, job_id)) {
       const auto parent = json::parse(run->payload_json);
       if (parent.value("control", "running") != "running" ||
           parent.value("hidden", false))
@@ -2144,7 +2154,7 @@ ServiceResult TrainingService::UpdateJobStatus(const TrainingCaller& caller,
       return Result(ServiceOutcome::Conflict,
                        {{"message", "Use the block recovery menu to create a "
                                     "separately budgeted attempt."}});
-    if(const auto owner=OwningRun(store,job_id)) {
+    if(const auto owner=TrainingOwnership::OwningRun(store,job_id)) {
       const auto parent=json::parse(owner->payload_json);
       if(parent.contains("graph")) {
         bool checkpoint=false;for(const auto& item:report.value("checkpoints",json::array()))checkpoint|=item.value("resumable",false);
@@ -2231,7 +2241,9 @@ ServiceResult TrainingService::HideJob(const TrainingCaller& caller,
   if (auto denied = TrainingAccess::Check(db_path, caller, TrainingAccess::Need::TrainingChange))
     return *denied;
   ControllerStore store(db_path);
-  if (OwningRun(store, job_id))
+  if (auto refused = TrainingOwnership(store, caller).RefuseJob(job_id))
+    return *refused;
+  if (TrainingOwnership::OwningRun(store, job_id))
     return Result(ServiceOutcome::Conflict,
         json{{"message",
               "this stage belongs to a training run; hide the run instead"}});
@@ -2255,7 +2267,9 @@ ServiceResult TrainingService::DeleteJob(const TrainingCaller& caller,
   if (auto denied = TrainingAccess::Check(db_path, caller, TrainingAccess::Need::TrainingChange))
     return *denied;
   ControllerStore store(db_path);
-  if (OwningRun(store, job_id))
+  if (auto refused = TrainingOwnership(store, caller).RefuseJob(job_id))
+    return *refused;
+  if (TrainingOwnership::OwningRun(store, job_id))
     return Result(ServiceOutcome::Conflict,
         json{{"message",
               "this stage belongs to a training run; hide the run instead"}});

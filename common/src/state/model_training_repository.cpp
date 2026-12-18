@@ -104,7 +104,8 @@ ModelTrainingRepository::LoadModelTrainingRunSummaries() const {
   auto run =
       object("payload_json",
              {"id", "output_name", "created_at", "updated_at", "control",
-              "error_message", "hidden", "operator", "workflow_finished"});
+              "error_message", "hidden", "operator", "registered_by_user_id",
+              "workflow_finished"});
   Statement statement(
       db_, "SELECT id,json_set(" + run +
                ",'$.stages',json((SELECT json_group_array(json(" + stage +
@@ -207,10 +208,31 @@ std::vector<ModelTrainingJobRecord> ModelTrainingRepository::LoadModelTrainingJo
 }
 
 bool ModelTrainingRepository::DeleteModelTrainingJob(const std::string& job_id) {
+  Statement owner(db_, "DELETE FROM model_training_job_owners WHERE job_id = ?1;");
+  owner.BindText(1, job_id);
+  owner.StepDone();
   Statement statement(db_, "DELETE FROM model_training_jobs WHERE id = ?1;");
   statement.BindText(1, job_id);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
+}
+
+void ModelTrainingRepository::SaveModelTrainingJobOwner(const std::string& job_id,
+                                                        int owner_user_id) {
+  Statement statement(
+      db_,
+      "INSERT INTO model_training_job_owners(job_id, owner_user_id) VALUES(?1, ?2) "
+      "ON CONFLICT(job_id) DO UPDATE SET owner_user_id = excluded.owner_user_id;");
+  statement.BindText(1, job_id);
+  statement.BindInt(2, owner_user_id);
+  statement.StepDone();
+}
+
+int ModelTrainingRepository::LoadModelTrainingJobOwner(const std::string& job_id) const {
+  Statement statement(
+      db_, "SELECT owner_user_id FROM model_training_job_owners WHERE job_id = ?1;");
+  statement.BindText(1, job_id);
+  return statement.StepRow() ? sqlite3_column_int(statement.raw(), 0) : 0;
 }
 
 ModelTrainingJobRecord ModelTrainingRepository::ReadModelTrainingJob(sqlite3_stmt* statement) {

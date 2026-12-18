@@ -82,8 +82,10 @@ int training_access_tests() {
   const naim::controller::TrainingCredentialService credentials(db_path);
   Expect(credentials.List({}).outcome == ServiceOutcome::Unauthorized,
          "an internal caller listed credentials without an identity");
-  Expect(credentials.List(Session("viewer")).outcome == ServiceOutcome::Ok,
-         "a signed-in user could not list credential profiles");
+  Expect(credentials.List(Session("viewer")).outcome == ServiceOutcome::Forbidden,
+         "a user without the Training role listed credential profiles");
+  Expect(credentials.List(Session("operator")).outcome == ServiceOutcome::Ok,
+         "a Training operator could not list credential profiles");
   Expect(credentials.Save(Session("operator"), "huggingface", {{"id", "huggingface"}}).outcome ==
              ServiceOutcome::Forbidden,
          "a Training operator saved a credential profile");

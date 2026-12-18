@@ -6,6 +6,7 @@
 
 #include "naim/control/training/training_access.h"
 #include "naim/control/training/training_credentials.h"
+#include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_service.h"
 #include "naim/state/sqlite_store.h"
 
@@ -20,6 +21,11 @@ ServiceResult TrainingCredentialService::List(const AuthCredentials& caller) con
     ControllerStore store(db_path_);
     if (auto denied = TrainingAccess::Check(store, caller, TrainingAccess::Need::Read)) {
       return *denied;
+    }
+    if (!TrainingOwnership(store, TrainingCaller::Request(caller)).CanChangeTraining()) {
+      return ServiceResult{
+          ServiceOutcome::Forbidden,
+          {{"message", "Sign in as a Training operator to list source credentials."}}};
     }
     return ServiceResult{ServiceOutcome::Ok, {{"profiles", TrainingCredentialProfiles(store)}}};
   } catch (const std::exception& error) {

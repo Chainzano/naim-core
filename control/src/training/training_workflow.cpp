@@ -11,6 +11,7 @@
 #include "naim/control/training/training_model_acceptance.h"
 #include "naim/control/training/training_model_report.h"
 #include "naim/control/training/training_native_artifacts.h"
+#include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_recovery.h"
 #include "naim/control/training/training_report_reuse.h"
 #include "naim/control/training/training_service.h"
@@ -209,6 +210,9 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
   }
   return unknown();
 }
+constexpr char kReleaseSourceOwner[] =
+    "Only the owner of the source Training run or an administrator can release "
+    "its workspaces.";
 bool FinishedReleaseSource(const Json &run) {
   const auto status = run.value("status", std::string{});
   return !run.value("has_active_stages", false) &&
@@ -2041,7 +2045,10 @@ ServiceResult TrainingService::ListResources(const AuthCredentials& caller,
                                              const std::string& db_path) const {
   return WorkflowOperation(
       caller, db_path, TrainingAccess::Need::Read, [&](ControllerStore& store) -> ServiceResult {
-    return Result(ServiceOutcome::Ok, WorkflowResources(store));
+    auto resources = WorkflowResources(store);
+    if (!TrainingOwnership(store, TrainingCaller::Request(caller)).CanChangeTraining())
+      resources["credential_profiles"] = Json::array();
+    return Result(ServiceOutcome::Ok, std::move(resources));
   });
 }
 
@@ -2196,6 +2203,9 @@ ServiceResult TrainingService::CheckDraft(const AuthCredentials& caller,
             throw std::invalid_argument(
                 "Select a finished Training run with no active actions.");
           const auto source_payload = Json::parse(source->payload_json);
+          if (!TrainingOwnership(store, TrainingCaller::Request(caller))
+                   .CanControlRun(source_payload))
+            throw std::invalid_argument(kReleaseSourceOwner);
           TrainingArtifacts artifacts(store);
           for (const auto &stage : source_payload.at("stages")) {
             if (stage.value("reused", false))
@@ -2361,6 +2371,8 @@ ServiceResult TrainingService::CheckDraft(const AuthCredentials& caller,
              {"draft_id", id},
              {"draft_revision", d.at("revision")},
              {"control", "running"},
+             {"registered_by_user_id",
+              TrainingOwnership(store, TrainingCaller::Request(caller)).CallerUserId()},
              {"created_at", now},
              {"updated_at", now},
              {"next_progress_at", Now() + 3600},
@@ -2491,6 +2503,9 @@ ServiceResult TrainingService::UpdateRunNotifications(const AuthCredentials& cal
     if (!record)
       return Result(ServiceOutcome::NotFound, {{"message", "Run not found."}});
     auto raw = Json::parse(record->payload_json);
+    const TrainingOwnership ownership(store, TrainingCaller::Request(caller));
+    if (auto refused = ownership.RefuseRun(raw))
+      return *refused;
     // This also updates the state of the active jobs of the run.
     BuildRunPayload(store, *record);
     auto settings = input;
@@ -2604,6 +2619,9 @@ ServiceResult TrainingService::RecoverBlock(const AuthCredentials& caller,
     if (!record)
       return Result(ServiceOutcome::NotFound, {{"message", "Run not found."}});
     auto raw = Json::parse(record->payload_json);
+    const TrainingOwnership ownership(store, TrainingCaller::Request(caller));
+    if (auto refused = ownership.RefuseRun(raw))
+      return *refused;
     auto run = BuildRunPayload(store, *record);
     auto requested = recovery.value("action", std::string{});
     const auto changes = recovery.value("settings", Json::object());
@@ -2926,6 +2944,14 @@ ServiceResult TrainingService::RecoverBlock(const AuthCredentials& caller,
           throw std::invalid_argument("Choose settings from this action's parameter fields.");
       (*block)["settings"] = block->value("settings", Json::object());
       (*block)["settings"].update(changes);
+      if (block->at("type") == "release_workspaces") {
+        const auto source = store.LoadModelTrainingRun(
+            Settings(*block, TrainingStageExecutors(raw, key))
+                .at("options")
+                .value("source_run", std::string{}));
+        if (source && !ownership.CanControlRun(Json::parse(source->payload_json)))
+          return Result(ServiceOutcome::Forbidden, {{"message", kReleaseSourceOwner}});
+      }
       const auto validation = ValidateTrainingWorkflow(
           graph, raw.value("executors", Json::array()), raw.at("stages"));
       if (!validation.at("ok").get<bool>())

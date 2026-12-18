@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/training/training_http_access.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/http/http_message_support.h"
 
@@ -111,7 +112,9 @@ HttpResponse TrainingRunStorageHttpService::Reject(const TrainingRunStorageServi
                                                    const std::string& run_id,
                                                    int status_code,
                                                    const std::string& message) {
-  if (const auto denied = storage.CheckAccess(AuthRequestCredentials::From(request), run_id)) {
+  const bool change = TrainingHttpAccess::Need(request) != TrainingAccess::Need::Read;
+  if (const auto denied =
+          storage.CheckAccess(AuthRequestCredentials::From(request), run_id, change)) {
     return TrainingHttpReply::Of(*denied);
   }
   return TrainingHttpReply::Message(status_code, message);

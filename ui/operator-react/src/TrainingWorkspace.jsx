@@ -141,7 +141,7 @@ export function MixtureSummary({ job, metrics = [], events = [] }) {
   </section>;
 }
 
-export default function TrainingWorkspace({ canManage = true, canRegister = false, jobs, nodes, models, observations, fetchJson, path, refreshJobs, onViewChange }) {
+export default function TrainingWorkspace({ canManage = true, canRegister = false, userId, jobs, nodes, models, observations, fetchJson, path, refreshJobs, onViewChange }) {
   const [view, setView] = useState("history");
   useEffect(() => { onViewChange?.(view); return () => onViewChange?.("history"); }, [view, onViewChange]);
   const [controlBusy, setControlBusy] = useState(false);
@@ -194,6 +194,9 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
     try { await callback(); } catch (failure) { setError(failure.message || String(failure)); }
     finally { setControlBusy(false); }
   }
+  // The controller applies the same rule to each change.
+  const canControl = (item) => canManage && (canRegister || (userId > 0 && item?.owner_user_id === userId));
+
   async function control(job, action) {
     await fetchJson(path(`${job.kind === "run" ? "runs" : "jobs"}/${encodeURIComponent(job.id)}${action === "delete" ? "" : `/${action}`}`),
       { method: action === "delete" ? "DELETE" : "POST", headers: { "Content-Type": "application/json" }, body: action === "delete" ? undefined : "{}" });
@@ -289,16 +292,20 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
     return () => { live = false; };
   }, [compare, jobs, fetchJson, path]);
 
+  const ownerNotice = (item) => canManage && !canControl(item)
+    && <p className="list-detail">Only the owner of this {item.kind === "run" ? "run" : "job"} or an administrator can change it.</p>;
+
   function renderJobDetails() { return (<section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
         <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? runTimeFormat.format(new Date(details.latest_heartbeat.ts * 1000)) : "Not received"}</p>
         {selectedKind !== "run" && <div className="training-actions">
-          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
-          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
-          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
-          <button className="ghost-button danger-button" type="button" disabled={!canManage || controlBusy || activeStates.has(details.status)} onClick={() => {
+          <button className="ghost-button" type="button" disabled={!canControl(details) || controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={!canControl(details) || controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={!canControl(details) || controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
+          <button className="ghost-button danger-button" type="button" disabled={!canControl(details) || controlBusy || activeStates.has(details.status)} onClick={() => {
             if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) actControl(() => control(details, "delete"));
           }}>Delete</button>
         </div>}
+        {selectedKind !== "run" && ownerNotice(details)}
         {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
         <RunProgress job={details} metrics={metrics} stage={selectedKind === "run"} />
         <RunActivity job={details} metrics={metrics} events={events} logs={logs} />
@@ -357,7 +364,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
       </article>)}</div>
       {view === "history" && selectedKind === "run" && selected && !runDetails && <p role="status">Loading selected run…</p>}
       {runDetails && <section ref={runPanel} className="training-selected-run" aria-label="Selected training run" tabIndex={-1}>
-      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} initialRun={runDetails} onReady={revealRun} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canControl={canControl(runDetails)} canRegister={canRegister} runId={runDetails.id} initialRun={runDetails} onReady={revealRun} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>
@@ -366,10 +373,11 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
         <p className="list-detail">Wall time: {Math.max(0, (new Date(runDetails.finished_at ? `${runDetails.finished_at.replace(" ", "T")}Z` : Date.now()) - new Date(`${runDetails.created_at.replace(" ", "T")}Z`)) / 3600000).toFixed(2)} h</p>
         <p className="list-detail">Started: {new Date(`${runDetails.created_at.replace(" ", "T")}Z`).toLocaleString(undefined, { hourCycle: "h23" })} · {runDetails.phase}</p>
         <div className="training-actions">
-          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || (!runDetails.has_active_stages && !["queued", "running", "stopping"].includes(runDetails.status))} onClick={() => actControl(() => control(runDetails, "stop"))}>Stop and save</button>
-          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || !["stopped", "failed"].includes(runDetails.status)} onClick={() => actControl(() => control(runDetails, "resume"))}>Resume</button>
-          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || runDetails.has_active_stages || activeStates.has(runDetails.status)} onClick={() => actControl(() => control(runDetails, "hide"))}>Hide</button>
+          <button className="ghost-button" type="button" disabled={!canControl(runDetails) || controlBusy || (!runDetails.has_active_stages && !["queued", "running", "stopping"].includes(runDetails.status))} onClick={() => actControl(() => control(runDetails, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={!canControl(runDetails) || controlBusy || !["stopped", "failed"].includes(runDetails.status)} onClick={() => actControl(() => control(runDetails, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={!canControl(runDetails) || controlBusy || runDetails.has_active_stages || activeStates.has(runDetails.status)} onClick={() => actControl(() => control(runDetails, "hide"))}>Hide</button>
         </div>
+        {ownerNotice(runDetails)}
         {runDetails.error_message && <p role="alert" className="training-error">{runDetails.error_message}</p>}
         <ol className="training-stage-list">{runDetails.stages.map((item, index) => <li key={item.key}>
           <button className="training-stage-open" type="button" aria-expanded={stageKey === item.key} aria-controls={`training-stage-${index}`}

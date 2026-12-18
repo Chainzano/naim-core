@@ -27,6 +27,8 @@ class ModelTrainingRepository final {
   std::vector<ModelTrainingJobRecord> LoadModelTrainingJobs(
       const std::optional<std::string>& status = std::nullopt) const;
   bool DeleteModelTrainingJob(const std::string& job_id);
+  void SaveModelTrainingJobOwner(const std::string& job_id, int owner_user_id);
+  int LoadModelTrainingJobOwner(const std::string& job_id) const;
 
  private:
   static ModelTrainingJobRecord ReadModelTrainingJob(sqlite3_stmt* statement);

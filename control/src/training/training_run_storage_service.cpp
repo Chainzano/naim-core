@@ -8,6 +8,7 @@
 #include "naim/control/training/training_access.h"
 #include "naim/control/training/training_artifact_cleanup.h"
 #include "naim/control/training/training_artifacts.h"
+#include "naim/control/training/training_ownership.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_storage_lifecycle.h"
 
@@ -20,8 +21,9 @@ TrainingRunStorageService::TrainingRunStorageService(std::string db_path)
 
 std::optional<ServiceResult> TrainingRunStorageService::CheckAccess(
     const AuthCredentials& caller,
-    const std::string& run_id) const {
-  auto result = Run(caller, run_id, false, [](ControllerStore&, const OwnedRun&) {
+    const std::string& run_id,
+    bool change) const {
+  auto result = Run(caller, run_id, change, [](ControllerStore&, const OwnedRun&) {
     return ServiceResult{ServiceOutcome::Ok, json::object()};
   });
   if (result.outcome == ServiceOutcome::Ok) {
@@ -158,7 +160,19 @@ ServiceResult TrainingRunStorageService::Run(const AuthCredentials& caller,
     ControllerStore store(db_path_);
     const ServiceResult not_found{ServiceOutcome::NotFound,
                                   {{"message", "Training run not found."}}};
+    if (change) {
+      if (auto denied =
+              TrainingAccess::Check(store, caller, TrainingAccess::Need::TrainingChange)) {
+        return *denied;
+      }
+    }
     const auto record = store.LoadModelTrainingRun(run_id);
+    if (change && record) {
+      const TrainingOwnership ownership(store, TrainingCaller::Request(caller));
+      if (auto refused = ownership.RefuseRun(json::parse(record->payload_json))) {
+        return *refused;
+      }
+    }
     const auto principal = AuthSupportService().AuthenticateControllerUserSession(store, caller);
     if (!record || !principal) {
       return not_found;
@@ -169,9 +183,8 @@ ServiceResult TrainingRunStorageService::Run(const AuthCredentials& caller,
         owned.run.value("operator", json::object()).value("user_id", 0) != owned.user.id) {
       return not_found;
     }
-    if (auto denied = TrainingAccess::Check(store, caller,
-                                            change ? TrainingAccess::Need::TrainingChange
-                                                   : TrainingAccess::Need::Read)) {
+    if (auto denied = TrainingAccess::Check(store, caller, TrainingAccess::Need::Read);
+        denied && !change) {
       return *denied;
     }
     return operation(store, owned);
