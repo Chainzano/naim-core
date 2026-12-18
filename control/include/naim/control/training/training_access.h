@@ -1,9 +1,11 @@
 #pragma once
 
 #include <optional>
+#include <string>
 
 #include "naim/control/auth/auth_credentials.h"
 #include "naim/control/infra/service_result.h"
+#include "naim/control/training/training_caller.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -28,6 +30,15 @@ class TrainingAccess final {
   // Forbidden result.
   static std::optional<ServiceResult> Check(ControllerStore& store,
                                             const AuthCredentials& caller,
+                                            Need need);
+  // A component of the controller has read access and may make Training
+  // changes, but not administrator changes.
+  static std::optional<ServiceResult> Check(ControllerStore& store,
+                                            const TrainingCaller& caller,
+                                            Need need);
+  // The same check. It opens the database only for a request caller.
+  static std::optional<ServiceResult> Check(const std::string& db_path,
+                                            const TrainingCaller& caller,
                                             Need need);
 };
 

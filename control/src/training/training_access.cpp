@@ -30,4 +30,29 @@ std::optional<ServiceResult> TrainingAccess::Check(ControllerStore& store,
                        {{"status", "unauthorized"}, {"message", "authentication required"}}};
 }
 
+std::optional<ServiceResult> TrainingAccess::Check(ControllerStore& store,
+                                                   const TrainingCaller& caller,
+                                                   Need need) {
+  if (caller.credentials()) {
+    return Check(store, *caller.credentials(), need);
+  }
+  if (need != Need::AdministratorChange) {
+    return std::nullopt;
+  }
+  return ServiceResult{
+      ServiceOutcome::Forbidden,
+      {{"status", "forbidden"},
+       {"message", "administrator role required for control-plane changes"}}};
+}
+
+std::optional<ServiceResult> TrainingAccess::Check(const std::string& db_path,
+                                                   const TrainingCaller& caller,
+                                                   Need need) {
+  if (!caller.credentials() && need != Need::AdministratorChange) {
+    return std::nullopt;
+  }
+  ControllerStore store(db_path);
+  return Check(store, caller, need);
+}
+
 }  // namespace naim::controller

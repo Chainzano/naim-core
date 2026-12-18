@@ -14,4 +14,8 @@ HttpResponse TrainingHttpReply::Message(int status_code, const std::string& mess
   return HttpMessageSupport::BuildJsonResponse(status_code, {{"message", message}});
 }
 
+HttpResponse TrainingHttpReply::Payload(int status_code, const nlohmann::json& payload) {
+  return HttpMessageSupport::BuildJsonResponse(status_code, payload);
+}
+
 }  // namespace naim::controller

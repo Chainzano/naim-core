@@ -9,6 +9,8 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/control/infra/controller_request_support.h"
+#include "naim/control/infra/service_result.h"
+#include "naim/control/training/training_caller.h"
 #include "naim/control/training/training_progress_store.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -32,6 +34,78 @@ class TrainingService final {
   // The lock of the Training state. Each Training operation holds it.
   static std::recursive_mutex& Mutex();
 
+  // The Training job and dataset operations. Each operation checks the access
+  // of the caller (TrainingAccess): a read needs read access, a change needs a
+  // Training change.
+
+  // training.presets
+  ServiceResult ListPresets(const TrainingCaller& caller, const std::string& db_path) const;
+  // training.preflight
+  ServiceResult PreflightJob(const TrainingCaller& caller,
+                             const std::string& db_path,
+                             const std::string& artifacts_root,
+                             const nlohmann::json& body) const;
+  // training.dataset.inspect
+  ServiceResult InspectDataset(const TrainingCaller& caller,
+                               const std::string& db_path,
+                               const nlohmann::json& body) const;
+  // training.dataset.inspection: the state of a node dataset inspection.
+  ServiceResult ReadInspection(const TrainingCaller& caller,
+                               const std::string& db_path,
+                               const std::string& inspection_id) const;
+  // training.dataset.prepare
+  ServiceResult PrepareDatasetRequest(const TrainingCaller& caller,
+                                      const std::string& db_path,
+                                      const std::string& artifacts_root,
+                                      const nlohmann::json& body) const;
+  // training.job.create
+  ServiceResult CreateJob(
+      const TrainingCaller& caller,
+      const std::string& db_path,
+      const std::string& artifacts_root,
+      const nlohmann::json& body,
+      naim::HostAssignmentStatus initial_status = naim::HostAssignmentStatus::Pending) const;
+  // training.jobs: query fields status and view.
+  ServiceResult ListJobs(const TrainingCaller& caller,
+                         const std::string& db_path,
+                         const std::map<std::string, std::string>& query) const;
+  // training.job.read
+  ServiceResult GetJob(const TrainingCaller& caller,
+                       const std::string& db_path,
+                       const std::string& job_id,
+                       bool include_progress = true) const;
+  // training.job.stop (status "stopping") and training.job.resume (status
+  // "queued"). A request caller may not change a controller check job.
+  ServiceResult UpdateJobStatus(const TrainingCaller& caller,
+                                const std::string& db_path,
+                                const std::string& job_id,
+                                const std::string& status,
+                                const std::string& phase) const;
+  // training.job.hide
+  ServiceResult HideJob(const TrainingCaller& caller,
+                        const std::string& db_path,
+                        const std::string& job_id) const;
+  // training.job.delete
+  ServiceResult DeleteJob(const TrainingCaller& caller,
+                          const std::string& db_path,
+                          const std::string& job_id) const;
+  // training.metrics, training.logs and training.events (kind metric, log or
+  // event): query fields after, limit and mode.
+  ServiceResult ReadProgress(const TrainingCaller& caller,
+                             const std::string& db_path,
+                             const std::string& job_id,
+                             const std::string& kind,
+                             const std::map<std::string, std::string>& query) const;
+
+  // The Conflict result when a request caller changes a controller check job
+  // (an ID that starts with "rc-"), else nothing.
+  static std::optional<ServiceResult> RejectControllerCheckChange(const std::string& job_id);
+
+  // The message of a failed operation for an internal caller. It writes the
+  // text of an internal error to the log and returns a general message, because
+  // the caller can show the message to a user or to a peer controller.
+  static std::string FailureMessage(const ServiceResult& result, const std::string& fallback);
+
  private:
   friend class TrainingControllerChecks;
   static int EnsureHeldControllerCheck(ControllerStore &store,
@@ -50,43 +124,9 @@ class TrainingService final {
                                  const ModelTrainingRunRecord &run,
                                  bool summary = false) const;
   nlohmann::json WorkflowResources(ControllerStore &store) const;
+  static ServiceResult Result(ServiceOutcome outcome, nlohmann::json payload);
   std::optional<HttpResponse> HandleRuns(const std::string &db_path,
                                          const HttpRequest &request) const;
-  HttpResponse ListPresets() const;
-  HttpResponse PreflightJob(
-      const std::string& artifacts_root,
-      const HttpRequest& request) const;
-  HttpResponse InspectDataset(const std::string& db_path, const HttpRequest& request) const;
-  HttpResponse PrepareDatasetRequest(
-      const std::string& artifacts_root,
-      const HttpRequest& request) const;
-  HttpResponse CreateJob(
-      const std::string& db_path,
-      const std::string& artifacts_root,
-      const HttpRequest& request,
-      naim::HostAssignmentStatus initial_status = naim::HostAssignmentStatus::Pending) const;
-  HttpResponse ListJobs(
-      const std::string& db_path,
-      const HttpRequest& request) const;
-  HttpResponse GetJob(const std::string &db_path, const std::string &job_id,
-                      bool include_progress = true) const;
-  HttpResponse UpdateJobStatus(
-      const std::string& db_path,
-      const std::string& job_id,
-      const std::string& status,
-      const std::string& phase) const;
-  HttpResponse HideJob(
-      const std::string& db_path,
-      const std::string& job_id) const;
-  HttpResponse DeleteJob(
-      const std::string& db_path,
-      const std::string& job_id) const;
-  HttpResponse ReadProgress(
-      const std::string& db_path,
-      const std::string& job_id,
-      const std::string& kind,
-      const HttpRequest& request) const;
-
   const ControllerRequestSupport& request_support_;
 };
 

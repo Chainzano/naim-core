@@ -1,3 +1,5 @@
+#include "training_route_test_client.h"
+
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/training/training_artifacts.h"
 #include "naim/control/training/training_budget.h"
@@ -84,9 +86,10 @@ void CheckPartialDraftUpdates(const std::filesystem::path &root) {
   store.Initialize();
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
-        service.HandleRequest(path, directory.string(), request);
+        client.Send(path, directory.string(), request);
     Check(response.has_value(), "partial draft request was not routed");
     return *response;
   };
@@ -165,6 +168,7 @@ void CheckMeasuredProgress(const std::filesystem::path &root) {
   progress.Append("metric", {{"rows_done", 1}, {"ts", now - 60}});
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto observed = [&] {
     service.PumpWorkflows(path, directory.string());
     return json::parse(store.LoadModelTrainingRun("progress-run")->payload_json)
@@ -231,8 +235,9 @@ void CheckSharedCompletionBudget(const std::filesystem::path &root, json executo
   naim::controller::TrainingBudgetLedger ledger(path);
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
-    return *service.HandleRequest(path, directory.string(), request);
+    return *client.Send(path, directory.string(), request);
   };
   const json graph = {{"nodes", json::array({{{"id", "check"},
       {"type", "runtime.files.prepare"}, {"settings", {{"node_name", "compute"},
@@ -296,9 +301,10 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   store.UpsertHostObservation(observation);
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
-        service.HandleRequest(path, directory.string(), request);
+        client.Send(path, directory.string(), request);
     Check(response.has_value(), "storage admission request was not routed");
     return *response;
   };
@@ -488,8 +494,9 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     store.UpsertControllerSetting("training.executors.v1", json::array({trial_executor}).dump());
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
+    const naim::controller::TrainingRouteTestClient client(service);
     const auto call = [&](const HttpRequest &request) {
-      return *service.HandleRequest(path, directory.string(), request);
+      return *client.Send(path, directory.string(), request);
     };
     const json graph = {{"nodes", json::array({
         {{"id", "base"}, {"type", "model"}, {"settings", {{"model_path", "/models/base"}}}},
@@ -551,9 +558,10 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
                                 json::array({executor}).dump());
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
-        service.HandleRequest(path, directory.string(), request);
+        client.Send(path, directory.string(), request);
     Check(response.has_value(), "study result request was not routed");
     return *response;
   };
@@ -743,7 +751,8 @@ void CheckResourceSourceNames(const std::filesystem::path &root) {
   store.UpsertModelTrainingRun({"reused-run", reused.dump()});
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
-  const auto response = service.HandleRequest(path, directory.string(),
+  const naim::controller::TrainingRouteTestClient client(service);
+  const auto response = client.Send(path, directory.string(),
                                               Request("GET", "resources"));
   Check(response && response->status_code == 200,
         "source resource request failed");
@@ -795,9 +804,10 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                   json::array({selected_executor}).dump());
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
+    const naim::controller::TrainingRouteTestClient client(service);
     const auto call = [&](const HttpRequest &request) {
       const auto response =
-          service.HandleRequest(path, directory.string(), request);
+          client.Send(path, directory.string(), request);
       Check(response.has_value(), "file stop request was not routed");
       return *response;
     };
@@ -1006,9 +1016,10 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   RegisterObservedHost(store, compute);
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &request) {
     const auto response =
-        service.HandleRequest(path, directory.string(), request);
+        client.Send(path, directory.string(), request);
     Check(response.has_value(), "package request was not routed");
     return *response;
   };
@@ -2017,9 +2028,10 @@ int training_workflow_tests() {
       store.CreateBootstrapAdmin("operator");
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
+  const naim::controller::TrainingRouteTestClient client(service);
   const auto call = [&](const HttpRequest &r) {
     const auto response =
-        service.HandleRequest(path, (root / "artifacts").string(), r);
+        client.Send(path, (root / "artifacts").string(), r);
     Check(response.has_value(), "workflow request not routed");
     return *response;
   };
@@ -3214,13 +3226,13 @@ int training_workflow_tests() {
     std::ofstream marker(skills_path);
     marker << "temporarily unavailable";
   }
-  auto isolated_catalogue = service.HandleRequest(
+  auto isolated_catalogue = client.Send(
       isolated_path, (root / "artifacts").string(), Request("GET", "blocks"));
   Check(isolated_catalogue && isolated_catalogue->status_code == 200,
         "training catalogue depended on the skills store");
   service.PumpWorkflows(isolated_path, (root / "artifacts").string());
   const auto missing_job =
-      service.HandleRequest(isolated_path, (root / "artifacts").string(),
+      client.Send(isolated_path, (root / "artifacts").string(),
                             Request("GET", "jobs/missing"));
   Check(missing_job && missing_job->status_code == 404,
         "training progress depended on the skills store");

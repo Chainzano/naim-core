@@ -2,6 +2,7 @@
 #include "naim/api/training/training_budget_http_service.h"
 #include "naim/api/training/training_controller_link_http_service.h"
 #include "naim/api/training/training_credential_http_service.h"
+#include "naim/api/training/training_job_http_service.h"
 #include "naim/api/training/training_storage_http_service.h"
 #include "naim/api/training/training_upload_http_service.h"
 #include "naim/control/telemetry/telemetry_live_store.h"
@@ -69,6 +70,10 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
     return response;
   }
   if (auto response = TrainingUploadHttpService().TryHandle(db_path, request)) {
+    return response;
+  }
+  if (auto response =
+          TrainingJobHttpService(service_).TryHandle(db_path, default_artifacts_root, request)) {
     return response;
   }
   return service_.HandleRequest(db_path, default_artifacts_root, request);

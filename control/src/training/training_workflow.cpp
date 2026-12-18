@@ -2470,8 +2470,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto registered_executors = TrainingExecutors(store);
       for (auto &stage : run["stages"]) {
         if (stage.contains("job_id")) {
-          auto response = GetJob(db_path, stage.at("job_id"), false);
-          auto job = Json::parse(response.body).value("job", Json::object());
+          auto response = GetJob(TrainingCaller::Component("training.workflow"), db_path,
+                                 stage.at("job_id"), false);
+          auto job = response.payload.value("job", Json::object());
           stage["job"] = job;
           stage["recovery_options"] = TrainingRecoveryOptions(store, stage, job);
           stage["executor_versions"] = TrainingExecutorRecoveryVersions(
@@ -2630,7 +2631,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       }
       if (recorded_job_id) {
         const auto job_id = *recorded_job_id;
-        const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
+        const auto detail =
+            GetJob(TrainingCaller::Component("training.workflow"), db_path, job_id)
+                .payload.at("job");
         if (requested == "reconcile") {
           const auto assignments = store.LoadHostAssignments(
               detail.at("node_name").get<std::string>(), std::nullopt,
@@ -2982,10 +2985,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
       if (stage.value("reused", false))
         continue;
       for (const auto &jid : stage["job_ids"]) {
-        const auto response = GetJob(db_path, jid, false);
-        if (response.status_code != 200)
+        const auto response =
+            GetJob(TrainingCaller::Component("training.workflow"), db_path, jid, false);
+        if (response.outcome != ServiceOutcome::Ok)
           continue;
-        auto job = Json::parse(response.body).at("job");
+        auto job = response.payload.at("job");
         auto report = job.value("result", Json::object());
         const auto reconciliation = job.value("reconciliation", Json::object());
         if (reconciliation.value("status", std::string{}) == "applied" &&
@@ -3177,8 +3181,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             !stage.contains("job_id"))
           continue;
         const auto detail =
-            Json::parse(GetJob(db_path, stage.at("job_id")).body)
-                .value("job", Json::object());
+            GetJob(TrainingCaller::Component("training.workflow"), db_path,
+                   stage.at("job_id"))
+                .payload.value("job", Json::object());
         message += " · " + stage.value("label", std::string{});
         if (detail.contains("latest_metrics"))
           message += " · metrics " + detail.at("latest_metrics").dump();
@@ -3905,16 +3910,12 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             break;
           expected_payload = raw.dump();
           if (!store.LoadModelTrainingJob(jid)) {
-            HttpRequest r;
-            r.method = "POST";
-            r.path = "/api/v1/training/jobs";
-            r.body = job.dump();
-            const auto response = CreateJob(db_path, artifacts_root, r);
-            if (response.status_code != 202) {
-              const auto failure = Json::parse(response.body);
+            const auto response =
+                CreateJob(TrainingCaller::Component("training.workflow"), db_path,
+                          artifacts_root, job);
+            if (response.outcome != ServiceOutcome::Accepted) {
               throw std::runtime_error(
-                  failure.value("error", Json::object()).value("message",
-                      failure.value("message", std::string("Unable to dispatch training block."))));
+                  FailureMessage(response, "Unable to dispatch training block."));
             }
           } else {
             const auto existing = *store.LoadModelTrainingJob(jid);
