@@ -1,48 +1,105 @@
+#include "naim/control/training/training_upload_service.h"
+
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
 #include "naim/control/auth/auth_support_service.h"
-#include "naim/control/training/training_request_credentials.h"
 #include "naim/control/training/training_service.h"
 #include "naim/control/training/training_uploads.h"
-#include "naim/http/http_message_support.h"
+#include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
-std::optional<HttpResponse> TrainingService::HandleUploads(
-    const std::string& db_path, const HttpRequest& request) const {
-  using Json = nlohmann::json;
-  const std::string prefix = "/api/v1/training/uploads";
-  if (request.path != prefix && !request.path.starts_with(prefix + "/"))
-    return std::nullopt;
+
+using Json = nlohmann::json;
+
+TrainingUploadService::TrainingUploadService(std::string db_path)
+    : db_path_(std::move(db_path)) {}
+
+std::optional<ServiceResult> TrainingUploadService::CheckAccess(
+    const AuthCredentials& caller) const {
   try {
-    ControllerStore store(db_path);
-    const auto user = AuthSupportService().AuthenticateControllerUserSession(store, TrainingRequestCredentials::From(request));
-    if (!user || (user->first.role != "admin" && user->first.role != "training_operator"))
-      return BuildJson(403, {{"message", "Sign in as a Training operator to upload files."}});
-    TrainingUploads uploads(store, db_path);
-    const auto body = request.method == "POST" ? naim::controller::HttpMessageSupport::ParseJsonBody(request) : Json::object();
-    if (request.path == prefix) {
-      if (request.method == "GET") return BuildJson(200, {{"uploads", uploads.List(user->first.id, false)}});
-      if (request.method == "POST") return BuildJson(201, {{"upload", uploads.Create(user->first.id, body)}});
-      return BuildJson(405, {{"message", "Use GET to list uploads or POST to create one."}});
+    ControllerStore store(db_path_);
+    const auto user = AuthSupportService().AuthenticateControllerUserSession(store, caller);
+    if (user && (user->first.role == "admin" || user->first.role == "training_operator")) {
+      return std::nullopt;
     }
-    auto suffix = request.path.substr(prefix.size() + 1);
-    const auto separator = suffix.find('/');
-    const auto id = suffix.substr(0, separator);
-    if (separator == std::string::npos && request.method == "GET")
-      return BuildJson(200, {{"upload", uploads.Read(user->first.id, user->first.role == "admin", id)}});
-    if (separator == std::string::npos && request.method == "DELETE")
-      return BuildJson(200, {{"upload", uploads.Command(user->first.id, user->first.role == "admin", id, "cancel", body)}});
-    if (separator != std::string::npos && request.method == "POST")
-      return BuildJson(200, {{"upload", uploads.Command(user->first.id, user->first.role == "admin", id, suffix.substr(separator + 1), body)}});
-    return BuildJson(405, {{"message", "Use a supported upload action."}});
-  } catch (const Json::exception&) {
-    return BuildJson(422, {{"message", "Complete the required upload fields."}});
-  } catch (const std::out_of_range&) {
-    return BuildJson(404, {{"message", "Upload not found or required fields are missing."}});
-  } catch (const std::invalid_argument& error) {
-    return BuildJson(422, {{"message", error.what()}});
-  } catch (const std::logic_error& error) {
-    return BuildJson(409, {{"message", error.what()}});
+    return ServiceResult{ServiceOutcome::Forbidden,
+                         {{"message", "Sign in as a Training operator to upload files."}}};
   } catch (const std::exception& error) {
-    return BuildJson(500, {{"message", error.what()}});
+    return ServiceResult{ServiceOutcome::InternalError, {{"message", error.what()}}};
   }
 }
+
+ServiceResult TrainingUploadService::List(const AuthCredentials& caller) const {
+  return Run(caller, Action::List, {}, {}, Json::object());
+}
+
+ServiceResult TrainingUploadService::Create(const AuthCredentials& caller,
+                                            const Json& body) const {
+  return Run(caller, Action::Create, {}, {}, body);
+}
+
+ServiceResult TrainingUploadService::Read(const AuthCredentials& caller,
+                                          const std::string& id) const {
+  return Run(caller, Action::Read, id, {}, Json::object());
+}
+
+ServiceResult TrainingUploadService::Cancel(const AuthCredentials& caller,
+                                            const std::string& id) const {
+  return Run(caller, Action::Command, id, "cancel", Json::object());
+}
+
+ServiceResult TrainingUploadService::Command(const AuthCredentials& caller,
+                                             const std::string& id,
+                                             const std::string& action,
+                                             const Json& body) const {
+  return Run(caller, Action::Command, id, action, body);
+}
+
+ServiceResult TrainingUploadService::IncompleteBody() {
+  return ServiceResult{ServiceOutcome::Unprocessable,
+                       {{"message", "Complete the required upload fields."}}};
+}
+
+ServiceResult TrainingUploadService::Run(const AuthCredentials& caller,
+                                         Action action,
+                                         const std::string& id,
+                                         const std::string& command,
+                                         const Json& body) const {
+  std::lock_guard<std::recursive_mutex> lock(TrainingService::Mutex());
+  try {
+    if (auto denied = CheckAccess(caller)) {
+      return *denied;
+    }
+    ControllerStore store(db_path_);
+    const auto user = AuthSupportService().AuthenticateControllerUserSession(store, caller)->first;
+    const bool admin = user.role == "admin";
+    TrainingUploads uploads(store, db_path_);
+    switch (action) {
+      case Action::List:
+        return ServiceResult{ServiceOutcome::Ok, {{"uploads", uploads.List(user.id, false)}}};
+      case Action::Create:
+        return ServiceResult{ServiceOutcome::Created, {{"upload", uploads.Create(user.id, body)}}};
+      case Action::Read:
+        return ServiceResult{ServiceOutcome::Ok, {{"upload", uploads.Read(user.id, admin, id)}}};
+      case Action::Command:
+        return ServiceResult{ServiceOutcome::Ok,
+                             {{"upload", uploads.Command(user.id, admin, id, command, body)}}};
+    }
+    return ServiceResult{ServiceOutcome::InternalError, {{"message", "Unknown upload action."}}};
+  } catch (const Json::exception&) {
+    return IncompleteBody();
+  } catch (const std::out_of_range&) {
+    return ServiceResult{ServiceOutcome::NotFound,
+                         {{"message", "Upload not found or required fields are missing."}}};
+  } catch (const std::invalid_argument& error) {
+    return ServiceResult{ServiceOutcome::Unprocessable, {{"message", error.what()}}};
+  } catch (const std::logic_error& error) {
+    return ServiceResult{ServiceOutcome::Conflict, {{"message", error.what()}}};
+  } catch (const std::exception& error) {
+    return ServiceResult{ServiceOutcome::InternalError, {{"message", error.what()}}};
+  }
+}
+
 }  // namespace naim::controller
