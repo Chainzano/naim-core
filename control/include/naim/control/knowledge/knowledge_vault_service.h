@@ -97,6 +97,9 @@ class KnowledgeVaultService final {
       const naim::knowledge::KnowledgeRetrievalTrace* trace = nullptr,
       const std::vector<std::string>* protected_scopes = nullptr) const;
   HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
+  // An answer that the service gives without an answer of the runtime.
+  static HttpResponse LocalAnswer(int status_code, const nlohmann::json& payload);
+  static HttpResponse ParseHostdProxyResponsePayload(const nlohmann::json& progress);
   static std::string DefaultKnowledgeImage();
   std::string SelectStorageNode(const std::string& db_path, const nlohmann::json& request) const;
   std::string LoadStorageRoot(

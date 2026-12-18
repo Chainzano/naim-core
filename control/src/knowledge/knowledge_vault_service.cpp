@@ -241,46 +241,6 @@ nlohmann::json BuildHeaderArray(const std::map<std::string, std::string>& header
   return result;
 }
 
-// An answer that the service gives without an answer of the runtime.
-HttpResponse LocalAnswer(int status_code, const nlohmann::json& payload) {
-  HttpResponse response;
-  response.status_code = status_code;
-  response.content_type = "application/json";
-  response.body = payload.dump();
-  response.headers["Cache-Control"] = "no-store";
-  return response;
-}
-
-HttpResponse ParseHostdProxyResponsePayload(const nlohmann::json& progress) {
-  if (!progress.is_object() || !progress.contains("response") ||
-      !progress.at("response").is_object()) {
-    return LocalAnswer(
-        502,
-        nlohmann::json{
-            {"status", "error"},
-            {"code", "knowledge_vault_proxy_response_missing"},
-            {"message", "hostd knowledge vault proxy did not return an upstream response"}});
-  }
-  const auto& response_payload = progress.at("response");
-  HttpResponse response;
-  response.status_code = response_payload.value("status_code", 502);
-  response.content_type =
-      response_payload.value("content_type", std::string("application/json"));
-  response.body = response_payload.value("body", std::string{});
-  if (response_payload.contains("headers") &&
-      response_payload.at("headers").is_object()) {
-    for (const auto& [key, value] : response_payload.at("headers").items()) {
-      if (value.is_string()) {
-        response.headers[key] = value.get<std::string>();
-      }
-    }
-  }
-  if (!response.content_type.empty()) {
-    response.headers["Content-Type"] = response.content_type;
-  }
-  return response;
-}
-
 void RefreshCachedStatusFromMutationResponse(
     const std::string& db_path,
     const KnowledgeVaultServiceRecord& record,
@@ -1266,6 +1226,47 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequestWithAccess(
   auto response = SendDirectRuntime(*record, request.method, path, request.body, headers, effective_timeout_ms);
   response.headers["x-naim-knowledge-transport"] = "direct-http";
   RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
+  return response;
+}
+
+HttpResponse KnowledgeVaultService::LocalAnswer(int status_code,
+                                                const nlohmann::json& payload) {
+  HttpResponse response;
+  response.status_code = status_code;
+  response.content_type = "application/json";
+  response.body = payload.dump();
+  response.headers["Cache-Control"] = "no-store";
+  return response;
+}
+
+HttpResponse KnowledgeVaultService::ParseHostdProxyResponsePayload(
+    const nlohmann::json& progress) {
+  if (!progress.is_object() || !progress.contains("response") ||
+      !progress.at("response").is_object()) {
+    return LocalAnswer(
+        502,
+        nlohmann::json{
+            {"status", "error"},
+            {"code", "knowledge_vault_proxy_response_missing"},
+            {"message", "hostd knowledge vault proxy did not return an upstream response"}});
+  }
+  const auto& response_payload = progress.at("response");
+  HttpResponse response;
+  response.status_code = response_payload.value("status_code", 502);
+  response.content_type =
+      response_payload.value("content_type", std::string("application/json"));
+  response.body = response_payload.value("body", std::string{});
+  if (response_payload.contains("headers") &&
+      response_payload.at("headers").is_object()) {
+    for (const auto& [key, value] : response_payload.at("headers").items()) {
+      if (value.is_string()) {
+        response.headers[key] = value.get<std::string>();
+      }
+    }
+  }
+  if (!response.content_type.empty()) {
+    response.headers["Content-Type"] = response.content_type;
+  }
   return response;
 }
 
