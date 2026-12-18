@@ -15,10 +15,11 @@ CampusPlaneOfficeClient::CampusPlaneOfficeClient(std::string db_path)
 HttpResponse CampusPlaneOfficeClient::Post(const std::string& plane,
                                            const std::string& path_suffix,
                                            const json& body) const {
-  HttpRequest request;
+  PlaneOfficeRequest request;
   request.method = "POST";
+  request.path_suffix = path_suffix;
   request.body = body.dump();
-  return PlaneOfficeService{}.Proxy(db_path_, plane, request, path_suffix);
+  return PlaneOfficeService{}.Proxy(db_path_, plane, request).AsAnswer();
 }
 
 json CampusPlaneOfficeClient::DesiredOffice(const std::string& plane) const {

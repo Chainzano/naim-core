@@ -18,6 +18,7 @@
 #include "naim/api/auth/auth_request_credentials.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/knowledge/knowledge_vault_http_service.h"
+#include "naim/api/office/plane_office_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
 #include "naim/api/skills/plane_skill_call_http_service.h"
 #include "naim/api/skills/plane_skill_egress_grant_http_service.h"
@@ -1852,7 +1853,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           if (office_request && authenticated.has_value() &&
               PlaneOfficeService::IsApprovalDecision(request.method,
                                                      office_suffix())) {
-            return PlaneOfficeService().Proxy(
+            return PlaneOfficeHttpService::Handle(
                 db_path_, *plane_name, request, office_suffix(),
                 PlaneOfficeService::DeciderOf(authenticated->first,
                                               authenticated->second));

@@ -10,10 +10,10 @@
 #include <vector>
 
 #include "naim/api/knowledge/knowledge_vault_http_reply.h"
+#include "naim/api/office/plane_office_http_service.h"
 #include "naim/api/plane/plane_desired_state_update_handler.h"
 #include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/infra/controller_local_node.h"
-#include "naim/control/office/plane_office_service.h"
 #include "naim/control/office/plane_reflection_service.h"
 #include "naim/control/office/vault_reflection_knowledge_transport.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
@@ -390,7 +390,7 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
       remainder.find('/') == office_pos &&
       (office_pos + office_marker.size() == remainder.size() ||
        remainder.at(office_pos + office_marker.size()) == '/')) {
-    return naim::controller::PlaneOfficeService().Proxy(
+    return naim::controller::PlaneOfficeHttpService::Handle(
         db_path, remainder.substr(0, office_pos), request,
         remainder.substr(office_pos + office_marker.size()));
   }

@@ -20,18 +20,6 @@ using nlohmann::json;
 // The event stream of the office holds a request for at most 25 seconds.
 constexpr int kOfficeRequestTimeoutMs = 35000;
 
-HttpResponse JsonResponse(int status_code, const std::string& code, const std::string& message) {
-  HttpResponse response;
-  response.status_code = status_code;
-  response.content_type = "application/json";
-  response.headers["Content-Type"] = response.content_type;
-  response.body = json{{"status", "error"},
-                       {"error", {{"code", code}, {"message", message}}},
-                       {"message", message}}
-                      .dump();
-  return response;
-}
-
 bool IsSafeToken(const std::string& value, std::size_t max_size, bool allow_slash) {
   return !value.empty() && value.size() <= max_size &&
          std::all_of(value.begin(), value.end(), [&](char ch) {
@@ -98,16 +86,18 @@ std::string PlaneOfficeService::DeciderOf(const naim::UserRecord& user,
   return {};
 }
 
-HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
-                                       const std::string& plane_name,
-                                       const HttpRequest& request,
-                                       const std::string& path_suffix,
-                                       const std::string& decided_by) const {
+PlaneOfficeResult PlaneOfficeService::Proxy(const std::string& db_path,
+                                            const std::string& plane_name,
+                                            const PlaneOfficeRequest& request) const {
   if (request.method != "GET" && request.method != "POST") {
-    return JsonResponse(405, "method_not_allowed", "the office accepts only GET and POST");
+    return PlaneOfficeResult::Refusal(
+        ServiceOutcome::MethodNotAllowed, "method_not_allowed",
+        "the office accepts only GET and POST");
   }
-  if (!BuildUpstreamPath(path_suffix, request.query_params).has_value()) {
-    return JsonResponse(400, "invalid_office_request", "the office path or query is not valid");
+  if (!BuildUpstreamPath(request.path_suffix, request.query).has_value()) {
+    return PlaneOfficeResult::Refusal(
+        ServiceOutcome::InvalidRequest, "invalid_office_request",
+        "the office path or query is not valid");
   }
   std::optional<ControllerEndpointTarget> target;
   std::optional<std::string> token;
@@ -116,20 +106,24 @@ HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
     store.Initialize();
     const auto desired_state = store.LoadDesiredState(plane_name);
     if (!desired_state.has_value()) {
-      return JsonResponse(404, "plane_not_found", "plane '" + plane_name + "' not found");
+      return PlaneOfficeResult::Refusal(
+          ServiceOutcome::NotFound, "plane_not_found", "plane '" + plane_name + "' not found");
     }
     target = PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(*desired_state,
                                                                 InstanceRole::Office);
     token = store.LoadPlaneRuntimeToken(plane_name);
   }
   if (!target.has_value()) {
-    return JsonResponse(404, "office_disabled", "the plane has no office");
+    return PlaneOfficeResult::Refusal(
+        ServiceOutcome::NotFound, "office_disabled", "the plane has no office");
   }
   if (!token.has_value()) {
-    return JsonResponse(503, "office_not_ready", "the office of the plane has no runtime token yet");
+    return PlaneOfficeResult::Refusal(
+        ServiceOutcome::Unavailable, "office_not_ready",
+        "the office of the plane has no runtime token yet");
   }
   const auto upstream_path =
-      BuildUpstreamPath(path_suffix, request.query_params, !target->route_via_hostd_proxy);
+      BuildUpstreamPath(request.path_suffix, request.query, !target->route_via_hostd_proxy);
   std::vector<std::pair<std::string, std::string>> headers = {
       {"Content-Type", "application/json"}};
   // Through the hostd proxy, hostd adds the token from its applied plane
@@ -138,24 +132,25 @@ HttpResponse PlaneOfficeService::Proxy(const std::string& db_path,
     headers.emplace_back("Authorization", "Bearer " + *token);
   }
   std::string body = request.body;
-  if (IsApprovalDecision(request.method, path_suffix)) {
+  if (IsApprovalDecision(request.method, request.path_suffix)) {
     auto decision = nlohmann::json::parse(request.body, nullptr, false);
     if (decision.is_object()) {
-      if (decided_by.empty()) {
+      if (request.decided_by.empty()) {
         decision.erase("decided_by");
       } else {
-        decision["decided_by"] = decided_by;
+        decision["decided_by"] = request.decided_by;
       }
       body = decision.dump();
     }
   }
   try {
-    return PlaneSkillsTargetResolver::SendPlaneLocalRequest(
+    return PlaneOfficeResult::Answer(PlaneSkillsTargetResolver::SendPlaneLocalRequest(
         db_path, plane_name, *target, request.method, *upstream_path, body, headers,
-        kOfficeRequestTimeoutMs, "office");
+        kOfficeRequestTimeoutMs, "office"));
   } catch (const std::exception& error) {
-    return JsonResponse(503, "office_unavailable",
-                        std::string("the office did not answer: ") + error.what());
+    return PlaneOfficeResult::Refusal(
+        ServiceOutcome::Unavailable, "office_unavailable",
+        std::string("the office did not answer: ") + error.what());
   }
 }
 
