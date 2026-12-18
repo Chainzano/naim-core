@@ -1,0 +1,39 @@
+"""Model library and Skills Factory."""
+
+from route_step import Step, matrix
+
+CALLERS = ("", "viewer", "reader-key", "writer-key", "admin")
+
+
+def steps():
+    result = []
+    for path in ("", "/huggingface-auth", "/download", "/quantize", "/jobs", "/jobs/stop",
+                 "/jobs/resume", "/jobs/hide", "/deletion-status", "/unknown"):
+        result += matrix("/api/v1/model-library" + path, CALLERS)
+    factory = "/api/v1/skills-factory"
+    for path in ("", "/ghost", "/ghost/versions", "/ghost/versions/1",
+                 "/ghost/versions/1/package", "/ghost/versions/1/approve",
+                 "/ghost/versions/1/revoke", "/groups", "/groups/rename", "/groups/delete",
+                 "/ghost/unknown"):
+        result += matrix(factory + path, CALLERS)
+    result += [
+        Step("stop unknown job", "admin", "POST", "/api/v1/model-library/jobs/stop",
+             {"job_id": "ghost"}),
+        Step("delete unknown model", "admin", "DELETE", "/api/v1/model-library",
+             {"path": "/models/ghost"}),
+        Step("create group", "admin", "POST", factory + "/groups", {"path": "reports"}),
+        Step("create skill", "admin", "POST", factory,
+             {"id": "weekly", "name": "Weekly", "group_path": "reports"}),
+        Step("create skill again", "admin", "POST", factory, {"id": "weekly", "name": "Weekly"}),
+        Step("list skills", "viewer", "GET", factory),
+        Step("read skill", "viewer", "GET", factory + "/weekly"),
+        Step("create version", "admin", "POST", factory + "/weekly/versions",
+             {"kind": "instructions", "usage": "Write the report."}),
+        Step("read version", "viewer", "GET", factory + "/weekly/versions/1"),
+        Step("approve version", "admin", "POST", factory + "/weekly/versions/1/approve", {}),
+        Step("revoke version", "admin", "POST", factory + "/weekly/versions/1/revoke",
+             {"reason": "old"}),
+        Step("rename skill", "admin", "PATCH", factory + "/weekly", {"name": "Monthly"}),
+        Step("delete skill", "admin", "DELETE", factory + "/weekly"),
+    ]
+    return result
