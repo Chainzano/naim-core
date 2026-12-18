@@ -18,34 +18,34 @@ class AuthSupportService {
 public:
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerUserSession(
-      naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
+      naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
       const std::optional<std::string> &session_kind =
           std::optional<std::string>("web")) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerServiceAccount(naim::ControllerStore &store,
-                                       const naim::controller::AuthCredentials &request,
+                                       const naim::controller::AuthCredentials &credentials,
                                        const std::string &required_scope) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticatePlaneServiceAccount(naim::ControllerStore& store,
-                                  const naim::controller::AuthCredentials& request,
+                                  const naim::controller::AuthCredentials& credentials,
                                   const std::string& plane_name,
                                   const std::string& required_scope) const;
 
   std::optional<naim::UserRecord>
   RequireControllerAdminUser(naim::ControllerStore &store,
-                             const naim::controller::AuthCredentials &request) const;
+                             const naim::controller::AuthCredentials &credentials) const;
 
   // True when the request carries an active access key. The router uses it
   // to answer 403 instead of 401 when the key does not have the scope.
   bool HasActiveAccessKey(naim::ControllerStore &store,
-                          const naim::controller::AuthCredentials &request) const;
+                          const naim::controller::AuthCredentials &credentials) const;
 
   // Ends the session that the request carries. Service account tokens are
   // not sessions and stay valid.
   void RevokeControllerSession(naim::ControllerStore &store,
-                               const naim::controller::AuthCredentials &request) const;
+                               const naim::controller::AuthCredentials &credentials) const;
 
   std::string ResolveWebAuthnRpName() const;
   std::string ResolvePublicBasePath() const;
@@ -89,14 +89,14 @@ public:
   // service, SSH or secured-connection session.
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticatePlaneRequest(naim::ControllerStore &store,
-                           const naim::controller::AuthCredentials &request,
+                           const naim::controller::AuthCredentials &credentials,
                            const std::string &plane_name) const;
 
   // The office service of the plane sends the request with the plane runtime
   // token (POST /api/v1/planes/<plane>/reflection). No other credential is
   // accepted on that route.
   bool AuthenticatePlaneOffice(naim::ControllerStore &store,
-                               const naim::controller::AuthCredentials &request,
+                               const naim::controller::AuthCredentials &credentials,
                                const std::string &plane_name) const;
 
 private:

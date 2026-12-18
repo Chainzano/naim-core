@@ -183,11 +183,11 @@ void TestUserAdministrationApi() {
   Expect(call("PATCH", owner_path, reader_session, {{"disabled", true}}).first == 200,
          "an administrator disables a user");
   Expect(!auth.AuthenticateControllerUserSession(
-                  store, AuthRequestCredentials::From(Request("GET", "/api/v1/state", owner_session)))
+                  store, naim::controller::AuthRequestCredentials::From(Request("GET", "/api/v1/state", owner_session)))
               .has_value(),
          "disabling a user revokes the browser sessions");
   Expect(!auth.AuthenticatePlaneRequest(
-                  store, AuthRequestCredentials::From(Request("GET", "/api/v1/planes/p/interaction/status",
+                  store, naim::controller::AuthRequestCredentials::From(Request("GET", "/api/v1/planes/p/interaction/status",
                                  "naim_key_owner_plane")),
                   "p")
               .has_value(),
@@ -239,13 +239,13 @@ void TestUserAdministrationApi() {
   Expect(call("DELETE", reader_path + "/sessions/" + naim::ComputeSha256Hex(second_session),
               reader_session).first == 200 &&
              !auth.AuthenticateControllerUserSession(
-                      store, AuthRequestCredentials::From(Request("GET", "/api/v1/state", second_session)))
+                      store, naim::controller::AuthRequestCredentials::From(Request("GET", "/api/v1/state", second_session)))
                   .has_value(),
          "an administrator revokes one session");
   const auto revoked_all = call("DELETE", reader_path + "/sessions", reader_session);
   Expect(revoked_all.first == 200 && revoked_all.second.at("revoked") == 1 &&
              !auth.AuthenticateControllerUserSession(
-                      store, AuthRequestCredentials::From(Request("GET", "/api/v1/state", reader_session)))
+                      store, naim::controller::AuthRequestCredentials::From(Request("GET", "/api/v1/state", reader_session)))
                   .has_value(),
          "an administrator revokes all sessions of a user");
   Expect(store.LoadAuthAuditEvents().size() >= 7, "user changes are audited");
@@ -385,34 +385,34 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
   AuthSupportService auth;
   for (const auto &path : {route, route + "/stream", route + "/prepare"}) {
     const auto principal =
-        auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(runtime_request("POST", path)), plane);
+        auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(runtime_request("POST", path)), plane);
     Expect(principal.has_value() && principal->second.plane_name == plane &&
                principal->second.principal_id == "plane-runtime:" + plane,
            "the interaction runtime forwards " + path + " with the plane token");
   }
-  Expect(!auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(runtime_request("GET", route)), plane)
+  Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(runtime_request("GET", route)), plane)
               .has_value(),
          "the plane runtime token allows only POST on the chat routes");
   Expect(!auth.AuthenticatePlaneRequest(
-              store, AuthRequestCredentials::From(runtime_request("POST", "/api/v1/planes/" + plane + "/skills")), plane)
+              store, naim::controller::AuthRequestCredentials::From(runtime_request("POST", "/api/v1/planes/" + plane + "/skills")), plane)
               .has_value(),
          "the plane runtime token of the interaction role allows only the chat routes");
   auto wrong_role = runtime_request("POST", route);
   wrong_role.headers["x-naim-plane-runtime-role"] = "skills";
-  Expect(!auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(wrong_role), plane).has_value(),
+  Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(wrong_role), plane).has_value(),
          "only the interaction role forwards chat requests");
   auto unknown_instance = runtime_request("POST", route);
   unknown_instance.headers["x-naim-plane-runtime-instance"] = "missing-instance";
-  Expect(!auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(unknown_instance), plane).has_value(),
+  Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(unknown_instance), plane).has_value(),
          "an unknown interaction instance is not a credential");
   auto wrong_token = runtime_request("POST", route);
   wrong_token.headers["authorization"] =
       "Bearer " + store.LoadOrCreatePlaneRuntimeToken("other-plane");
-  Expect(!auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(wrong_token), plane).has_value(),
+  Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(wrong_token), plane).has_value(),
          "the runtime token of another plane is not a credential");
   auto office_request = runtime_request("POST", route);
   office_request.headers["x-naim-plane-runtime-role"] = "office";
-  Expect(!auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(office_request), plane).has_value(),
+  Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(office_request), plane).has_value(),
          "the office role needs an office instance");
   // The store keeps the v2 projection and renders the office from it.
   auto with_office = *desired;
@@ -427,14 +427,14 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
   Expect(office != rendered->instances.end(), "the plane renders its office");
   office_request.headers["x-naim-plane-runtime-instance"] = office->name;
   office_request.headers["x-naim-plane-runtime-node"] = office->node_name;
-  const auto office_principal = auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(office_request), plane);
+  const auto office_principal = auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(office_request), plane);
   Expect(office_principal.has_value() &&
              office_principal->second.principal_id == "plane-office:" + plane &&
              office_principal->second.session_kind == "service",
          "the office calls the model of its plane with the plane token");
   auto office_read = office_request;
   office_read.path = "/api/v1/planes/" + plane + "/office";
-  Expect(!auth.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(office_read), plane).has_value(),
+  Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(office_read), plane).has_value(),
          "the office token allows only the chat routes");
   std::cout << "ok: interaction-runtime-forwards-with-plane-token" << '\n';
 }

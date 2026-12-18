@@ -7,7 +7,7 @@
 
 namespace naim::controller {
 
-// The credentials that a caller gives with a request. AuthRequestReader in
+// The credentials that a caller gives with a request. AuthRequestCredentials in
 // Naim::Api reads them from the HTTP request.
 struct AuthCredentials {
   // The method and the path of the request. The plane runtime token is a

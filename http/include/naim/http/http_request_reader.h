@@ -5,6 +5,8 @@
 
 #include "naim/http/controller_http_types.h"
 
+namespace naim::controller {
+
 // Reads the caller data of an HTTP request: headers, cookies, the bearer
 // token, and the origin, scheme and address of the caller.
 // The x-forwarded-* headers count only when NAIM_TRUST_PROXY_HEADERS is set
@@ -37,4 +39,7 @@ class HttpRequestReader final {
   static std::string HostWithoutPort(const std::string& host_header);
   static std::string Trim(const std::string& value);
   static std::string Lowercase(std::string value);
+  static std::optional<std::string> EnvString(const char* key);
 };
+
+}  // namespace naim::controller

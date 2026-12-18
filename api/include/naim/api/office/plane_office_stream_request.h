@@ -15,12 +15,12 @@ class PlaneOfficeStreamRequest final {
   // The plane of a GET request for an office stream, or nothing.
   static std::optional<std::string> PlaneName(const HttpRequest& request);
   // The last sequence number that the client has, 0 for a new client, or
-  // nothing when the value is not a number. The "after" query parameter
-  // comes before the Last-Event-ID header.
+  // nothing when the value is not a number. When both are set, the "after"
+  // query parameter has priority over the Last-Event-ID header.
   static std::optional<std::int64_t> StartAfter(const HttpRequest& request);
 
  private:
-  static bool Identifier(const std::string& value);
+  static bool IsIdentifier(const std::string& value);
 };
 
 }  // namespace naim::controller

@@ -17,7 +17,7 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
   };
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto session = auth.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
+  const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
   if (!session)
     return response(401, {{"status", "unauthorized"}});
   if (session->second.session_kind != "web" || session->first.id <= 0)

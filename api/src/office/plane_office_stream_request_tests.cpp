@@ -1,10 +1,10 @@
+#include "naim/api/office/plane_office_stream_request.h"
+
 #include <cstdint>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
-
-#include "naim/api/office/plane_office_stream_request.h"
 
 namespace {
 
@@ -44,7 +44,8 @@ int plane_office_stream_request_tests() {
   Expect(PlaneOfficeStreamRequest::StartAfter(request) == std::optional<std::int64_t>(7),
          "the after parameter comes before Last-Event-ID");
   request.query_params["after"] = "-1";
-  Expect(!PlaneOfficeStreamRequest::StartAfter(request).has_value(), "after must be a whole number");
+  Expect(!PlaneOfficeStreamRequest::StartAfter(request).has_value(),
+         "after must be a whole number");
   std::cout << "Plane office stream request: plane name and start sequence passed\n";
   return 0;
 }

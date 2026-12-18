@@ -38,36 +38,36 @@ AuthHttpSupport::AuthenticateControllerUserSession(
     const HttpRequest& request) const {
   return auth_support_.AuthenticateControllerUserSession(
       store,
-      AuthRequestCredentials::From(request),
+      naim::controller::AuthRequestCredentials::From(request),
       std::optional<std::string>("web"));
 }
 
 std::optional<naim::UserRecord> AuthHttpSupport::RequireControllerAdminUser(
     naim::ControllerStore& store,
     const HttpRequest& request) const {
-  return auth_support_.RequireControllerAdminUser(store, AuthRequestCredentials::From(request));
+  return auth_support_.RequireControllerAdminUser(store, naim::controller::AuthRequestCredentials::From(request));
 }
 
 void AuthHttpSupport::RevokeControllerSession(
     naim::ControllerStore& store,
     const HttpRequest& request) const {
-  auth_support_.RevokeControllerSession(store, AuthRequestCredentials::From(request));
+  auth_support_.RevokeControllerSession(store, naim::controller::AuthRequestCredentials::From(request));
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthHttpSupport::AuthenticateControllerServiceAccount(
     naim::ControllerStore& store, const HttpRequest& request,
     const std::string& required_scope) const {
-  return auth_support_.AuthenticateControllerServiceAccount(store, AuthRequestCredentials::From(request),
+  return auth_support_.AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(request),
                                                              required_scope);
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnRpId(const HttpRequest& request) const {
-  return HttpRequestReader::WebAuthnRpId(request);
+  return naim::controller::HttpRequestReader::WebAuthnRpId(request);
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnOrigin(const HttpRequest& request) const {
-  return HttpRequestReader::WebAuthnOrigin(request);
+  return naim::controller::HttpRequestReader::WebAuthnOrigin(request);
 }
 
 std::string AuthHttpSupport::ResolveWebAuthnRpName() const {
@@ -85,7 +85,7 @@ std::string AuthHttpSupport::BuildPublicPath(const std::string& path) const {
 std::string AuthHttpSupport::BuildRegistrationUrl(
     const HttpRequest& request,
     const std::string& token) const {
-  return HttpRequestReader::WebAuthnOrigin(request) + auth_support_.BuildPublicPath("/register/" + token);
+  return naim::controller::HttpRequestReader::WebAuthnOrigin(request) + auth_support_.BuildPublicPath("/register/" + token);
 }
 
 nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
@@ -97,20 +97,20 @@ nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
 std::string AuthHttpSupport::SessionCookieHeader(
     const std::string& token,
     const HttpRequest& request) const {
-  return HttpRequestReader::SessionCookieHeader(token, request, auth_support_.ResolvePublicBasePath());
+  return naim::controller::HttpRequestReader::SessionCookieHeader(token, request, auth_support_.ResolvePublicBasePath());
 }
 
 std::string AuthHttpSupport::ClearSessionCookieHeader(const HttpRequest& request) const {
-  return HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath());
+  return naim::controller::HttpRequestReader::ClearSessionCookieHeader(request, auth_support_.ResolvePublicBasePath());
 }
 
 bool AuthHttpSupport::IsSecureRequestTransport(const HttpRequest& request) const {
-  return HttpRequestReader::IsSecureTransport(request);
+  return naim::controller::HttpRequestReader::IsSecureTransport(request);
 }
 
 std::string AuthHttpSupport::ResolveRequestRemoteAddress(
     const HttpRequest& request) const {
-  return HttpRequestReader::RemoteAddress(request);
+  return naim::controller::HttpRequestReader::RemoteAddress(request);
 }
 
 LoginLinkRedeemLimiter& AuthHttpSupport::LoginLinkLimiter() const {

@@ -41,7 +41,7 @@ TrainingService::HandleBudgets(const std::string &db_path,
             configured && *configured ? configured
             : host == request.headers.end()
                 ? ""
-                : std::string(HttpRequestReader::IsSecureTransport(request)
+                : std::string(naim::controller::HttpRequestReader::IsSecureTransport(request)
                                   ? "https://"
                                   : "http://") +
                       host->second;

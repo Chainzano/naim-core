@@ -5,26 +5,17 @@
 #include <cstdlib>
 #include <sstream>
 
-namespace {
-
-std::optional<std::string> EnvString(const char* key) {
-  if (const char* value = std::getenv(key); value != nullptr && value[0] != '\0') {
-    return std::string(value);
-  }
-  return std::nullopt;
-}
-
-}  // namespace
+namespace naim::controller {
 
 std::string HttpRequestReader::WebAuthnRpId(const HttpRequest& request) {
-  if (const auto env = EnvString("NAIM_WEBAUTHN_RP_ID"); env.has_value()) {
+  if (const auto env = HttpRequestReader::EnvString("NAIM_WEBAUTHN_RP_ID"); env.has_value()) {
     return *env;
   }
   return HostWithoutPort(HostHeader(request));
 }
 
 std::string HttpRequestReader::WebAuthnOrigin(const HttpRequest& request) {
-  if (const auto env = EnvString("NAIM_WEBAUTHN_ORIGIN"); env.has_value()) {
+  if (const auto env = HttpRequestReader::EnvString("NAIM_WEBAUTHN_ORIGIN"); env.has_value()) {
     return *env;
   }
   return Scheme(request) + "://" + HostHeader(request);
@@ -122,7 +113,7 @@ bool HttpRequestReader::IsLoopbackAddress(const std::string& address) {
 }
 
 bool HttpRequestReader::IsTrustedProxyAddress(const std::string& address) {
-  const char *trust_proxy_headers = std::getenv("NAIM_TRUST_PROXY_HEADERS");
+  const char* trust_proxy_headers = std::getenv("NAIM_TRUST_PROXY_HEADERS");
   if (trust_proxy_headers == nullptr ||
       (std::string(trust_proxy_headers) != "1" &&
        Lowercase(trust_proxy_headers) != "true")) {
@@ -229,3 +220,12 @@ std::string HttpRequestReader::Lowercase(std::string value) {
       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return value;
 }
+
+std::optional<std::string> HttpRequestReader::EnvString(const char* key) {
+  if (const char* value = std::getenv(key); value != nullptr && value[0] != '\0') {
+    return std::string(value);
+  }
+  return std::nullopt;
+}
+
+}  // namespace naim::controller

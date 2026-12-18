@@ -103,21 +103,21 @@ std::string SqlTimestampAfterSeconds(int seconds) {
 // its plane and only for an interaction or office instance of that plane.
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
-                                 const naim::controller::AuthCredentials &request,
+                                 const naim::controller::AuthCredentials &credentials,
                                  const std::string &plane_name) {
   const std::string route = "/api/v1/planes/" + plane_name + "/interaction/chat/completions";
   // The office also runs the reflection tools of the plane.
-  const bool reflection = request.path == "/api/v1/planes/" + plane_name + "/reflection";
-  if (request.method != "POST" ||
-      (request.path != route && request.path != route + "/stream" &&
-       request.path != route + "/prepare" && !reflection)) {
+  const bool reflection = credentials.path == "/api/v1/planes/" + plane_name + "/reflection";
+  if (credentials.method != "POST" ||
+      (credentials.path != route && credentials.path != route + "/stream" &&
+       credentials.path != route + "/prepare" && !reflection)) {
     return std::nullopt;
   }
-  const auto& bearer = request.bearer_token;
-  const auto& role = request.plane_runtime_role;
-  const auto& header_plane = request.plane_runtime_plane;
-  const auto& instance_name = request.plane_runtime_instance;
-  const auto& node_name = request.plane_runtime_node;
+  const auto& bearer = credentials.bearer_token;
+  const auto& role = credentials.plane_runtime_role;
+  const auto& header_plane = credentials.plane_runtime_plane;
+  const auto& instance_name = credentials.plane_runtime_instance;
+  const auto& node_name = credentials.plane_runtime_node;
   // The office service of the plane calls the same route with its own role.
   const bool office = role.has_value() && *role == "office";
   if (!bearer.has_value() || !role.has_value() || (*role != "interaction" && !office) ||
@@ -157,14 +157,14 @@ PlaneRuntimeInteractionPrincipal(naim::ControllerStore &store,
 }
 
 std::optional<std::string>
-FindControllerSessionToken(const naim::controller::AuthCredentials &request) {
-  if (request.session_header_token.has_value()) {
-    return request.session_header_token;
+FindControllerSessionToken(const naim::controller::AuthCredentials &credentials) {
+  if (credentials.session_header_token.has_value()) {
+    return credentials.session_header_token;
   }
-  if (request.session_cookie_token.has_value()) {
-    return request.session_cookie_token;
+  if (credentials.session_cookie_token.has_value()) {
+    return credentials.session_cookie_token;
   }
-  return request.bearer_token;
+  return credentials.bearer_token;
 }
 
 bool RunCommand(const std::string &command) {
@@ -228,18 +228,18 @@ AccessKeyPrincipal(naim::ControllerStore &store,
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
     const std::optional<std::string> &session_kind) const {
-  if (request.mcp_identity) {
-    const auto user = store.LoadUserById(request.mcp_identity->owner_user_id);
+  if (credentials.mcp_identity) {
+    const auto user = store.LoadUserById(credentials.mcp_identity->owner_user_id);
     if (!user || user->disabled) return std::nullopt;
     naim::AuthSessionRecord principal;
     principal.user_id = user->id;
     principal.session_kind = "mcp";
-    principal.principal_id = request.mcp_identity->key_id;
+    principal.principal_id = credentials.mcp_identity->key_id;
     return std::make_pair(*user, principal);
   }
-  const auto token = FindControllerSessionToken(request);
+  const auto token = FindControllerSessionToken(credentials);
   if (!token.has_value()) {
     return std::nullopt;
   }
@@ -257,8 +257,8 @@ AuthSupportService::AuthenticateControllerUserSession(
 }
 
 std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &request) const {
-  const auto session = AuthenticateControllerUserSession(store, request);
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials) const {
+  const auto session = AuthenticateControllerUserSession(store, credentials);
   if (!session.has_value() || session->first.role != "admin") {
     return std::nullopt;
   }
@@ -266,16 +266,16 @@ std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
 }
 
 bool AuthSupportService::HasActiveAccessKey(naim::ControllerStore &store,
-                                            const naim::controller::AuthCredentials &request) const {
-  const auto token = FindControllerSessionToken(request);
+                                            const naim::controller::AuthCredentials &credentials) const {
+  const auto token = FindControllerSessionToken(credentials);
   return token.has_value() && naim::controller::IsAccessKeyToken(*token) &&
          store.LoadActiveServiceAccountByTokenHash(naim::ComputeSha256Hex(*token))
              .has_value();
 }
 
 void AuthSupportService::RevokeControllerSession(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &request) const {
-  const auto token = FindControllerSessionToken(request);
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials) const {
+  const auto token = FindControllerSessionToken(credentials);
   if (token.has_value() && !naim::controller::IsAccessKeyToken(*token)) {
     store.RevokeAuthSession(naim::ComputeSha256Hex(*token),
                             UtcNowSqlTimestamp());
@@ -525,9 +525,9 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
 namespace {
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthenticateScopedServiceAccount(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
     const std::string &required_scope, const std::string& plane_name) {
-  const auto token = FindControllerSessionToken(request);
+  const auto token = FindControllerSessionToken(credentials);
   if (!token.has_value() || !naim::controller::IsAccessKeyToken(*token)) {
     return std::nullopt;
   }
@@ -542,41 +542,41 @@ AuthenticateScopedServiceAccount(
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerServiceAccount(
-    naim::ControllerStore& store, const naim::controller::AuthCredentials& request,
+    naim::ControllerStore& store, const naim::controller::AuthCredentials& credentials,
     const std::string& required_scope) const {
-  return AuthenticateScopedServiceAccount(store, request, required_scope, "");
+  return AuthenticateScopedServiceAccount(store, credentials, required_scope, "");
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneServiceAccount(
-    naim::ControllerStore& store, const naim::controller::AuthCredentials& request,
+    naim::ControllerStore& store, const naim::controller::AuthCredentials& credentials,
     const std::string& plane_name, const std::string& required_scope) const {
   if (plane_name.empty()) return std::nullopt;
-  return AuthenticateScopedServiceAccount(store, request, required_scope, plane_name);
+  return AuthenticateScopedServiceAccount(store, credentials, required_scope, plane_name);
 }
 
 bool AuthSupportService::AuthenticatePlaneOffice(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
     const std::string &plane_name) const {
-  const auto principal = PlaneRuntimeInteractionPrincipal(store, request, plane_name);
+  const auto principal = PlaneRuntimeInteractionPrincipal(store, credentials, plane_name);
   return principal.has_value() &&
          principal->second.principal_id == "plane-office:" + plane_name;
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticatePlaneRequest(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &request,
+    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
     const std::string &plane_name) const {
-  if (auto runtime = PlaneRuntimeInteractionPrincipal(store, request, plane_name);
+  if (auto runtime = PlaneRuntimeInteractionPrincipal(store, credentials, plane_name);
       runtime.has_value()) {
     return runtime;
   }
   if (const auto web_session = AuthenticateControllerUserSession(
-          store, request, std::optional<std::string>("web"));
+          store, credentials, std::optional<std::string>("web"));
       web_session.has_value()) {
     return web_session;
   }
-  const auto token = FindControllerSessionToken(request);
+  const auto token = FindControllerSessionToken(credentials);
   if (!token.has_value()) {
     return std::nullopt;
   }

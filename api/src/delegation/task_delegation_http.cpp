@@ -666,7 +666,7 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
     }
     ControllerStore store(database_);
     const auto principal =
-        AuthSupportService().AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
+        AuthSupportService().AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
     if (!principal)
       return Reply(401, {{"error", "authentication_required"}});
     const auto suffix = request.path.substr(std::string(Root).size());
@@ -678,7 +678,7 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
     if (request.method != "GET" && request.method != "HEAD") {
       const auto origin = request.headers.find("origin");
       if (origin != request.headers.end() &&
-          origin->second != HttpRequestReader::WebAuthnOrigin(request))
+          origin->second != naim::controller::HttpRequestReader::WebAuthnOrigin(request))
         return Reply(403, {{"error", "same_origin_required"}});
       const auto content = request.headers.find("content-type");
       if (content == request.headers.end() ||

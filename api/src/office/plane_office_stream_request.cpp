@@ -21,7 +21,7 @@ std::optional<std::string> PlaneOfficeStreamRequest::PlaneName(const HttpRequest
   }
   const auto plane = path.substr(kPlanesPrefix.size(),
                                  path.size() - kPlanesPrefix.size() - kStreamSuffix.size());
-  if (!Identifier(std::string(plane))) {
+  if (!IsIdentifier(std::string(plane))) {
     return std::nullopt;
   }
   return std::string(plane);
@@ -46,7 +46,7 @@ std::optional<std::int64_t> PlaneOfficeStreamRequest::StartAfter(const HttpReque
   return std::stoll(value);
 }
 
-bool PlaneOfficeStreamRequest::Identifier(const std::string& value) {
+bool PlaneOfficeStreamRequest::IsIdentifier(const std::string& value) {
   return !value.empty() && value.size() <= 128 &&
          std::all_of(value.begin(), value.end(), [](unsigned char ch) {
            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||

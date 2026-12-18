@@ -6,7 +6,6 @@
 
 #include "naim/http/mcp_request_identity.h"
 
-
 struct HttpRequest {
   std::string method = "GET";
   std::string path = "/";

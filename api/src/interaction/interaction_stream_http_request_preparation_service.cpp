@@ -47,7 +47,7 @@ InteractionStreamHttpRequestPreparationService::Prepare(
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto authenticated =
-        auth_support.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), plane_name);
+        auth_support.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(request), plane_name);
     if (!authenticated.has_value()) {
       return InteractionStreamHttpRequestPreparationResult{
           error_response_builder.Build(

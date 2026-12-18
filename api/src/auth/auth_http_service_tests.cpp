@@ -267,7 +267,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   protected_request.path = "/api/v1/planes/maglev/skills";
   protected_request.headers["cookie"] = "naim.sid=" + session_token;
   const auto authenticated = auth_support.AuthenticatePlaneRequest(
-      store, AuthRequestCredentials::From(protected_request), "maglev");
+      store, naim::controller::AuthRequestCredentials::From(protected_request), "maglev");
   Expect(authenticated.has_value(),
          "protected-plane auth should accept naim.sid issued by ssh verify");
 
@@ -621,7 +621,7 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
   request.path = "/api/v1/planes/lt-cypher-ai/knowledge-vault/blocks";
   request.headers["x-naim-session-token"] = "plane-service-token";
   const auto authenticated = auth_support.AuthenticatePlaneRequest(
-      store, AuthRequestCredentials::From(request), "lt-cypher-ai");
+      store, naim::controller::AuthRequestCredentials::From(request), "lt-cypher-ai");
   Expect(authenticated.has_value(),
          "plane service session should authenticate");
   Expect(authenticated->second.session_kind == "service" &&
@@ -629,7 +629,7 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
          "plane service session should preserve service scope");
   Expect(
       !auth_support
-           .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(request), "another-plane")
+           .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(request), "another-plane")
            .has_value(),
       "plane service session must not authenticate a different plane");
 }
@@ -688,16 +688,16 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   managed_request.method = "POST";
   managed_request.path = "/api/v1/planes/sentinel-analysis/agents/analysis/invoke";
   managed_request.headers["authorization"] = "Bearer " + managed_token;
-  Expect(auth_support.AuthenticatePlaneServiceAccount(store, AuthRequestCredentials::From(managed_request),
+  Expect(auth_support.AuthenticatePlaneServiceAccount(store, naim::controller::AuthRequestCredentials::From(managed_request),
              "sentinel-analysis", "agents:invoke").has_value(),
          "Managed scope did not authenticate its exact plane");
-  Expect(!auth_support.AuthenticatePlaneServiceAccount(store, AuthRequestCredentials::From(managed_request),
+  Expect(!auth_support.AuthenticatePlaneServiceAccount(store, naim::controller::AuthRequestCredentials::From(managed_request),
              "other-plane", "agents:invoke").has_value(),
          "Managed scope crossed a plane boundary");
-  Expect(!auth_support.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(managed_request),
+  Expect(!auth_support.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(managed_request),
              "sentinel-analysis").has_value(),
          "A managed credential bypassed the role boundary through plane:access");
-  Expect(!auth_support.AuthenticateControllerServiceAccount(store, AuthRequestCredentials::From(managed_request),
+  Expect(!auth_support.AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(managed_request),
              "agents:invoke").has_value(),
          "A managed plane credential gained Controller-wide authority");
 
@@ -716,14 +716,14 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
       "/api/v1/planes/sentinel-analysis/knowledge-vault/blocks";
   plane_request.headers["authorization"] = "Bearer " + token;
   const auto plane_authentication =
-      auth_support.AuthenticatePlaneRequest(store, AuthRequestCredentials::From(plane_request),
+      auth_support.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(plane_request),
                                                      "sentinel-analysis");
   Expect(plane_authentication.has_value(),
          "scoped service account should authenticate its plane");
   Expect(plane_authentication->second.principal_id == id,
          "service authentication should preserve the stable account id");
   Expect(!auth_support
-              .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(plane_request),
+              .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(plane_request),
                                                  "another-plane")
               .has_value(),
          "service account must not cross plane scope");
@@ -731,7 +731,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   controller_request.path = "/api/v1/state";
   controller_request.headers["authorization"] = "Bearer " + token;
   Expect(!auth_support
-              .AuthenticateControllerServiceAccount(store, AuthRequestCredentials::From(controller_request),
+              .AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(controller_request),
                                                     "controller:read")
               .has_value(),
          "plane-scoped service account must not access controller APIs");
@@ -747,18 +747,18 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   store.InsertServiceAccount(installer);
   controller_request.headers["authorization"] = "Bearer " + installer_token;
   Expect(auth_support
-             .AuthenticateControllerServiceAccount(store, AuthRequestCredentials::From(controller_request),
+             .AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(controller_request),
                                                    "controller:read")
              .has_value(),
          "unscoped service account should authenticate an allowed controller "
          "operation");
   Expect(!auth_support
-              .AuthenticateControllerServiceAccount(store, AuthRequestCredentials::From(controller_request),
+              .AuthenticateControllerServiceAccount(store, naim::controller::AuthRequestCredentials::From(controller_request),
                                                     "planes:write")
               .has_value(),
          "controller service account must not exceed its scopes");
   Expect(!auth_support
-              .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(controller_request),
+              .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(controller_request),
                                                  "sentinel-analysis")
               .has_value(),
          "controller-only service account must not access protected planes");
@@ -793,13 +793,13 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   const auto replacement = rotated.at("token").get<std::string>();
   Expect(replacement != token, "rotation should issue a different token");
   Expect(!auth_support
-              .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(plane_request),
+              .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(plane_request),
                                                  "sentinel-analysis")
               .has_value(),
          "rotation should invalidate the old token immediately");
   plane_request.headers["authorization"] = "Bearer " + replacement;
   Expect(auth_support
-             .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(plane_request),
+             .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(plane_request),
                                                 "sentinel-analysis")
              .has_value(),
          "replacement token should authenticate");
@@ -812,7 +812,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   Expect(revoked.has_value() && revoked->status_code == 200,
          "service account revocation should succeed");
   Expect(!auth_support
-              .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(plane_request),
+              .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(plane_request),
                                                  "sentinel-analysis")
               .has_value(),
          "revoked service account should stop authenticating");
@@ -833,7 +833,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   plane_request.headers["authorization"] = "Bearer " + ensured_token;
   Expect(
       auth_support
-          .AuthenticatePlaneRequest(store, AuthRequestCredentials::From(plane_request),
+          .AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(plane_request),
                                              "sentinel-analysis")
           .has_value(),
       "ensured service account should authenticate with its replacement token");

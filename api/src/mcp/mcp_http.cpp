@@ -36,7 +36,7 @@ bool PersonalWrite(const HttpRequest &request, AuthSupportService &auth) {
     return true;
   const auto origin = request.headers.find("origin");
   if (origin != request.headers.end() &&
-      origin->second != HttpRequestReader::WebAuthnOrigin(request))
+      origin->second != naim::controller::HttpRequestReader::WebAuthnOrigin(request))
     return false;
   const auto type = request.headers.find("content-type");
   return type != request.headers.end() &&
@@ -598,7 +598,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                    "change, if any, is already recorded under request_id."}});
       return Reply(200, output);
     }
-    const auto session = auth.AuthenticateControllerUserSession(store, AuthRequestCredentials::From(request));
+    const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
     if (!session || session->second.session_kind != "web")
       return Reply(401, {{"code", "personal_browser_session_required"}});
     // A login link session cannot issue, change or revoke access keys.
