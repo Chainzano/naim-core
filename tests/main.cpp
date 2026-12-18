@@ -81,6 +81,7 @@ int training_controller_link_tests();
 int training_controller_checks_tests();
 int training_controller_http_tests();
 int training_routes_characterization_tests();
+int runtime_proxy_characterization_tests();
 int training_access_tests();
 int training_artifact_cleanup_tests();
 int training_report_reuse_tests();
@@ -286,6 +287,7 @@ int main(int argc, char** argv) {
         {"training_controller_http_tests", training_controller_http_tests},
         {"training_routes_characterization_tests",
          training_routes_characterization_tests},
+        {"runtime_proxy_characterization_tests", runtime_proxy_characterization_tests},
         {"training_access_tests", training_access_tests},
         {"training_artifact_cleanup_tests", training_artifact_cleanup_tests},
         {"training_report_reuse_tests", training_report_reuse_tests},
