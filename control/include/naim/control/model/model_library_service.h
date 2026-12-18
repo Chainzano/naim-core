@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/model/llama_cpp_tool_paths.h"
 #include "naim/control/model/model_conversion_service.h"
 #include "naim/control/model/model_library_support.h"
 #include "naim/http/controller_http_transport.h"
@@ -21,7 +22,8 @@
 
 class ModelLibraryService {
  public:
-  explicit ModelLibraryService(ModelLibrarySupport support);
+  explicit ModelLibraryService(ModelLibrarySupport support,
+                               LlamaCppToolPaths conversion_tools = {});
 
   nlohmann::json BuildPayload(const std::string& db_path) const;
   nlohmann::json BuildJobsPayload(const std::string& db_path) const;

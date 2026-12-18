@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "naim/control/model/llama_cpp_tool_paths.h"
+
 class ModelConversionService {
  public:
   struct Request {
@@ -83,7 +85,8 @@ class ModelConversionService {
         std::uintmax_t bytes_done)> update_job;
   };
 
-  explicit ModelConversionService(std::filesystem::path repo_root = {});
+  explicit ModelConversionService(std::filesystem::path repo_root = {},
+                                  LlamaCppToolPaths configured_tools = {});
 
   static std::string DetectSourceFormat(const std::vector<std::string>& source_urls);
   static std::string NormalizeOutputFormat(const std::string& value);
@@ -117,11 +120,13 @@ class ModelConversionService {
 
   class LlamaCppToolLocator {
    public:
-    explicit LlamaCppToolLocator(std::filesystem::path repo_root = {});
+    LlamaCppToolLocator(std::filesystem::path repo_root,
+                        LlamaCppToolPaths configured_tools);
     ToolPaths Resolve() const;
 
    private:
     std::filesystem::path repo_root_;
+    LlamaCppToolPaths configured_tools_;
   };
 
   class HfToGgufPythonConverter {

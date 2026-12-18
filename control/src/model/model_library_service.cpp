@@ -453,10 +453,12 @@ std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
 
 }  // namespace
 
-ModelLibraryService::ModelLibraryService(ModelLibrarySupport support)
+ModelLibraryService::ModelLibraryService(ModelLibrarySupport support,
+                                         LlamaCppToolPaths conversion_tools)
     : support_(std::move(support)),
       state_(std::make_shared<State>()),
-      conversion_service_(std::make_shared<ModelConversionService>()) {}
+      conversion_service_(std::make_shared<ModelConversionService>(
+          std::filesystem::path{}, std::move(conversion_tools))) {}
 
 json ModelLibraryService::BuildHuggingFaceAuthPayload() const {
   const auto username = naim::ReadHuggingFaceUsername();

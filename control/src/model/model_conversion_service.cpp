@@ -93,8 +93,10 @@ std::filesystem::path FindBuildArtifact(
 
 }  // namespace
 
-ModelConversionService::ModelConversionService(std::filesystem::path repo_root)
-    : tool_locator_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root)) {}
+ModelConversionService::ModelConversionService(std::filesystem::path repo_root,
+                                               LlamaCppToolPaths configured_tools)
+    : tool_locator_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root),
+                    std::move(configured_tools)) {}
 
 std::string ModelConversionService::DetectSourceFormat(
     const std::vector<std::string>& source_urls) {
@@ -427,8 +429,9 @@ void ModelConversionService::ExecuteVllmFp8ScaleCalibration(
 }
 
 ModelConversionService::LlamaCppToolLocator::LlamaCppToolLocator(
-    std::filesystem::path repo_root)
-    : repo_root_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root)) {}
+    std::filesystem::path repo_root, LlamaCppToolPaths configured_tools)
+    : repo_root_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root)),
+      configured_tools_(std::move(configured_tools)) {}
 
 ModelConversionService::ToolPaths
 ModelConversionService::LlamaCppToolLocator::Resolve() const {
@@ -452,12 +455,10 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
              value != nullptr && *value != '\0') {
     paths.convert_script_path = value;
   } else {
-#if defined(NAIM_LLAMA_CPP_SOURCE_TREE)
-    const std::filesystem::path compiled_source_tree(NAIM_LLAMA_CPP_SOURCE_TREE);
-    if (std::filesystem::exists(compiled_source_tree / "convert_hf_to_gguf.py")) {
-      paths.convert_script_path = compiled_source_tree / "convert_hf_to_gguf.py";
+    const auto& source_tree = configured_tools_.source_tree;
+    if (std::filesystem::exists(source_tree / "convert_hf_to_gguf.py")) {
+      paths.convert_script_path = source_tree / "convert_hf_to_gguf.py";
     }
-#endif
     if (paths.convert_script_path.empty()) {
       const auto candidate = FindBuildArtifact(
           repo_root_ / "build", "_deps/llama_cpp-src/convert_hf_to_gguf.py");
@@ -474,12 +475,10 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
              value != nullptr && *value != '\0') {
     paths.quantize_executable_path = value;
   } else {
-#if defined(NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR)
-    const std::filesystem::path runtime_output(NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR);
-    if (std::filesystem::exists(runtime_output / "llama-quantize")) {
-      paths.quantize_executable_path = runtime_output / "llama-quantize";
+    const auto& quantize_dir = configured_tools_.quantize_dir;
+    if (std::filesystem::exists(quantize_dir / "llama-quantize")) {
+      paths.quantize_executable_path = quantize_dir / "llama-quantize";
     }
-#endif
     if (paths.quantize_executable_path.empty()) {
       const auto candidate = FindBuildArtifact(
           repo_root_ / "build",

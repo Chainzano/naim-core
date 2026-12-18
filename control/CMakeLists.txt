@@ -37,11 +37,5 @@ if(TARGET zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)
   target_link_libraries(naim-control PRIVATE zstd::libzstd_static)
 endif()
-target_compile_definitions(
-  naim-control
-  PRIVATE
-    NAIM_LLAMA_CPP_SOURCE_TREE="${llama_cpp_SOURCE_DIR}"
-    NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-)
 naim_enable_strict_warnings(naim-control)
 naim_package_library(naim-control Control)

@@ -21,6 +21,14 @@ target_link_libraries(
   PRIVATE
     CURL::libcurl
 )
+# Build tree places of the llama.cpp model conversion tools. They go to the
+# app only: the installed Naim::Control has no build tree paths.
+target_compile_definitions(
+  naim-controller-app
+  PRIVATE
+    NAIM_LLAMA_CPP_SOURCE_TREE="${llama_cpp_SOURCE_DIR}"
+    NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+)
 naim_enable_strict_warnings(naim-controller-app)
 
 add_executable(naim-controller main.cpp)

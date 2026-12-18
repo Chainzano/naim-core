@@ -62,7 +62,17 @@ AuthHttpService CreateAuthHttpService(AuthSupportService& auth_support) {
 
 ModelLibraryService CreateModelLibraryService(
     const ControllerRequestSupport& request_support) {
-  return ModelLibraryService(ModelLibrarySupport(request_support));
+  // Build tree places of the llama.cpp tools. An installed program gives
+  // them with NAIM_MODEL_LIBRARY_CONVERT_SCRIPT and NAIM_MODEL_LIBRARY_QUANTIZE_BIN.
+  LlamaCppToolPaths conversion_tools;
+#if defined(NAIM_LLAMA_CPP_SOURCE_TREE)
+  conversion_tools.source_tree = NAIM_LLAMA_CPP_SOURCE_TREE;
+#endif
+#if defined(NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR)
+  conversion_tools.quantize_dir = NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR;
+#endif
+  return ModelLibraryService(ModelLibrarySupport(request_support),
+                             std::move(conversion_tools));
 }
 
 ModelLibraryHttpService CreateModelLibraryHttpService(
