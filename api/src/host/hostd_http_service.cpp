@@ -42,6 +42,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/text/json_depth.h"
 #include <mutex>
 
 using naim::controller::HttpMessageSupport;
@@ -732,6 +733,9 @@ class HostdRequestContext {
     session_->request_sequence = sequence_number;
     if (decrypted.empty()) {
       return json::object();
+    }
+    if (naim::JsonDepth::IsTooDeep(decrypted)) {
+      throw std::invalid_argument("the host message has too many levels of objects and arrays");
     }
     return json::parse(decrypted);
   }

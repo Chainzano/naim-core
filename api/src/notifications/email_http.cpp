@@ -45,7 +45,9 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
   const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
   if (!session)
     return response(401, {{"status", "unauthorized"}});
-  if (!session->second.IsPersonal() || session->first.id <= 0)
+  // An MCP key reads the settings and the sent messages of its owner.
+  const bool key_reads = session->second.session_kind == "mcp" && request.method == "GET";
+  if ((!session->second.IsPersonal() && !key_reads) || session->first.id <= 0)
     return response(403, {{"status", "personal_session_required"}});
   if (request.method != "GET" && request.method != "HEAD") {
     const auto origin = request.headers.find("origin");

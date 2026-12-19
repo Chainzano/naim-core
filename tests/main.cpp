@@ -25,6 +25,7 @@ int campus_service_tests();
 int hostd_http_service_tests();
 int hostd_peer_service_tests();
 int peer_image_policy_tests();
+int json_depth_tests();
 int hostd_vulkan_memory_summary_tests();
 int hostd_image_archive_filter_tests();
 int interaction_completion_policy_support_tests();
@@ -83,6 +84,9 @@ int training_storage_tests();
 int training_upload_tests();
 int training_budget_tests();
 int mcp_access_tests();
+int mcp_endpoint_tests();
+int mcp_protocol_tests();
+int mcp_module_tests();
 int operation_registry_tests();
 int route_table_tests();
 int route_access_tests();
@@ -139,6 +143,7 @@ int client_tests();
 int client_request_builder_tests();
 int client_stream_tests();
 int cli_app_tests();
+int mcp_stdio_server_tests();
 int cli_session_http_service_tests();
 int custom_commands_tests();
 int local_commands_tests();
@@ -158,6 +163,7 @@ int node_freshness_tests();
 int desired_state_v2_projector_tests();
 int desired_state_v2_model_members_tests();
 int plane_model_members_tests();
+int plane_approval_guard_tests();
 int plane_office_settings_tests();
 int plane_restart_tests();
 int plane_schema_tests();
@@ -249,6 +255,7 @@ int main(int argc, char** argv) {
         {"desired_state_v2_model_members_tests",
          desired_state_v2_model_members_tests},
         {"plane_model_members_tests", plane_model_members_tests},
+        {"plane_approval_guard_tests", plane_approval_guard_tests},
         {"plane_office_settings_tests", plane_office_settings_tests},
         {"plane_restart_tests", plane_restart_tests},
         {"plane_schema_tests", plane_schema_tests},
@@ -322,6 +329,9 @@ int main(int argc, char** argv) {
         {"training_upload_tests", training_upload_tests},
         {"training_budget_tests", training_budget_tests},
         {"mcp_access_tests", mcp_access_tests},
+        {"mcp_endpoint_tests", mcp_endpoint_tests},
+        {"mcp_protocol_tests", mcp_protocol_tests},
+        {"mcp_module_tests", mcp_module_tests},
         {"operation_registry_tests", operation_registry_tests},
         {"route_table_tests", route_table_tests},
         {"route_access_tests", route_access_tests},
@@ -361,6 +371,7 @@ int main(int argc, char** argv) {
         {"hostd_host_state_restore_support_tests", hostd_host_state_restore_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"peer_image_policy_tests", peer_image_policy_tests},
+        {"json_depth_tests", json_depth_tests},
         {"hostd_vulkan_memory_summary_tests", hostd_vulkan_memory_summary_tests},
         {"hostd_image_archive_filter_tests", hostd_image_archive_filter_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
@@ -389,6 +400,7 @@ int main(int argc, char** argv) {
         {"client_request_builder_tests", client_request_builder_tests},
         {"client_stream_tests", client_stream_tests},
         {"cli_app_tests", cli_app_tests},
+        {"mcp_stdio_server_tests", mcp_stdio_server_tests},
         {"cli_session_http_service_tests", cli_session_http_service_tests},
         {"custom_commands_tests", custom_commands_tests},
         {"local_commands_tests", local_commands_tests},
@@ -510,6 +522,7 @@ int main(int argc, char** argv) {
     desired_state_v2_projector_tests();
     desired_state_v2_model_members_tests();
     plane_model_members_tests();
+    plane_approval_guard_tests();
     plane_office_settings_tests();
     hugging_face_hub_tests();
     model_deletion_tests();
@@ -531,6 +544,7 @@ int main(int argc, char** argv) {
     client_request_builder_tests();
     client_stream_tests();
     cli_app_tests();
+    mcp_stdio_server_tests();
     cli_session_http_service_tests();
     custom_commands_tests();
     local_commands_tests();
@@ -558,6 +572,7 @@ int main(int argc, char** argv) {
     file_batch_tests();
     hostd_peer_service_tests();
     peer_image_policy_tests();
+    json_depth_tests();
     hostd_vulkan_memory_summary_tests();
     hostd_image_archive_filter_tests();
     interaction_completion_policy_support_tests();
@@ -614,6 +629,9 @@ int main(int argc, char** argv) {
     training_upload_tests();
     training_budget_tests();
     mcp_access_tests();
+    mcp_endpoint_tests();
+    mcp_protocol_tests();
+    mcp_module_tests();
     operation_registry_tests();
     route_table_tests();
     route_access_tests();

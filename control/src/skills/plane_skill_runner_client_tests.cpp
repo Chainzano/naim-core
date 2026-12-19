@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -213,8 +214,14 @@ int plane_skill_runner_client_tests() {
     store.Initialize();
     const auto token = store.LoadOrCreatePlaneRuntimeToken("alpha");
     // No hostd answers in the test, so the proxy route times out.
-    Expect(Unavailable(db_path, request, 200), "a proxy timeout must be unavailable");
-    const auto assignments = store.LoadHostAssignments("remote-node");
+    auto timed_out = std::async(std::launch::async,
+                                [&] { return Unavailable(db_path, request, 1000); });
+    auto assignments = store.LoadHostAssignments("remote-node");
+    while (assignments.empty() &&
+           timed_out.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+      assignments = store.LoadHostAssignments("remote-node");
+    }
+    Expect(timed_out.get(), "a proxy timeout must be unavailable");
     Expect(assignments.size() == 1, "the runner call must queue one hostd proxy assignment");
     const auto payload = json::parse(assignments.front().desired_state_json);
     Expect(payload.value("policy", "") == "skill-runner" &&
@@ -225,6 +232,10 @@ int plane_skill_runner_client_tests() {
            "the hostd proxy assignment must name the plane of the runner");
     Expect(assignments.front().desired_state_json.find(token) == std::string::npos,
            "the plane runtime token must not be in the hostd proxy assignment");
+    const auto abandoned = store.LoadHostAssignments("remote-node").front();
+    Expect(abandoned.status == naim::HostAssignmentStatus::Superseded &&
+               abandoned.desired_state_json.find("/v1/run") == std::string::npos,
+           "a timed out request must end without its payload");
     std::cout << "ok: skill-runner-hostd-proxy" << '\n';
   }
   {

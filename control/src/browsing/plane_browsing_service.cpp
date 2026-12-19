@@ -205,6 +205,7 @@ HttpResponse SendPlaneWebGatewayRequest(
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  store.AbandonProxyAssignment(assignment_id, "superseded after webgateway runtime proxy timeout");
   return BuildProxyErrorResponse(
       504,
       "webgateway_runtime_proxy_timeout",

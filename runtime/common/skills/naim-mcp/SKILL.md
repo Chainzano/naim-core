@@ -28,7 +28,42 @@ this skill does not install tools, issue a key or grant access.
 
 The HTTP MCP address is shown in Settings → MCP. Connect using
 `Authorization: Bearer ${NAIM_MCP_API_KEY}` in a client that supports custom
-headers. The API-key connection does not provide OAuth sign-in.
+headers. The API-key connection does not provide OAuth sign-in. A client that
+starts a local program can run `naim-cli mcp serve --stdio` with the key in the
+variable `NAIM_CONTROLLER_BEARER_TOKEN`.
+
+## Modules
+
+The owner gives each module to a key: `read` for inspection, `manage` for
+changes. `naim_discover` shows only the operations of the permitted modules.
+
+- `system`, `storage` and `events` give status, files and jobs. `notifications`
+  gives the messages that NAIM sent to the owner. These modules are read only.
+- `planes`, `models`, `skills`, `training` and `knowledge` manage their objects.
+  `planes` also manages the skills of a plane.
+- `nodes` sets the pool, the storage role and the availability of a node.
+  `scheduler` plans and applies moves between nodes. `knowledge-service` selects,
+  starts and stops the Knowledge Vault.
+- `campus` gives the offices of all planes, the questions of their goals and
+  rollouts. `chat` talks with a plane. `delegation` gives tasks to permitted
+  controllers. A key sees only the chats of its owner and its own tasks.
+
+Some operations need a person in NAIM: approvals and the values that decide about
+them, network access and effects of skills, credentials, and trust in nodes or
+other controllers. These values are the rules in `office.policies`, the image and
+the orchestrator prompt of an office, and the effect, risk and description of a
+tool that the office has. A new tool of an office starts as `dangerous` with the
+risk `high`.
+MCP refuses them or has no tool for them. Ask the user to do them, and do not
+look for another way.
+
+NAIM refuses a field of the query or the body that the operation schema does not
+have, and it names the field. Correct the name. Do not send the value in another
+field.
+
+A repeated `chat` call with the same `request_id` gives a receipt and not the
+answer. Read the chat with `chat.sessions.read` and the `session_id` of the
+receipt. A chat with `store: false` gives its answer one time only.
 
 ## Navigate knowledge
 

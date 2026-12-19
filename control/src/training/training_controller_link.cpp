@@ -3,6 +3,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
+#include "naim/text/json_depth.h"
 
 #include <algorithm>
 #include <chrono>
@@ -381,8 +382,12 @@ Json TrainingControllerLink::Open(const Json &envelope,
                                   envelope.at("signature"),
                                   peer.at("identity").at("public_key_base64")))
     throw std::invalid_argument("The controller link signature is invalid.");
-  const auto message = Json::parse(naim::OpenSealedWithSigningPrivateKeyBase64(
-      envelope.at("ciphertext"), PrivateKey()));
+  const std::string text = naim::OpenSealedWithSigningPrivateKeyBase64(
+      envelope.at("ciphertext"), PrivateKey());
+  if (naim::JsonDepth::IsTooDeep(text))
+    throw std::invalid_argument(
+        "The controller link message has too many levels.");
+  const auto message = Json::parse(text);
   const auto now = clock_();
   if (message.at("protocol") != Protocol ||
       !message.at("issued_at_ms").is_number_integer() ||

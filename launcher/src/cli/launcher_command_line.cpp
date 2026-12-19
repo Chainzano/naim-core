@@ -50,7 +50,7 @@ void LauncherCommandLine::PrintUsage(std::ostream& out) const {
       << "  naim-node run hostd [--node <name>] [--db <path>] [--controller <url>] [--controller-fingerprint <sha256>] [--storage-root <path>] [--runtime-root <path>] [--state-root <path>] [--compose-mode exec|skip] [--inventory-scan-interval-sec <seconds>] [--managed-disk-trim-interval-sec <seconds>]\n"
       << "  naim-node install controller"
       << " [--with-connector]"
-      << " [--with-hostd] [--listen-host <host>] [--listen-port <port>] [--internal-listen-host <host>] [--storage-root <path>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
+      << " [--with-hostd] [--listen-host <host>] [--listen-port <port>] [--internal-listen-host <host>] [--mcp-allowed-hosts <list>] [--mcp-allowed-origins <list>] [--storage-root <path>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
       << "  naim-node install hostd [--node <name>] [--controller <url>] [--controller-internal-host <ip>] [--controller-fingerprint <sha256>] [--onboarding-key-file <path>] [--transport out|in|hybrid] [--listen <addr>] [--storage-root <path>] [--inventory-scan-interval-sec <seconds>] [--managed-disk-trim-interval-sec <seconds>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
       << "  naim-node install connector [--node <name>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
       << "  naim-node service status|start|stop|restart|uninstall|verify <controller|hostd|controller-hostd> [--systemd-dir <path>] [--skip-systemctl]\n"

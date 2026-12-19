@@ -204,5 +204,41 @@ int task_delegation_http_tests() {
               {{"revision", keys.Read(key).at("revision")}, {"revoked", true}});
   check(submit("revoked").at("phase") == "failed" && drafts == 2,
         "revoked local executor key could start work");
+  // Each MCP key sees only its own tasks, also when one person owns two keys.
+  store.CreateRegistrationInvite(admin.id, "invite-user", "2099-01-01 00:00:00");
+  const auto user = store.CreateInvitedUser("invite-user", "fixture-user");
+  const auto mcp = [&](const std::string &method, const std::string &suffix,
+                       const McpRequestIdentity &identity, const Json &body = Json::object()) {
+    HttpRequest request;
+    request.method = method;
+    request.path = "/api/v1/delegation" + suffix;
+    request.body = body.dump();
+    request.headers = {{"content-type", "application/json"}};
+    request.mcp_identity = identity;
+    return *http.Handle(RoutedRequest(request));
+  };
+  const McpRequestIdentity first{admin.id, "first", false};
+  const Json task{{"id", "mcp-task"},
+                  {"operation", "worker.run"},
+                  {"requirements", {{"backend", "cpu"}}},
+                  {"input", {{"text", "private input"}}},
+                  {"deadline_ms", std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::system_clock::now().time_since_epoch())
+                                          .count() + 30000}};
+  check(mcp("POST", "/tasks", {admin.id, "first", true}, task).status_code == 403,
+        "a read key started a task");
+  check(mcp("POST", "/tasks", first, task).status_code == 202 &&
+            mcp("GET", "/tasks/mcp-task", first).status_code == 200 &&
+            mcp("GET", "/tasks", first).body.contains("mcp-task"),
+        "an MCP key must start and read its task");
+  for (const auto &other : {McpRequestIdentity{admin.id, "second", false},
+                            McpRequestIdentity{user.id, "third", false}}) {
+    check(mcp("GET", "/tasks/mcp-task", other).status_code == 404 &&
+              mcp("DELETE", "/tasks/mcp-task", other).status_code == 404 &&
+              !mcp("GET", "/tasks", other).body.contains("mcp-task"),
+          "an MCP key found the task of another key");
+    check(mcp("GET", "/executors", other).status_code == 403,
+          "an MCP key read the executors");
+  }
   return 0;
 }

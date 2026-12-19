@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 async function fixture(page, role = "admin") {
-  const modules = { system: "System and nodes", planes: "Planes", models: "Model Library", training: "Training", storage: "Storage and datasets", knowledge: "Knowledge Vault", skills: "Skills Factory", events: "Jobs and events" };
+  const modules = { system: "System and nodes", planes: "Planes", models: "Model Library", training: "Training", storage: "Storage and datasets", knowledge: "Knowledge Vault", skills: "Skills Factory", events: "Jobs and events", nodes: "Node management", chat: "Chat with planes", delegation: "Delegated tasks", notifications: "Notification history" };
   const keys = [{ id: "key-one", owner_user_id: 1, name: "Research model", model: "External model A", enabled: true, revoked: false, expires_at_unix: 0, gpu_limit_hours: .25, permissions: { training: { read: true, manage: true }, models: { read: true } }, model_delete: "training", revision: 1, usage: { used_gpu_ms: 120000, reserved_gpu_ms: 60000 }, last_used_at_unix: 1792560000 }];
   const changes = [];
   await page.route("**/api/v1/**", async (route) => {
@@ -87,4 +87,10 @@ test("ordinary users cannot enable management outside their NAIM role", async ({
   await expect(page.getByRole("checkbox", { name: "Training: manage", exact: true })).toBeDisabled();
   await expect(page.getByRole("checkbox", { name: "Knowledge Vault: manage", exact: true })).toBeDisabled();
   await expect(page.getByRole("checkbox", { name: "Knowledge Vault: read", exact: true })).toBeEnabled();
+  for (const module of ["Node management", "Notification history"]) {
+    await expect(page.getByRole("checkbox", { name: `${module}: manage`, exact: true })).toBeDisabled();
+  }
+  for (const module of ["Chat with planes", "Delegated tasks"]) {
+    await expect(page.getByRole("checkbox", { name: `${module}: manage`, exact: true })).toBeEnabled();
+  }
 });

@@ -624,7 +624,8 @@ HttpResponse PlaneInteractionHttpService::HandleSkillCall(const RoutedRequest &r
 }
 
 // Background skill creation jobs: the owner reads and cancels its jobs; an
-// administrator reads and cancels all jobs of the plane.
+// administrator reads and cancels all jobs of the plane. An access key acts only
+// for its owner.
 HttpResponse PlaneInteractionHttpService::HandleJobs(
     const RoutedRequest &routed, bool cancel) const {
   const HttpRequest &request = routed.http();
@@ -660,6 +661,7 @@ HttpResponse PlaneInteractionHttpService::HandleJobs(
       return build_error(401, "unauthorized", RouteAccess::kPlaneCredentialMessage);
     }
     const bool administrator = authenticated->second.session_kind != "service" &&
+                               authenticated->second.session_kind != "mcp" &&
                                authenticated->first.role == "admin";
     const auto principal = ResolveInteractionRequestPrincipal(
         store, authenticated, plane_name, SubjectId(request));

@@ -14,7 +14,7 @@
 #include <utility>
 
 #include "naim/api/http/routed_request.h"
-#include "naim/api/mcp/mcp_http.h"
+#include "naim/api/mcp/mcp_tool_calls.h"
 #include "naim/api/model/model_library_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
@@ -198,21 +198,15 @@ class Fixture final {
 
   // The answer of models.delete over MCP: {"status_code", "data"} or an error.
   json McpDelete(const std::string& key, const std::string& request_id, const json& body) const {
-    HttpRequest request;
-    request.method = "POST";
-    request.path = "/api/v1/mcp/invoke";
-    request.headers["authorization"] = "Bearer " + key;
-    request.body = json{{"tool", "naim_apply"},
-                        {"operation", "models.delete"},
-                        {"request_id", request_id},
-                        {"arguments", {{"body", body}}}}
-                       .dump();
-    const auto response = naim::controller::HandleMcpRequest(
-        db, auth_, RoutedRequest(request),
-        [this](const HttpRequest& native) { return Dispatch(native); });
-    auto answer = json::parse(response->body);
+    naim::controller::McpToolCalls calls(
+        db, [this](const HttpRequest& native) { return Dispatch(native); });
+    const json arguments{{"operation", "models.delete"},
+                         {"request_id", request_id},
+                         {"arguments", {{"body", body}}}};
+    const auto response = calls.Run(calls.Authenticate(key), "naim_apply", arguments, "");
+    auto answer = json::parse(response.body);
     if (!answer.contains("status_code")) {
-      answer["status_code"] = response->status_code;
+      answer["status_code"] = response.status_code;
     }
     return answer;
   }

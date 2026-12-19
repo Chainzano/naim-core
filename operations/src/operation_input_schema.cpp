@@ -40,6 +40,20 @@ nlohmann::json OperationInputSchema::Of(const Operation& operation) {
           {"additionalProperties", false}};
 }
 
+nlohmann::json OperationInputSchema::ForMcp(const Operation& operation) {
+  auto offered = operation;
+  const auto hidden = [](const OperationField& field) { return !field.mcp; };
+  std::erase_if(offered.fields, hidden);
+  std::erase_if(offered.query, hidden);
+  auto schema = Of(offered);
+  for (const char* part : {"body", "query"}) {
+    if (schema["properties"].contains(part)) {
+      schema["properties"][part]["additionalProperties"] = false;
+    }
+  }
+  return schema;
+}
+
 std::vector<std::string> OperationInputSchema::PathArguments(const std::string& path) {
   std::vector<std::string> arguments;
   for (auto open = path.find('{'); open != std::string::npos; open = path.find('{', open + 1)) {
@@ -82,6 +96,9 @@ nlohmann::json OperationInputSchema::Query(const Operation& operation) {
 
 nlohmann::json OperationInputSchema::Field(const OperationField& field) {
   nlohmann::json schema{{"type", field.type}};
+  if (field.nullable) {
+    schema["type"] = nlohmann::json::array({field.type, "null"});
+  }
   if (!field.help.empty()) {
     schema["description"] = field.help;
   }

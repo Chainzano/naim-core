@@ -16,7 +16,7 @@ class RouteRecorder:
     )
 
     # Fields with a decision of the controller: the record has the value.
-    _DECISIONS = ("changed", "restart_required", "valid")
+    _DECISIONS = ("changed", "isError", "restart_required", "status_code", "valid")
     # A document with thousands of fields: its own test checks it.
     _DOCUMENTS = ("schema",)
 
@@ -56,11 +56,26 @@ class RouteRecorder:
                 value = value[int(key) if isinstance(value, list) else key]
             self.values[name] = str(value)
         record["shape"] = self._shape(answer)
-        if status >= 400 and isinstance(answer, dict):
-            record["error"] = {key: self._normalize(answer[key])
+        refusal = answer if status >= 400 else self._mcp_refusal(answer)
+        if isinstance(refusal, dict):
+            record["error"] = {key: self._normalize(refusal[key])
                                for key in ("status", "code", "message", "error")
-                               if key in answer}
+                               if key in refusal}
         return record
+
+    @staticmethod
+    def _mcp_refusal(answer):
+        """MCP sends the refusal of a tool call with the HTTP status 200."""
+        if not isinstance(answer, dict) or "jsonrpc" not in answer:
+            return None
+        result = answer.get("result", {})
+        if not result.get("isError"):
+            return answer if "error" in answer else None
+        refusal = result.get("structuredContent")
+        if refusal is None:
+            return {"message": result["content"][0]["text"]}
+        # The record has the inner status code of a module that answered.
+        return refusal if "code" in refusal else None
 
     def _expand(self, text):
         return re.sub(r"\{([a-z_]+)\}",

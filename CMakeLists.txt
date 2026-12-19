@@ -517,7 +517,7 @@ find_package(LibArchive REQUIRED)
 naim_configure_cef_support()
 
 # The built-in catalog and downloadable archive share the same maintained text.
-set(NAIM_MCP_SKILL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/runtime/mcp/skills/naim-mcp")
+set(NAIM_MCP_SKILL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/runtime/common/skills/naim-mcp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${NAIM_MCP_SKILL_ROOT}/SKILL.md"
   "${NAIM_MCP_SKILL_ROOT}/references/training.md")

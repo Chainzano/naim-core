@@ -479,6 +479,13 @@ bool AssignmentRepository::CompactCompletedProxyAssignmentPayload(int assignment
   return sqlite3_changes(db_) > 0;
 }
 
+void AssignmentRepository::AbandonProxyAssignment(int assignment_id,
+                                                  const std::string &reason) {
+  UpdateHostAssignmentStatus(assignment_id, HostAssignmentStatus::Superseded,
+                             reason);
+  CompactCompletedProxyAssignmentPayload(assignment_id);
+}
+
 bool AssignmentRepository::RetryFailedHostAssignment(
     int assignment_id, const std::string &status_message,
     const std::optional<std::string> &desired_state_json) {

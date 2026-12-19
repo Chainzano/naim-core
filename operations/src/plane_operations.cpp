@@ -8,7 +8,7 @@ namespace naim::operations {
 std::vector<OperationField> PlaneOperations::DesiredStateFields() {
   return {OperationField::Optional("desired_state_v2", "object",
                                    "The plane in the format of planes.schema. Without this field, "
-                                   "the body is the desired state."),
+                                   "the body is the desired state; MCP needs the field."),
           OperationField::Optional("desired_state", "object",
                                    "The plane in the old format. Not with desired_state_v2."),
           QueryFields::ArtifactsRoot()};
@@ -111,8 +111,7 @@ std::vector<Operation> PlaneOperations::List() {
        .path = "/api/v1/plane-editor/schema",
        .description = "Read the JSON Schema of desired_state_v2: fields, limits, defaults and "
                       "help. planes.validate also checks the rules between fields.",
-       .scopes = {"controller:read"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .scopes = {"controller:read"}},
       {.name = "planes.template",
        .module = "planes",
        .method = "GET",
@@ -120,8 +119,7 @@ std::vector<Operation> PlaneOperations::List() {
        .description = "Read the desired state for a new plane. The mode is llm or compute. The "
                       "answer names the fields that still need a value. The names with new-plane "
                       "and the node local-hostd are examples.",
-       .scopes = {"controller:read"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .scopes = {"controller:read"}},
       {.name = "planes.delete",
        .module = "planes",
        .method = "DELETE",
@@ -138,14 +136,13 @@ std::vector<Operation> PlaneOperations::List() {
        .body = true,
        .fields = DesiredStateFields(),
        .scopes = {"planes:write"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .mcp_exclusion = McpExclusion::kHiddenValues},
       {.name = "planes.state",
        .module = "planes",
        .method = "GET",
        .path = "/api/v1/state",
        .description = "Read the desired and the applied state of all planes.",
-       .scopes = {"controller:read"},
-       .mcp_exclusion = McpExclusion::kNoSchema},
+       .scopes = {"controller:read"}},
       {.name = "planes.service-tokens.issue",
        .module = "planes",
        .method = "POST",

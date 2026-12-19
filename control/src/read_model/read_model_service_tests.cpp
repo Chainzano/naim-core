@@ -283,8 +283,63 @@ void TestPlaneScopedHostObservationsPayloadFiltersForeignEntities() {
 
 }  // namespace
 
+// The rows of one node: work for a plane, a request with the answer for
+// another user, a vault and a request that ended.
+void TestHostAssignmentsPayloadOfEachKindOfRow() {
+  const auto db_path = MakeTempDbPath("host-assignments");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto add = [&](const std::string& type, const json& desired, const json& progress) {
+    naim::HostAssignment assignment;
+    assignment.node_name = "local-hostd";
+    assignment.plane_name = type + ":row";
+    assignment.max_attempts = 1;
+    assignment.assignment_type = type;
+    assignment.desired_state_json = desired.dump();
+    assignment.status = naim::HostAssignmentStatus::Pending;
+    store.EnqueueHostAssignments({assignment}, "test");
+    const auto claimed = store.ClaimNextHostAssignment("local-hostd");
+    Expect(claimed.has_value() && claimed->assignment_type == type, "claim the row " + type);
+    Expect(store.UpdateHostAssignmentProgress(claimed->id, progress.dump()),
+           "save the progress of " + type);
+    Expect(store.TransitionClaimedHostAssignment(claimed->id,
+                                                 naim::HostAssignmentStatus::Applied, "done"),
+           "end the row " + type);
+    return claimed->id;
+  };
+  add("apply-node-state", json::parse(naim::SerializeDesiredStateJson(BuildMixedObservedState())),
+      {{"phase", "done"}});
+  add("runtime-http-proxy", {{"target_port", 18080}, {"body", "private question"}},
+      {{"phase", "completed"},
+       {"response", {{"body", "private answer"}}},
+       {"stream", {{"chunks", {"private answer"}}}}});
+  add("knowledge-vault-apply", {{"service_id", "kv_default"}}, {{"phase", "started"}});
+  const int compacted = add("knowledge-vault-http-proxy", {{"path", "/v1/search"}},
+                            {{"response", {{"body", "private answer"}}}});
+  Expect(store.CompactCompletedProxyAssignmentPayload(compacted), "release the ended request");
+
+  const naim::controller::ControllerRuntimeSupportService runtime_support;
+  const auto payload =
+      naim::controller::ReadModelService(runtime_support).BuildHostAssignmentsPayload(
+          db_path, std::nullopt);
+  const auto& rows = payload.at("assignments");
+  Expect(rows.size() == 4, "the list has each kind of row");
+  Expect(payload.dump().find("private") == std::string::npos,
+         "the list shows no request or answer of a user");
+  for (const auto& row : rows) {
+    const bool plane_state = row.at("assignment_type") == "apply-node-state";
+    Expect(plane_state ? row.at("instance_count") ==
+                             static_cast<int>(BuildMixedObservedState().instances.size())
+                       : row.at("instance_count").is_null(),
+           "only work for a plane has instances");
+    Expect(row.at("progress").contains("phase") || row.at("id") == compacted,
+           "the list keeps the phase");
+  }
+}
+
 int read_model_service_tests() {
   TestPlaneScopedHostObservationsPayloadFiltersForeignEntities();
+  TestHostAssignmentsPayloadOfEachKindOfRow();
   return 0;
 
 }

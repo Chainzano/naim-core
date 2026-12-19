@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <exception>
 #include <optional>
+#include <stop_token>
 
 #include "naim/client/client_credentials.h"
 #include "naim/client/client_options.h"
@@ -35,6 +36,7 @@ class HttpTransport final {
     // nullptr: the request is not for a stream.
     EventHandler* handler = nullptr;
     std::chrono::milliseconds idle_timeout{0};
+    std::stop_token stop = {};
     std::string last_event = {};
     ClientResponse response = {};
     // Empty: the answer is not a stream, or not yet.

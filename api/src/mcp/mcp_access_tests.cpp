@@ -1,6 +1,7 @@
 #include "naim/api/http/controller_http_route_handlers.h"
 #include "naim/api/mcp/mcp_http.h"
 #include "naim/api/mcp/mcp_operations.h"
+#include "naim/api/mcp/mcp_tool_calls.h"
 #include "naim/operations/operation_input_schema.h"
 #include "naim/operations/operation_registry.h"
 #include "naim/control/auth/mcp_keys.h"
@@ -145,14 +146,15 @@ int mcp_access_tests() {
             .dump(),
         {}};
   };
-  const auto call = [&](Json body, const std::string &token = "") {
-    HttpRequest request;
-    request.method = "POST";
-    request.path = "/api/v1/mcp/invoke";
-    request.headers["authorization"] =
-        "Bearer " + (token.empty() ? secret : token);
-    request.body = body.dump();
-    return *HandleMcpRequest(database, auth, RoutedRequest(request), callback);
+  const auto run = [&](Json input, const std::string &token,
+                       const McpDispatch &dispatch) {
+    const std::string tool = input.at("tool");
+    input.erase("tool");
+    McpToolCalls calls(database, dispatch);
+    return calls.Run(calls.Authenticate(token), tool, input, "");
+  };
+  const auto call = [&](const Json &input, const std::string &token = "") {
+    return run(input, token.empty() ? secret : token, callback);
   };
   auto response = call({{"tool", "naim_read"},
                         {"operation", "models.list"},
@@ -186,10 +188,13 @@ int mcp_access_tests() {
   check(response.status_code == 200 &&
             response.body.find("knowledge.search") == std::string::npos,
         "discovery ignored permissions");
-  response = call({{"tool", "naim_read"}, {"operation", "models.list"}},
-                  "invalid-key");
-  check(response.status_code == 401 && dispatches == 1,
-        "invalid key reached a domain handler");
+  bool refused = false;
+  try {
+    call({{"tool", "naim_read"}, {"operation", "models.list"}}, "invalid-key");
+  } catch (const McpKeyAuthenticationError &) {
+    refused = true;
+  }
+  check(refused && dispatches == 1, "invalid key reached a domain handler");
   // A genuine local browser session is needed to manage keys; an API key cannot
   // issue keys.
   HttpRequest management;
@@ -251,8 +256,7 @@ int mcp_access_tests() {
   const auto recovery_request = McpOperationRequest(
       recover, {{"id", "run-one"},
                 {"action_id", "cleanup"},
-                {"body", {{"action", "new_attempt"}}},
-                {"query", {{"cursor", "latest"}, {"limit", "2"}}}});
+                {"body", {{"action", "new_attempt"}}}});
   check(recover_schema
                 .at("properties")
                 .at("body")
@@ -268,8 +272,11 @@ int mcp_access_tests() {
   check(recovery_request.path ==
             "/api/v1/training/runs/run-one/blocks/cleanup/recover",
         "recovery did not address the recorded graph block");
-  check(recovery_request.query_params.at("cursor") == "latest" &&
-            recovery_request.query_params.at("limit") == "2",
+  const auto progress_request = McpOperationRequest(
+      find_operation("training.events"),
+      {{"id", "job-one"}, {"query", {{"after", "7"}, {"limit", "2"}}}});
+  check(progress_request.query_params.at("after") == "7" &&
+            progress_request.query_params.at("limit") == "2",
         "operation query values were not retained");
   bool rejected = false;
   try {
@@ -387,15 +394,8 @@ int mcp_access_tests() {
   // Exercise the real Training route, including revision and receipt handling.
   ControllerRequestSupport training_support;
   TrainingService training(training_support);
-  const auto real_call = [&](const Json &body, const std::string &bearer = "") {
-    HttpRequest request;
-    request.method = "POST";
-    request.path = "/api/v1/mcp/invoke";
-    request.headers["authorization"] =
-        "Bearer " +
-        (bearer.empty() ? write_key.at("secret").get<std::string>() : bearer);
-    request.body = body.dump();
-    return *HandleMcpRequest(database, auth, RoutedRequest(request),
+  const auto real_call = [&](const Json &input, const std::string &bearer = "") {
+    return run(input, bearer.empty() ? write_key.at("secret") : Json(bearer),
         [&](const HttpRequest &domain) {
           const auto routed =
               TrainingHttpRouteHandler(training).TryHandle(

@@ -6,6 +6,7 @@
 
 #include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/auth/registration_invites.h"
+#include "naim/control/auth/service_account_name.h"
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/auth/training_operators.h"
 #include "naim/control/infra/controller_time_support.h"
@@ -35,14 +36,6 @@ std::string ReadRequiredFile(const std::filesystem::path &path) {
   return buffer.str();
 }
 
-bool ValidServiceAccountName(std::string_view value) {
-  return !value.empty() && value.size() <= 128 &&
-         std::ranges::all_of(value, [](unsigned char item) {
-           return std::isalnum(item) || item == '.' || item == '_' ||
-                  item == ':' || item == '-';
-         });
-}
-
 json NormalizeInstallationAccounts(const json &value) {
   if (!value.is_array() || value.empty() || value.size() > 16)
     throw std::runtime_error(
@@ -54,7 +47,7 @@ json NormalizeInstallationAccounts(const json &value) {
       throw std::runtime_error("accounts manifest entries must be objects");
     const auto name = entry.value("name", "");
     const auto plane_name = entry.value("plane_name", "");
-    if (!ValidServiceAccountName(name) || !names.insert(name).second)
+    if (!ServiceAccountName::IsValid(name) || !names.insert(name).second)
       throw std::runtime_error(
           "account names must be valid and unique in the manifest");
     const auto scopes = entry.value("scopes", json::array());
@@ -218,12 +211,9 @@ int ControllerApp::RunAccessKeyCommand() {
   const auto secret_file = cli_.secret_file();
   if (!scopes_text.has_value() || !secret_file.has_value())
     throw std::runtime_error("--scopes and --secret-file are required");
-  if (name->size() > 128 ||
-      !std::ranges::all_of(*name, [](unsigned char item) {
-        return std::isalnum(item) || item == '.' || item == '_' ||
-               item == ':' || item == '-';
-      }))
-    throw std::runtime_error("access key name contains unsupported characters");
+  if (!ServiceAccountName::IsValid(*name))
+    throw std::runtime_error("access key name contains unsupported characters "
+                             "or the prefix key- of the MCP keys");
   json scopes = json::array();
   std::istringstream input(*scopes_text);
   std::string scope;

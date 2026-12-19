@@ -11,6 +11,7 @@
 #include "naim/api/http/controller_http_route_handler.h"
 #include "naim/api/interaction/interaction_http_service.h"
 #include "naim/api/interaction/plane_interaction_http_service.h"
+#include "naim/api/mcp/mcp_endpoint.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/infra/controller_action.h"
 #include "naim/control/infra/controller_health_service.h"
@@ -77,6 +78,7 @@ class ControllerHttpRouter {
   AuthSupportService& auth_support_;
   PlaneInteractionHttpService plane_interaction_service_;
   ControllerHealthService& health_service_;
+  McpEndpoint mcp_endpoint_;
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers_;
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers_;
   Deps deps_;

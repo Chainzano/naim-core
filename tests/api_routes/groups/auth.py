@@ -1,7 +1,7 @@
 """Users, sessions, invites, login links, SSH keys, service accounts,
 installation grants and the user storage."""
 
-from route_step import Step, matrix
+from route_step import Step, matrix, nested
 
 PUBLIC_KEY = ("ssh-ed25519 "
               "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f test")
@@ -25,6 +25,10 @@ def steps():
     for path in ("", "/auth-log", "/unknown"):
         result += matrix("/api/v1/user-storage" + path)
     result += [
+        Step("body at the depth limit before the sign-in", "", "POST", "/api/v1/auth/login/begin",
+             nested(128)),
+        Step("body above the depth limit before the sign-in", "", "POST",
+             "/api/v1/auth/login/begin", nested(129)),
         Step("create invite", "admin", "POST", "/api/v1/auth/invites", {},
              capture={"invite": "invite/token", "invite_id": "invite/id"}),
         Step("look up invite", "", "GET", "/api/v1/auth/invite/{invite}"),

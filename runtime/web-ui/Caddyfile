@@ -16,17 +16,7 @@
       header_up X-Forwarded-Host {host}
     }
 
-    # A deployment without the MCP adapter does not set NAIM_MCP_UPSTREAM.
-    @mcp_off {
-      path /mcp
-      expression `{env.NAIM_MCP_UPSTREAM} == ""`
-    }
-    respond @mcp_off "MCP is not enabled on this NAIM installation" 503
-
-    @mcp path /mcp
-    reverse_proxy @mcp {$NAIM_MCP_UPSTREAM:naim-mcp:18085}
-
-    @api path /api/*
+    @api path /api/* /mcp
     reverse_proxy @api {$NAIM_CONTROLLER_UPSTREAM} {
       header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
       header_up X-Forwarded-Host {host}

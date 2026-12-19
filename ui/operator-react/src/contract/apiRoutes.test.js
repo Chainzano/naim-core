@@ -95,6 +95,11 @@ describe("the routes that the UI calls", () => {
     expect(known.filter(({ methods, path }) => !table.has(methods, path))).toEqual([]);
   });
 
+  it("shows an MCP address that the controller serves", () => {
+    expect(sources["/src/McpSettings.jsx"]).toContain('publicPath("/mcp")');
+    expect(table.has(["POST"], "/mcp")).toBe(true);
+  });
+
   it("needs each exception", () => {
     const paths = new Set(listed.map(({ path }) => path));
     const requestsOfPage = new Set(listed.map(({ methods, path }) => `${methods} ${path}`));

@@ -13,6 +13,7 @@
 #include "naim/api/auth/user_admin_http_service.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/control/auth/registration_invites.h"
+#include "naim/control/auth/service_account_name.h"
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/control/infra/public_link.h"
@@ -128,14 +129,6 @@ std::string NewServiceAccountToken() {
   return naim::controller::NewAccessKeySecret();
 }
 
-bool ValidServiceAccountName(std::string_view value) {
-  return !value.empty() && value.size() <= 128 &&
-         std::ranges::all_of(value, [](unsigned char item) {
-           return std::isalnum(item) || item == '.' || item == '_' ||
-                  item == ':' || item == '-';
-         });
-}
-
 std::optional<std::string> BearerToken(const HttpRequest &request) {
   const auto found = request.headers.find("authorization");
   if (found == request.headers.end() || !found->second.starts_with("Bearer "))
@@ -163,7 +156,8 @@ json NormalizeAccountManifest(const json &value,
     const auto name = support.trim(item.value("name", ""));
     const auto plane_name = support.trim(item.value("plane_name", ""));
     const auto scopes = item.value("scopes", json::array());
-    if (!ValidServiceAccountName(name) || !names.insert(name).second ||
+    if (!naim::controller::ServiceAccountName::IsValid(name) ||
+        !names.insert(name).second ||
         !scopes.is_array() || scopes.empty())
       throw std::invalid_argument("account names must be unique and scopes non-empty");
     std::set<std::string> unique_scopes;
@@ -592,7 +586,14 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
     const auto name = support_.trim(body.value("name", ""));
     const auto plane_name = support_.trim(body.value("plane_name", ""));
     const auto scopes = body.value("scopes", json::array());
-    if (!ValidServiceAccountName(name) || !scopes.is_array() || scopes.empty())
+    if (naim::controller::ServiceAccountName::IsMcpKey(name))
+      return support_.build_json_response(
+          400,
+          json{{"status", "reserved_service_account_name"},
+               {"message", "The prefix key- belongs to the MCP keys. Use another name."}},
+          {});
+    if (!naim::controller::ServiceAccountName::IsValid(name) ||
+        !scopes.is_array() || scopes.empty())
       return support_.build_json_response(
           400,
           json{{"status", "invalid_service_account"},
@@ -662,6 +663,14 @@ HttpResponse AuthHttpService::HandleServiceAccountRotate(
       return support_.build_json_response(
           405, json{{"status", "method_not_allowed"}}, {});
     }
+    if (naim::controller::ServiceAccountName::IsMcpKey(
+            store.LoadServiceAccountById(id)->name))
+      return support_.build_json_response(
+          403,
+          json{{"status", "mcp_key_owner_required"},
+               {"message", "This is an MCP key. Only its owner makes a new "
+                           "secret, with the operations of the MCP keys."}},
+          {});
     const auto token = NewServiceAccountToken();
     if (!store.RotateServiceAccount(id, naim::ComputeSha256Hex(token),
                                     support_.utc_now_sql_timestamp()))

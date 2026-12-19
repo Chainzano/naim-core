@@ -253,6 +253,7 @@ HttpResponse SendPlaneVoiceRequest(
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  store.AbandonProxyAssignment(assignment_id, "superseded after voice runtime proxy timeout");
   return BuildProxyErrorResponse(
       504,
       "voice_runtime_proxy_timeout",

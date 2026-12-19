@@ -21,6 +21,11 @@ class Step:
     stream: bool = False
 
 
+def nested(levels):
+    """A JSON body with lists in lists. The limit of the controller is 128 levels."""
+    return "[" * levels + "]" * levels
+
+
 def matrix(path, callers=CALLERS, methods=METHODS, stream=False):
     """Every method of `path` for each caller with an empty object, then an
     invalid body, a trailing slash and HEAD for the last caller."""

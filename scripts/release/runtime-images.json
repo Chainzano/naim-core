@@ -11,7 +11,6 @@
     "runtime/interaction/Dockerfile": "interaction-runtime",
     "runtime/knowledge/Dockerfile": "knowledge-runtime",
     "runtime/maglev-service/Dockerfile.in": "maglev-service",
-    "runtime/mcp/Dockerfile": "mcp",
     "runtime/skill-runner/Dockerfile": "skill-runner",
     "runtime/skills/Dockerfile": "skills-runtime",
     "runtime/training-deps/Dockerfile.in": "training-python-deps",

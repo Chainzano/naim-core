@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -93,6 +94,17 @@ std::string LauncherInstallService::NaimCliCommand(
          config_path.string() + "\n";
 }
 
+std::string LauncherInstallService::AddressList(
+    const LauncherCommandLine& command_line, const std::string& flag) {
+  auto list = command_line.FindFlagValue(flag).value_or("");
+  // A quotation mark, "%" or a line end changes the service file.
+  static const std::regex kAddresses(R"([A-Za-z0-9._:/\[\], -]*)");
+  if (!std::regex_match(list, kAddresses)) {
+    throw std::runtime_error("Use addresses with a comma between them for " + flag + ".");
+  }
+  return list;
+}
+
 InstallLayout LauncherInstallService::ParseLayout(
     const LauncherCommandLine& command_line) const {
   InstallLayout layout = install_layout_resolver_.DefaultInstallLayout();
@@ -132,6 +144,8 @@ void LauncherInstallService::InstallController(
   options.compose_mode =
       command_line.FindFlagValue("--compose-mode").value_or(options.compose_mode);
   options.node_name = command_line.FindFlagValue("--node").value_or(options.node_name);
+  options.mcp_allowed_hosts = AddressList(command_line, "--mcp-allowed-hosts");
+  options.mcp_allowed_origins = AddressList(command_line, "--mcp-allowed-origins");
   options.with_hostd = command_line.HasFlag("--with-hostd");
   options.with_connector = command_line.HasFlag("--with-connector");
   const std::string storage_root =
@@ -581,8 +595,14 @@ std::string LauncherInstallService::RenderControllerUnit(
   out << "Environment=NAIM_SERVICE_MODE=1\n";
   out << "Environment=NAIM_CONTROLLER_INTERNAL_HOST=" << options.internal_listen_host << "\n";
   out << "Environment=NAIM_CONTROLLER_INTERNAL_UPSTREAM=http://"
-      << options.internal_listen_host << ":" << options.listen_port << "\n\n";
-  out << "[Install]\n";
+      << options.internal_listen_host << ":" << options.listen_port << "\n";
+  if (!options.mcp_allowed_hosts.empty()) {
+    out << "Environment=\"NAIM_MCP_ALLOWED_HOSTS=" << options.mcp_allowed_hosts << "\"\n";
+  }
+  if (!options.mcp_allowed_origins.empty()) {
+    out << "Environment=\"NAIM_MCP_ALLOWED_ORIGINS=" << options.mcp_allowed_origins << "\"\n";
+  }
+  out << "\n[Install]\n";
   out << "WantedBy=" << (user_service ? "default.target" : "multi-user.target") << "\n";
   return out.str();
 }

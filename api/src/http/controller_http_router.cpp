@@ -132,6 +132,7 @@ ControllerHttpRouter::ControllerHttpRouter(
       plane_interaction_service_(db_path_, auth_support_, interaction_service,
                                  deps.build_json_response),
       health_service_(health_service),
+      mcp_endpoint_(db_path_),
       pre_auth_handlers_(std::move(pre_auth_handlers)),
       post_auth_handlers_(std::move(post_auth_handlers)),
       deps_(std::move(deps)) {}
@@ -239,9 +240,14 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   if (const auto response = PlaneSkillEgressGrantHttpService{}.TryHandle(
           db_path_, auth_support_, routed))
     return *response;
-  if (const auto mcp = HandleMcpRequest(db_path_, auth_support_, routed,
-          [this](const HttpRequest &operation) { return HandleRequest(operation); }))
-    return *mcp;
+  const McpDispatch dispatch = [this](const HttpRequest &operation) {
+    return HandleRequest(operation);
+  };
+  if (const auto response = mcp_endpoint_.TryHandle(routed, dispatch))
+    return *response;
+  if (const auto response =
+          HandleMcpRequest(db_path_, auth_support_, routed, dispatch))
+    return *response;
   static const RouteActions<bool> health_routes{{"health.check", true},
                                                 {"system.status", true}};
   if (health_routes.HasPath(routed)) {

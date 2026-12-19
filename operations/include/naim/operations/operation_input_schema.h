@@ -13,6 +13,9 @@ namespace naim::operations {
 class OperationInputSchema final {
  public:
   static nlohmann::json Of(const Operation& operation);
+  // The schema for an MCP client: without the fields that MCP does not offer,
+  // and "body" and "query" permit no other fields.
+  static nlohmann::json ForMcp(const Operation& operation);
   // The names of the arguments in a path, in their order. The rest of a path
   // has a "*" at its end.
   static std::vector<std::string> PathArguments(const std::string& path);

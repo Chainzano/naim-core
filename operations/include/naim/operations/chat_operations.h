@@ -12,8 +12,14 @@ class ChatOperations final {
   static std::vector<Operation> List();
 
  private:
-  // The most used fields of a chat completion.
+  // The fields of each chat completion.
   static std::vector<OperationField> ChatFields();
+  // How the model samples and reasons.
+  static std::vector<OperationField> GenerationFields();
+  // A chat completion that can use the history of a session.
+  static std::vector<OperationField> ConversationFields();
+  // The messages are the complete context.
+  static std::vector<OperationField> ProvidedContextFields();
 };
 
 }  // namespace naim::operations

@@ -40,6 +40,10 @@ class LauncherInstallService {
     const std::filesystem::path& hostd_private_key,
     const std::filesystem::path& hostd_public_key,
     const std::string& controller_fingerprint) const;
+  // The value of the flag for a service file. Throws for a character that the
+  // file cannot have.
+  static std::string AddressList(const LauncherCommandLine& command_line,
+                                 const std::string& flag);
   std::string RenderControllerUnit(
       const ControllerInstallOptions& options,
       const std::filesystem::path& config_path) const;
