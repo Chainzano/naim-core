@@ -1492,7 +1492,7 @@ test("an error opens a closed field of another step", async ({ page }) => {
     });
   });
   await page.getByRole("button", { name: "Create plane" }).click();
-  await expect(page.locator(".error-banner")).toContainText("A plane with this name already exists.");
+  await expect(page.getByText(/^A plane with this name already exists\./)).toBeVisible();
   expect(created.expected_generation).toBe(0);
 });
 
