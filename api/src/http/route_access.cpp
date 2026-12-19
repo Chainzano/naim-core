@@ -1,11 +1,11 @@
 #include "naim/api/http/route_access.h"
 
-#include "naim/api/http/route_actions.h"
+#include "naim/api/http/route_list.h"
 
 namespace naim::controller {
 
 RouteAccess::Check RouteAccess::Of(const RoutedRequest& request) {
-  static const RouteActions<Check> checks{
+  static const RouteList<Check> checks{
       {"system.nodes", Check::kNodeOperator},
       {"nodes.create", Check::kNodeOperator},
       {"nodes.peer-links", Check::kNodeOperator},

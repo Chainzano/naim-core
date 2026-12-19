@@ -671,6 +671,7 @@ std::optional<HttpResponse> HostdHttpService::HandleRequest(
     const naim::controller::RoutedRequest& request) const {
   static const naim::controller::RouteActions<Action> actions{
       {"node-agent.register", &HostdHttpService::HandleRegister},
+      {"system.nodes", &HostdHttpService::HandleHosts},
       {"nodes.create", &HostdHttpService::HandleHosts},
       {"nodes.peer-links", &HostdHttpService::HandlePeerLinks},
       {"node-agent.file-transfer.create", &HostdHttpService::HandleFileTransferTickets},

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "naim/api/http/route_actions.h"
+#include "naim/api/http/route_list.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
 #include "naim/api/office/plane_office_stream_request.h"
 #include "naim/control/interaction/interaction_dispatch_registry.h"
@@ -157,7 +158,7 @@ TelemetryStreamRequest ParseTelemetryStreamRequest(const HttpRequest& request) {
 ControllerHttpServer::ControllerHttpServer(Deps deps) : deps_(std::move(deps)) {}
 
 bool ControllerHttpServer::StopsWithClient(const RoutedRequest& request) {
-  static const RouteActions<bool> completion{{"chat.complete", true}};
+  static const RouteList<bool> completion{{"chat.complete", true}};
   if (completion.Find(request) != nullptr) {
     return InteractionDispatchRegistry::Instance().Find(request.Argument("id")) != nullptr ||
            request.http().headers.contains("x-naim-managed-inference");
@@ -750,8 +751,9 @@ int ControllerHttpServer::Serve(const Config& config) {
       static const RouteActions<Stream> streams{
           {"system.telemetry.stream", Stream::kTelemetry},
           {"events.stream", Stream::kEvents},
-          {"system.live.stream", Stream::kLive},
-          {"chat.stream", Stream::kInteraction}};
+          {"system.live.stream", Stream::kLive}};
+      // The chat handler refuses the path when this server does not stream.
+      static const RouteList<bool> chat_stream{{"chat.stream", true}};
       const RoutedRequest routed(request);
       const auto* stream = streams.Find(routed);
       const auto opens = [stream](Stream kind) { return stream != nullptr && *stream == kind; };
@@ -785,7 +787,7 @@ int ControllerHttpServer::Serve(const Config& config) {
         deps.stream_plane_office_sse(client_fd, db_path, request);
         return;
       }
-      if (deps.stream_plane_interaction_sse && opens(Stream::kInteraction)) {
+      if (deps.stream_plane_interaction_sse && chat_stream.Find(routed) != nullptr) {
         deps.stream_plane_interaction_sse(client_fd, db_path, request);
         return;
       }

@@ -75,12 +75,12 @@ std::optional<HttpResponse> TrainingRunStorageHttpService::TryHandle(
          return storage.CleanupStatus(caller, run_id, body);
        }},
   };
-  static const RouteActions<bool> cleanup{
+  static const RouteList<bool> cleanup{
       {"training.cleanup.plan", true},
       {"training.cleanup.execute", true},
       {"training.cleanup.status", true},
   };
-  static const RouteActions<bool> session_only{
+  static const RouteList<bool> session_only{
       {"training.storage.inspect", true},
       {"training.storage.release", true},
   };

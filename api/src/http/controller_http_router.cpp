@@ -49,8 +49,8 @@ std::optional<int> FindQueryInt(const HttpRequest &request,
 // The plane skill catalog and the package blobs of its skills: the reads of
 // the skills runtime replica.
 bool IsPlaneSkillsSyncRequest(const RoutedRequest &request) {
-  static const RouteActions<bool> catalog{{"planes.skills.list", true}};
-  static const RouteActions<bool> package{{"planes.skills.package", true}};
+  static const RouteList<bool> catalog{{"planes.skills.list", true}};
+  static const RouteList<bool> package{{"planes.skills.package", true}};
   if (catalog.Find(request) != nullptr) {
     return true;
   }
@@ -313,15 +313,15 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   if (check != RouteAccess::Check::kNone) {
     if (check == RouteAccess::Check::kKnowledgeVault) {
       // The routes that control the service. The others read or change its data.
-      static const RouteActions<bool> control_routes{
+      static const RouteList<bool> control_routes{
           {"knowledge.status", true}, {"knowledge.candidates", true},
           {"knowledge.elect", true},  {"knowledge.apply", true},
           {"knowledge.attach", true}, {"knowledge.stop", true}};
-      static const RouteActions<bool> reconcile_routes{
+      static const RouteList<bool> reconcile_routes{
           {"knowledge.elect", true},
           {"knowledge.apply", true},
           {"knowledge.attach", true}};
-      static const RouteActions<bool> plane_routes{
+      static const RouteList<bool> plane_routes{
           {"knowledge.plane.forward", true}};
       const std::string service_path =
           KnowledgeVaultHttpService::ServicePath(routed);
@@ -659,9 +659,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   }
   if (auto response = plane_interaction_service_.TryHandle(routed)) return *response;
   // The HTTP server answers GET of a stream before the router.
-  static const RouteActions<bool> streams{{"events.stream", true},
-                                          {"system.live.stream", true},
-                                          {"system.telemetry.stream", true}};
+  static const RouteList<bool> streams{{"events.stream", true},
+                                       {"system.live.stream", true},
+                                       {"system.telemetry.stream", true}};
   if (streams.HasPath(routed)) {
     return deps_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});

@@ -479,7 +479,7 @@ HttpResponse PlaneHttpService::HandleSkills(
     const std::string &db_path, const std::string &default_artifacts_root,
     const RoutedRequest &routed) const {
   const auto &request = routed.http();
-  static const naim::controller::RouteActions<SkillsAction> actions{
+  static const naim::controller::RouteList<SkillsAction> actions{
       {"planes.skills.list", SkillsAction::kList},
       {"planes.skills.package", SkillsAction::kPackage},
       {"planes.skills.read", SkillsAction::kRead},

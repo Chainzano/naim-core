@@ -41,7 +41,7 @@ std::string KnowledgeVaultHttpService::ServicePath(const RoutedRequest& request)
 }
 
 bool KnowledgeVaultHttpService::IsPlaneRequest(const RoutedRequest& request) {
-  static const RouteActions<bool> plane{{"knowledge.plane.forward", true}};
+  static const RouteList<bool> plane{{"knowledge.plane.forward", true}};
   return plane.HasPath(request);
 }
 

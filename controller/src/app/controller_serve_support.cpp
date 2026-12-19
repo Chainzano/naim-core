@@ -8,6 +8,7 @@
 #include <chrono>
 
 #include "naim/api/http/controller_listener_policy.h"
+#include "naim/api/http/route_list.h"
 #include "naim/api/interaction/interaction_http_executor_factory.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/interaction/interaction_conversation_service.h"
@@ -252,15 +253,16 @@ int ServeSkillsFactoryHttp(
   ControllerHttpServer server({
       [&](const HttpRequest& request) {
         const ControllerRequestContext::Scope scoped_request(request);
-        if (request.path == "/health" || request.path == "/api/v1/health") {
+        static const RouteList<bool> health{{"health.check", true}, {"system.status", true}};
+        const RoutedRequest routed(request);
+        if (health.HasPath(routed)) {
           return naim::controller::HttpMessageSupport::BuildJsonResponse(
               200,
               json{{"service", "naim-skills-factory"}, {"status", "ok"}},
               {});
         }
         if (const auto response =
-                skills_factory_http_service.HandleRequest(db_path, artifacts_root,
-                                                          RoutedRequest(request));
+                skills_factory_http_service.HandleRequest(db_path, artifacts_root, routed);
             response.has_value()) {
           return *response;
         }

@@ -52,7 +52,7 @@ std::optional<HttpResponse> TrainingBudgetHttpService::TryHandle(
        }},
   };
   // The answer to a wrong method, for each path.
-  static const RouteActions<const char*> refusals{
+  static const RouteList<const char*> refusals{
       {"training.budgets.list", "Use GET to list budgets or POST to create one."},
       {"training.budget.read", "Use GET to read the budget or PUT to increase its limit."},
       {"training.budget.history", "Use GET to read the experiment GPU allocations."},
