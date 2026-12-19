@@ -26,6 +26,7 @@ HttpCall RequestBuilder::Build(const ClientRequest& request) {
   }
   call.target += Query(request);
   call.body = Body(*operation, call.method, request);
+  call.timeout = request.timeout;
   return call;
 }
 

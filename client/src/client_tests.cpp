@@ -281,6 +281,15 @@ void TestErrorsHaveNoCredential() {
   });
   ExpectError(Client(slow.Address(), key, {.timeout = std::chrono::milliseconds(100)}), list,
               "Timeout");
+  // The shorter limit applies.
+  auto limited = list;
+  limited.timeout = std::chrono::milliseconds(100);
+  ExpectError(Client(slow.Address(), key), limited, "Timeout");
+  ExpectError(Client(slow.Address(), key, {.timeout = std::chrono::seconds(60)}), limited,
+              "Timeout");
+  limited.timeout = std::chrono::seconds(60);
+  ExpectError(Client(slow.Address(), key, {.timeout = std::chrono::milliseconds(100)}), limited,
+              "Timeout");
 }
 
 void TestWrongCredentials() {

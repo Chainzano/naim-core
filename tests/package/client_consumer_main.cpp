@@ -2,10 +2,16 @@
 
 #include "naim/client/client.h"
 #include "naim/client/client_request_error.h"
+#include "naim/client/sha256.h"
 
 int main() {
   const naim::client::Client client("https://controller.invalid",
                                     naim::client::ClientCredentials::AccessKey("test"));
+  // It needs OpenSSL.
+  if (!naim::client::Sha256::Of("").starts_with("e3b0c442")) {
+    std::cerr << "installed Naim::Client has a wrong hash\n";
+    return 1;
+  }
   try {
     client.Call({.operation = "planes.get"});
   } catch (const naim::client::ClientRequestError& error) {

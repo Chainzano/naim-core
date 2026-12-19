@@ -138,6 +138,7 @@ int client_tests();
 int client_request_builder_tests();
 int client_stream_tests();
 int event_stream_parser_tests();
+int file_upload_tests();
 int self_connection_tests();
 int controller_listener_policy_tests();
 int controller_knowledge_maintenance_service_tests();
@@ -379,6 +380,7 @@ int main(int argc, char** argv) {
         {"client_request_builder_tests", client_request_builder_tests},
         {"client_stream_tests", client_stream_tests},
         {"event_stream_parser_tests", event_stream_parser_tests},
+        {"file_upload_tests", file_upload_tests},
         {"self_connection_tests", self_connection_tests},
         {"controller_http_server_support_tests",
          controller_http_server_support_tests},
@@ -512,6 +514,7 @@ int main(int argc, char** argv) {
     client_request_builder_tests();
     client_stream_tests();
     event_stream_parser_tests();
+    file_upload_tests();
     self_connection_tests();
     controller_listener_policy_tests();
     controller_knowledge_maintenance_service_tests();

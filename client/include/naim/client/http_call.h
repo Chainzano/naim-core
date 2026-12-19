@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -12,6 +13,7 @@ struct HttpCall {
   std::string target;
   // JSON text.
   std::optional<std::string> body = std::nullopt;
+  std::optional<std::chrono::milliseconds> timeout = std::nullopt;
 };
 
 }  // namespace naim::client
