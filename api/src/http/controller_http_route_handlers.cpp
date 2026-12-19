@@ -18,7 +18,7 @@ std::optional<HttpResponse> AuthHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
     const RoutedRequest& request) const {
-  return service_.HandleRequest(db_path, request.http());
+  return service_.HandleRequest(db_path, request);
 }
 
 
@@ -28,7 +28,7 @@ std::optional<HttpResponse> HostdHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
     const RoutedRequest& request) const {
-  return service_.HandleRequest(db_path, request.http());
+  return service_.HandleRequest(db_path, request);
 }
 
 
@@ -163,25 +163,7 @@ CommunicationServiceHandler::TryHandle(const std::string &db_path,
                                        const std::string &/*default_artifacts_root*/,
                                        const RoutedRequest& request) const
 {
-  return service_.HandleRequest(db_path, request.http());
-}
-
-CommunicationServiceHandlerPreAuth::CommunicationServiceHandlerPreAuth(
-  CommunicationHttpService &service)
-  : service_(service) {
-
-}
-
-std::optional<HttpResponse>
-CommunicationServiceHandlerPreAuth::TryHandle(const std::string &db_path,
-                                       const std::string &/*default_artifacts_root*/,
-                                       const RoutedRequest& request) const
-{
-  if (request.http().path.starts_with("/api/v1/delegation")) {
-    return service_.HandleRequest(db_path, request.http());
-  }
-
-  return std::nullopt;
+  return service_.HandleRequest(db_path, request);
 }
 
 }  // namespace naim::controller

@@ -30,11 +30,22 @@ class RouteActions final {
   // nullptr: this handler does not have the route.
   const Action* Find(const RoutedRequest& request) const { return Find(request.route()); }
 
-  // true: this handler has the path, possibly with other methods.
-  bool HasPath(const RoutedRequest& request) const {
-    return std::ranges::any_of(request.path_routes(),
-                               [&](const auto* route) { return Find(route) != nullptr; });
+  // The action of the path for a handler that refuses a wrong method itself, for
+  // example after it checks the caller. nullptr: not a path of this handler.
+  const Action* FindPath(const RoutedRequest& request) const {
+    if (const auto* action = Find(request)) {
+      return action;
+    }
+    for (const auto* route : request.path_routes()) {
+      if (const auto* action = Find(route)) {
+        return action;
+      }
+    }
+    return nullptr;
   }
+
+  // true: this handler has the path, possibly with other methods.
+  bool HasPath(const RoutedRequest& request) const { return FindPath(request) != nullptr; }
 
  private:
   const Action* Find(const operations::Route* route) const {

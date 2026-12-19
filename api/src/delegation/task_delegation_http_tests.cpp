@@ -80,7 +80,7 @@ int task_delegation_http_tests() {
     request.body = body.dump();
     request.headers = {{"x-naim-session-token", session},
                        {"content-type", "application/json"}};
-    const auto response = http.Handle(request);
+    const auto response = http.Handle(RoutedRequest(request));
     check(response.has_value(), "task route did not match");
     return *response;
   };

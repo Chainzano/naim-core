@@ -3,17 +3,14 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
-#include <string_view>
-#include <vector>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/control/auth/registration_invites.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
 
 namespace {
-
-constexpr std::string_view kUsersPath = "/api/v1/auth/users";
 
 json NullableText(const std::string &value) {
   return value.empty() ? json(nullptr) : json(value);
@@ -50,21 +47,6 @@ std::optional<int> ParseId(const std::string &value) {
   return std::stoi(value);
 }
 
-std::vector<std::string> SplitPath(const std::string &value) {
-  std::vector<std::string> parts;
-  std::size_t start = 0;
-  while (start <= value.size()) {
-    const auto slash = value.find('/', start);
-    const auto end = slash == std::string::npos ? value.size() : slash;
-    parts.push_back(value.substr(start, end - start));
-    if (slash == std::string::npos) {
-      break;
-    }
-    start = slash + 1;
-  }
-  return parts;
-}
-
 }  // namespace
 
 UserAdminHttpService::UserAdminHttpService(const AuthHttpSupport &support)
@@ -72,11 +54,23 @@ UserAdminHttpService::UserAdminHttpService(const AuthHttpSupport &support)
 
 std::optional<HttpResponse>
 UserAdminHttpService::HandleRequest(const std::string &db_path,
-                                    const HttpRequest &request) const {
-  const std::string &path = request.path;
-  if (path != kUsersPath && !path.starts_with(std::string(kUsersPath) + "/")) {
+                                    const naim::controller::RoutedRequest &routed) const {
+  static const naim::controller::RouteActions<Resource> resources{
+      {"access.users.list", Resource::kUsers},
+      {"access.users.read", Resource::kUser},
+      {"access.users.update", Resource::kUser},
+      {"access.users.sessions", Resource::kSessions},
+      {"access.users.sessions.revoke", Resource::kSessions},
+      {"access.users.sessions.revoke-all", Resource::kSessions},
+      {"access.users.passkeys", Resource::kPasskeys},
+      {"access.users.passkeys.delete", Resource::kPasskeys},
+      {"access.users.recover", Resource::kRecovery},
+  };
+  const auto *resource = resources.FindPath(routed);
+  if (resource == nullptr) {
     return std::nullopt;
   }
+  const HttpRequest &request = routed.http();
   const auto respond = [&](int status, const json &payload) {
     return support_.build_json_response(status, payload,
                                         {{"Cache-Control", "no-store"}});
@@ -116,7 +110,7 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
            store.LoadActiveAuthSessionsForUser(user.id).size()}};
     };
 
-    if (path == kUsersPath) {
+    if (*resource == Resource::kUsers) {
       if (request.method != "GET") {
         return respond(405, {{"status", "method_not_allowed"}});
       }
@@ -127,21 +121,15 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
       return respond(200, {{"items", std::move(items)}});
     }
 
-    const auto parts = SplitPath(path.substr(kUsersPath.size() + 1));
-    const auto user_id = ParseId(parts.front());
+    const auto user_id = ParseId(routed.Argument("id"));
     const auto user = user_id.has_value() ? store.LoadUserById(*user_id)
                                           : std::nullopt;
     if (!user.has_value()) {
       return respond(404, {{"status", "not_found"}, {"message", "user not found"}});
     }
-    const std::string resource = parts.size() > 1 ? parts.at(1) : "";
-    const std::string item = parts.size() > 2 ? parts.at(2) : "";
-    if (parts.size() > 3 || (parts.size() == 3 && item.empty())) {
-      return respond(404, {{"status", "not_found"}});
-    }
     const std::string now = support_.utc_now_sql_timestamp();
 
-    if (resource.empty()) {
+    if (*resource == Resource::kUser) {
       if (request.method == "GET") {
         return respond(200, {{"user", user_payload(*user)}});
       }
@@ -187,8 +175,9 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
       return respond(200, {{"user", user_payload(*store.LoadUserById(user->id))}});
     }
 
-    if (resource == "sessions") {
-      if (item.empty() && request.method == "GET") {
+    if (*resource == Resource::kSessions) {
+      const bool has_item = routed.arguments().contains("session_id");
+      if (!has_item && request.method == "GET") {
         json items = json::array();
         for (const auto &active : store.LoadActiveAuthSessionsForUser(user->id)) {
           items.push_back(SessionPayload(active));
@@ -198,22 +187,23 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
       if (request.method != "DELETE") {
         return respond(405, {{"status", "method_not_allowed"}});
       }
-      if (item.empty()) {
+      if (!has_item) {
         const int revoked = store.RevokeAuthSessionsForUser(user->id, now);
         audit("user.sessions.revoke", user->id, {{"revoked", revoked}});
         return respond(200, {{"revoked", revoked}});
       }
-      const auto target = store.LoadActiveAuthSession(item);
+      const auto target = store.LoadActiveAuthSession(routed.Argument("session_id"));
       if (!target.has_value() || target->user_id != user->id ||
-          !store.RevokeAuthSession(item, now)) {
+          !store.RevokeAuthSession(target->token_hash, now)) {
         return respond(404, {{"status", "not_found"}, {"message", "session not found"}});
       }
       audit("user.sessions.revoke", user->id, {{"revoked", 1}});
       return respond(200, {{"revoked", 1}});
     }
 
-    if (resource == "passkeys") {
-      if (item.empty() && request.method == "GET") {
+    if (*resource == Resource::kPasskeys) {
+      const bool has_item = routed.arguments().contains("passkey_id");
+      if (!has_item && request.method == "GET") {
         json items = json::array();
         for (const auto &credential :
              store.LoadWebAuthnCredentialsForUser(user->id)) {
@@ -221,10 +211,10 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
         }
         return respond(200, {{"items", std::move(items)}});
       }
-      if (item.empty() || request.method != "DELETE") {
+      if (!has_item || request.method != "DELETE") {
         return respond(405, {{"status", "method_not_allowed"}});
       }
-      const auto passkey_id = ParseId(item);
+      const auto passkey_id = ParseId(routed.Argument("passkey_id"));
       if (!passkey_id.has_value() ||
           !store.DeleteWebAuthnCredential(user->id, *passkey_id)) {
         return respond(404, {{"status", "not_found"}, {"message", "passkey not found"}});
@@ -233,28 +223,25 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
       return respond(200, {{"deleted", true}});
     }
 
-    if (resource == "recovery-invite" && item.empty()) {
-      if (request.method != "POST") {
-        return respond(405, {{"status", "method_not_allowed"}});
-      }
-      if (user->disabled) {
-        return respond(409, {{"status", "user_disabled"},
-                             {"message", "enable the user before account recovery"}});
-      }
-      const std::string token = naim::controller::NewRegistrationInviteToken();
-      const auto invite = store.CreateRegistrationInvite(
-          actor_id, naim::ComputeSha256Hex(token),
-          support_.sql_timestamp_after_seconds(
-              naim::controller::kRegistrationInviteLifetimeSeconds),
-          user->id);
-      audit("user.recovery_invite.create", user->id, {{"invite_id", invite.id}});
-      json payload = support_.build_invite_payload(invite);
-      payload["token"] = token;
-      payload["registration_url"] = support_.build_registration_url(request, token);
-      return respond(200, {{"invite", std::move(payload)},
-                           {"token_visible_once", true}});
+    if (request.method != "POST") {
+      return respond(405, {{"status", "method_not_allowed"}});
     }
-    return respond(404, {{"status", "not_found"}});
+    if (user->disabled) {
+      return respond(409, {{"status", "user_disabled"},
+                           {"message", "enable the user before account recovery"}});
+    }
+    const std::string token = naim::controller::NewRegistrationInviteToken();
+    const auto invite = store.CreateRegistrationInvite(
+        actor_id, naim::ComputeSha256Hex(token),
+        support_.sql_timestamp_after_seconds(
+            naim::controller::kRegistrationInviteLifetimeSeconds),
+        user->id);
+    audit("user.recovery_invite.create", user->id, {{"invite_id", invite.id}});
+    json payload = support_.build_invite_payload(invite);
+    payload["token"] = token;
+    payload["registration_url"] = support_.build_registration_url(request, token);
+    return respond(200, {{"invite", std::move(payload)},
+                         {"token_visible_once", true}});
   } catch (const json::exception &error) {
     return respond(400, {{"status", "bad_request"}, {"message", error.what()}});
   } catch (const std::exception &error) {

@@ -1328,7 +1328,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
 
 HttpResponse ControllerHttpRouter::MissingCredentialResponse(
     naim::ControllerStore &store, const HttpRequest &request) const {
-  if (auth_support_.HasActiveAccessKey(store, naim::controller::AuthRequestCredentials::From(request))) {
+  if (!IsSessionOnlyPath(request.path) &&
+      auth_support_.HasActiveAccessKey(store, naim::controller::AuthRequestCredentials::From(request))) {
     return deps_.build_json_response(
         403,
         json{{"status", "forbidden"},
@@ -1478,7 +1479,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
       return *response;
     }
   }
-  if (auto response = HandleEmailRequest(db_path_, auth_support_, request)) return *response;
+  if (auto response = HandleEmailRequest(db_path_, auth_support_, routed)) return *response;
   if (request.method == "GET" && ui_root_.has_value()) {
     if (const auto static_path =
             deps_.resolve_ui_request_path(*ui_root_, request.path);
@@ -1496,8 +1497,6 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   }
   if (ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/") &&
       request.path != "/api/v1/health" &&
-      !ControllerHttpServerSupport::StartsWithPath(request.path,
-                                                   "/api/v1/auth/") &&
       !ControllerHttpServerSupport::StartsWithPath(request.path,
                                                    "/api/v1/hostd/")) {
     if (IsKnowledgeVaultRequest(request.path)) {

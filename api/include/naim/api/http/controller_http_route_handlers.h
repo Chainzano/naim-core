@@ -166,17 +166,4 @@ private:
   CommunicationHttpService& service_;
 };
 
-class CommunicationServiceHandlerPreAuth final : public IControllerHttpRouteHandler {
-public:
-  explicit CommunicationServiceHandlerPreAuth(CommunicationHttpService& service);
-  std::optional<HttpResponse> TryHandle(
-    const std::string& db_path,
-    const std::string& default_artifacts_root,
-    const RoutedRequest& request) const override;
-
-
-private:
-  CommunicationHttpService& service_;
-};
-
 }  // namespace naim::controller

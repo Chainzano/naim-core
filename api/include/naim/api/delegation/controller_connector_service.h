@@ -11,7 +11,7 @@ public:
   void run() {}
   void Shutdown() { tasks_.Shutdown(); }
   void SetLocalRequest(TaskDelegationHttp::LocalRequest request);
-  std::optional<HttpResponse> HandleRequest(const HttpRequest &request);
+  std::optional<HttpResponse> HandleRequest(const RoutedRequest &request);
 
 private:
   TaskDelegationHttp tasks_;

@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/host/hostd_http_support.h"
+#include "naim/api/http/routed_request.h"
 #include "naim/control/host/host_registry_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -16,9 +17,15 @@ class HostdHttpService {
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
-      const HttpRequest& request) const;
+      const naim::controller::RoutedRequest& request) const;
 
  private:
+  using Action = HttpResponse (HostdHttpService::*)(const std::string& db_path,
+                                                    const HttpRequest& request) const;
+  // An action that reads arguments of the path.
+  using RoutedAction = HttpResponse (HostdHttpService::*)(
+      const std::string& db_path, const naim::controller::RoutedRequest& routed) const;
+
   HttpResponse HandleRegister(
       const std::string& db_path,
       const HttpRequest& request) const;
@@ -51,9 +58,21 @@ class HostdHttpService {
   HttpResponse HandleFileUploadTicketValidate(
       const std::string& db_path,
       const HttpRequest& request) const;
-  HttpResponse HandleHostPath(
+  HttpResponse HandleHostRevoke(
       const std::string& db_path,
-      const HttpRequest& request) const;
+      const naim::controller::RoutedRequest& routed) const;
+  HttpResponse HandleHostRotateKey(
+      const std::string& db_path,
+      const naim::controller::RoutedRequest& routed) const;
+  HttpResponse HandleHostResetOnboarding(
+      const std::string& db_path,
+      const naim::controller::RoutedRequest& routed) const;
+  HttpResponse HandleHostStorageRole(
+      const std::string& db_path,
+      const naim::controller::RoutedRequest& routed) const;
+  HttpResponse HandleHostPool(
+      const std::string& db_path,
+      const naim::controller::RoutedRequest& routed) const;
   HttpResponse HandleSessionOpen(
       const std::string& db_path,
       const HttpRequest& request) const;
@@ -65,7 +84,7 @@ class HostdHttpService {
       const HttpRequest& request) const;
   HttpResponse HandleAssignmentAction(
       const std::string& db_path,
-      const HttpRequest& request) const;
+      const naim::controller::RoutedRequest& routed) const;
   HttpResponse HandleModelArtifactChunkRequest(
       const std::string& db_path,
       const HttpRequest& request) const;

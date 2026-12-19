@@ -8,7 +8,7 @@ CommunicationHttpService::CommunicationHttpService(
 
 std::optional<HttpResponse>
 CommunicationHttpService::HandleRequest(const std::string &,
-                                        const HttpRequest &request) const {
+                                        const RoutedRequest &request) const {
   return connector_.HandleRequest(request);
 }
 } // namespace naim::controller

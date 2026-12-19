@@ -22,6 +22,10 @@ const std::vector<const operations::Route*>& RoutedRequest::path_routes() const 
   return path_routes_;
 }
 
+const std::map<std::string, std::string>& RoutedRequest::arguments() const {
+  return arguments_;
+}
+
 const std::string& RoutedRequest::Argument(const std::string& name) const {
   const auto found = arguments_.find(name);
   if (found == arguments_.end()) {

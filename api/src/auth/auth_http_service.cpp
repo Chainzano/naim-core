@@ -9,6 +9,7 @@
 
 #include "naim/api/auth/login_link_http_service.h"
 #include "naim/api/auth/user_admin_http_service.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/control/auth/registration_invites.h"
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/infra/controller_time_support.h"
@@ -34,10 +35,6 @@ bool ParseOptionalBooleanField(const json &body, const char *key,
     throw std::invalid_argument(std::string(key) + " must be a boolean");
   }
   return body.at(key).get<bool>();
-}
-
-bool StartsWithPathPrefix(const std::string &path, const std::string &prefix) {
-  return path.rfind(prefix, 0) == 0;
 }
 
 std::string FormatAuthApiUtcTimestamp(const std::string &value) {
@@ -239,116 +236,59 @@ AuthHttpService::AuthHttpService(AuthHttpSupport support)
 
 std::optional<HttpResponse>
 AuthHttpService::HandleRequest(const std::string &db_path,
-                               const HttpRequest &request) const {
-  const bool user_storage_route =
-      request.path == "/api/v1/user-storage" ||
-      StartsWithPathPrefix(request.path, "/api/v1/user-storage/");
-  if (!user_storage_route &&
-      !StartsWithPathPrefix(request.path, "/api/v1/auth/")) {
-    return std::nullopt;
-  }
-  if (auto restricted =
-          LoginLinkHttpService(support_).RestrictLinkSession(db_path, request)) {
+                               const naim::controller::RoutedRequest &request) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"access.state", &AuthHttpService::HandleState},
+      {"access.me", &AuthHttpService::HandleMe},
+      {"access.key.status", &AuthHttpService::HandleServiceAccountStatus},
+      {"access.logout", &AuthHttpService::HandleLogout},
+      {"sign-in.bootstrap.begin", &AuthHttpService::HandleBootstrapBegin},
+      {"sign-in.bootstrap.finish", &AuthHttpService::HandleBootstrapFinish},
+      {"sign-in.login.begin", &AuthHttpService::HandleLoginBegin},
+      {"sign-in.login.finish", &AuthHttpService::HandleLoginFinish},
+      {"sign-in.register.begin", &AuthHttpService::HandleRegisterBegin},
+      {"sign-in.register.finish", &AuthHttpService::HandleRegisterFinish},
+      {"access.invites.list", &AuthHttpService::HandleInvites},
+      {"access.invites.create", &AuthHttpService::HandleInvites},
+      {"access.ssh-keys.list", &AuthHttpService::HandleSshKeys},
+      {"access.ssh-keys.add", &AuthHttpService::HandleSshKeys},
+      {"sign-in.ssh.challenge", &AuthHttpService::HandleSshChallenge},
+      {"sign-in.ssh.verify", &AuthHttpService::HandleSshVerify},
+      {"keys.access.list", &AuthHttpService::HandleServiceAccounts},
+      {"keys.access.create", &AuthHttpService::HandleServiceAccounts},
+      {"installer.grant.exchange", &AuthHttpService::HandleInstallationGrantExchange},
+      {"keys.grants.audit", &AuthHttpService::HandleInstallationGrantAudit},
+      {"keys.grants.list", &AuthHttpService::HandleInstallationGrants},
+      {"keys.grants.create", &AuthHttpService::HandleInstallationGrants},
+      {"access.connections.list", &AuthHttpService::HandleUserStorage},
+      {"access.connections.create", &AuthHttpService::HandleUserStorage},
+      {"access.connections.log", &AuthHttpService::HandleUserStorageAuthLog},
+  };
+  static const naim::controller::RouteActions<ItemAction> item_actions{
+      {"sign-in.invite", &AuthHttpService::HandleInviteLookup},
+      {"access.invites.revoke", &AuthHttpService::HandleInviteDelete},
+      {"access.ssh-keys.delete", &AuthHttpService::HandleSshKeyDelete},
+      {"keys.access.rotate", &AuthHttpService::HandleServiceAccountRotate},
+      {"keys.access.revoke", &AuthHttpService::HandleServiceAccountRevoke},
+      {"installer.grant.acknowledge", &AuthHttpService::HandleInstallationGrantAck},
+      {"keys.grants.revoke", &AuthHttpService::HandleInstallationGrantRevoke},
+      {"access.connections.update", &AuthHttpService::HandleUserStorageItem},
+      {"access.connections.revoke", &AuthHttpService::HandleUserStorageItem},
+  };
+  const LoginLinkHttpService login_links(support_);
+  if (auto restricted = login_links.RestrictLinkSession(db_path, request)) {
     return restricted;
   }
-  if (request.path == "/api/v1/user-storage") {
-    return HandleUserStorage(db_path, request);
-  }
-  if (request.path == "/api/v1/user-storage/auth-log") {
-    return HandleUserStorageAuthLog(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/user-storage/")) {
-    return HandleUserStorageItem(
-        db_path, request,
-        request.path.substr(std::string("/api/v1/user-storage/").size()));
-  }
-  if (!StartsWithPathPrefix(request.path, "/api/v1/auth/")) {
-    return std::nullopt;
-  }
-  if (auto response =
-          LoginLinkHttpService(support_).HandleRequest(db_path, request)) {
+  if (auto response = login_links.HandleRequest(db_path, request)) {
     return response;
   }
-  if (request.path == "/api/v1/auth/state") {
-    return HandleState(db_path, request);
+  if (const auto *action = actions.FindPath(request)) {
+    return (this->**action)(db_path, request.http());
   }
-  if (request.path == "/api/v1/auth/me") {
-    return HandleMe(db_path, request);
+  if (const auto *action = item_actions.FindPath(request)) {
+    return (this->**action)(db_path, request.http(), request.arguments().begin()->second);
   }
-  if (request.path == "/api/v1/auth/service-account/status") {
-    return HandleServiceAccountStatus(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/logout") {
-    return HandleLogout(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/bootstrap/begin") {
-    return HandleBootstrapBegin(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/bootstrap/finish") {
-    return HandleBootstrapFinish(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/login/begin") {
-    return HandleLoginBegin(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/login/finish") {
-    return HandleLoginFinish(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/auth/invite/")) {
-    return HandleInviteLookup(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/register/begin") {
-    return HandleRegisterBegin(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/register/finish") {
-    return HandleRegisterFinish(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/invites") {
-    return HandleInvites(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/auth/invites/")) {
-    return HandleInviteDelete(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/ssh-keys") {
-    return HandleSshKeys(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/auth/ssh-keys/")) {
-    return HandleSshKeyDelete(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/ssh/challenge") {
-    return HandleSshChallenge(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/ssh/verify") {
-    return HandleSshVerify(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/service-accounts") {
-    return HandleServiceAccounts(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/auth/service-accounts/")) {
-    return HandleServiceAccountItem(
-        db_path, request,
-        request.path.substr(
-            std::string("/api/v1/auth/service-accounts/").size()));
-  }
-  if (request.path == "/api/v1/auth/installation-grants/exchange") {
-    return HandleInstallationGrantExchange(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/installation-grants/audit") {
-    return HandleInstallationGrantAudit(db_path, request);
-  }
-  if (request.path == "/api/v1/auth/installation-grants") {
-    return HandleInstallationGrants(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/auth/installation-grants/")) {
-    return HandleInstallationGrantItem(
-        db_path, request,
-        request.path.substr(
-            std::string("/api/v1/auth/installation-grants/").size()));
-  }
-  if (auto response =
-          UserAdminHttpService(support_).HandleRequest(db_path, request)) {
-    return response;
-  }
-  return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+  return UserAdminHttpService(support_).HandleRequest(db_path, request);
 }
 
 HttpResponse AuthHttpService::HandleInstallationGrants(
@@ -510,56 +450,66 @@ HttpResponse AuthHttpService::HandleInstallationGrantExchange(
   }
 }
 
-HttpResponse AuthHttpService::HandleInstallationGrantItem(
+HttpResponse AuthHttpService::HandleInstallationGrantAck(
     const std::string &db_path, const HttpRequest &request,
-    const std::string &grant_path) const {
+    const std::string &id) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto slash = grant_path.find('/');
-    const auto id = grant_path.substr(0, slash);
-    const auto action = slash == std::string::npos ? "" : grant_path.substr(slash + 1);
-    if (id.empty())
-      return support_.build_json_response(404, {{"status", "not_found"}}, {});
-    if (request.method == "POST" && action == "ack") {
-      const auto token = BearerToken(request);
-      const auto grant = token.has_value()
-                             ? store.LoadActiveInstallationGrantByTokenHash(
-                                   naim::ComputeSha256Hex(*token))
-                             : std::nullopt;
-      const auto receipt = ParseJsonBody(request).value("receipt", "");
-      const auto receipt_hash = naim::ComputeSha256Hex(receipt);
-      if (!grant.has_value() || grant->id != id || receipt.empty() ||
-          grant->receipt_hash != receipt_hash) {
-        RecordGrantAudit(store, "installation_grant.ack", "failure", 0, id,
-                         request, {{"reason", "invalid_grant_or_receipt"}});
-        return support_.build_json_response(403, {{"status", "grant_ack_failed"}}, {});
-      }
-      const auto now = support_.utc_now_sql_timestamp();
-      for (const auto &account_manifest :
-           json::parse(grant->account_manifest_json)) {
-        const auto scopes = account_manifest.value("scopes", json::array());
-        if (std::find(scopes.begin(), scopes.end(), "installation:reconcile") ==
-            scopes.end())
-          continue;
-        const auto account = store.LoadServiceAccountByName(
-            account_manifest.value("name", ""));
-        if (account.has_value() && account->revoked_at.empty())
-          (void)store.RevokeServiceAccount(account->id, now);
-      }
-      if (!store.AcknowledgeInstallationGrant(id, receipt_hash, now)) {
-        RecordGrantAudit(store, "installation_grant.ack", "failure", 0, id,
-                         request, {{"reason", "concurrent_grant_transition"}});
-        return support_.build_json_response(409, {{"status", "grant_ack_conflict"}}, {});
-      }
-      RecordGrantAudit(store, "installation_grant.ack", "success", 0, id,
-                       request);
-      return support_.build_json_response(200, {{"id", id}, {"status", "acknowledged"}}, {});
+    if (request.method != "POST") {
+      if (!support_.require_controller_admin_user(store, request).has_value())
+        return support_.build_json_response(403, {{"status", "forbidden"}}, {});
+      return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
     }
+    const auto token = BearerToken(request);
+    const auto grant = token.has_value()
+                           ? store.LoadActiveInstallationGrantByTokenHash(
+                                 naim::ComputeSha256Hex(*token))
+                           : std::nullopt;
+    const auto receipt = ParseJsonBody(request).value("receipt", "");
+    const auto receipt_hash = naim::ComputeSha256Hex(receipt);
+    if (!grant.has_value() || grant->id != id || receipt.empty() ||
+        grant->receipt_hash != receipt_hash) {
+      RecordGrantAudit(store, "installation_grant.ack", "failure", 0, id,
+                       request, {{"reason", "invalid_grant_or_receipt"}});
+      return support_.build_json_response(403, {{"status", "grant_ack_failed"}}, {});
+    }
+    const auto now = support_.utc_now_sql_timestamp();
+    for (const auto &account_manifest :
+         json::parse(grant->account_manifest_json)) {
+      const auto scopes = account_manifest.value("scopes", json::array());
+      if (std::find(scopes.begin(), scopes.end(), "installation:reconcile") ==
+          scopes.end())
+        continue;
+      const auto account = store.LoadServiceAccountByName(
+          account_manifest.value("name", ""));
+      if (account.has_value() && account->revoked_at.empty())
+        (void)store.RevokeServiceAccount(account->id, now);
+    }
+    if (!store.AcknowledgeInstallationGrant(id, receipt_hash, now)) {
+      RecordGrantAudit(store, "installation_grant.ack", "failure", 0, id,
+                       request, {{"reason", "concurrent_grant_transition"}});
+      return support_.build_json_response(409, {{"status", "grant_ack_conflict"}}, {});
+    }
+    RecordGrantAudit(store, "installation_grant.ack", "success", 0, id,
+                     request);
+    return support_.build_json_response(200, {{"id", id}, {"status", "acknowledged"}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400, {{"status", "installation_grant_item_failed"}, {"message", error.what()}}, {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleInstallationGrantRevoke(
+    const std::string &db_path, const HttpRequest &request,
+    const std::string &id) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
     const auto admin = support_.require_controller_admin_user(store, request);
     if (!admin.has_value())
       return support_.build_json_response(403, {{"status", "forbidden"}}, {});
-    if (request.method != "DELETE" || !action.empty())
+    if (request.method != "DELETE")
       return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
     if (!store.RevokeInstallationGrant(id, support_.utc_now_sql_timestamp())) {
       RecordGrantAudit(store, "installation_grant.revoke", "failure",
@@ -681,43 +631,65 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
   }
 }
 
-HttpResponse AuthHttpService::HandleServiceAccountItem(
+std::optional<HttpResponse> AuthHttpService::RefuseServiceAccountChange(
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::string &id) const {
+  if (!support_.require_controller_admin_user(store, request).has_value())
+    return support_.build_json_response(403, json{{"status", "forbidden"}}, {});
+  if (!store.LoadServiceAccountById(id).has_value())
+    return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+  return std::nullopt;
+}
+
+HttpResponse AuthHttpService::HandleServiceAccountRotate(
     const std::string &db_path, const HttpRequest &request,
-    const std::string &account_path) const {
+    const std::string &id) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    if (!support_.require_controller_admin_user(store, request).has_value())
-      return support_.build_json_response(403, json{{"status", "forbidden"}},
-                                          {});
-    const auto slash = account_path.find('/');
-    const auto id = account_path.substr(0, slash);
-    const auto action =
-        slash == std::string::npos ? "" : account_path.substr(slash + 1);
-    if (id.empty() || !store.LoadServiceAccountById(id).has_value())
-      return support_.build_json_response(404, json{{"status", "not_found"}},
-                                          {});
-    const auto now = support_.utc_now_sql_timestamp();
-    if (request.method == "POST" && action == "rotate") {
-      const auto token = NewServiceAccountToken();
-      if (!store.RotateServiceAccount(id, naim::ComputeSha256Hex(token), now))
-        return support_.build_json_response(
-            409, json{{"status", "service_account_revoked"}}, {});
-      auto payload = ServiceAccountPayload(*store.LoadServiceAccountById(id));
-      payload["token"] = token;
-      payload["token_visible_once"] = true;
-      return support_.build_json_response(200, payload,
-                                          {{"Cache-Control", "no-store"}});
+    if (auto refused = RefuseServiceAccountChange(store, request, id)) {
+      return *refused;
     }
-    if (request.method == "DELETE" && action.empty()) {
-      if (!store.RevokeServiceAccount(id, now))
-        return support_.build_json_response(
-            409, json{{"status", "service_account_revoked"}}, {});
+    if (request.method != "POST") {
       return support_.build_json_response(
-          200, ServiceAccountPayload(*store.LoadServiceAccountById(id)), {});
+          405, json{{"status", "method_not_allowed"}}, {});
     }
+    const auto token = NewServiceAccountToken();
+    if (!store.RotateServiceAccount(id, naim::ComputeSha256Hex(token),
+                                    support_.utc_now_sql_timestamp()))
+      return support_.build_json_response(
+          409, json{{"status", "service_account_revoked"}}, {});
+    auto payload = ServiceAccountPayload(*store.LoadServiceAccountById(id));
+    payload["token"] = token;
+    payload["token_visible_once"] = true;
+    return support_.build_json_response(200, payload,
+                                        {{"Cache-Control", "no-store"}});
+  } catch (const std::exception &error) {
     return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+        400,
+        json{{"status", "service_account_failed"}, {"message", error.what()}},
+        {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleServiceAccountRevoke(
+    const std::string &db_path, const HttpRequest &request,
+    const std::string &id) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    if (auto refused = RefuseServiceAccountChange(store, request, id)) {
+      return *refused;
+    }
+    if (request.method != "DELETE") {
+      return support_.build_json_response(
+          405, json{{"status", "method_not_allowed"}}, {});
+    }
+    if (!store.RevokeServiceAccount(id, support_.utc_now_sql_timestamp()))
+      return support_.build_json_response(
+          409, json{{"status", "service_account_revoked"}}, {});
+    return support_.build_json_response(
+        200, ServiceAccountPayload(*store.LoadServiceAccountById(id)), {});
   } catch (const std::exception &error) {
     return support_.build_json_response(
         400,
@@ -1172,14 +1144,13 @@ AuthHttpService::HandleLoginFinish(const std::string &db_path,
 
 HttpResponse
 AuthHttpService::HandleInviteLookup(const std::string &db_path,
-                                    const HttpRequest &request) const {
+                                    const HttpRequest &request,
+                                    const std::string &token) const {
   if (request.method != "GET") {
     return support_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const std::string token =
-        request.path.substr(std::string("/api/v1/auth/invite/").size());
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto invite =
@@ -1423,7 +1394,8 @@ HttpResponse AuthHttpService::HandleInvites(const std::string &db_path,
 
 HttpResponse
 AuthHttpService::HandleInviteDelete(const std::string &db_path,
-                                    const HttpRequest &request) const {
+                                    const HttpRequest &request,
+                                    const std::string &invite_id_text) const {
   if (request.method != "DELETE") {
     return support_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});
@@ -1439,8 +1411,7 @@ AuthHttpService::HandleInviteDelete(const std::string &db_path,
                {"message", "admin session is required"}},
           {{"Set-Cookie", support_.clear_session_cookie_header(request)}});
     }
-    const int invite_id = std::stoi(
-        request.path.substr(std::string("/api/v1/auth/invites/").size()));
+    const int invite_id = std::stoi(invite_id_text);
     const bool revoked = store.RevokeRegistrationInvite(
         invite_id, support_.utc_now_sql_timestamp());
     return support_.build_json_response(revoked ? 200 : 404,
@@ -1519,7 +1490,8 @@ HttpResponse AuthHttpService::HandleSshKeys(const std::string &db_path,
 
 HttpResponse
 AuthHttpService::HandleSshKeyDelete(const std::string &db_path,
-                                    const HttpRequest &request) const {
+                                    const HttpRequest &request,
+                                    const std::string &ssh_key_id_text) const {
   if (request.method != "DELETE") {
     return support_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});
@@ -1536,8 +1508,7 @@ AuthHttpService::HandleSshKeyDelete(const std::string &db_path,
                {"message", "authentication required"}},
           {{"Set-Cookie", support_.clear_session_cookie_header(request)}});
     }
-    const int ssh_key_id = std::stoi(
-        request.path.substr(std::string("/api/v1/auth/ssh-keys/").size()));
+    const int ssh_key_id = std::stoi(ssh_key_id_text);
     const auto ssh_key = store.LoadActiveUserSshKeyById(ssh_key_id);
     if (!ssh_key.has_value() || ssh_key->user_id != session->first.id) {
       return support_.build_json_response(

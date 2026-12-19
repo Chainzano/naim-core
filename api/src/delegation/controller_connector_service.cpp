@@ -11,7 +11,7 @@ void ControllerConnectorService::SetLocalRequest(
 }
 
 std::optional<HttpResponse>
-ControllerConnectorService::HandleRequest(const HttpRequest &request) {
+ControllerConnectorService::HandleRequest(const RoutedRequest &request) {
   return tasks_.Handle(request);
 }
 

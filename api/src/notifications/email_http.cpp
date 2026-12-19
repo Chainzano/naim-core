@@ -1,5 +1,6 @@
 #include "naim/api/notifications/email_http.h"
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/notifications/email_service.h"
 #include "naim/http/http_message_support.h"
@@ -7,10 +8,34 @@
 namespace naim::controller {
 std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
                                                AuthSupportService &auth,
-                                               const HttpRequest &request) {
-  const std::string root = "/api/v1/me/notifications/email";
-  if (request.path != root && !request.path.starts_with(root + "/"))
+                                               const RoutedRequest &routed) {
+  using Json = nlohmann::json;
+  using Action = std::pair<int, Json> (*)(EmailService &email, int owner, const std::string &body);
+  static const RouteActions<Action> actions{
+      {"notifications.email.read",
+       [](EmailService &email, int owner, const std::string &) {
+         return std::pair<int, Json>(200, email.Settings(owner));
+       }},
+      {"notifications.email.catalog",
+       [](EmailService &email, int, const std::string &) {
+         return std::pair<int, Json>(200, email.Catalog());
+       }},
+      {"notifications.email.deliveries",
+       [](EmailService &email, int owner, const std::string &) {
+         return std::pair<int, Json>(200, email.Deliveries(owner));
+       }},
+      {"notifications.email.update",
+       [](EmailService &email, int owner, const std::string &body) {
+         return std::pair<int, Json>(200, email.Configure(owner, Json::parse(body)));
+       }},
+      {"notifications.email.test",
+       [](EmailService &email, int owner, const std::string &) {
+         return std::pair<int, Json>(202, email.Test(owner));
+       }},
+  };
+  if (!actions.HasPath(routed))
     return std::nullopt;
+  const HttpRequest &request = routed.http();
   const auto response = [](int status, const nlohmann::json &body) {
     return naim::controller::HttpMessageSupport::BuildJsonResponse(
         status, body, {{"Cache-Control", "no-store"}});
@@ -39,18 +64,10 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
   }
   try {
     EmailService email(db_path);
-    const int owner = session->first.id;
-    if (request.method == "GET" && request.path == root)
-      return response(200, email.Settings(owner));
-    if (request.method == "GET" && request.path == root + "/catalog")
-      return response(200, email.Catalog());
-    if (request.method == "GET" && request.path == root + "/deliveries")
-      return response(200, email.Deliveries(owner));
-    if (request.method == "PUT" && request.path == root)
-      return response(
-          200, email.Configure(owner, nlohmann::json::parse(request.body)));
-    if (request.method == "POST" && request.path == root + "/test")
-      return response(202, email.Test(owner));
+    if (const auto *action = actions.Find(routed)) {
+      const auto [status, body] = (*action)(email, session->first.id, request.body);
+      return response(status, body);
+    }
     return response(405, {{"status", "method_not_allowed"}});
   } catch (const std::invalid_argument &error) {
     return response(400, {{"status", error.what()}});

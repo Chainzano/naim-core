@@ -150,8 +150,9 @@ void TestUserAdministrationApi() {
          owner.id);
   const auto call = [&](const std::string &method, const std::string &path,
                         const std::string &credential, const json &body = nullptr) {
-    const auto response = service.HandleRequest(
-        db_path, Request(method, path, credential, body.is_null() ? "" : body.dump()));
+    const auto request = Request(method, path, credential, body.is_null() ? "" : body.dump());
+    const auto response =
+        service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
     Expect(response.has_value(), path + " must be handled");
     return std::make_pair(response->status_code,
                           json::parse(response->body, nullptr, false));
@@ -449,6 +450,11 @@ void TestControllerRouteScopeMatrix() {
              !RequiredControllerServiceScope("POST", "/api/v1/training/peers").has_value() &&
              !RequiredControllerServiceScope("POST", "/api/v1/state").has_value(),
          "the table maps writes to scopes and closes peer routes to keys");
+  for (const auto *path : {"/api/v1/auth/users/3/unknown", "/api/v1/delegation/unknown",
+                           "/api/v1/me/notifications/email/unknown"}) {
+    Expect(!RequiredControllerServiceScope("GET", path).has_value(),
+           std::string(path) + " must not answer an access key");
+  }
 
   TempDir temp("naim-route-scope-matrix");
   const auto db_path = (temp.path / "controller.sqlite").string();
