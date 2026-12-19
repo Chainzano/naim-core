@@ -75,6 +75,7 @@ public:
   bool RevokeAuthSession(const std::string &token_hash,
                          const std::string &revoked_at);
   int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
+  int RevokeCliSessionsForUser(int user_id, const std::string &revoked_at);
   bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
   LoginLinkRecord InsertLoginLink(const LoginLinkRecord &link);

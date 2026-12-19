@@ -229,7 +229,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
                   "failed to sign ssh challenge");
   const auto signature = ReadFile(message_path.string() + ".sig");
   Expect(auth_support.VerifySshDetachedSignature(user.username, public_key,
-                                                 message, signature),
+                                                 message, signature, "naim-plane-auth"),
          "generated ssh signature should verify");
 
   HttpRequest verify_request;

@@ -15,9 +15,12 @@ class ControllerAddress final {
 
   // The URL of a path that starts with "/".
   std::string Url(const std::string& target) const;
+  // The host name or the IP address, in lower case and without brackets.
+  const std::string& Host() const { return host_; }
 
  private:
   std::string base_;
+  std::string host_;
 };
 
 }  // namespace naim::client

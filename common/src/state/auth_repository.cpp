@@ -499,6 +499,16 @@ int AuthRepository::RevokeAuthSessionsForUser(int user_id,
   return sqlite3_changes(db_);
 }
 
+int AuthRepository::RevokeCliSessionsForUser(int user_id,
+                                             const std::string &revoked_at) {
+  Statement statement(db_, "UPDATE auth_sessions SET revoked_at = ?2 WHERE "
+                           "user_id = ?1 AND session_kind = 'cli' AND revoked_at = '';");
+  statement.BindInt(1, user_id);
+  statement.BindText(2, revoked_at);
+  statement.StepDone();
+  return sqlite3_changes(db_);
+}
+
 bool AuthRepository::TouchAuthSession(const std::string &token_hash,
                                       const std::string &last_used_at) {
   Statement statement(

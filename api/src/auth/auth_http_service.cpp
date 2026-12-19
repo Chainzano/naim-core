@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "naim/api/auth/cli_session_http_service.h"
 #include "naim/api/auth/credential_admin_http_service.h"
 #include "naim/api/auth/login_link_http_service.h"
 #include "naim/api/auth/user_admin_http_service.h"
@@ -277,6 +278,13 @@ AuthHttpService::HandleRequest(const std::string &db_path,
     return restricted;
   }
   if (auto response = login_links.HandleRequest(db_path, request)) {
+    return response;
+  }
+  const CliSessionHttpService cli_sessions(support_);
+  if (auto restricted = cli_sessions.Restrict(db_path, request)) {
+    return restricted;
+  }
+  if (auto response = cli_sessions.HandleRequest(db_path, request)) {
     return response;
   }
   if (const auto *action = actions.FindPath(request)) {
@@ -1491,6 +1499,8 @@ AuthHttpService::HandleSshKeyDelete(const std::string &db_path,
     }
     const bool revoked =
         store.RevokeUserSshKey(ssh_key_id, support_.utc_now_sql_timestamp());
+    // A session does not name its key, so all sessions of naim-cli end.
+    store.RevokeCliSessionsForUser(session->first.id, support_.utc_now_sql_timestamp());
     return support_.build_json_response(revoked ? 200 : 404,
                                         json{{"revoked", revoked}}, {});
   } catch (const std::exception &error) {
@@ -1880,7 +1890,7 @@ AuthHttpService::HandleSshVerify(const std::string &db_path,
           {});
     }
     const auto challenge = support_.load_pending_ssh_challenge(challenge_id);
-    if (!challenge.has_value() ||
+    if (!challenge.has_value() || challenge->cli ||
         challenge->expires_at < support_.utc_now_sql_timestamp()) {
       return support_.build_json_response(
           410,

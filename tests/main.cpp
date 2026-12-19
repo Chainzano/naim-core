@@ -138,6 +138,7 @@ int client_tests();
 int client_request_builder_tests();
 int client_stream_tests();
 int cli_app_tests();
+int cli_session_http_service_tests();
 int operation_commands_tests();
 int table_writer_tests();
 int event_stream_parser_tests();
@@ -384,6 +385,7 @@ int main(int argc, char** argv) {
         {"client_request_builder_tests", client_request_builder_tests},
         {"client_stream_tests", client_stream_tests},
         {"cli_app_tests", cli_app_tests},
+        {"cli_session_http_service_tests", cli_session_http_service_tests},
         {"operation_commands_tests", operation_commands_tests},
         {"table_writer_tests", table_writer_tests},
         {"event_stream_parser_tests", event_stream_parser_tests},
@@ -523,6 +525,7 @@ int main(int argc, char** argv) {
     client_request_builder_tests();
     client_stream_tests();
     cli_app_tests();
+    cli_session_http_service_tests();
     operation_commands_tests();
     table_writer_tests();
     event_stream_parser_tests();

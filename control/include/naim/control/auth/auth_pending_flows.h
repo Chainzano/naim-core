@@ -18,6 +18,8 @@ struct PendingWebAuthnFlow {
 
 struct PendingSshChallenge {
   std::string challenge_id;
+  // true: for a session of naim-cli. It has no plane.
+  bool cli = false;
   int user_id = 0;
   int ssh_key_id = 0;
   std::string secured_user_id;

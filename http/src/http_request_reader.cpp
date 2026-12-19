@@ -138,6 +138,20 @@ bool HttpRequestReader::IsTrustedProxyAddress(const std::string& address) {
   }
 }
 
+std::optional<std::string> HttpRequestReader::OwnHostName(const HttpRequest& request) {
+  const auto host = Lowercase(HostWithoutPort(Trim(HostHeader(request))));
+  if (host == "localhost" || IsLoopbackAddress(host)) {
+    return host;
+  }
+  const auto origin = EnvString("NAIM_WEBAUTHN_ORIGIN").value_or("");
+  const auto scheme = origin.find("://");
+  if (scheme == std::string::npos ||
+      Lowercase(HostWithoutPort(origin.substr(scheme + 3))) != host) {
+    return std::nullopt;
+  }
+  return host;
+}
+
 std::string HttpRequestReader::HostHeader(const HttpRequest& request) {
   if (IsTrustedProxyAddress(request.remote_address)) {
     if (const auto forwarded = Header(request, "x-forwarded-host");

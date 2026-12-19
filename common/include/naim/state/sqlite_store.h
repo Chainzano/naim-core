@@ -311,6 +311,9 @@ struct AuthSessionRecord {
   std::string principal_id;
   // The login link that opened this browser session, or 0.
   int login_link_id = 0;
+
+  // true: a person signed in, in the browser ("web") or with naim-cli ("cli").
+  bool IsPersonal() const { return session_kind == "web" || session_kind == "cli"; }
 };
 
 // A link that signs a person in to the account of its creator. The store
@@ -874,6 +877,8 @@ public:
   bool RevokeAuthSession(const std::string &token_hash,
                          const std::string &revoked_at);
   int RevokeAuthSessionsForUser(int user_id, const std::string &revoked_at);
+  // The sessions of naim-cli, which an SSH key opened.
+  int RevokeCliSessionsForUser(int user_id, const std::string &revoked_at);
   bool TouchAuthSession(const std::string &token_hash,
                         const std::string &last_used_at);
   LoginLinkRecord InsertLoginLink(const LoginLinkRecord &link);

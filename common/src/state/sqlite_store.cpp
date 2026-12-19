@@ -1483,6 +1483,12 @@ int ControllerStore::RevokeAuthSessionsForUser(int user_id,
       .RevokeAuthSessionsForUser(user_id, revoked_at);
 }
 
+int ControllerStore::RevokeCliSessionsForUser(int user_id,
+                                               const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RevokeCliSessionsForUser(user_id, revoked_at);
+}
+
 bool ControllerStore::TouchAuthSession(const std::string &token_hash,
                                        const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_))

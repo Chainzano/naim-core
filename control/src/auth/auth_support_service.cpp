@@ -228,8 +228,8 @@ AccessKeyPrincipal(naim::ControllerStore &store,
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
-    naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
-    const std::optional<std::string> &session_kind) const {
+    naim::ControllerStore &store,
+    const naim::controller::AuthCredentials &credentials) const {
   if (credentials.mcp_identity) {
     const auto user = store.LoadUserById(credentials.mcp_identity->owner_user_id);
     if (!user || user->disabled) return std::nullopt;
@@ -244,8 +244,8 @@ AuthSupportService::AuthenticateControllerUserSession(
     return std::nullopt;
   }
   const auto session =
-      store.LoadActiveAuthSession(naim::ComputeSha256Hex(*token), session_kind);
-  if (!session.has_value()) {
+      store.LoadActiveAuthSession(naim::ComputeSha256Hex(*token));
+  if (!session.has_value() || !session->IsPersonal()) {
     return std::nullopt;
   }
   const auto user = store.LoadUserById(session->user_id);
@@ -394,7 +394,8 @@ std::string AuthSupportService::ComputeSshPublicKeyFingerprint(
 
 bool AuthSupportService::VerifySshDetachedSignature(
     const std::string &username, const std::string &public_key,
-    const std::string &message, const std::string &signature) const {
+    const std::string &message, const std::string &signature,
+    const std::string &signature_namespace) const {
   const std::filesystem::path temp_dir =
       std::filesystem::temp_directory_path() /
       ("naim-ssh-verify-" + SanitizeTokenForPath(naim::RandomTokenBase64(12)));
@@ -420,7 +421,7 @@ bool AuthSupportService::VerifySshDetachedSignature(
         "ssh-keygen -Y verify"
         " -f " +
         EscapeShellArg(allowed_signers_path.string()) + " -I " +
-        EscapeShellArg(username) + " -n " + EscapeShellArg("naim-plane-auth") +
+        EscapeShellArg(username) + " -n " + EscapeShellArg(signature_namespace) +
         " -s " + EscapeShellArg(signature_path.string()) + " < " +
         EscapeShellArg(message_path.string()) + " >/dev/null 2>/dev/null";
     const bool verified = RunCommand(command);
@@ -475,6 +476,16 @@ void AuthSupportService::ErasePendingSshChallenge(
     const std::string &challenge_id) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   pending_ssh_challenges_.erase(challenge_id);
+}
+
+std::optional<PendingSshChallenge> AuthSupportService::TakePendingCliChallenge(
+    const std::string &challenge_id) const {
+  std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
+  const auto it = pending_ssh_challenges_.find(challenge_id);
+  if (it == pending_ssh_challenges_.end() || !it->second.cli) {
+    return std::nullopt;
+  }
+  return std::move(pending_ssh_challenges_.extract(it).mapped());
 }
 
 LoginLinkRedeemLimiter &AuthSupportService::LoginLinkLimiter() const {
@@ -556,10 +567,9 @@ AuthSupportService::AuthenticatePlaneRequest(
       runtime.has_value()) {
     return runtime;
   }
-  if (const auto web_session = AuthenticateControllerUserSession(
-          store, credentials, std::optional<std::string>("web"));
-      web_session.has_value()) {
-    return web_session;
+  if (const auto session = AuthenticateControllerUserSession(store, credentials);
+      session.has_value()) {
+    return session;
   }
   const auto token = FindControllerSessionToken(credentials);
   if (!token.has_value()) {

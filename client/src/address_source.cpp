@@ -6,6 +6,8 @@
 #include <sstream>
 #include <utility>
 
+#include "naim/client/config_folder.h"
+
 namespace naim::client {
 
 std::optional<std::string> AddressSource::Find(std::optional<std::string> option) {
@@ -23,16 +25,11 @@ std::optional<std::string> AddressSource::Find(std::optional<std::string> option
 }
 
 std::optional<std::string> AddressSource::ReadFile() {
-  const char* folder = std::getenv("XDG_CONFIG_HOME");
-  std::filesystem::path path;
-  if (folder != nullptr && *folder != '\0') {
-    path = std::filesystem::path(folder);
-  } else if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-    path = std::filesystem::path(home) / ".config";
-  } else {
+  const auto folder = ConfigFolder::Find();
+  if (!folder) {
     return std::nullopt;
   }
-  path = path / "naim" / "controller";
+  const auto path = *folder / "controller";
   // Throws if the folder cannot be read: a program must not use another
   // controller or a local database then.
   if (!std::filesystem::exists(path)) {

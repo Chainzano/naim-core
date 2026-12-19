@@ -19,6 +19,10 @@ class HttpRequestReader final {
   // The token of an "Authorization: Bearer" header.
   static std::optional<std::string> BearerToken(const HttpRequest& request);
 
+  // The host name of the request, in lower case and without the port, if it is
+  // a name of this controller: the host of NAIM_WEBAUTHN_ORIGIN or a loopback
+  // name. A caller can send each other name.
+  static std::optional<std::string> OwnHostName(const HttpRequest& request);
   static std::string WebAuthnRpId(const HttpRequest& request);
   static std::string WebAuthnOrigin(const HttpRequest& request);
   // The naim.sid cookie headers. `public_base_path` is the public base path

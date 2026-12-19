@@ -7,18 +7,26 @@
 #include "naim/control/auth/audit_actor.h"
 #include "naim/http/controller_http_types.h"
 
-// The check of a request that only an administrator with a browser session can
-// send, from the origin of the controller. An access key and an MCP key are
-// refused. LoginLinkHttpService::RestrictLinkSession refuses a login link
-// session before.
+// The check of a request that only an administrator can send who signed in, from
+// the origin of the controller. An access key and an MCP key are refused.
+// LoginLinkHttpService::RestrictLinkSession refuses a login link session
+// before.
 class AdministratorRequest final {
  public:
+  enum class Session {
+    // For a change of credentials.
+    kBrowser,
+    // Also a session of naim-cli.
+    kPersonal,
+  };
+
   // has_method: the route has the method of the request. If not, only an
   // administrator gets the answer 405.
   AdministratorRequest(const AuthHttpSupport& support,
                        naim::ControllerStore& store,
                        const HttpRequest& request,
-                       bool has_method);
+                       bool has_method,
+                       Session allowed);
 
   // The answer that refuses the request, or nothing.
   const std::optional<HttpResponse>& refusal() const { return refusal_; }

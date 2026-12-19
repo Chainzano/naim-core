@@ -375,7 +375,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                      {"message", "archive is read-only"}},
                 {});
           }
-          if (!(authenticated->second.session_kind == "web" &&
+          if (!(authenticated->second.IsPersonal() &&
                 authenticated->first.role == "admin") &&
               !PlaneInteractionHttpService::HasServiceScope(
                   store, authenticated->second, "knowledge:archive:read")) {
