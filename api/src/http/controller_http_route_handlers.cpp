@@ -96,7 +96,7 @@ std::optional<HttpResponse> KnowledgeVaultHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
     const RoutedRequest& request) const {
-  return service_.HandleRequest(db_path, request.http());
+  return service_.HandleRequest(db_path, request);
 }
 
 
@@ -106,7 +106,7 @@ std::optional<HttpResponse> PlaneHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
     const RoutedRequest& request) const {
-  return service_.HandleRequest(db_path, default_artifacts_root, request.http());
+  return service_.HandleRequest(db_path, default_artifacts_root, request);
 }
 
 SkillsFactoryHttpRouteHandler::SkillsFactoryHttpRouteHandler(
@@ -117,7 +117,7 @@ std::optional<HttpResponse> SkillsFactoryHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
     const RoutedRequest& request) const {
-  return service_.HandleRequest(db_path, default_artifacts_root, request.http());
+  return service_.HandleRequest(db_path, default_artifacts_root, request);
 }
 
 ReadModelHttpRouteHandler::ReadModelHttpRouteHandler(ReadModelHttpService& service)

@@ -1,7 +1,9 @@
 #include "naim/api/skills/skills_factory_http_service.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/http/http_message_support.h"
 
 #include <cstdlib>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -12,8 +14,6 @@ namespace naim::controller {
 namespace {
 
 using nlohmann::json;
-
-constexpr std::string_view kRoot = kSkillsFactoryApiRoot;
 
 HttpResponse BuildJsonResponse(int status_code, const json& payload) {
   HttpResponse response;
@@ -27,20 +27,6 @@ HttpResponse Error(int status_code, const char* status, const std::string& messa
                    const std::string& path) {
   return BuildJsonResponse(status_code,
                            json{{"status", status}, {"message", message}, {"path", path}});
-}
-
-// The path parts after /api/v1/skills-factory/.
-std::vector<std::string> PathParts(const std::string& path) {
-  std::vector<std::string> parts;
-  std::size_t start = kRoot.size() + 1;
-  while (start <= path.size()) {
-    const auto end = path.find('/', start);
-    parts.push_back(
-        path.substr(start, end == std::string::npos ? std::string::npos : end - start));
-    if (end == std::string::npos) break;
-    start = end + 1;
-  }
-  return parts;
 }
 
 int VersionNumber(const std::string& text) {
@@ -59,10 +45,6 @@ SkillsFactoryHttpService::SkillsFactoryHttpService(const ControllerRequestSuppor
     : request_support_(request_support),
       service_(std::move(service)),
       upstream_target_(std::move(upstream_target)) {}
-
-bool SkillsFactoryHttpService::ShouldHandlePath(const std::string& path) {
-  return path == kRoot || path.starts_with(std::string(kRoot) + "/");
-}
 
 std::string SkillsFactoryHttpService::BuildPathAndQuery(const HttpRequest& request) {
   if (request.query_params.empty()) {
@@ -105,77 +87,77 @@ HttpResponse SkillsFactoryHttpService::ProxyRequest(const HttpRequest& request) 
 
 std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequest(
     const std::string& db_path, const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
-  if (!ShouldHandlePath(request.path)) {
+    const RoutedRequest& request) const {
+  static const RouteActions<Action> actions{
+      {"skills.list", Action::kList},
+      {"skills.create", Action::kCreate},
+      {"skills.read", Action::kRead},
+      {"skills.update", Action::kUpdate},
+      {"skills.delete", Action::kDelete},
+      {"skills.groups.create", Action::kCreateGroup},
+      {"skills.groups.rename", Action::kRenameGroup},
+      {"skills.groups.delete", Action::kDeleteGroup},
+      {"skills.version.create", Action::kCreateVersion},
+      {"skills.version.read", Action::kReadVersion},
+      {"skills.version.package", Action::kReadPackage},
+      {"skills.version.approve", Action::kApproveVersion},
+      {"skills.version.revoke", Action::kRevokeVersion},
+  };
+  if (!actions.HasPath(request)) {
     return std::nullopt;
   }
   if (upstream_target_.has_value()) {
     try {
-      return ProxyRequest(request);
+      return ProxyRequest(request.http());
     } catch (const std::exception&) {
     }
   }
-  return HandleRequestLocal(db_path, default_artifacts_root, request);
+  return HandleLocal(db_path, default_artifacts_root, request, actions.Find(request));
 }
 
-std::optional<HttpResponse> SkillsFactoryHttpService::HandleRequestLocal(
-    const std::string& db_path, const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
-  const auto& method = request.method;
-  const auto body = [&] { return naim::controller::HttpMessageSupport::ParseJsonBody(request); };
+HttpResponse SkillsFactoryHttpService::HandleLocal(const std::string& db_path,
+                                                   const std::string& default_artifacts_root,
+                                                   const RoutedRequest& routed,
+                                                   const Action* action) const {
+  const auto& request = routed.http();
+  const auto body = [&] { return HttpMessageSupport::ParseJsonBody(request); };
   const auto ok = [](const json& payload) { return BuildJsonResponse(200, payload); };
-  const auto not_allowed = [] {
-    return BuildJsonResponse(405, json{{"status", "method_not_allowed"}});
-  };
-  const auto not_found = [] { return BuildJsonResponse(404, json{{"status", "not_found"}}); };
+  const auto skill_id = [&] { return routed.Argument("id"); };
   try {
-    if (request.path == kRoot) {
-      if (method == "GET") return ok(service_.BuildListPayload(db_path));
-      if (method == "POST") return ok(service_.CreateSkill(db_path, body()));
-      return not_allowed();
+    const int version =
+        routed.arguments().contains("version") ? VersionNumber(routed.Argument("version")) : 0;
+    if (action == nullptr) {
+      return BuildJsonResponse(405, json{{"status", "method_not_allowed"}});
     }
-    const auto parts = PathParts(request.path);
-    if (parts.size() == 1 && parts[0] == "groups") {
-      if (method == "POST") return ok(service_.CreateGroup(db_path, body()));
-      return not_allowed();
+    switch (*action) {
+      case Action::kList:
+        return ok(service_.BuildListPayload(db_path));
+      case Action::kCreate:
+        return ok(service_.CreateSkill(db_path, body()));
+      case Action::kRead:
+        return ok(service_.BuildSkillPayload(db_path, skill_id()));
+      case Action::kUpdate:
+        return ok(service_.UpdateSkill(db_path, skill_id(), body()));
+      case Action::kDelete:
+        return ok(service_.DeleteSkill(db_path, skill_id(), default_artifacts_root));
+      case Action::kCreateGroup:
+        return ok(service_.CreateGroup(db_path, body()));
+      case Action::kRenameGroup:
+        return ok(service_.RenameGroup(db_path, body()));
+      case Action::kDeleteGroup:
+        return ok(service_.DeleteGroup(db_path, body()));
+      case Action::kCreateVersion:
+        return ok(service_.CreateVersion(db_path, skill_id(), body()));
+      case Action::kReadVersion:
+        return ok(service_.BuildVersionPayload(db_path, skill_id(), version));
+      case Action::kReadPackage:
+        return ok(service_.BuildPackagePayload(db_path, skill_id(), version));
+      case Action::kApproveVersion:
+        return ok(service_.ApproveVersion(db_path, skill_id(), version, body()));
+      case Action::kRevokeVersion:
+        return ok(service_.RevokeVersion(db_path, skill_id(), version, body()));
     }
-    if (parts.size() == 2 && parts[0] == "groups" &&
-        (parts[1] == "rename" || parts[1] == "delete")) {
-      if (method != "POST") return not_allowed();
-      return ok(parts[1] == "rename" ? service_.RenameGroup(db_path, body())
-                                     : service_.DeleteGroup(db_path, body()));
-    }
-    if (parts.empty() || parts[0].empty()) return not_found();
-    const auto& skill_id = parts[0];
-    if (parts.size() == 1) {
-      if (method == "GET") return ok(service_.BuildSkillPayload(db_path, skill_id));
-      if (method == "PATCH") return ok(service_.UpdateSkill(db_path, skill_id, body()));
-      if (method == "DELETE") {
-        return ok(service_.DeleteSkill(db_path, skill_id, default_artifacts_root));
-      }
-      return not_allowed();
-    }
-    if (parts[1] != "versions") return not_found();
-    if (parts.size() == 2) {
-      if (method == "POST") return ok(service_.CreateVersion(db_path, skill_id, body()));
-      return not_allowed();
-    }
-    const int version = VersionNumber(parts[2]);
-    if (parts.size() == 3) {
-      if (method == "GET") return ok(service_.BuildVersionPayload(db_path, skill_id, version));
-      return not_allowed();
-    }
-    if (parts.size() == 4 && parts[3] == "package") {
-      if (method == "GET") return ok(service_.BuildPackagePayload(db_path, skill_id, version));
-      return not_allowed();
-    }
-    if (parts.size() == 4 && (parts[3] == "approve" || parts[3] == "revoke")) {
-      if (method != "POST") return not_allowed();
-      return ok(parts[3] == "approve"
-                    ? service_.ApproveVersion(db_path, skill_id, version, body())
-                    : service_.RevokeVersion(db_path, skill_id, version, body()));
-    }
-    return not_found();
+    throw std::logic_error("unknown skills factory action");
   } catch (const std::invalid_argument& error) {
     return Error(400, "bad_request", error.what(), request.path);
   } catch (const SkillsFactoryService::Conflict& error) {

@@ -1,0 +1,58 @@
+#include "naim/api/http/route_access.h"
+
+#include "naim/api/http/route_actions.h"
+
+namespace naim::controller {
+
+RouteAccess::Check RouteAccess::Of(const RoutedRequest& request) {
+  static const RouteActions<Check> checks{
+      {"planes.skills.list", Check::kPlane},
+      {"planes.skills.package", Check::kPlane},
+      {"planes.skills.read", Check::kPlane},
+      {"planes.skills.update", Check::kPlane},
+      {"planes.skills.detach", Check::kPlane},
+      {"planes.skills.attach", Check::kPlane},
+      {"apps.forward", Check::kPlane},
+      {"voice.listener.forward", Check::kPlane},
+      {"voice.maker.forward", Check::kPlane},
+      {"office.stream", Check::kPlaneOffice},
+      {"office.forward", Check::kPlaneOffice},
+      {"browsing.forward", Check::kPlaneBrowsing},
+      {"runtime-callback.reflection", Check::kPlaneReflection},
+      {"knowledge.forward", Check::kKnowledgeVault},
+      {"knowledge.plane.forward", Check::kKnowledgeVault},
+      {"chat.status", Check::kHandler},
+      {"chat.models", Check::kHandler},
+      {"chat.complete", Check::kHandler},
+      {"chat.prepare", Check::kHandler},
+      {"chat.stream", Check::kHandler},
+      {"chat.sessions.list", Check::kHandler},
+      {"chat.sessions.search", Check::kHandler},
+      {"chat.sessions.read", Check::kHandler},
+      {"chat.sessions.delete", Check::kHandler},
+      {"chat.skills.run", Check::kHandler},
+      {"chat.skills.context", Check::kHandler},
+      {"chat.skills.package", Check::kHandler},
+      {"chat.subjects.resolve", Check::kHandler},
+      {"chat.memory.list", Check::kHandler},
+      {"chat.memory.write", Check::kHandler},
+      {"chat.memory.delete", Check::kHandler},
+      {"chat.memory.search", Check::kHandler},
+      {"planes.skills.jobs.list", Check::kHandler},
+      {"planes.skills.jobs.read", Check::kHandler},
+      {"planes.skills.jobs.cancel", Check::kHandler},
+  };
+  const auto* check = checks.FindPath(request);
+  if (check == nullptr) {
+    return Check::kController;
+  }
+  // /api/v1/knowledge-vault without a rest is not a path of the service.
+  if (const auto rest = request.arguments().find("path");
+      *check == Check::kKnowledgeVault && rest != request.arguments().end() &&
+      !request.arguments().contains("id") && rest->second.empty()) {
+    return Check::kController;
+  }
+  return *check;
+}
+
+}  // namespace naim::controller

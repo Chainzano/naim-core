@@ -782,7 +782,7 @@ int ControllerHttpServer::Serve(const Config& config) {
         if (const auto plane = InteractionDispatchJsonPlane(request.method, request.path);
             (plane && (InteractionDispatchRegistry::Instance().Find(*plane) ||
                        request.headers.contains("x-naim-managed-inference"))) ||
-            ManagedOperationsHttpService::IsInvocation(request))
+            ManagedOperationsHttpService::IsInvocation(RoutedRequest(request)))
           cancellation.emplace(client_fd);
         const HttpResponse response = deps.handle_request(request);
         if (response.status_code >= 500)

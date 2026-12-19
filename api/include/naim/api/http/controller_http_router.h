@@ -68,8 +68,6 @@ class ControllerHttpRouter {
                          const HttpRequest& request) const;
 
  private:
-  static bool IsKnowledgeVaultRequest(const std::string& path);
-
   // A managed role key (scope agents:invoke) of the plane may read the office
   // state and events, but it cannot change the office.
   bool AuthenticateOfficeReader(naim::ControllerStore& store,

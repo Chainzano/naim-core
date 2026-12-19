@@ -8,53 +8,56 @@
 #include <string_view>
 #include <utility>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/knowledge/knowledge_vault_request_reader.h"
 
 namespace naim::controller {
+
 namespace {
 
-constexpr std::string_view kPlanePrefix = "/api/v1/planes/";
+constexpr std::string_view kRoot = "/api/v1/knowledge-vault";
 
 }  // namespace
 
-bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
-  if (request.method == "GET") {
+bool KnowledgeVaultHttpService::IsReadOnlyRequest(const RoutedRequest& request) {
+  if (request.http().method == "GET") {
     return true;
   }
-  if (request.method != "POST") {
+  if (request.http().method != "POST") {
     return false;
   }
-  const auto path = VaultPath(request.path);
-  return path == "/api/v1/knowledge-vault/graph-activity" ||
-         path == "/api/v1/knowledge-vault/graph-overview" ||
-         path == "/api/v1/knowledge-vault/graph-neighborhood" ||
-         path == "/api/v1/knowledge-vault/search" ||
-         path == "/api/v1/knowledge-vault/context" ||
-         path == "/api/v1/knowledge-vault/query-route";
+  const auto path = ServicePath(request);
+  return path == "/graph-activity" || path == "/graph-overview" ||
+         path == "/graph-neighborhood" || path == "/search" || path == "/context" ||
+         path == "/query-route";
 }
 
-bool KnowledgeVaultHttpService::IsOpenForUser(const HttpRequest& request) {
-  if (IsReadOnlyRequest(request)) {
-    return true;
-  }
-  if (request.method != "POST" || !IsPlanePath(request.path)) {
-    return false;
-  }
-  return IsClientSync(VaultPath(request.path));
+std::string KnowledgeVaultHttpService::ServicePath(const RoutedRequest& request) {
+  return IsPlaneRequest(request) ? request.Argument("path")
+                                 : request.http().path.substr(kRoot.size());
+}
+
+bool KnowledgeVaultHttpService::IsPlaneRequest(const RoutedRequest& request) {
+  static const RouteActions<bool> plane{{"knowledge.plane.forward", true}};
+  return plane.HasPath(request);
+}
+
+bool KnowledgeVaultHttpService::IsOpenForUser(const RoutedRequest& request) {
+  return IsReadOnlyRequest(request) ||
+         (request.http().method == "POST" && IsPlaneRequest(request) &&
+          IsClientSync(ServicePath(request)));
 }
 
 bool KnowledgeVaultHttpService::IsClientSync(std::string_view path) {
-  return path == "/api/v1/knowledge-vault/client-sync/export" ||
-         path == "/api/v1/knowledge-vault/client-sync/push";
+  return path == "/client-sync/export" || path == "/client-sync/push";
 }
 
 bool KnowledgeVaultHttpService::IsRecordWrite(const std::string& method, std::string_view path) {
-  constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
-  if (!path.starts_with(prefix)) {
+  if (!path.starts_with('/')) {
     return false;
   }
-  path.remove_prefix(prefix.size());
+  path.remove_prefix(1);
   if (method == "POST") {
     return path == "relations" || path == "blocks/purge-prefix" || path == "overlays" ||
            path == "markdown-import" || path.starts_with("replica-merges/");
@@ -64,37 +67,23 @@ bool KnowledgeVaultHttpService::IsRecordWrite(const std::string& method, std::st
                                  path.starts_with("sources/")));
 }
 
-bool KnowledgeVaultHttpService::IsPlanePath(const std::string& path) {
-  return path.starts_with(kPlanePrefix);
-}
-
-std::string KnowledgeVaultHttpService::VaultPath(const std::string& path) {
-  if (!IsPlanePath(path)) {
-    return path;
+void KnowledgeVaultHttpService::LimitToPlane(const RoutedRequest& routed, HttpRequest* request) {
+  if (!IsPlaneRequest(routed)) {
+    return;
   }
-  const auto end = path.find('/', kPlanePrefix.size());
-  if (end == std::string::npos || end == kPlanePrefix.size()) {
-    return {};
-  }
-  return "/api/v1" + path.substr(end);
-}
-
-void KnowledgeVaultHttpService::LimitToPlane(HttpRequest* request) {
-  const auto path = VaultPath(request->path);
-  if (!IsPlanePath(request->path) ||
-      (!IsClientSync(path) && !IsRecordWrite(request->method, path))) {
+  const auto path = ServicePath(routed);
+  if (!IsClientSync(path) && !IsRecordWrite(request->method, path)) {
     return;
   }
   SetLimit(request, "plane_only");
 }
 
-void KnowledgeVaultHttpService::ClosePrivateRecords(HttpRequest* request) {
-  const auto path = VaultPath(request->path);
-  const bool block_write = request->method == "POST" &&
-                           (path == "/api/v1/knowledge-vault/blocks" ||
-                            path == "/api/v1/knowledge-vault/blocks/purge-batch");
-  if (block_write ||
-      (request->method == "PUT" && path.starts_with("/api/v1/knowledge-vault/heads/"))) {
+void KnowledgeVaultHttpService::ClosePrivateRecords(std::string_view service_path,
+                                                    HttpRequest* request) {
+  const bool block_write =
+      request->method == "POST" &&
+      (service_path == "/blocks" || service_path == "/blocks/purge-batch");
+  if (block_write || (request->method == "PUT" && service_path.starts_with("/heads/"))) {
     SetLimit(request, "private_closed");
   }
 }
@@ -111,12 +100,11 @@ void KnowledgeVaultHttpService::SetLimit(HttpRequest* request, const char* limit
 
 namespace {
 
-bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
-  constexpr const char* kPrefix = "/api/v1/knowledge-vault/";
-  if (path.rfind(kPrefix, 0) != 0) {
+bool IsPlaneScopedKnowledgeRoute(const std::string& service_path) {
+  if (!service_path.starts_with('/')) {
     return false;
   }
-  const std::string suffix = path.substr(std::string(kPrefix).size());
+  const std::string suffix = service_path.substr(1);
   return suffix == "graph-activity" ||
          suffix == "graph-overview" ||
          suffix == "search" ||
@@ -197,22 +185,17 @@ bool NamesPrivateId(const nlohmann::json& body) {
 }  // namespace
 
 std::optional<HttpResponse> KnowledgeVaultHttpService::GuardProtectedKnowledge(
-    HttpRequest* request) {
+    const std::string& service_path, HttpRequest* request) {
   const auto refuse = [](const std::string& message) {
     return KnowledgeVaultHttpReply::Payload(
         403, nlohmann::json{{"status", "forbidden"},
                             {"code", "protected_knowledge"},
                             {"message", message}});
   };
-  const auto path = VaultPath(request->path);
-  constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
-  if (path.starts_with(prefix)) {
-    const auto suffix = path.substr(prefix.size());
-    for (const std::string_view collection : {"blocks/", "heads/"}) {
-      if (suffix.starts_with(collection) &&
-          PrivateId(std::string_view(suffix).substr(collection.size()))) {
-        return refuse("private owner data is not open through this route");
-      }
+  for (const std::string_view collection : {"/blocks/", "/heads/"}) {
+    if (service_path.starts_with(collection) &&
+        PrivateId(std::string_view(service_path).substr(collection.size()))) {
+      return refuse("private owner data is not open through this route");
     }
   }
   if (request->body.empty()) return std::nullopt;
@@ -261,40 +244,28 @@ KnowledgeVaultCandidatesQuery KnowledgeVaultHttpService::CandidatesQuery(
 
 std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  constexpr const char* kPrefix = "/api/v1/knowledge-vault";
-  if (!StartsWith(request.path, kPrefix)) {
+    const RoutedRequest& routed) const {
+  static const RouteActions<bool> forwarded{{"knowledge.forward", true}};
+  static const RouteActions<Action> actions{
+      {"knowledge.status", Action::kStatus},
+      {"knowledge.candidates", Action::kCandidates},
+      {"knowledge.elect", Action::kElect},
+      {"knowledge.apply", Action::kApply},
+      {"knowledge.attach", Action::kAttach},
+      {"knowledge.stop", Action::kStop},
+  };
+  if (!forwarded.HasPath(routed)) {
     return std::nullopt;
   }
+  const auto& request = routed.http();
   if (!HasExactForm(request.path)) {
     return RouteNotFound();
   }
   try {
-    if (request.path == std::string(kPrefix) + "/status" && request.method == "GET") {
-      const auto selected = request.query_params.find("service_id");
-      const auto status = service_.BuildStatus(
-          db_path, selected == request.query_params.end() ? "kv_default" : selected->second);
-      return KnowledgeVaultHttpReply::Payload(
-          status.value("status", "") == "not_found" ? 404 : 200, status);
+    if (const auto* action = actions.Find(routed)) {
+      return Control(*action, db_path, request);
     }
-    if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
-      return KnowledgeVaultHttpReply::Of(
-          service_.ListCandidates(db_path, CandidatesQuery(request)));
-    }
-    if (request.path == std::string(kPrefix) + "/elect" && request.method == "POST") {
-      return KnowledgeVaultHttpReply::Of(service_.ElectService(db_path, ParseJsonBody(request)));
-    }
-    if (request.path == std::string(kPrefix) + "/apply" && request.method == "POST") {
-      return KnowledgeVaultHttpReply::Of(service_.ApplyService(db_path, ParseJsonBody(request)));
-    }
-    if (request.path == std::string(kPrefix) + "/attach" && request.method == "POST") {
-      return KnowledgeVaultHttpReply::Of(
-          service_.AttachExternalService(db_path, ParseJsonBody(request)));
-    }
-    if (request.path == std::string(kPrefix) + "/stop" && request.method == "POST") {
-      return KnowledgeVaultHttpReply::Of(service_.StopService(db_path, ParseJsonBody(request)));
-    }
-    const std::string suffix = StripPrefix(request.path, kPrefix);
+    const std::string suffix = ServicePath(routed);
     if (suffix.rfind("/blocks", 0) == 0 ||
         suffix.rfind("/heads", 0) == 0 ||
         suffix.rfind("/relations", 0) == 0 ||
@@ -329,16 +300,43 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
   }
 }
 
+HttpResponse KnowledgeVaultHttpService::Control(Action action,
+                                                const std::string& db_path,
+                                                const HttpRequest& request) const {
+  switch (action) {
+    case Action::kStatus: {
+      const auto selected = request.query_params.find("service_id");
+      const auto status = service_.BuildStatus(
+          db_path, selected == request.query_params.end() ? "kv_default" : selected->second);
+      return KnowledgeVaultHttpReply::Payload(
+          status.value("status", "") == "not_found" ? 404 : 200, status);
+    }
+    case Action::kCandidates:
+      return KnowledgeVaultHttpReply::Of(
+          service_.ListCandidates(db_path, CandidatesQuery(request)));
+    case Action::kElect:
+      return KnowledgeVaultHttpReply::Of(service_.ElectService(db_path, ParseJsonBody(request)));
+    case Action::kApply:
+      return KnowledgeVaultHttpReply::Of(service_.ApplyService(db_path, ParseJsonBody(request)));
+    case Action::kAttach:
+      return KnowledgeVaultHttpReply::Of(
+          service_.AttachExternalService(db_path, ParseJsonBody(request)));
+    case Action::kStop:
+      return KnowledgeVaultHttpReply::Of(service_.StopService(db_path, ParseJsonBody(request)));
+  }
+  throw std::logic_error("unknown Knowledge Vault action");
+}
+
 std::optional<HttpResponse> KnowledgeVaultHttpService::HandlePlaneRequest(
     const std::string& db_path,
-    const HttpRequest& request,
+    const RoutedRequest& request,
     const naim::DesiredState& desired_state,
     const std::string& plane_name) const {
-  const auto scoped = BuildPlaneScopedRequest(request, desired_state, plane_name);
-  if (!IsOpenForPlane(scoped.method, scoped.path)) {
+  if (!IsOpenForPlane(request.http().method, ServicePath(request))) {
     return RouteNotFound();
   }
-  return HandleRequest(db_path, scoped);
+  const auto scoped = BuildPlaneScopedRequest(request, desired_state, plane_name);
+  return HandleRequest(db_path, RoutedRequest(scoped));
 }
 
 bool KnowledgeVaultHttpService::HasExactForm(std::string_view path) {
@@ -355,11 +353,10 @@ bool KnowledgeVaultHttpService::IsOpenForPlane(const std::string& method,
       "markdown-import", "overlays",       "query-route",    "relations",
       "replica-merges",  "reviews",        "search",         "source-ingest",
       "sources"};
-  constexpr std::string_view prefix = "/api/v1/knowledge-vault/";
-  if (!path.starts_with(prefix)) {
+  if (!path.starts_with('/')) {
     return false;
   }
-  path.remove_prefix(prefix.size());
+  path.remove_prefix(1);
   if (path == "status") {
     return method == "GET";
   }
@@ -379,23 +376,21 @@ std::string KnowledgeVaultHttpService::PlaneServiceId(const naim::DesiredState& 
 }
 
 HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
-    const HttpRequest& request,
+    const RoutedRequest& routed,
     const naim::DesiredState& desired_state,
     const std::string& plane_name) {
+  const auto& request = routed.http();
+  const auto service_path = ServicePath(routed);
   HttpRequest rewritten = request;
-  const auto vault_path = VaultPath(request.path);
-  if (!IsPlanePath(request.path) || vault_path.empty()) {
-    return rewritten;
-  }
-  rewritten.path = vault_path;
+  rewritten.path = std::string(kRoot) + service_path;
   rewritten.query_params["service_id"] = PlaneServiceId(desired_state);
-  if (rewritten.path == "/api/v1/knowledge-vault/replica-merges/status") {
+  if (service_path == "/replica-merges/status") {
     rewritten.query_params["plane_id"] = plane_name;
   }
 
   const bool scoped_method = request.method == "POST" || request.method == "DELETE";
-  if (!IsRecordWrite(request.method, rewritten.path) &&
-      (!scoped_method || !IsPlaneScopedKnowledgeRoute(rewritten.path))) {
+  const bool record_write = IsRecordWrite(request.method, service_path);
+  if (!record_write && (!scoped_method || !IsPlaneScopedKnowledgeRoute(service_path))) {
     return rewritten;
   }
 
@@ -410,18 +405,18 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   body["plane_id"] = plane_name;
   body["protected_plane"] = desired_state.protected_plane;
   const auto selected_ids = SelectedKnowledgeIds(desired_state);
-  if (rewritten.path == "/api/v1/knowledge-vault/graph-activity" ||
-      rewritten.path == "/api/v1/knowledge-vault/graph-overview" ||
-      rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood" ||
-      IsClientSync(rewritten.path) || IsRecordWrite(request.method, rewritten.path)) {
+  if (service_path == "/graph-activity" ||
+      service_path == "/graph-overview" ||
+      service_path == "/graph-neighborhood" ||
+      IsClientSync(service_path) || record_write) {
     body["selected_knowledge_ids"] = selected_ids;
   }
-  if (rewritten.path == "/api/v1/knowledge-vault/context" &&
+  if (service_path == "/context" &&
       !selected_ids.empty() &&
       MissingOrEmptyArray(body, "selected_knowledge_ids")) {
     body["selected_knowledge_ids"] = selected_ids;
   }
-  if (rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood" &&
+  if (service_path == "/graph-neighborhood" &&
       !selected_ids.empty() &&
       MissingOrEmptyArray(body, "knowledge_ids")) {
     body["knowledge_ids"] = selected_ids;
@@ -429,18 +424,6 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   rewritten.body = body.dump();
   rewritten.headers["Content-Type"] = "application/json";
   return rewritten;
-}
-
-bool KnowledgeVaultHttpService::StartsWith(
-    const std::string& value,
-    const std::string& prefix) {
-  return value.rfind(prefix, 0) == 0;
-}
-
-std::string KnowledgeVaultHttpService::StripPrefix(
-    const std::string& value,
-    const std::string& prefix) {
-  return value.substr(prefix.size());
 }
 
 }  // namespace naim::controller

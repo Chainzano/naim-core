@@ -1,0 +1,62 @@
+#include "naim/api/http/route_access.h"
+
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+using Check = naim::controller::RouteAccess::Check;
+
+void Expect(const std::string& method, const std::string& path, Check check) {
+  HttpRequest request;
+  request.method = method;
+  request.path = path;
+  if (naim::controller::RouteAccess::Of(naim::controller::RoutedRequest(request)) != check) {
+    throw std::runtime_error("wrong access check for " + method + " " + path);
+  }
+}
+
+// The check belongs to the route that answers. Text of another feature in an
+// argument or in a forwarded path must not select another check.
+void TestForwardedPathKeepsTheCheck() {
+  for (const std::string text : {"interaction", "subjects", "skill-authoring", "office", "skills",
+                                 "knowledge-vault", "reflection"}) {
+    Expect("POST", "/api/v1/planes/p/apps/app/" + text + "/status", Check::kPlane);
+    Expect("GET", "/api/v1/planes/p/voice-maker/" + text + "/status", Check::kPlane);
+    Expect("GET", "/api/v1/planes/p/webgateway/" + text + "/status", Check::kPlaneBrowsing);
+    Expect("GET", "/api/v1/planes/p/knowledge-vault/" + text + "/status", Check::kKnowledgeVault);
+    Expect("GET", "/api/v1/planes/p/office/" + text + "/status", Check::kPlaneOffice);
+    Expect("GET", "/api/v1/planes/p/skills/" + text, Check::kPlane);
+    Expect("DELETE", "/api/v1/planes/" + text, Check::kController);
+  }
+}
+
+void TestUnknownPathNeedsAController() {
+  for (const std::string path :
+       {"/api/v1/planes/p/unknown", "/api/v1/planes/p/interaction/unknown",
+        "/api/v1/planes/p/interaction/status/", "/api/v1/planes//interaction/status",
+        "/api/v1/planes/a/b/interaction/status", "/api/v1/planes/p/skills/s/unknown",
+        "/api/v1/planes/p/apps", "/api/v1/planes/p/reflection/more", "/api/v1/unknown",
+        "/api/v1/knowledge-vault"}) {
+    Expect("GET", path, Check::kController);
+    Expect("POST", path, Check::kController);
+  }
+}
+
+void TestWrongMethodKeepsTheCheck() {
+  Expect("PUT", "/api/v1/planes/p/skills", Check::kPlane);
+  Expect("GET", "/api/v1/planes/p/reflection", Check::kPlaneReflection);
+  Expect("PUT", "/api/v1/planes/p/interaction/status", Check::kHandler);
+  Expect("DELETE", "/api/v1/planes/p/start", Check::kController);
+}
+
+}  // namespace
+
+int route_access_tests() {
+  TestForwardedPathKeepsTheCheck();
+  TestUnknownPathNeedsAController();
+  TestWrongMethodKeepsTheCheck();
+  std::cout << "route_access_tests passed\n";
+  return 0;
+}

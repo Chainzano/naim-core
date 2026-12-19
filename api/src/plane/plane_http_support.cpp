@@ -107,7 +107,7 @@ const naim::controller::DashboardService* PlaneHttpSupport::dashboard_service() 
 
 std::optional<HttpResponse> PlaneHttpSupport::handle_plane_knowledge_vault_request(
     const std::string& db_path,
-    const HttpRequest& request,
+    const naim::controller::RoutedRequest& request,
     const std::string& plane_name) const {
   if (!plane_knowledge_vault_request_) {
     return std::nullopt;

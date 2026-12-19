@@ -3296,7 +3296,7 @@ int plane_skills_service_tests() {
         request.path = "/api/v1/planes/grant-plane/skills/weather-now/egress-grants" + suffix;
         request.body = body;
         if (!token.empty()) request.headers["x-naim-session-token"] = token;
-        const auto response = http.TryHandle(db_path, auth, request);
+        const auto response = http.TryHandle(db_path, auth, naim::controller::RoutedRequest(request));
         Expect(response.has_value(), "the grant route is handled");
         return *response;
       };

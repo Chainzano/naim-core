@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/api/knowledge/knowledge_vault_http_reply.h"
 #include "naim/api/office/plane_office_http_service.h"
 #include "naim/api/plane/plane_desired_state_update_handler.h"
@@ -23,13 +24,10 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
+using naim::controller::RoutedRequest;
 using nlohmann::json;
 
 namespace {
-
-bool StartsWithPathPrefix(const std::string &path, const std::string &prefix) {
-  return path.rfind(prefix, 0) == 0;
-}
 
 std::string NormalizeControllerTargetHost(const naim::PublishedPort &port) {
   if (port.host_ip.empty() || port.host_ip == "0.0.0.0") {
@@ -282,729 +280,658 @@ PlaneHttpService::PlaneHttpService(
 std::optional<HttpResponse>
 PlaneHttpService::HandleRequest(const std::string &db_path,
                                 const std::string &default_artifacts_root,
-                                const HttpRequest &request) const {
-  if (request.path == "/api/v1/planes") {
-    return HandlePlanesCollection(db_path, default_artifacts_root, request);
+                                const RoutedRequest &request) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"planes.state", &PlaneHttpService::ReadState},
+      {"system.dashboard", &PlaneHttpService::ReadDashboard},
+      {"planes.list", &PlaneHttpService::ListPlanes},
+      {"planes.create", &PlaneHttpService::CreatePlane},
+      {"planes.get", &PlaneHttpService::ReadPlane},
+      {"planes.replace", &PlaneHttpService::ReplacePlane},
+      {"planes.update", &PlaneHttpService::PatchPlane},
+      {"planes.delete", &PlaneHttpService::DeletePlane},
+      {"planes.read", &PlaneHttpService::ReadPlaneDashboard},
+      {"planes.start", &PlaneHttpService::StartPlane},
+      {"planes.stop", &PlaneHttpService::StopPlane},
+      {"planes.skills.list", &PlaneHttpService::HandleSkills},
+      {"planes.skills.package", &PlaneHttpService::HandleSkills},
+      {"planes.skills.read", &PlaneHttpService::HandleSkills},
+      {"planes.skills.attach", &PlaneHttpService::HandleSkills},
+      {"planes.skills.update", &PlaneHttpService::HandleSkills},
+      {"planes.skills.detach", &PlaneHttpService::HandleSkills},
+      {"office.stream", &PlaneHttpService::HandleOffice},
+      {"office.forward", &PlaneHttpService::HandleOffice},
+      {"browsing.forward", &PlaneHttpService::HandleWebGateway},
+      {"voice.listener.forward", &PlaneHttpService::HandleVoiceListener},
+      {"voice.maker.forward", &PlaneHttpService::HandleVoiceMaker},
+      {"apps.forward", &PlaneHttpService::HandleApp},
+      {"knowledge.plane.forward", &PlaneHttpService::HandleKnowledgeVault},
+  };
+  // The reflection tools have their own answer to a wrong method.
+  static const naim::controller::RouteActions<Action> reflection{
+      {"runtime-callback.reflection", &PlaneHttpService::HandleReflection},
+  };
+  const auto *action = actions.Find(request);
+  if (action == nullptr) {
+    action = reflection.FindPath(request);
   }
-  if (request.path == "/api/v1/state") {
-    return HandleControllerState(db_path, request);
+  if (action != nullptr) {
+    return (this->**action)(db_path, default_artifacts_root, request);
   }
-
-  if (request.path == "/api/v1/dashboard") {
-    return HandleDashboard(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/planes/")) {
-    if (request.path.find("/interaction/") != std::string::npos ||
-        request.path.find("/subjects/") != std::string::npos ||
-        request.path.find("/skill-authoring/") != std::string::npos) {
-      return std::nullopt;
-    }
-    return HandlePlanePath(db_path, default_artifacts_root, request);
+  if (actions.HasPath(request)) {
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   return std::nullopt;
 }
 
-HttpResponse PlaneHttpService::HandlePlanesCollection(
-    const std::string &db_path, const std::string &default_artifacts_root,
-    const HttpRequest &request) const {
-  if (request.method == "GET") {
-    try {
-      if (support_.plane_registry_service() == nullptr) {
-        throw std::runtime_error("plane registry service is not configured");
-      }
-      return support_.build_json_response(
-          200, support_.plane_registry_service()->BuildPlanesPayload(db_path),
-          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
+HttpResponse PlaneHttpService::ListPlanes(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  try {
+    if (support_.plane_registry_service() == nullptr) {
+      throw std::runtime_error("plane registry service is not configured");
     }
+    return support_.build_json_response(
+        200, support_.plane_registry_service()->BuildPlanesPayload(db_path),
+        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
-  if (request.method == "POST") {
-    try {
-      const json body = support_.parse_json_request_body(request);
-      const auto parsed_request = request_parser_.ParseUpsertRequestBody(body);
-      const std::string artifacts_root = support_.resolve_artifacts_root(
-          body.contains("artifacts_root") && body["artifacts_root"].is_string()
-              ? std::optional<std::string>(
-                    body["artifacts_root"].get<std::string>())
-              : support_.find_query_string(request, "artifacts_root"),
-          default_artifacts_root);
-      return support_.build_json_response(
-          200,
-          support_.build_controller_action_payload(
-              support_.upsert_plane_state_action(
-                  db_path, parsed_request.desired_state_payload.dump(2),
-                  artifacts_root, std::nullopt, parsed_request.source_label)),
-          {});
-    } catch (const std::invalid_argument &error) {
-      return support_.build_json_response(400,
-                                          json{{"status", "bad_request"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    }
-  }
-  return support_.build_json_response(
-      405, json{{"status", "method_not_allowed"}}, {});
 }
 
-HttpResponse
-PlaneHttpService::HandlePlanePath(const std::string &db_path,
-                                  const std::string &default_artifacts_root,
-                                  const HttpRequest &request) const {
-  const std::string remainder =
-      request.path.substr(std::string("/api/v1/planes/").size());
-  if (remainder.empty()) {
-    return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+HttpResponse PlaneHttpService::CreatePlane(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  try {
+    const json body = support_.parse_json_request_body(request);
+    const auto parsed_request = request_parser_.ParseUpsertRequestBody(body);
+    const std::string artifacts_root = support_.resolve_artifacts_root(
+        body.contains("artifacts_root") && body["artifacts_root"].is_string()
+            ? std::optional<std::string>(
+                  body["artifacts_root"].get<std::string>())
+            : support_.find_query_string(request, "artifacts_root"),
+        default_artifacts_root);
+    return support_.build_json_response(
+        200,
+        support_.build_controller_action_payload(
+            support_.upsert_plane_state_action(
+                db_path, parsed_request.desired_state_payload.dump(2),
+                artifacts_root, std::nullopt, parsed_request.source_label)),
+        {});
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
+}
 
-  // The reflection tools of the office of the plane. The router accepts only
-  // the office of the plane on this route.
-  const std::string reflection_marker = "/reflection";
-  if (const auto reflection_pos = remainder.find('/');
-      reflection_pos != std::string::npos && reflection_pos > 0 &&
-      remainder.substr(reflection_pos) == reflection_marker) {
-    if (request.method != "POST") {
-      return naim::controller::KnowledgeVaultHttpReply::Payload(
-          405, {{"error", "method_not_allowed"}});
+HttpResponse PlaneHttpService::HandleReflection(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  if (request.method != "POST") {
+    return naim::controller::KnowledgeVaultHttpReply::Payload(
+        405, {{"error", "method_not_allowed"}});
+  }
+  const naim::controller::VaultReflectionKnowledgeTransport knowledge;
+  return naim::controller::KnowledgeVaultHttpReply::Of(
+      naim::controller::PlaneReflectionService(knowledge).Handle(
+          db_path, routed.Argument("id"),
+          json::parse(request.body, nullptr, false)));
+}
+
+HttpResponse PlaneHttpService::HandleOffice(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  return naim::controller::PlaneOfficeHttpService::Handle(
+      db_path, routed.Argument("id"), routed.http(),
+      naim::controller::PlaneOfficeHttpService::PathSuffix(routed));
+}
+
+HttpResponse PlaneHttpService::StartPlane(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  try {
+    return support_.build_json_response(
+        200,
+        support_.build_controller_action_payload(
+            support_.start_plane_action(db_path, plane_name)),
+        {});
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::StopPlane(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  try {
+    return support_.build_json_response(
+        200,
+        support_.build_controller_action_payload(
+            support_.stop_plane_action(db_path, plane_name)),
+        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::ReadPlaneDashboard(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  try {
+    if (support_.dashboard_service() == nullptr) {
+      throw std::runtime_error("dashboard service is not configured");
     }
-    const naim::controller::VaultReflectionKnowledgeTransport knowledge;
-    const auto result = naim::controller::PlaneReflectionService(knowledge).Handle(
-        db_path, remainder.substr(0, reflection_pos), json::parse(request.body, nullptr, false));
-    return naim::controller::KnowledgeVaultHttpReply::Of(result);
+    return support_.build_json_response(
+        200,
+        support_.dashboard_service()->BuildPayload(
+            db_path,
+            support_.find_query_int(request, "stale_after")
+                .value_or(support_.default_stale_after_seconds()),
+            plane_name),
+        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
+}
 
-  const std::string office_marker = "/office";
-  if (const auto office_pos = remainder.find(office_marker);
-      office_pos != std::string::npos && office_pos > 0 &&
-      remainder.find('/') == office_pos &&
-      (office_pos + office_marker.size() == remainder.size() ||
-       remainder.at(office_pos + office_marker.size()) == '/')) {
-    return naim::controller::PlaneOfficeHttpService::Handle(
-        db_path, remainder.substr(0, office_pos), request,
-        remainder.substr(office_pos + office_marker.size()));
-  }
-
-  // Before the actions of the plane: the last part of a Knowledge Vault path
-  // can be the name of such an action.
-  const auto knowledge_vault_pos = remainder.find("/knowledge-vault");
-  if (knowledge_vault_pos != std::string::npos &&
-      remainder.find('/') == knowledge_vault_pos) {
-    const bool knowledge_vault_suffix_valid =
-        knowledge_vault_pos + std::string("/knowledge-vault").size() ==
-            remainder.size() ||
-        remainder.at(knowledge_vault_pos +
-                     std::string("/knowledge-vault").size()) == '/';
-    if (knowledge_vault_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, knowledge_vault_pos);
-      try {
-        naim::ControllerStore store(db_path);
-        store.Initialize();
-        const auto desired_state = store.LoadDesiredState(plane_name);
-        if (!desired_state.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message", "plane '" + plane_name + "' not found"},
-                   {"path", request.path}},
-              {});
-        }
-        if (const auto proxied = support_.handle_plane_knowledge_vault_request(
-                db_path, request, plane_name);
-            proxied.has_value()) {
-          return *proxied;
-        }
-        return support_.build_json_response(
-            404,
-            json{{"status", "not_found"},
-                 {"message", "plane knowledge vault route not found"},
-                 {"path", request.path}},
-            {});
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      }
+HttpResponse PlaneHttpService::HandleSkills(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  static const naim::controller::RouteActions<SkillsAction> actions{
+      {"planes.skills.list", SkillsAction::kList},
+      {"planes.skills.package", SkillsAction::kPackage},
+      {"planes.skills.read", SkillsAction::kRead},
+      {"planes.skills.attach", SkillsAction::kAttach},
+      {"planes.skills.update", SkillsAction::kUpdate},
+      {"planes.skills.detach", SkillsAction::kDetach},
+  };
+  const std::string &plane_name = routed.Argument("id");
+  const auto &catalog = plane_skill_catalog_service_;
+  const auto ok = [&](const json &payload) {
+    return support_.build_json_response(200, payload, {});
+  };
+  try {
+    switch (*actions.Find(routed)) {
+    case SkillsAction::kList:
+      return ok(catalog.BuildListPayload(db_path, plane_name));
+    case SkillsAction::kPackage: {
+      HttpResponse response;
+      response.status_code = 200;
+      response.content_type = "application/json";
+      response.body = catalog.LoadPackageBlob(db_path, plane_name,
+                                              routed.Argument("sha256"));
+      response.headers["Cache-Control"] = "no-store";
+      return response;
     }
+    case SkillsAction::kRead:
+      return ok(catalog.BuildSkillPayload(db_path, plane_name,
+                                          routed.Argument("skill_id")));
+    case SkillsAction::kAttach:
+      return ok(catalog.AttachSkill(db_path, plane_name,
+                                    routed.Argument("skill_id"),
+                                    default_artifacts_root));
+    case SkillsAction::kUpdate:
+      return ok(catalog.UpdateBinding(
+          db_path, plane_name, routed.Argument("skill_id"),
+          support_.parse_json_request_body(request), default_artifacts_root));
+    case SkillsAction::kDetach:
+      return ok(catalog.DetachSkill(db_path, plane_name,
+                                    routed.Argument("skill_id"),
+                                    default_artifacts_root));
+    }
+    throw std::logic_error("unknown skills action");
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const naim::controller::PlaneSkillCatalogService::NotFound &error) {
+    // No such plane, skill or package, or a skill that is not attached.
+    return support_.build_json_response(404,
+                                        json{{"status", "not_found"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::runtime_error &error) {
+    return support_.build_json_response(409,
+                                        json{{"status", "conflict"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
+}
 
-  const auto start_pos = remainder.find("/start");
-  if (start_pos != std::string::npos && start_pos == remainder.find('/') &&
-      start_pos + std::string("/start").size() == remainder.size()) {
-    if (request.method != "POST") {
+HttpResponse PlaneHttpService::HandleWebGateway(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  const std::string &path_suffix = routed.Argument("path");
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto desired_state = store.LoadDesiredState(plane_name);
+    if (!desired_state.has_value()) {
       return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string plane_name = remainder.substr(0, start_pos);
-    try {
-      return support_.build_json_response(
-          200,
-          support_.build_controller_action_payload(
-              support_.start_plane_action(db_path, plane_name)),
+          404,
+          json{{"status", "not_found"},
+               {"message", "plane '" + plane_name + "' not found"},
+               {"path", request.path}},
           {});
-    } catch (const std::invalid_argument &error) {
-      return support_.build_json_response(400,
-                                          json{{"status", "bad_request"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
     }
-  }
-
-  const auto stop_pos = remainder.find("/stop");
-  if (stop_pos != std::string::npos && stop_pos == remainder.find('/') &&
-      stop_pos + std::string("/stop").size() == remainder.size()) {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string plane_name = remainder.substr(0, stop_pos);
-    try {
-      return support_.build_json_response(
-          200,
-          support_.build_controller_action_payload(
-              support_.stop_plane_action(db_path, plane_name)),
-          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    }
-  }
-
-  const auto dashboard_pos = remainder.find("/dashboard");
-  if (dashboard_pos != std::string::npos && dashboard_pos == remainder.find('/') &&
-      dashboard_pos + std::string("/dashboard").size() == remainder.size()) {
-    if (request.method != "GET") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string plane_name = remainder.substr(0, dashboard_pos);
-    try {
-      if (support_.dashboard_service() == nullptr) {
-        throw std::runtime_error("dashboard service is not configured");
-      }
-      return support_.build_json_response(
-          200,
-          support_.dashboard_service()->BuildPayload(
-              db_path,
-              support_.find_query_int(request, "stale_after")
-                  .value_or(support_.default_stale_after_seconds()),
-              plane_name),
-          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    }
-  }
-
-  const auto skills_pos = remainder.find("/skills");
-  if (skills_pos != std::string::npos) {
-    const bool skills_suffix_valid =
-        skills_pos + std::string("/skills").size() == remainder.size() ||
-        remainder.at(skills_pos + std::string("/skills").size()) == '/';
-    if (skills_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, skills_pos);
-      const std::string path_suffix =
-          remainder.substr(skills_pos + std::string("/skills").size());
-      try {
-        if (path_suffix.empty() || path_suffix == "/") {
-          if (request.method == "GET") {
-            return support_.build_json_response(
-                200,
-                plane_skill_catalog_service_.BuildListPayload(db_path,
-                                                              plane_name),
-                {});
-          }
-        } else {
-          const std::string normalized_suffix =
-              path_suffix.front() == '/' ? path_suffix.substr(1) : path_suffix;
-          constexpr std::string_view kPackagesPrefix = "packages/";
-          if (normalized_suffix.starts_with(kPackagesPrefix)) {
-            const std::string sha256 =
-                normalized_suffix.substr(kPackagesPrefix.size());
-            if (request.method != "GET") {
-              return support_.build_json_response(
-                  405, json{{"status", "method_not_allowed"}}, {});
-            }
-            HttpResponse response;
-            response.status_code = 200;
-            response.content_type = "application/json";
-            response.body = plane_skill_catalog_service_.LoadPackageBlob(
-                db_path, plane_name, sha256);
-            response.headers["Cache-Control"] = "no-store";
-            return response;
-          }
-          constexpr std::string_view kAttachSuffix = "/attach";
-          if (normalized_suffix.ends_with(kAttachSuffix)) {
-            const std::string skill_id = normalized_suffix.substr(
-                0, normalized_suffix.size() - kAttachSuffix.size());
-            if (!skill_id.empty() && skill_id.find('/') == std::string::npos &&
-                request.method == "POST") {
-              return support_.build_json_response(
-                  200,
-                  plane_skill_catalog_service_.AttachSkill(
-                      db_path, plane_name, skill_id, default_artifacts_root),
-                  {});
-            }
-          }
-          const std::string skill_id = normalized_suffix;
-          if (!skill_id.empty() && skill_id.find('/') == std::string::npos) {
-            if (request.method == "GET") {
-              return support_.build_json_response(
-                  200,
-                  plane_skill_catalog_service_.BuildSkillPayload(
-                      db_path, plane_name, skill_id),
-                  {});
-            }
-            if (request.method == "PATCH") {
-              return support_.build_json_response(
-                  200,
-                  plane_skill_catalog_service_.UpdateBinding(
-                      db_path, plane_name, skill_id,
-                      support_.parse_json_request_body(request),
-                      default_artifacts_root),
-                  {});
-            }
-            if (request.method == "DELETE") {
-              return support_.build_json_response(
-                  200,
-                  plane_skill_catalog_service_.DetachSkill(
-                      db_path, plane_name, skill_id, default_artifacts_root),
-                  {});
-            }
-          }
-        }
+    const auto plane = store.LoadPlane(plane_name);
+    const std::optional<std::string> plane_state =
+        plane.has_value() ? std::optional<std::string>(plane->state)
+                          : std::nullopt;
+    const bool plane_runtime_ready =
+        plane.has_value() && plane->state == "running";
+    std::optional<std::string> webgateway_plane_state = plane_state;
+    const naim::controller::PlaneBrowsingService browsing_service;
+    if (path_suffix.empty() || path_suffix == "/" ||
+        path_suffix == "/status") {
+      if (request.method != "GET") {
         return support_.build_json_response(
             405, json{{"status", "method_not_allowed"}}, {});
-      } catch (const std::invalid_argument &error) {
-        return support_.build_json_response(400,
-                                            json{{"status", "bad_request"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      } catch (const naim::controller::PlaneSkillCatalogService::NotFound &error) {
-        // No such plane, skill or package, or a skill that is not attached.
-        return support_.build_json_response(404,
-                                            json{{"status", "not_found"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      } catch (const std::runtime_error &error) {
-        return support_.build_json_response(409,
-                                            json{{"status", "conflict"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
       }
-    }
-  }
-
-  const auto webgateway_pos = remainder.find("/webgateway");
-  if (webgateway_pos != std::string::npos) {
-    const bool webgateway_suffix_valid =
-        webgateway_pos + std::string("/webgateway").size() ==
-            remainder.size() ||
-        remainder.at(webgateway_pos + std::string("/webgateway").size()) == '/';
-    if (webgateway_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, webgateway_pos);
-      const std::string path_suffix =
-          remainder.substr(webgateway_pos + std::string("/webgateway").size());
-      try {
-        naim::ControllerStore store(db_path);
-        store.Initialize();
-        const auto desired_state = store.LoadDesiredState(plane_name);
-        if (!desired_state.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message", "plane '" + plane_name + "' not found"},
-                   {"path", request.path}},
-              {});
-        }
-        const auto plane = store.LoadPlane(plane_name);
-        const std::optional<std::string> plane_state =
-            plane.has_value() ? std::optional<std::string>(plane->state)
-                              : std::nullopt;
-        const bool plane_runtime_ready =
-            plane.has_value() && plane->state == "running";
-        std::optional<std::string> webgateway_plane_state = plane_state;
-        const naim::controller::PlaneBrowsingService browsing_service;
-        if (path_suffix.empty() || path_suffix == "/" ||
-            path_suffix == "/status") {
-          if (request.method != "GET") {
-            return support_.build_json_response(
-                405, json{{"status", "method_not_allowed"}}, {});
-          }
-          return support_.build_json_response(
-              200,
-              browsing_service.BuildStatusPayload(db_path, *desired_state,
-                                                  webgateway_plane_state),
-              {});
-        }
-        if (!plane_runtime_ready) {
-          return support_.build_json_response(
-              409,
-              json{{"status", "error"},
-                   {"message", "webgateway plane runtime is not ready"},
-                   {"error",
-                    {{"code", "webgateway_plane_not_ready"},
-                     {"message", "webgateway plane runtime is not ready"}}},
-                   {"path", request.path}},
-              {});
-        }
-
-        std::string error_code;
-        std::string error_message;
-        const auto proxied = browsing_service.ProxyPlaneBrowsingRequest(
-            db_path, *desired_state, request.method, path_suffix, request.body,
-            &error_code, &error_message);
-        if (!proxied.has_value()) {
-          const int status_code =
-              error_code == "webgateway_disabled" ? 409 : 503;
-          return support_.build_json_response(
-              status_code,
-              json{
-                  {"status", "error"},
-                  {"message", error_message},
-                  {"error", {{"code", error_code}, {"message", error_message}}},
-                  {"path", request.path}},
-              {});
-        }
-        return *proxied;
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      }
-    }
-  }
-
-  const auto voice_listener_pos = remainder.find("/voice-listener");
-  if (voice_listener_pos != std::string::npos) {
-    const bool voice_listener_suffix_valid =
-        voice_listener_pos + std::string("/voice-listener").size() ==
-            remainder.size() ||
-        remainder.at(voice_listener_pos +
-                     std::string("/voice-listener").size()) == '/';
-    if (voice_listener_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, voice_listener_pos);
-      const std::string path_suffix = remainder.substr(
-          voice_listener_pos + std::string("/voice-listener").size());
-      try {
-        naim::ControllerStore store(db_path);
-        store.Initialize();
-        const auto desired_state = store.LoadDesiredState(plane_name);
-        if (!desired_state.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message", "plane '" + plane_name + "' not found"},
-                   {"path", request.path}},
-              {});
-        }
-        const auto plane = store.LoadPlane(plane_name);
-        const std::optional<std::string> plane_state =
-            plane.has_value() ? std::optional<std::string>(plane->state)
-                              : std::nullopt;
-        const bool plane_runtime_ready =
-            plane.has_value() && plane->state == "running";
-        std::optional<std::string> voice_plane_state = plane_state;
-        const naim::controller::PlaneVoiceService voice_service;
-        if (path_suffix.empty() || path_suffix == "/" ||
-            path_suffix == "/status") {
-          if (request.method != "GET") {
-            return support_.build_json_response(
-                405, json{{"status", "method_not_allowed"}}, {});
-          }
-          return support_.build_json_response(
-              200,
-              voice_service.BuildStatusPayload(db_path, *desired_state,
-                                               voice_plane_state),
-              {});
-        }
-        if (!plane_runtime_ready) {
-          return support_.build_json_response(
-              409,
-              json{{"status", "error"},
-                   {"message", "voice listener plane runtime is not ready"},
-                   {"error",
-                    {{"code", "voice_listener_plane_not_ready"},
-                     {"message", "voice listener plane runtime is not ready"}}},
-                   {"path", request.path}},
-              {});
-        }
-
-        const auto upstream_path = VoiceListenerPathAndQuery(path_suffix, request);
-        const auto encoding = naim::controller::ControllerHttpServerSupport::FindHeaderString(
-            request, "X-Maglev-Pcm-Encoding");
-        if (!upstream_path.has_value() || (encoding.has_value() &&
-            *encoding != "pcm_s16le" && *encoding != "pcm-s16le" && *encoding != "s16le")) {
-          return support_.build_json_response(
-              400, json{{"status", "invalid_voice_request"}}, {});
-        }
-        std::vector<std::pair<std::string, std::string>> upstream_headers;
-        if (const auto content_type = naim::controller::ControllerHttpServerSupport::FindHeaderString(
-                request, "Content-Type"); content_type.has_value()) {
-          upstream_headers.emplace_back("Content-Type", *content_type);
-        }
-        if (upstream_headers.empty()) {
-          upstream_headers.emplace_back("Content-Type",
-                                        "application/octet-stream");
-        }
-        if (encoding.has_value()) upstream_headers.emplace_back("X-Maglev-Pcm-Encoding", *encoding);
-
-        std::string error_code;
-        std::string error_message;
-        const auto proxied = voice_service.ProxyPlaneVoiceRequest(
-            db_path, *desired_state, request.method, *upstream_path, request.body,
-            upstream_headers, &error_code, &error_message);
-        if (!proxied.has_value()) {
-          const int status_code =
-              error_code == "voice_listener_disabled" ? 409 : 503;
-          return support_.build_json_response(
-              status_code,
-              json{
-                  {"status", "error"},
-                  {"message", error_message},
-                  {"error", {{"code", error_code}, {"message", error_message}}},
-                  {"path", request.path}},
-              {});
-        }
-        return *proxied;
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      }
-    }
-  }
-
-  const auto voice_maker_pos = remainder.find("/voice-maker");
-  if (voice_maker_pos != std::string::npos) {
-    const bool voice_maker_suffix_valid =
-        voice_maker_pos + std::string("/voice-maker").size() ==
-            remainder.size() ||
-        remainder.at(voice_maker_pos + std::string("/voice-maker").size()) ==
-            '/';
-    if (voice_maker_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, voice_maker_pos);
-      const std::string path_suffix = remainder.substr(
-          voice_maker_pos + std::string("/voice-maker").size());
-      try {
-        naim::ControllerStore store(db_path);
-        store.Initialize();
-        const auto desired_state = store.LoadDesiredState(plane_name);
-        if (!desired_state.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message", "plane '" + plane_name + "' not found"},
-                   {"path", request.path}},
-              {});
-        }
-        const auto plane = store.LoadPlane(plane_name);
-        const std::optional<std::string> plane_state =
-            plane.has_value() ? std::optional<std::string>(plane->state)
-                              : std::nullopt;
-        const bool plane_runtime_ready =
-            plane.has_value() && plane->state == "running";
-        const naim::controller::PlaneVoiceMakerService voice_service;
-        if (path_suffix.empty() || path_suffix == "/" ||
-            path_suffix == "/status") {
-          if (request.method != "GET") {
-            return support_.build_json_response(
-                405, json{{"status", "method_not_allowed"}}, {});
-          }
-          return support_.build_json_response(
-              200,
-              voice_service.BuildStatusPayload(db_path, *desired_state,
-                                               plane_state),
-              {});
-        }
-        if (!plane_runtime_ready) {
-          return support_.build_json_response(
-              409,
-              json{{"status", "error"},
-                   {"message", "voice maker plane runtime is not ready"},
-                   {"error",
-                    {{"code", "voice_maker_plane_not_ready"},
-                     {"message", "voice maker plane runtime is not ready"}}},
-                   {"path", request.path}},
-              {});
-        }
-
-        std::vector<std::pair<std::string, std::string>> upstream_headers;
-        for (const auto &[key, value] : request.headers) {
-          if (key == "content-type" || key == "Content-Type") {
-            upstream_headers.emplace_back("Content-Type", value);
-          }
-        }
-        if (upstream_headers.empty()) {
-          upstream_headers.emplace_back("Content-Type", "application/json");
-        }
-
-        std::string error_code;
-        std::string error_message;
-        const auto proxied = voice_service.ProxyPlaneVoiceMakerRequest(
-            db_path, *desired_state, request.method, path_suffix, request.body,
-            upstream_headers, &error_code, &error_message);
-        if (!proxied.has_value()) {
-          const int status_code =
-              error_code == "voice_maker_disabled" ? 409 : 503;
-          return support_.build_json_response(
-              status_code,
-              json{
-                  {"status", "error"},
-                  {"message", error_message},
-                  {"error", {{"code", error_code}, {"message", error_message}}},
-                  {"path", request.path}},
-              {});
-        }
-        return *proxied;
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      }
-    }
-  }
-
-  const auto apps_pos = remainder.find("/apps");
-  if (apps_pos != std::string::npos) {
-    const bool apps_suffix_valid =
-        apps_pos + std::string("/apps").size() == remainder.size() ||
-        remainder.at(apps_pos + std::string("/apps").size()) == '/';
-    if (apps_suffix_valid) {
-      const std::string plane_name = remainder.substr(0, apps_pos);
-      std::string app_and_suffix =
-          remainder.substr(apps_pos + std::string("/apps").size());
-      if (!app_and_suffix.empty() && app_and_suffix.front() == '/') {
-        app_and_suffix.erase(app_and_suffix.begin());
-      }
-      const auto slash = app_and_suffix.find('/');
-      const std::string app_name = slash == std::string::npos
-                                       ? app_and_suffix
-                                       : app_and_suffix.substr(0, slash);
-      const std::string path_suffix = slash == std::string::npos
-                                          ? std::string{}
-                                          : app_and_suffix.substr(slash);
-      if (app_name.empty()) {
-        return support_.build_json_response(
-            400,
-            json{{"status", "bad_request"},
-                 {"message", "app name is required"},
-                 {"path", request.path}},
-            {});
-      }
-      try {
-        naim::ControllerStore store(db_path);
-        store.Initialize();
-        const auto desired_state = store.LoadDesiredState(plane_name);
-        if (!desired_state.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message", "plane '" + plane_name + "' not found"},
-                   {"path", request.path}},
-              {});
-        }
-        const auto plane = store.LoadPlane(plane_name);
-        if (!plane.has_value() || plane->state != "running") {
-          return support_.build_json_response(
-              409,
-              json{{"status", "error"},
-                   {"message", "app plane runtime is not ready"},
-                   {"error",
-                    {{"code", "app_plane_not_ready"},
-                     {"message", "app plane runtime is not ready"}}},
-                   {"path", request.path}},
-              {});
-        }
-        const auto target = ResolveAppTarget(*desired_state, app_name);
-        if (!target.has_value()) {
-          return support_.build_json_response(
-              404,
-              json{{"status", "not_found"},
-                   {"message",
-                    "app '" + app_name + "' runtime target is not available"},
-                   {"path", request.path}},
-              {});
-        }
-        std::vector<std::pair<std::string, std::string>> upstream_headers;
-        for (const auto &[key, value] : request.headers) {
-          if (key == "content-type" || key == "Content-Type") {
-            upstream_headers.emplace_back("Content-Type", value);
-          }
-        }
-        if (upstream_headers.empty()) {
-          upstream_headers.emplace_back("Content-Type", "application/json");
-        }
-        return SendPlaneAppRequest(db_path, plane_name, app_name, *target,
-                                   request.method,
-                                   NormalizeAppPathSuffix(path_suffix),
-                                   request.body, upstream_headers);
-      } catch (const std::exception &error) {
-        return support_.build_json_response(500,
-                                            json{{"status", "internal_error"},
-                                                 {"message", error.what()},
-                                                 {"path", request.path}},
-                                            {});
-      }
-    }
-  }
-
-  if (request.method == "DELETE" && remainder.find('/') == std::string::npos) {
-    try {
       return support_.build_json_response(
           200,
-          support_.build_controller_action_payload(
-              support_.delete_plane_action(db_path, remainder)),
+          browsing_service.BuildStatusPayload(db_path, *desired_state,
+                                              webgateway_plane_state),
           {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
     }
-  }
+    if (!plane_runtime_ready) {
+      return support_.build_json_response(
+          409,
+          json{{"status", "error"},
+               {"message", "webgateway plane runtime is not ready"},
+               {"error",
+                {{"code", "webgateway_plane_not_ready"},
+                 {"message", "webgateway plane runtime is not ready"}}},
+               {"path", request.path}},
+          {});
+    }
 
+    std::string error_code;
+    std::string error_message;
+    const auto proxied = browsing_service.ProxyPlaneBrowsingRequest(
+        db_path, *desired_state, request.method, path_suffix, request.body,
+        &error_code, &error_message);
+    if (!proxied.has_value()) {
+      const int status_code =
+          error_code == "webgateway_disabled" ? 409 : 503;
+      return support_.build_json_response(
+          status_code,
+          json{
+              {"status", "error"},
+              {"message", error_message},
+              {"error", {{"code", error_code}, {"message", error_message}}},
+              {"path", request.path}},
+          {});
+    }
+    return *proxied;
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::HandleVoiceListener(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  const std::string &path_suffix = routed.Argument("path");
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto desired_state = store.LoadDesiredState(plane_name);
+    if (!desired_state.has_value()) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message", "plane '" + plane_name + "' not found"},
+               {"path", request.path}},
+          {});
+    }
+    const auto plane = store.LoadPlane(plane_name);
+    const std::optional<std::string> plane_state =
+        plane.has_value() ? std::optional<std::string>(plane->state)
+                          : std::nullopt;
+    const bool plane_runtime_ready =
+        plane.has_value() && plane->state == "running";
+    std::optional<std::string> voice_plane_state = plane_state;
+    const naim::controller::PlaneVoiceService voice_service;
+    if (path_suffix.empty() || path_suffix == "/" ||
+        path_suffix == "/status") {
+      if (request.method != "GET") {
+        return support_.build_json_response(
+            405, json{{"status", "method_not_allowed"}}, {});
+      }
+      return support_.build_json_response(
+          200,
+          voice_service.BuildStatusPayload(db_path, *desired_state,
+                                           voice_plane_state),
+          {});
+    }
+    if (!plane_runtime_ready) {
+      return support_.build_json_response(
+          409,
+          json{{"status", "error"},
+               {"message", "voice listener plane runtime is not ready"},
+               {"error",
+                {{"code", "voice_listener_plane_not_ready"},
+                 {"message", "voice listener plane runtime is not ready"}}},
+               {"path", request.path}},
+          {});
+    }
+
+    const auto upstream_path = VoiceListenerPathAndQuery(path_suffix, request);
+    const auto encoding = naim::controller::ControllerHttpServerSupport::FindHeaderString(
+        request, "X-Maglev-Pcm-Encoding");
+    if (!upstream_path.has_value() || (encoding.has_value() &&
+        *encoding != "pcm_s16le" && *encoding != "pcm-s16le" && *encoding != "s16le")) {
+      return support_.build_json_response(
+          400, json{{"status", "invalid_voice_request"}}, {});
+    }
+    std::vector<std::pair<std::string, std::string>> upstream_headers;
+    if (const auto content_type = naim::controller::ControllerHttpServerSupport::FindHeaderString(
+            request, "Content-Type"); content_type.has_value()) {
+      upstream_headers.emplace_back("Content-Type", *content_type);
+    }
+    if (upstream_headers.empty()) {
+      upstream_headers.emplace_back("Content-Type",
+                                    "application/octet-stream");
+    }
+    if (encoding.has_value()) upstream_headers.emplace_back("X-Maglev-Pcm-Encoding", *encoding);
+
+    std::string error_code;
+    std::string error_message;
+    const auto proxied = voice_service.ProxyPlaneVoiceRequest(
+        db_path, *desired_state, request.method, *upstream_path, request.body,
+        upstream_headers, &error_code, &error_message);
+    if (!proxied.has_value()) {
+      const int status_code =
+          error_code == "voice_listener_disabled" ? 409 : 503;
+      return support_.build_json_response(
+          status_code,
+          json{
+              {"status", "error"},
+              {"message", error_message},
+              {"error", {{"code", error_code}, {"message", error_message}}},
+              {"path", request.path}},
+          {});
+    }
+    return *proxied;
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::HandleVoiceMaker(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  const std::string &path_suffix = routed.Argument("path");
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto desired_state = store.LoadDesiredState(plane_name);
+    if (!desired_state.has_value()) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message", "plane '" + plane_name + "' not found"},
+               {"path", request.path}},
+          {});
+    }
+    const auto plane = store.LoadPlane(plane_name);
+    const std::optional<std::string> plane_state =
+        plane.has_value() ? std::optional<std::string>(plane->state)
+                          : std::nullopt;
+    const bool plane_runtime_ready =
+        plane.has_value() && plane->state == "running";
+    const naim::controller::PlaneVoiceMakerService voice_service;
+    if (path_suffix.empty() || path_suffix == "/" ||
+        path_suffix == "/status") {
+      if (request.method != "GET") {
+        return support_.build_json_response(
+            405, json{{"status", "method_not_allowed"}}, {});
+      }
+      return support_.build_json_response(
+          200,
+          voice_service.BuildStatusPayload(db_path, *desired_state,
+                                           plane_state),
+          {});
+    }
+    if (!plane_runtime_ready) {
+      return support_.build_json_response(
+          409,
+          json{{"status", "error"},
+               {"message", "voice maker plane runtime is not ready"},
+               {"error",
+                {{"code", "voice_maker_plane_not_ready"},
+                 {"message", "voice maker plane runtime is not ready"}}},
+               {"path", request.path}},
+          {});
+    }
+
+    std::vector<std::pair<std::string, std::string>> upstream_headers;
+    for (const auto &[key, value] : request.headers) {
+      if (key == "content-type" || key == "Content-Type") {
+        upstream_headers.emplace_back("Content-Type", value);
+      }
+    }
+    if (upstream_headers.empty()) {
+      upstream_headers.emplace_back("Content-Type", "application/json");
+    }
+
+    std::string error_code;
+    std::string error_message;
+    const auto proxied = voice_service.ProxyPlaneVoiceMakerRequest(
+        db_path, *desired_state, request.method, path_suffix, request.body,
+        upstream_headers, &error_code, &error_message);
+    if (!proxied.has_value()) {
+      const int status_code =
+          error_code == "voice_maker_disabled" ? 409 : 503;
+      return support_.build_json_response(
+          status_code,
+          json{
+              {"status", "error"},
+              {"message", error_message},
+              {"error", {{"code", error_code}, {"message", error_message}}},
+              {"path", request.path}},
+          {});
+    }
+    return *proxied;
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::HandleApp(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  const std::string &app_name = routed.Argument("app_id");
+  const std::string &path_suffix = routed.Argument("path");
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto desired_state = store.LoadDesiredState(plane_name);
+    if (!desired_state.has_value()) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message", "plane '" + plane_name + "' not found"},
+               {"path", request.path}},
+          {});
+    }
+    const auto plane = store.LoadPlane(plane_name);
+    if (!plane.has_value() || plane->state != "running") {
+      return support_.build_json_response(
+          409,
+          json{{"status", "error"},
+               {"message", "app plane runtime is not ready"},
+               {"error",
+                {{"code", "app_plane_not_ready"},
+                 {"message", "app plane runtime is not ready"}}},
+               {"path", request.path}},
+          {});
+    }
+    const auto target = ResolveAppTarget(*desired_state, app_name);
+    if (!target.has_value()) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message",
+                "app '" + app_name + "' runtime target is not available"},
+               {"path", request.path}},
+          {});
+    }
+    std::vector<std::pair<std::string, std::string>> upstream_headers;
+    for (const auto &[key, value] : request.headers) {
+      if (key == "content-type" || key == "Content-Type") {
+        upstream_headers.emplace_back("Content-Type", value);
+      }
+    }
+    if (upstream_headers.empty()) {
+      upstream_headers.emplace_back("Content-Type", "application/json");
+    }
+    return SendPlaneAppRequest(db_path, plane_name, app_name, *target,
+                               request.method,
+                               NormalizeAppPathSuffix(path_suffix),
+                               request.body, upstream_headers);
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::HandleKnowledgeVault(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto desired_state = store.LoadDesiredState(plane_name);
+    if (!desired_state.has_value()) {
+      return support_.build_json_response(
+          404,
+          json{{"status", "not_found"},
+               {"message", "plane '" + plane_name + "' not found"},
+               {"path", request.path}},
+          {});
+    }
+    if (const auto proxied = support_.handle_plane_knowledge_vault_request(
+            db_path, routed, plane_name);
+        proxied.has_value()) {
+      return *proxied;
+    }
+    return support_.build_json_response(
+        404,
+        json{{"status", "not_found"},
+             {"message", "plane knowledge vault route not found"},
+             {"path", request.path}},
+        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::DeletePlane(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  try {
+    return support_.build_json_response(
+        200,
+        support_.build_controller_action_payload(
+            support_.delete_plane_action(db_path, plane_name)),
+        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::ApplyDesiredState(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const std::string &plane_name, const HttpRequest &request) const {
   const auto apply_desired_state = [&](const json& body, const auto& parsed_request) {
     const std::string artifacts_root = support_.resolve_artifacts_root(
         body.contains("artifacts_root") && body["artifacts_root"].is_string()
@@ -1014,85 +941,91 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
     return support_.build_controller_action_payload(
         support_.upsert_plane_state_action(
             db_path, parsed_request.desired_state_payload.dump(2),
-            artifacts_root, remainder, parsed_request.source_label));
+            artifacts_root, plane_name, parsed_request.source_label));
   };
   const auto update_response = [&](int status, const json& payload) {
     return support_.build_json_response(status, payload, {});
   };
-
-  if (request.method == "PUT" && remainder.find('/') == std::string::npos) {
-    return HandlePlaneDesiredStateUpdate(request, apply_desired_state,
-                                         update_response);
-  }
-
-  // PATCH applies a JSON merge patch (RFC 7386) in body.patch to the current
-  // desired_state_v2. Fields that a client cannot read back, such as
-  // credentials in app environment values, stay as they are.
-  if (request.method == "PATCH" && remainder.find('/') == std::string::npos) {
-    HttpRequest replacement = request;
-    try {
-      if (support_.controller_state_service() == nullptr) {
-        throw std::runtime_error("controller state service is not configured");
-      }
-      const json current = support_.controller_state_service()
-                               ->BuildPayload(db_path, remainder)
-                               .value("desired_state_v2", json());
-      if (!current.is_object()) {
-        return update_response(
-            404, json{{"status", "not_found"}, {"message", "plane not found"}});
-      }
-      const json body =
-          request.body.empty() ? json::object() : json::parse(request.body);
-      replacement.method = "PUT";
-      replacement.body = PlaneDesiredStateRequestParser{}
-                             .BuildPatchedUpsertBody(current, body, remainder)
-                             .dump();
-    } catch (const json::exception& error) {
-      return update_response(
-          400, json{{"status", "bad_request"}, {"message", error.what()}});
-    } catch (const std::invalid_argument& error) {
-      return update_response(
-          400, json{{"status", "bad_request"}, {"message", error.what()}});
-    } catch (const std::exception& error) {
-      return update_response(
-          500, json{{"status", "internal_error"}, {"message", error.what()}});
-    }
-    return HandlePlaneDesiredStateUpdate(replacement, apply_desired_state,
-                                         update_response);
-  }
-
-  if (request.method == "GET" && remainder.find('/') == std::string::npos) {
-    try {
-      if (support_.controller_state_service() == nullptr) {
-        throw std::runtime_error("controller state service is not configured");
-      }
-      return support_.build_json_response(
-          200,
-          support_.controller_state_service()->BuildPayload(db_path, remainder),
-          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    }
-  }
-
-  if (remainder.find('/') != std::string::npos) {
-    return support_.build_json_response(404, json{{"status", "not_found"}}, {});
-  }
-  return support_.build_json_response(
-      405, json{{"status", "method_not_allowed"}}, {});
+  return HandlePlaneDesiredStateUpdate(request, apply_desired_state,
+                                       update_response);
 }
 
-HttpResponse
-PlaneHttpService::HandleControllerState(const std::string &db_path,
-                                        const HttpRequest &request) const {
-  if (request.method != "GET") {
-    return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
+HttpResponse PlaneHttpService::ReplacePlane(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed) const {
+  return ApplyDesiredState(db_path, default_artifacts_root,
+                           routed.Argument("id"), routed.http());
+}
+
+// PATCH applies a JSON merge patch (RFC 7386) in body.patch to the current
+// desired_state_v2. Fields that a client cannot read back, such as
+// credentials in app environment values, stay as they are.
+HttpResponse PlaneHttpService::PatchPlane(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  const auto update_response = [&](int status, const json& payload) {
+    return support_.build_json_response(status, payload, {});
+  };
+  HttpRequest replacement = request;
+  try {
+    if (support_.controller_state_service() == nullptr) {
+      throw std::runtime_error("controller state service is not configured");
+    }
+    const json current = support_.controller_state_service()
+                             ->BuildPayload(db_path, plane_name)
+                             .value("desired_state_v2", json());
+    if (!current.is_object()) {
+      return update_response(
+          404, json{{"status", "not_found"}, {"message", "plane not found"}});
+    }
+    const json body =
+        request.body.empty() ? json::object() : json::parse(request.body);
+    replacement.method = "PUT";
+    replacement.body = PlaneDesiredStateRequestParser{}
+                           .BuildPatchedUpsertBody(current, body, plane_name)
+                           .dump();
+  } catch (const json::exception& error) {
+    return update_response(
+        400, json{{"status", "bad_request"}, {"message", error.what()}});
+  } catch (const std::invalid_argument& error) {
+    return update_response(
+        400, json{{"status", "bad_request"}, {"message", error.what()}});
+  } catch (const std::exception& error) {
+    return update_response(
+        500, json{{"status", "internal_error"}, {"message", error.what()}});
   }
+  return ApplyDesiredState(db_path, default_artifacts_root, plane_name,
+                           replacement);
+}
+
+HttpResponse PlaneHttpService::ReadPlane(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
+  const std::string &plane_name = routed.Argument("id");
+  try {
+    if (support_.controller_state_service() == nullptr) {
+      throw std::runtime_error("controller state service is not configured");
+    }
+    return support_.build_json_response(
+        200,
+        support_.controller_state_service()->BuildPayload(db_path, plane_name),
+        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  }
+}
+
+HttpResponse PlaneHttpService::ReadState(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
   try {
     if (support_.controller_state_service() == nullptr) {
       throw std::runtime_error("controller state service is not configured");
@@ -1111,13 +1044,10 @@ PlaneHttpService::HandleControllerState(const std::string &db_path,
   }
 }
 
-HttpResponse
-PlaneHttpService::HandleDashboard(const std::string &db_path,
-                                  const HttpRequest &request) const {
-  if (request.method != "GET") {
-    return support_.build_json_response(
-        405, json{{"status", "method_not_allowed"}}, {});
-  }
+HttpResponse PlaneHttpService::ReadDashboard(
+    const std::string &db_path, const std::string &,
+    const RoutedRequest &routed) const {
+  const auto &request = routed.http();
   try {
     if (support_.dashboard_service() == nullptr) {
       throw std::runtime_error("dashboard service is not configured");
