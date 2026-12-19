@@ -24,7 +24,8 @@ class Client final {
   ClientResponse Call(const ClientRequest& request) const;
 
   // Calls an operation with a stream of events and gives each event to the
-  // handler, until the last event or until the handler ends the stream. An answer
+  // handler, until the handler ends the stream or the controller closes it
+  // after the last event. An answer
   // that is not a stream, for example a refusal, is in the body of the result;
   // the body of a stream is empty. If KeepWaiting ends the call before the
   // answer, the status is 0; if it ends the call during a refusal, the body

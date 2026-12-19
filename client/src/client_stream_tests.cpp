@@ -99,9 +99,10 @@ void SendStream(httplib::Response& response, std::function<void(httplib::DataSin
 }
 
 // Sends one event and then nothing, until the client or the test ends.
-void SendThenWait(const std::atomic<Server*>& server, httplib::Response& response) {
-  SendStream(response, [&server](httplib::DataSink& sink) {
-    sink.os << "data: 1\n\n" << std::flush;
+void SendThenWait(const std::atomic<Server*>& server, httplib::Response& response,
+                  const std::string& event = "data: 1\n\n") {
+  SendStream(response, [&server, event](httplib::DataSink& sink) {
+    sink.os << event << std::flush;
     const auto end = std::chrono::steady_clock::now() + 20s;
     while (!server.load()->stopping && sink.is_writable() &&
            std::chrono::steady_clock::now() < end) {
@@ -175,6 +176,28 @@ void TestLostStream() {
   ExpectLost(open, {.operation = "events.stream"}, 1, "a stream without an end is complete");
   Server broken(send("data: 1\n\ndata: [DONE]"));
   ExpectLost(broken, Chat(), 1, "a stream that ends in an event is complete");
+
+  // The controller saves the chat after the last event.
+  std::atomic<bool> saved = false;
+  Server saving([&](const httplib::Request&, httplib::Response& response) {
+    SendStream(response, [&](httplib::DataSink& sink) {
+      sink.os << "data: [DONE]\n\n" << std::flush;
+      std::this_thread::sleep_for(500ms);
+      saved = true;
+    });
+  });
+  Events events;
+  saving.Connect({.stream_idle_timeout = 100ms}).Stream(Chat(), events);
+  Expect(saved && events.all.size() == 1, "the client does not wait for the end of the connection");
+
+  std::atomic<Server*> at = nullptr;
+  Server waiting([&](const httplib::Request&, httplib::Response& response) {
+    SendThenWait(at, response, "data: [DONE]\n\n");
+  });
+  at = &waiting;
+  const auto start = std::chrono::steady_clock::now();
+  waiting.Connect().Stream(Chat(), events);
+  Expect(std::chrono::steady_clock::now() - start < 15s, "a complete stream has no time limit");
 
   Server failed(send("event: office.error\ndata: {}\n\ndata: 2\n\n"));
   Events office;

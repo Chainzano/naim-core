@@ -23,7 +23,8 @@ struct ClientRequest {
   // Only for an operation that forwards requests of all methods.
   std::string method = {};
   // The person for whom a service account sends the request. The operations of
-  // the chat, the memory, the jobs and the skills of a plane read it.
+  // the chat, the memory, the jobs and the skills of a plane read it, and the
+  // synchronization of the knowledge. Other operations ignore it.
   std::optional<std::string> subject_id = std::nullopt;
   // For the complete request. The shorter one of this limit and
   // ClientOptions::timeout applies. It is not for a stream of events.

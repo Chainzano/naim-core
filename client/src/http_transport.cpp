@@ -18,6 +18,8 @@ namespace naim::client {
 namespace {
 
 constexpr std::string_view kEventStream = "text/event-stream";
+// After the last event the controller saves the chat and closes the connection.
+constexpr std::chrono::seconds kCloseTimeout{5};
 // CheckProgress has the same types without the header of libcurl.
 static_assert(sizeof(curl_off_t) == sizeof(std::int64_t));
 
@@ -126,11 +128,11 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
   if (transfer.error) {
     std::rethrow_exception(transfer.error);
   }
-  if (result != CURLE_OK && !transfer.ended) {
+  if (result != CURLE_OK && !transfer.ended && !Complete(transfer)) {
     throw ClientTransportError(std::string("The controller gave no complete answer: ") +
                                curl_easy_strerror(result) + ".");
   }
-  if (transfer.events && !transfer.ended) {
+  if (transfer.events && !transfer.ended && !Complete(transfer)) {
     throw ClientTransportError("The stream of the controller ended before its last event.");
   }
   const auto status = transfer.response.status;
@@ -140,6 +142,10 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
                                "). The client does not follow it. Use the final address.");
   }
   return std::move(transfer.response);
+}
+
+bool HttpTransport::Complete(const Transfer& transfer) {
+  return transfer.events && transfer.events->Complete();
 }
 
 void HttpTransport::Initialize() {
@@ -222,7 +228,10 @@ int HttpTransport::CheckProgress(void* data, std::int64_t, std::int64_t, std::in
     transfer.ended = !transfer.handler->KeepWaiting();
     // As in ReceiveBody: without the time of the handler.
     transfer.last_byte += std::chrono::steady_clock::now() - start;
-    if (!transfer.ended && transfer.idle_timeout.count() > 0 && idle > transfer.idle_timeout) {
+    if (Complete(transfer)) {
+      transfer.ended = transfer.ended || idle > kCloseTimeout;
+    } else if (!transfer.ended && transfer.idle_timeout.count() > 0 &&
+               idle > transfer.idle_timeout) {
       throw ClientTransportError("The controller sent nothing during the time limit.");
     }
   } catch (...) {

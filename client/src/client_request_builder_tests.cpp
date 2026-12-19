@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "naim/client/client_request_error.h"
 #include "naim/client/controller_address.h"
@@ -125,11 +126,12 @@ void TestSubject() {
                          .subject_id = std::move(subject)};
   };
   Expect(!RequestBuilder::Build(memory(std::nullopt)).subject_id, "a request has a subject");
-  for (const std::string subject : {"alice", "Alice B", "\xD0\x90", std::string(256, 'a')}) {
+  for (const auto& subject :
+       std::vector<std::string>{"alice", "Alice B", "\xD0\x90", std::string(256, 'a')}) {
     Expect(RequestBuilder::Build(memory(subject)).subject_id == subject, "wrong subject");
   }
-  for (const std::string subject :
-       {"", " a", "a ", "a\r\nCookie: b", "a\tb", "a\x7f", std::string(257, 'a')}) {
+  for (const auto& subject : std::vector<std::string>{
+           "", " a", "a ", "a\r\nCookie: b", "a\tb", "a\x7f", std::string(257, 'a')}) {
     ExpectRefused(memory(subject), "the subject must have");
   }
 }

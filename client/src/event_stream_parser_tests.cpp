@@ -83,7 +83,7 @@ void TestLastEvent() {
     Events events;
     EventStreamParser parser(events, 1024, last);
     const bool open = parser.Read("event: delta\ndata: 1\n\ndata: [DONE]\n\ndata: 2\n\n");
-    Expect(open == (count == 3) && events.all.size() == count,
+    Expect(open && parser.Complete() == (count != 3) && events.all.size() == count,
            "wrong end of the stream for the last event '" + last + "'");
   }
 }

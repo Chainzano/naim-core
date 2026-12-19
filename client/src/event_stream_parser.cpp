@@ -11,7 +11,7 @@ EventStreamParser::EventStreamParser(EventHandler& handler, const std::size_t li
     : handler_(handler), limit_(limit), last_event_(std::move(last_event)) {}
 
 bool EventStreamParser::Read(std::string_view bytes) {
-  while (!bytes.empty()) {
+  while (!bytes.empty() && !complete_) {
     if (std::exchange(after_return_, false) && bytes.front() == '\n') {
       bytes.remove_prefix(1);
       continue;
@@ -51,9 +51,8 @@ bool EventStreamParser::EndLine() {
     data.pop_back();
     const ServerEvent event{
         .id = id_, .name = name.empty() ? "message" : std::move(name), .data = std::move(data)};
-    const bool last =
-        !last_event_.empty() && (event.name == last_event_ || event.data == last_event_);
-    return handler_.OnEvent(event) && !last;
+    complete_ = !last_event_.empty() && (event.name == last_event_ || event.data == last_event_);
+    return handler_.OnEvent(event);
   }
   // A line that starts with ":" is a comment. It has an empty field name.
   const auto colon = line.find(':');
