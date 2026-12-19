@@ -22,6 +22,41 @@ const views = [
   ["/settings/training", "training-settings", "Executors and access"],
 ];
 
+test("Completed model deletions are folded and do not push the catalog down", async ({ page }) => {
+  await installApiFixtures(page);
+  const deletion = (id, status, fields = {}) => ({
+    id, status, job_kind: "deletion", model_id: `model-${id}`, path: `/models/${id}`,
+    node_name: "", can_hide: true, can_delete: true, ...fields,
+  });
+  const completed = Array.from({ length: 12 }, (_, index) => deletion(`done-${index}`, "completed"));
+  let jobs = [
+    ...completed,
+    deletion("active", "running", { can_hide: false, can_delete: false }),
+    deletion("broken", "failed", { error_message: "The disk is read-only.", remaining_paths: ["/models/broken/a"] }),
+  ];
+  // The page polls the jobs while a deletion is active.
+  await page.route(/\/api\/v1\/model-library(\/jobs)?$/, (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ items: [], roots: ["/models"], jobs, nodes: [] }),
+  }));
+  await page.goto("/models");
+  const panel = page.locator(".model-deletions-panel");
+  await expect(panel.locator("article:visible")).toHaveCount(2);
+  await expect(panel.getByText("The disk is read-only.")).toBeVisible();
+  await expect(panel.getByText("model-active")).toBeVisible();
+  const summary = panel.getByText("Completed deletions (12)");
+  await summary.click();
+  await page.waitForResponse("**/api/v1/model-library/jobs");
+  await expect(panel.locator("article:visible")).toHaveCount(14);
+  await expect(panel.getByText("model-done-11")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  jobs = completed;
+  await page.reload();
+  await expect(summary).toBeVisible();
+  await expect(panel.locator("article:visible")).toHaveCount(0);
+});
+
 test("Hugging Face login uses settings and clears the token field", async ({ page }) => {
   await installApiFixtures(page);
   let submittedToken = "";
