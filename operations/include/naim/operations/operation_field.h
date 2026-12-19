@@ -5,8 +5,12 @@
 
 namespace naim::operations {
 
-// One field of the request body of an operation.
+// One field of the request body or of the query of an operation. In a query,
+// each value is a text: the type says what the text means.
 struct OperationField {
+  static OperationField Optional(std::string name, std::string type, std::string help);
+  static OperationField Required(std::string name, std::string type, std::string help);
+
   std::string name;
   std::string type;
   std::string help = {};

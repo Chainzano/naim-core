@@ -80,6 +80,9 @@ std::vector<Operation> KeyOperations::List() {
        .method = "GET",
        .path = "/api/v1/mcp/keys",
        .description = "List MCP keys.",
+       .query = {OperationField::Optional("all", "string",
+                                          "With any value: the keys of all users. Only for an "
+                                          "administrator.")},
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "keys.mcp.create",
        .module = "keys",

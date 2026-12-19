@@ -1,6 +1,7 @@
 #include "naim/operations/chat_operations.h"
 
 #include "naim/operations/mcp_exclusion.h"
+#include "naim/operations/query_fields.h"
 
 namespace naim::operations {
 
@@ -59,6 +60,7 @@ std::vector<Operation> ChatOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/interaction/sessions/search",
        .description = "Find text in chat sessions.",
+       .query = {OperationField::Required("q", "string", "The text to find, 1 to 256 characters.")},
        .scopes = {"plane:access", "subject:access"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "chat.sessions.read",
@@ -83,6 +85,7 @@ std::vector<Operation> ChatOperations::List() {
        .description = "Run a program skill.",
        .apply = true,
        .body = true,
+       .query = {QueryFields::ChatSession()},
        .scopes = {"plane:access"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "chat.skills.context",
@@ -92,6 +95,7 @@ std::vector<Operation> ChatOperations::List() {
        .description = "Serve the context calls of a skill that the client runs.",
        .apply = true,
        .body = true,
+       .query = {QueryFields::ChatSession()},
        .scopes = {"plane:access"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "chat.skills.package",
@@ -99,6 +103,7 @@ std::vector<Operation> ChatOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/interaction/skill-calls/{call_id}/packages/{sha256}",
        .description = "Download the package of a skill that the client runs.",
+       .query = {QueryFields::ChatSession()},
        .scopes = {"plane:access"},
        .mcp_exclusion = McpExclusion::kTransfer},
       {.name = "chat.subjects.resolve",
@@ -115,6 +120,9 @@ std::vector<Operation> ChatOperations::List() {
        .method = "GET",
        .path = "/api/v1/planes/{id}/subjects/memory",
        .description = "Read the memory of a subject.",
+       .query = {OperationField::Optional("key", "string", "Only this entry."),
+                 OperationField::Optional("limit", "integer", "1 to 100 entries. Default: 50."),
+                 OperationField::Optional("cursor", "string", "The cursor of the previous page.")},
        .scopes = {"plane:access", "subject:access", "knowledge:read"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "chat.memory.write",

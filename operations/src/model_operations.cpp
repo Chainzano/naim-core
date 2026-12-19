@@ -193,6 +193,7 @@ std::vector<Operation> ModelOperations::List() {
        .description = "Delete a model job.",
        .apply = true,
        .body = true,
+       .fields = JobIdFields(),
        .scopes = {"model-library:write"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "models.huggingface.save",

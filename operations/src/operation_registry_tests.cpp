@@ -37,6 +37,8 @@ void TestEachOperationIsUnique() {
                (!operation.revision &&
                 std::ranges::none_of(operation.fields, &OperationField::required)),
            operation.name + " has a required field in an optional body");
+    Expect(!operation.path.contains("{path*}") || operation.query.empty(),
+           operation.name + " has query fields, but another service defines them");
     Expect(operation.method != "*" || (operation.body && !operation.body_required),
            operation.name + " forwards requests with and without a body");
   }
@@ -113,6 +115,14 @@ void TestInputSchema() {
   Expect(approve.at("required") == nlohmann::json::array({"id", "version"}) &&
              approve.at("properties").at("body").at("properties").contains("plane"),
          "an approval can name a plane, and it needs no body");
+  // A request with another field or without a necessary field reaches the handler.
+  const auto retry =
+      OperationInputSchema::Of(*OperationRegistry::Find("nodes.assignments.retry"));
+  const auto& query = retry.at("properties").at("query");
+  Expect(query.at("properties").at("id").at("type") == "string" &&
+             query.at("properties").at("id").at("description") == "Necessary. The assignment." &&
+             !query.contains("required") && query.at("additionalProperties").at("type") == "string",
+         "the schema of the query must describe the fields and refuse none");
 }
 
 }  // namespace

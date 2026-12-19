@@ -19,7 +19,7 @@ class RequestBuilder final {
  private:
   static std::string Method(const operations::Operation& operation, const ClientRequest& request);
   static std::string Path(const operations::Operation& operation, const ClientRequest& request);
-  static std::string Query(const ClientRequest& request);
+  static std::string Query(const operations::Operation& operation, const ClientRequest& request);
   // The registry does not name all bodies. The client refuses only a body
   // without a necessary field and a body of a GET request.
   static std::optional<std::string> Body(const operations::Operation& operation,

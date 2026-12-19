@@ -60,8 +60,8 @@ void TestRequests() {
 
   const auto events = RequestBuilder::Build(
       {.operation = "events.list",
-       .query = {{"plane", "a&limit=5"}, {"text", "\xC3\xBC +#"}, {"node", ""}}});
-  Expect(events.target == "/api/v1/events?plane=a%26limit%3D5&text=%C3%BC%20%2B%23&node=",
+       .query = {{"plane", "a&limit=5"}, {"worker", "\xC3\xBC +#"}, {"node", ""}}});
+  Expect(events.target == "/api/v1/events?plane=a%26limit%3D5&worker=%C3%BC%20%2B%23&node=",
          "wrong query: " + events.target);
 }
 
@@ -77,6 +77,12 @@ void TestForwardedRequests() {
   Expect(RequestBuilder::Build(forward("GET", "")).target == "/api/v1/planes/a/office",
          "wrong path without a rest");
 
+  // The office defines its query.
+  auto list = forward("GET", "goals");
+  list.query = {{"limit", "5"}};
+  Expect(RequestBuilder::Build(list).target == "/api/v1/planes/a/office/goals?limit=5",
+         "wrong query of a forwarded request");
+
   ExpectRefused(forward("", "goals"), "the method must be");
   ExpectRefused(forward("GET /x", "goals"), "the method must be");
   for (const auto* path : {"../start", "goals/..", "goals//x", "/goals", "goals/", "."}) {
@@ -88,6 +94,10 @@ void TestForwardedRequests() {
 
 void TestWrongRequests() {
   ExpectRefused({.operation = "planes.unknown"}, "Unknown operation");
+  ExpectRefused({.operation = "events.list", .query = {{"plain", "a"}}},
+                "the query has no field 'plain'");
+  ExpectRefused({.operation = "bundles.preview", .query = {{"node", "a"}}},
+                "the query field 'bundle' is missing");
   ExpectRefused({.operation = "planes.start"}, "the argument 'id' is missing");
   ExpectRefused({.operation = "planes.start", .arguments = {{"id", ""}}}, "a part of a path");
   ExpectRefused({.operation = "planes.start", .arguments = {{"id", ".."}}}, "a part of a path");

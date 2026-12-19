@@ -182,6 +182,10 @@ void TestEachOperation() {
     if (operation.body) {
       request.body = Body(operation);
     }
+    for (const auto& field : route.value("query", json::array())) {
+      path += (request.query.empty() ? "?" : "&") + field.get<std::string>() + "=x";
+      request.query.emplace_back(field, "x");
+    }
     if (operation.stream) {
       std::string text;
       try {
@@ -261,7 +265,7 @@ void TestProxyOfTheEnvironmentIsNotUsed() {
 
 void TestErrorsHaveNoCredential() {
   const auto key = ClientCredentials::AccessKey(kSecret);
-  const ClientRequest list{.operation = "planes.list", .query = {{"text", kSecret}}};
+  const ClientRequest list{.operation = "events.list", .query = {{"plane", kSecret}}};
   // No program listens on port 1.
   ExpectError(Client("http://127.0.0.1:1", key), list, "connect");
 

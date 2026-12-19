@@ -18,6 +18,8 @@ class OperationInputSchema final {
 
  private:
   static nlohmann::json Body(const Operation& operation);
+  // The fields only have a description. The handler refuses a wrong query.
+  static nlohmann::json Query(const Operation& operation);
   static nlohmann::json Field(const OperationField& field);
 };
 

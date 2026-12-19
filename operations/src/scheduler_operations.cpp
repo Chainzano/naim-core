@@ -1,6 +1,7 @@
 #include "naim/operations/scheduler_operations.h"
 
 #include "naim/operations/mcp_exclusion.h"
+#include "naim/operations/query_fields.h"
 
 namespace naim::operations {
 
@@ -11,6 +12,8 @@ std::vector<Operation> SchedulerOperations::List() {
        .method = "GET",
        .path = "/api/v1/rollout-actions",
        .description = "List rollout actions.",
+       .query = {QueryFields::Node(),
+                 QueryFields::Plane()},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.plan",
@@ -18,6 +21,9 @@ std::vector<Operation> SchedulerOperations::List() {
        .method = "GET",
        .path = "/api/v1/rebalance-plan",
        .description = "Read the rebalance plan.",
+       .query = {QueryFields::Node(),
+                 QueryFields::Plane(),
+                 QueryFields::StaleAfter()},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.tick",
@@ -26,6 +32,7 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/scheduler-tick",
        .description = "Run one scheduler pass.",
        .apply = true,
+       .query = {QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.proposals.reconcile",
        .module = "scheduler",
@@ -33,6 +40,7 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/reconcile-rebalance-proposals",
        .description = "Update the rebalance proposals.",
        .apply = true,
+       .query = {QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.actions.reconcile",
        .module = "scheduler",
@@ -40,6 +48,7 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/reconcile-rollout-actions",
        .description = "Update the rollout actions.",
        .apply = true,
+       .query = {QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.proposals.apply",
        .module = "scheduler",
@@ -47,6 +56,8 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/apply-rebalance-proposal",
        .description = "Apply a rebalance proposal.",
        .apply = true,
+       .query = {OperationField::Required("worker", "string", "The worker to move."),
+                 QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.actions.set-status",
        .module = "scheduler",
@@ -54,6 +65,11 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/set-rollout-action-status",
        .description = "Set the status of a rollout action.",
        .apply = true,
+       .query = {OperationField::Required("id", "integer", "The rollout action."),
+                 OperationField::Required("status", "string",
+                                          "pending, acknowledged or ready-to-retry."),
+                 OperationField::Optional("message", "string", "The reason of the change."),
+                 QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.actions.evict",
        .module = "scheduler",
@@ -61,6 +77,8 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/enqueue-rollout-eviction",
        .description = "Queue the eviction that a rollout action needs.",
        .apply = true,
+       .query = {OperationField::Required("id", "integer", "The rollout action."),
+                 QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "scheduler.actions.apply",
        .module = "scheduler",
@@ -68,6 +86,8 @@ std::vector<Operation> SchedulerOperations::List() {
        .path = "/api/v1/apply-ready-rollout-action",
        .description = "Apply a rollout action that is ready.",
        .apply = true,
+       .query = {OperationField::Required("id", "integer", "The rollout action."),
+                 QueryFields::ArtifactsRoot()},
        .mcp_exclusion = McpExclusion::kNoModule},
   };
 }

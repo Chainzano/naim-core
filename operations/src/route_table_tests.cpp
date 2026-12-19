@@ -122,6 +122,9 @@ std::string Exported() {
     } else {
       for (const auto* operation : route.operations) {
         line["operations"].push_back(operation->name);
+        for (const auto& field : operation->query) {
+          line["query"].push_back(field.name);
+        }
       }
     }
     lines[{route.path, route.method}] = line.dump();

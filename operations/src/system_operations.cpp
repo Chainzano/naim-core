@@ -1,6 +1,7 @@
 #include "naim/operations/system_operations.h"
 
 #include "naim/operations/mcp_exclusion.h"
+#include "naim/operations/query_fields.h"
 
 namespace naim::operations {
 
@@ -17,18 +18,22 @@ std::vector<Operation> SystemOperations::List() {
        .method = "GET",
        .path = "/api/v1/hostd/hosts",
        .description = "Registered nodes and observed resources.",
+       .query = {QueryFields::Node()},
        .scopes = {"controller:read"}},
       {.name = "system.dashboard",
        .module = "system",
        .method = "GET",
        .path = "/api/v1/dashboard",
        .description = "System summary.",
+       .query = {QueryFields::Plane(),
+                 QueryFields::StaleAfter()},
        .scopes = {"controller:read"}},
       {.name = "system.telemetry.health",
        .module = "system",
        .method = "GET",
        .path = "/api/v1/telemetry/health",
        .description = "Read the health of the telemetry.",
+       .query = {QueryFields::Plane()},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "system.telemetry.metrics",
@@ -36,6 +41,7 @@ std::vector<Operation> SystemOperations::List() {
        .method = "GET",
        .path = "/api/v1/telemetry/metrics",
        .description = "Read the telemetry metrics.",
+       .query = {QueryFields::Plane()},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "system.telemetry.snapshot",
@@ -43,6 +49,9 @@ std::vector<Operation> SystemOperations::List() {
        .method = "GET",
        .path = "/api/v1/telemetry/snapshot",
        .description = "Read the last telemetry of the nodes.",
+       .query = {QueryFields::Plane(),
+                 OperationField::Optional("history_seconds", "integer",
+                                          "Also the history of this time.")},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoSchema},
       {.name = "system.telemetry.stream",
@@ -50,6 +59,9 @@ std::vector<Operation> SystemOperations::List() {
        .method = "GET",
        .path = "/api/v1/telemetry/stream",
        .description = "Stream telemetry.",
+       .query = {QueryFields::Plane(),
+                 OperationField::Optional("since_sequence", "integer",
+                                          "Only changes after this sequence.")},
        .stream = true,
        .mcp_exclusion = McpExclusion::kStream},
       {.name = "system.live.stream",
@@ -57,6 +69,9 @@ std::vector<Operation> SystemOperations::List() {
        .method = "GET",
        .path = "/api/v1/live/stream",
        .description = "Stream telemetry and events.",
+       .query = {QueryFields::Plane(),
+                 OperationField::Optional("since_sequence", "integer",
+                                          "Only changes after this sequence.")},
        .stream = true,
        .mcp_exclusion = McpExclusion::kStream},
   };

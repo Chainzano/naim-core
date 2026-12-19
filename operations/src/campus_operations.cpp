@@ -1,6 +1,7 @@
 #include "naim/operations/campus_operations.h"
 
 #include "naim/operations/mcp_exclusion.h"
+#include "naim/operations/query_fields.h"
 
 namespace naim::operations {
 
@@ -11,6 +12,11 @@ std::vector<Operation> CampusOperations::List() {
        .method = "GET",
        .path = "/api/v1/campus",
        .description = "Read the snapshot of all plane offices.",
+       .query = {OperationField::Optional("since", "integer",
+                                          "Only the changes after this revision."),
+                 OperationField::Optional("epoch", "string",
+                                          "The epoch of the answer with the revision."),
+                 QueryFields::StaleAfter()},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "campus.inbox.list",
@@ -18,6 +24,7 @@ std::vector<Operation> CampusOperations::List() {
        .method = "GET",
        .path = "/api/v1/campus/inbox",
        .description = "List the open approvals and questions of all offices.",
+       .query = {OperationField::Optional("district", "string", "Only this plane.")},
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "campus.inbox.approve",
