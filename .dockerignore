@@ -1,10 +1,6 @@
 .git
 .vscode
 dist
-!ui/
-!ui/operator-react/
-!ui/operator-react/dist/
-!ui/operator-react/dist/**
 var
 vcpkg_installed
 .tools

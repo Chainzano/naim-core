@@ -693,57 +693,6 @@ verify_image_artifact() {
   return "${status}"
 }
 
-build_web_ui_image() {
-  local temp_root
-  local host_uid
-  local host_gid
-  mkdir -p "${image_work_root}"
-  temp_root="$(mktemp -d "${image_work_root}/web-ui-image.XXXXXX")"
-  host_uid="$(id -u)"
-  host_gid="$(id -g)"
-  cleanup_web_ui_image() {
-    if ! rm -rf "${temp_root}" 2>/dev/null; then
-      "${docker_cmd[@]}" run --rm \
-        -v "${temp_root}:/cleanup" \
-        node:20-bookworm-slim \
-        chown -R "${host_uid}:${host_gid}" /cleanup >/dev/null 2>&1 || true
-      rm -rf "${temp_root}" 2>/dev/null || true
-    fi
-  }
-  trap cleanup_web_ui_image RETURN
-  mkdir -p "${temp_root}/dist"
-  cp "${repo_root}/runtime/web-ui/Caddyfile" "${temp_root}/Caddyfile"
-
-  local -a helper_args=(
-    run
-    --rm
-    -v "${repo_root}/ui/operator-react:/src:ro"
-    -v "${repo_root}/runtime/training/recipes:/tmp/work/runtime/training/recipes:ro"
-    -v "${temp_root}/dist:/out"
-    -w /tmp/work/ui/operator-react
-    node:20-bookworm-slim
-    bash
-    -lc
-    "cp /src/package.json /src/package-lock.json /src/index.html /src/vite.config.js . && cp -R /src/src /src/public /src/scripts . && npm ci && echo 'web ui build base=${NAIM_WEB_UI_BASE_PATH:-/}' && NAIM_WEB_UI_BASE_PATH='${NAIM_WEB_UI_BASE_PATH:-/}' npm run build -- --base '${NAIM_WEB_UI_BASE_PATH:-/}' && cp -R dist/. /out/ && chown -R '${host_uid}:${host_gid}' /out/"
-  )
-  if [[ "$(uname -s)" == "Linux" ]]; then
-    helper_args=(run --rm --security-opt apparmor=unconfined "${helper_args[@]:2}")
-  fi
-
-  "${docker_cmd[@]}" "${helper_args[@]}"
-
-  cat > "${temp_root}/Dockerfile" <<'EOF'
-FROM caddy:2.10.2-alpine
-
-COPY Caddyfile /etc/caddy/Caddyfile
-COPY dist/ /srv/
-
-EXPOSE 8080
-EOF
-
-  build_runtime_image -f "${temp_root}/Dockerfile" -t "${web_ui_tag}" "${temp_root}"
-}
-
 echo "building ${base_tag}"
 build_runtime_image \
   -f "${image_context}/runtime/base/Dockerfile" \
@@ -944,7 +893,9 @@ fi
 
 if [[ "${skip_web_ui}" != "yes" ]]; then
   echo "building ${web_ui_tag}"
-  build_web_ui_image
+  build_runtime_image -f "${repo_root}/runtime/web-ui/Dockerfile" \
+    --build-arg "NAIM_WEB_UI_BASE_PATH=${NAIM_WEB_UI_BASE_PATH:-/}" \
+    -t "${web_ui_tag}" "${repo_root}"
 fi
 
 echo "building ${mcp_tag}"
