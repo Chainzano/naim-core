@@ -634,6 +634,12 @@ data of one owner (subject memory, skill data).
   plane. A refused write is an item of `conflicts` with the reason `write_refused` and without
   `remote_payload`. The other writes of the batch are processed. The knowledge runtime applies the
   limit: an earlier runtime ignores it.
+- `client-sync/push` without an account gives a result for each write that it can read: an item of
+  `accepted_outbox_ids` is stored, an item of `conflicts` is not. The reasons for a write that the
+  store cannot do are `invalid_block`, `knowledge_changed`, `version_conflict`, `invalid_relation`,
+  `relation_exists` and `invalid_write`. The same relation sent again is accepted. With an account,
+  a block or a relation that is not valid gives 400, and the batch stores nothing. A block that
+  moves to another knowledge object is a conflict there too.
 - The same limit applies for an access key on the path of a plane to `DELETE` of `blocks`,
   `relations` and `sources`, `POST relations`, `blocks/purge-prefix`, and the proposals: `overlays`,
   `markdown-import`, `replica-merges` and `PUT reviews/<id>`. A refused delete, relation or review
