@@ -59,7 +59,7 @@ int training_budget_http_service_tests() {
             input.headers["cookie"] = "naim.sid=budget-web-" + username;
           if (!origin.empty())
             input.headers["origin"] = origin;
-          const auto result = service.TryHandle(path, input);
+          const auto result = service.TryHandle(path, naim::controller::RoutedRequest(input));
           check(result.has_value(), "the Training budget API was not routed");
           return *result;
         };

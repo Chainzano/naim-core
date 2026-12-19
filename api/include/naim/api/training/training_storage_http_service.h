@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
 
@@ -14,11 +15,12 @@ namespace naim::controller {
 class TrainingStorageHttpService final {
  public:
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
-                                        const HttpRequest& request) const;
+                                        const RoutedRequest& request) const;
 
  private:
-  static HttpResponse HandlePolicy(const std::string& db_path, const HttpRequest& request);
-  static HttpResponse HandleBrowse(const std::string& db_path, const HttpRequest& request);
+  static HttpResponse HandlePolicy(const std::string& db_path, const RoutedRequest& routed);
+  static HttpResponse HandleBrowse(const std::string& db_path, const RoutedRequest& routed);
+  static HttpResponse HandleListing(const std::string& db_path, const RoutedRequest& routed);
 };
 
 }  // namespace naim::controller

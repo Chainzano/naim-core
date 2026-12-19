@@ -5,37 +5,33 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/control/training/training_storage_service.h"
 #include "naim/http/http_message_support.h"
 
 namespace naim::controller {
 
-namespace {
-
-constexpr char kPolicyPrefix[] = "/api/v1/training/storage/policy/";
-constexpr char kBrowsePrefix[] = "/api/v1/training/storage/browse";
-
-}  // namespace
-
 std::optional<HttpResponse> TrainingStorageHttpService::TryHandle(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const std::string browse = kBrowsePrefix;
-  if (request.path.starts_with(kPolicyPrefix)) {
-    return HandlePolicy(db_path, request);
-  }
-  if (request.path == browse || request.path.starts_with(browse + "/")) {
-    return HandleBrowse(db_path, request);
-  }
-  return std::nullopt;
+    const RoutedRequest& request) const {
+  using Action = HttpResponse (*)(const std::string& db_path, const RoutedRequest& request);
+  static const RouteActions<Action> actions{
+      {"storage.policy.read", &TrainingStorageHttpService::HandlePolicy},
+      {"storage.policy.update", &TrainingStorageHttpService::HandlePolicy},
+      {"storage.browse", &TrainingStorageHttpService::HandleBrowse},
+      {"storage.listing", &TrainingStorageHttpService::HandleListing},
+  };
+  const auto* action = actions.FindPath(request);
+  return action != nullptr ? std::optional((*action)(db_path, request)) : std::nullopt;
 }
 
 HttpResponse TrainingStorageHttpService::HandlePolicy(const std::string& db_path,
-                                                      const HttpRequest& request) {
+                                                      const RoutedRequest& routed) {
+  const HttpRequest& request = routed.http();
   const TrainingStorageService storage(db_path);
   const auto caller = AuthRequestCredentials::From(request);
-  const auto node = request.path.substr(std::string(kPolicyPrefix).size());
+  const auto& node = routed.Argument("id");
   if (request.method == "PUT") {
     nlohmann::json policy;
     try {
@@ -56,26 +52,29 @@ HttpResponse TrainingStorageHttpService::HandlePolicy(const std::string& db_path
 }
 
 HttpResponse TrainingStorageHttpService::HandleBrowse(const std::string& db_path,
-                                                      const HttpRequest& request) {
+                                                      const RoutedRequest& routed) {
+  const HttpRequest& request = routed.http();
   const TrainingStorageService storage(db_path);
   const auto caller = AuthRequestCredentials::From(request);
-  const std::string browse = kBrowsePrefix;
-  if (request.path == browse) {
-    if (request.method != "POST") {
-      return TrainingHttpReply::Message(405, "Use POST to browse storage.");
-    }
-    nlohmann::json body;
-    try {
-      body = HttpMessageSupport::ParseJsonBody(request);
-    } catch (const std::exception& error) {
-      return TrainingHttpReply::Message(422, error.what());
-    }
-    return TrainingHttpReply::Of(storage.Browse(caller, body));
+  if (request.method != "POST") {
+    return TrainingHttpReply::Message(405, "Use POST to browse storage.");
   }
-  if (request.method != "GET") {
+  nlohmann::json body;
+  try {
+    body = HttpMessageSupport::ParseJsonBody(request);
+  } catch (const std::exception& error) {
+    return TrainingHttpReply::Message(422, error.what());
+  }
+  return TrainingHttpReply::Of(storage.Browse(caller, body));
+}
+
+HttpResponse TrainingStorageHttpService::HandleListing(const std::string& db_path,
+                                                       const RoutedRequest& routed) {
+  if (routed.http().method != "GET") {
     return TrainingHttpReply::Message(405, "Use GET to read a storage listing.");
   }
-  return TrainingHttpReply::Of(storage.Listing(caller, request.path.substr(browse.size() + 1)));
+  return TrainingHttpReply::Of(TrainingStorageService(db_path).Listing(
+      AuthRequestCredentials::From(routed.http()), routed.Argument("id")));
 }
 
 }  // namespace naim::controller

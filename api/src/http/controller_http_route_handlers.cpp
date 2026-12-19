@@ -60,33 +60,32 @@ std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
     const RoutedRequest& request) const {
-  if (auto response = TrainingControllerLinkHttpService().TryHandle(db_path, request.http())) {
+  if (auto response = TrainingControllerLinkHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request.http())) {
+  if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request.http())) {
+  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingStorageHttpService().TryHandle(db_path, request.http())) {
+  if (auto response = TrainingStorageHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingUploadHttpService().TryHandle(db_path, request.http())) {
+  if (auto response = TrainingUploadHttpService().TryHandle(db_path, request)) {
     return response;
   }
   if (auto response =
-          TrainingJobHttpService(service_).TryHandle(
-              db_path, default_artifacts_root, request.http())) {
+          TrainingJobHttpService(service_).TryHandle(db_path, default_artifacts_root, request)) {
     return response;
   }
-  if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request.http())) {
+  if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request)) {
     return response;
   }
-  if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request.http())) {
+  if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request)) {
     return response;
   }
-  return TrainingRunHttpService(service_).TryHandle(db_path, request.http());
+  return TrainingRunHttpService(service_).TryHandle(db_path, request);
 }
 
 KnowledgeVaultHttpRouteHandler::KnowledgeVaultHttpRouteHandler(

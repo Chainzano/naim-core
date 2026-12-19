@@ -1,10 +1,12 @@
 #include "naim/api/training/training_run_http_service.h"
 
 #include <exception>
+#include <stdexcept>
 
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/api/training/training_http_access.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/control/training/training_caller.h"
@@ -12,75 +14,85 @@
 
 namespace naim::controller {
 
-namespace {
-
-constexpr char kRoot[] = "/api/v1/training/runs";
-constexpr char kStagePrefix[] = "stages/";
-
-}  // namespace
-
 TrainingRunHttpService::TrainingRunHttpService(const TrainingService& training)
     : training_(training) {}
 
 std::optional<HttpResponse> TrainingRunHttpService::TryHandle(const std::string& db_path,
-                                                              const HttpRequest& request) const {
-  const std::string root = kRoot;
-  if (request.path.starts_with(root + "/")) {
+                                                              const RoutedRequest& request) const {
+  enum class Action { kList, kCreate };
+  static const RouteActions<Action> actions{
+      {"training.runs", Action::kList},
+      {"training.run.create", Action::kCreate},
+  };
+  if (!actions.HasPath(request)) {
     return HandleRun(db_path, request);
   }
-  if (request.path != root) {
-    return std::nullopt;
-  }
-  const auto caller = TrainingCaller::Request(AuthRequestCredentials::From(request));
-  if (request.method == "GET") {
-    return TrainingHttpReply::Of(training_.ListRuns(caller, db_path, request.query_params));
-  }
-  if (request.method != "POST") {
+  const auto* action = actions.Find(request);
+  if (action == nullptr) {
     return TrainingHttpReply::Message(405, "method not allowed");
+  }
+  const HttpRequest& http = request.http();
+  const auto caller = TrainingCaller::Request(AuthRequestCredentials::From(http));
+  if (*action == Action::kList) {
+    return TrainingHttpReply::Of(training_.ListRuns(caller, db_path, http.query_params));
   }
   nlohmann::json body;
   try {
-    body = HttpMessageSupport::ParseJsonBody(request);
+    body = HttpMessageSupport::ParseJsonBody(http);
   } catch (const std::exception& error) {
     return TrainingHttpReply::Message(400, error.what());
   }
   return TrainingHttpReply::Of(training_.CreateRun(caller, db_path, body));
 }
 
-HttpResponse TrainingRunHttpService::HandleRun(const std::string& db_path,
-                                               const HttpRequest& request) const {
-  const auto suffix = request.path.substr(std::string(kRoot).size() + 1);
-  const auto slash = suffix.find('/');
-  const auto id = suffix.substr(0, slash);
-  const auto action = slash == std::string::npos ? std::string{} : suffix.substr(slash + 1);
-  const auto caller = TrainingCaller::Request(AuthRequestCredentials::From(request));
-  if (request.method == "GET" && action.empty()) {
-    return TrainingHttpReply::Of(training_.ReadRun(caller, db_path, id));
+std::optional<HttpResponse> TrainingRunHttpService::HandleRun(const std::string& db_path,
+                                                              const RoutedRequest& request) const {
+  enum class Action { kRead, kRename, kStage, kStop, kResume, kHide, kFail };
+  static const RouteActions<Action> actions{
+      {"training.run.read", Action::kRead},
+      {"training.run.rename", Action::kRename},
+      {"training.run.stage.update", Action::kStage},
+      {"training.stop", Action::kStop},
+      {"training.resume", Action::kResume},
+      {"training.run.hide", Action::kHide},
+      {"training.run.fail", Action::kFail},
+  };
+  if (!actions.HasPath(request)) {
+    return std::nullopt;
   }
-  const bool rename = request.method == "PATCH" && action.empty();
-  const bool stage = request.method == "PATCH" && action.starts_with(kStagePrefix);
-  const bool control = request.method == "POST" && (action == "stop" || action == "resume" ||
-                                                    action == "hide" || action == "fail");
-  if (!rename && !stage && !control) {
-    return RejectRun(db_path, request, id, 405, "method not allowed");
+  const HttpRequest& http = request.http();
+  const auto& id = request.Argument("id");
+  const auto* action = actions.Find(request);
+  if (action == nullptr) {
+    return RejectRun(db_path, http, id, 405, "method not allowed");
   }
+  const auto caller = TrainingCaller::Request(AuthRequestCredentials::From(http));
   nlohmann::json body = nlohmann::json::object();
-  // The stop, resume and hide actions ignore the body.
-  if (!control || action == "fail") {
+  if (*action == Action::kRename || *action == Action::kStage || *action == Action::kFail) {
     try {
-      body = HttpMessageSupport::ParseJsonBody(request);
+      body = HttpMessageSupport::ParseJsonBody(http);
     } catch (const std::exception& error) {
-      return RejectRun(db_path, request, id, 400, error.what());
+      return RejectRun(db_path, http, id, 400, error.what());
     }
   }
-  if (rename) {
-    return TrainingHttpReply::Of(training_.RenameRun(caller, db_path, id, body));
+  switch (*action) {
+    case Action::kRead:
+      return TrainingHttpReply::Of(training_.ReadRun(caller, db_path, id));
+    case Action::kRename:
+      return TrainingHttpReply::Of(training_.RenameRun(caller, db_path, id, body));
+    case Action::kStage:
+      return TrainingHttpReply::Of(
+          training_.UpdateRunStage(caller, db_path, id, request.Argument("stage_id"), body));
+    case Action::kStop:
+      return TrainingHttpReply::Of(training_.ControlRun(caller, db_path, id, "stop", body));
+    case Action::kResume:
+      return TrainingHttpReply::Of(training_.ControlRun(caller, db_path, id, "resume", body));
+    case Action::kHide:
+      return TrainingHttpReply::Of(training_.ControlRun(caller, db_path, id, "hide", body));
+    case Action::kFail:
+      return TrainingHttpReply::Of(training_.ControlRun(caller, db_path, id, "fail", body));
   }
-  if (stage) {
-    return TrainingHttpReply::Of(training_.UpdateRunStage(
-        caller, db_path, id, action.substr(std::string(kStagePrefix).size()), body));
-  }
-  return TrainingHttpReply::Of(training_.ControlRun(caller, db_path, id, action, body));
+  throw std::logic_error("unknown action of a training run");
 }
 
 HttpResponse TrainingRunHttpService::RejectRun(const std::string& db_path,

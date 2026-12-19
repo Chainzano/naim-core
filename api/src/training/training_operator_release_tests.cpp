@@ -301,7 +301,7 @@ struct Fixture {
   HttpResponse Send(const HttpRequest &request) {
     const auto response =
         naim::controller::TrainingRunStorageHttpService().TryHandle(
-            store.db_path(), request);
+            store.db_path(), naim::controller::RoutedRequest(request));
     Check(response.has_value(), "the storage route did not respond");
     return *response;
   }

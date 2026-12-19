@@ -1,5 +1,5 @@
 #include "naim/api/training/training_controller_http.h"
-#include "naim/api/training/training_controller_link_http_service.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/control/infra/controller_composition_support.h"
 #include "naim/control/training/training_controller_checks.h"
 #include "naim/control/training/training_controller_link.h"
@@ -10,7 +10,6 @@
 namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
-constexpr auto Root = TrainingControllerLinkHttpService::kRoot;
 HttpResponse Reply(int status, const Json &value) {
   return naim::controller::HttpMessageSupport::BuildJsonResponse(status, value, {});
 }
@@ -57,9 +56,10 @@ Json Capabilities(const std::string &database, const Json &peer) {
 std::optional<HttpResponse> TrainingControllerExchangeRouteHandler::TryHandle(
     const std::string &database, const std::string &artifacts,
     const RoutedRequest &routed) const {
-  const HttpRequest &request = routed.http();
-  if (request.path != std::string(Root) + "/exchange")
+  static const RouteActions<bool> exchange{{"peer.training-link", true}};
+  if (!exchange.HasPath(routed))
     return std::nullopt;
+  const HttpRequest &request = routed.http();
   if (request.method != "POST")
     return Reply(405,
                  {{"message", "Use POST for a signed controller exchange."}});
