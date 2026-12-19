@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -21,6 +22,9 @@ struct ClientRequest {
   std::optional<nlohmann::json> body = std::nullopt;
   // Only for an operation that forwards requests of all methods.
   std::string method = {};
+  // For the complete request. The shorter one of this limit and
+  // ClientOptions::timeout applies. It is not for a stream of events.
+  std::optional<std::chrono::milliseconds> timeout = std::nullopt;
 };
 
 }  // namespace naim::client

@@ -93,7 +93,11 @@ ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredenti
     set(CURLOPT_XFERINFOFUNCTION, &CheckProgress);
     set(CURLOPT_XFERINFODATA, static_cast<void*>(&transfer));
   } else {
-    set(CURLOPT_TIMEOUT_MS, static_cast<long>(options_.timeout.count()));
+    auto timeout = options_.timeout;
+    if (call.timeout && (timeout.count() == 0 || *call.timeout < timeout)) {
+      timeout = *call.timeout;
+    }
+    set(CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
   }
   set(CURLOPT_HTTPHEADER, headers.get());
   if (call.method == "GET") {
