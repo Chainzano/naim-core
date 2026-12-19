@@ -1,7 +1,6 @@
 #include "naim/control/scheduler/scheduler_service.h"
 
 #include <algorithm>
-#include <iostream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -97,19 +96,19 @@ ControllerActionResult SchedulerService::ExecuteApplyRebalanceProposal(
     const std::string& worker_name) const {
   return RunControllerActionResult(
       "apply-rebalance-proposal",
-      [&]() { return ApplyRebalanceProposal(worker_name); });
+      [&](std::ostream& out) { return ApplyRebalanceProposal(out, worker_name); });
 }
 
 ControllerActionResult SchedulerService::ExecuteReconcileRebalanceProposals() const {
   return RunControllerActionResult(
       "reconcile-rebalance-proposals",
-      [&]() { return ReconcileRebalanceProposals(); });
+      [&](std::ostream& out) { return ReconcileRebalanceProposals(out); });
 }
 
 ControllerActionResult SchedulerService::ExecuteSchedulerTick() const {
   return RunControllerActionResult(
       "scheduler-tick",
-      [&]() { return SchedulerTick(); });
+      [&](std::ostream& out) { return SchedulerTick(out); });
 }
 
 ControllerActionResult SchedulerService::ExecuteSetRolloutActionStatus(
@@ -118,8 +117,9 @@ ControllerActionResult SchedulerService::ExecuteSetRolloutActionStatus(
     const std::optional<std::string>& message) const {
   return RunControllerActionResult(
       "set-rollout-action-status",
-      [&]() {
+      [&](std::ostream& out) {
         return SetRolloutActionStatus(
+            out,
             action_id,
             naim::ParseRolloutActionStatus(requested_status),
             message);
@@ -129,22 +129,24 @@ ControllerActionResult SchedulerService::ExecuteSetRolloutActionStatus(
 ControllerActionResult SchedulerService::ExecuteEnqueueRolloutEviction(int action_id) const {
   return RunControllerActionResult(
       "enqueue-rollout-eviction",
-      [&]() { return EnqueueRolloutEviction(action_id); });
+      [&](std::ostream& out) { return EnqueueRolloutEviction(out, action_id); });
 }
 
 ControllerActionResult SchedulerService::ExecuteReconcileRolloutActions() const {
   return RunControllerActionResult(
       "reconcile-rollout-actions",
-      [&]() { return ReconcileRolloutActions(); });
+      [&](std::ostream& out) { return ReconcileRolloutActions(out); });
 }
 
 ControllerActionResult SchedulerService::ExecuteApplyReadyRolloutAction(int action_id) const {
   return RunControllerActionResult(
       "apply-ready-rollout-action",
-      [&]() { return ApplyReadyRolloutAction(action_id); });
+      [&](std::ostream& out) { return ApplyReadyRolloutAction(out, action_id); });
 }
 
-int SchedulerService::ApplyRebalanceProposal(const std::string& worker_name) const {
+int SchedulerService::ApplyRebalanceProposal(
+    std::ostream& out,
+    const std::string& worker_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -248,15 +250,16 @@ int SchedulerService::ApplyRebalanceProposal(const std::string& worker_name) con
       std::nullopt,
       "info");
 
-  std::cout << "applied rebalance proposal for worker '" << worker_name << "'\n";
-  std::cout << "desired generation: " << next_generation << "\n";
-  std::cout << "target=" << rebalance_it->target_node_name << ":"
+  out << "applied rebalance proposal for worker '" << worker_name << "'\n";
+  out << "desired generation: " << next_generation << "\n";
+  out << "target=" << rebalance_it->target_node_name << ":"
             << rebalance_it->target_gpu_device << "\n";
-  controller_print_service_.PrintStateSummary(updated_state);
-  std::cout << naim::RenderSchedulingPolicyReport(updated_scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(updated_state);
-  controller_print_service_.PrintRolloutGateSummary(updated_scheduling_report);
+  controller_print_service_.PrintStateSummary(out, updated_state);
+  out << naim::RenderSchedulingPolicyReport(updated_scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, updated_state);
+  controller_print_service_.PrintRolloutGateSummary(out, updated_scheduling_report);
   controller_print_service_.PrintAssignmentDispatchSummary(
+      out,
       updated_state,
       runtime_support_service_.BuildAvailabilityOverrideMap(availability_overrides),
       observations,
@@ -264,7 +267,7 @@ int SchedulerService::ApplyRebalanceProposal(const std::string& worker_name) con
   return 0;
 }
 
-int SchedulerService::ReconcileRebalanceProposals() const {
+int SchedulerService::ReconcileRebalanceProposals(std::ostream& out) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -284,20 +287,20 @@ int SchedulerService::ReconcileRebalanceProposals() const {
   const auto& iteration_budget_summary = rebalance_view.iteration_budget_summary;
   const auto& rebalance_policy_summary = rebalance_view.policy_summary;
   scheduler_view_service_.PrintRebalanceControllerGateSummary(
-      std::cout,
+      out,
       controller_gate_summary);
   scheduler_view_service_.PrintRebalanceIterationBudgetSummary(
-      std::cout,
+      out,
       iteration_budget_summary);
   scheduler_view_service_.PrintRebalanceLoopStatusSummary(
-      std::cout,
+      out,
       scheduler_view_service_.BuildRebalanceLoopStatusSummary(
           controller_gate_summary,
           iteration_budget_summary,
           rebalance_policy_summary));
 
   if (!controller_gate_summary.cluster_ready) {
-    std::cout << "rebalance proposals: blocked by controller gate\n";
+    out << "rebalance proposals: blocked by controller gate\n";
     return 0;
   }
 
@@ -311,11 +314,11 @@ int SchedulerService::ReconcileRebalanceProposals() const {
       rebalance_entries.end());
 
   if (rebalance_entries.empty()) {
-    std::cout << "rebalance proposals: none actionable\n";
+    out << "rebalance proposals: none actionable\n";
     return 0;
   }
   if (iteration_budget_summary.exhausted) {
-    std::cout << "rebalance proposals: blocked by iteration budget\n";
+    out << "rebalance proposals: blocked by iteration budget\n";
     return 0;
   }
 
@@ -329,14 +332,14 @@ int SchedulerService::ReconcileRebalanceProposals() const {
         return left.worker_name < right.worker_name;
       });
 
-  std::cout << "selected rebalance proposal: worker=" << rebalance_entries.front().worker_name
+  out << "selected rebalance proposal: worker=" << rebalance_entries.front().worker_name
             << " target=" << rebalance_entries.front().target_node_name << ":"
             << rebalance_entries.front().target_gpu_device
             << " score=" << rebalance_entries.front().score << "\n";
-  return ApplyRebalanceProposal(rebalance_entries.front().worker_name);
+  return ApplyRebalanceProposal(out, rebalance_entries.front().worker_name);
 }
 
-int SchedulerService::SchedulerTick() const {
+int SchedulerService::SchedulerTick(std::ostream& out) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
   const HostAssignmentReconciliationService reconciliation_service;
@@ -345,14 +348,14 @@ int SchedulerService::SchedulerTick() const {
   const auto desired_state = store.LoadDesiredState();
   const auto desired_generation = store.LoadDesiredGeneration();
   if (!desired_state.has_value() || !desired_generation.has_value()) {
-    std::cout << "scheduler-tick: no desired state\n";
+    out << "scheduler-tick: no desired state\n";
     return 0;
   }
 
   if (const auto plane_runtime = store.LoadSchedulerPlaneRuntime(desired_state->plane_name);
       plane_runtime.has_value() && !plane_runtime->active_action.empty()) {
-    std::cout << "scheduler-tick: step=active-scheduler-action\n";
-    return AdvanceActiveSchedulerAction();
+    out << "scheduler-tick: step=active-scheduler-action\n";
+    return AdvanceActiveSchedulerAction(out);
   }
 
   const auto rollout_actions = store.LoadRolloutActions(desired_state->plane_name);
@@ -365,19 +368,20 @@ int SchedulerService::SchedulerTick() const {
     }
   }
   if (!rollout_actions.empty()) {
-    std::cout << "scheduler-tick: step=rollout-reconcile\n";
-    return ReconcileRolloutActions();
+    out << "scheduler-tick: step=rollout-reconcile\n";
+    return ReconcileRolloutActions(out);
   }
 
-  std::cout << "scheduler-tick: step=rebalance-reconcile\n";
+  out << "scheduler-tick: step=rebalance-reconcile\n";
   if (has_active_rollout) {
-    std::cout << "scheduler-tick: rollout still active\n";
+    out << "scheduler-tick: rollout still active\n";
     return 0;
   }
-  return ReconcileRebalanceProposals();
+  return ReconcileRebalanceProposals(out);
 }
 
 int SchedulerService::SetRolloutActionStatus(
+    std::ostream& out,
     int action_id,
     naim::RolloutActionStatus status,
     const std::optional<std::string>& status_message) const {
@@ -407,18 +411,19 @@ int SchedulerService::SetRolloutActionStatus(
         action_id,
         "info");
   }
-  std::cout << "updated rollout action id=" << action_id
+  out << "updated rollout action id=" << action_id
             << " status=" << naim::ToString(status) << "\n";
   if (updated_action.has_value()) {
     controller_print_service_.PrintPersistedRolloutActions(
+        out,
         store.LoadRolloutActions(updated_action->plane_name));
   } else {
-    controller_print_service_.PrintPersistedRolloutActions(store.LoadRolloutActions());
+    controller_print_service_.PrintPersistedRolloutActions(out, store.LoadRolloutActions());
   }
   return 0;
 }
 
-int SchedulerService::EnqueueRolloutEviction(int action_id) const {
+int SchedulerService::EnqueueRolloutEviction(std::ostream& out, int action_id) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -498,16 +503,17 @@ int SchedulerService::EnqueueRolloutEviction(int action_id) const {
       action_id,
       "info");
 
-  std::cout << "enqueued rollout eviction action id=" << action_id << "\n";
+  out << "enqueued rollout eviction action id=" << action_id << "\n";
   controller_print_service_.PrintPersistedRolloutActions(
+      out,
       store.LoadRolloutActions(desired_state->plane_name));
   for (const auto& node_name : node_names) {
-    controller_print_service_.PrintHostAssignments(store.LoadHostAssignments(node_name));
+    controller_print_service_.PrintHostAssignments(out, store.LoadHostAssignments(node_name));
   }
   return 0;
 }
 
-int SchedulerService::ReconcileRolloutActions() const {
+int SchedulerService::ReconcileRolloutActions(std::ostream& out) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -525,10 +531,10 @@ int SchedulerService::ReconcileRolloutActions() const {
     }
   }
 
-  std::cout << "db: " << db_path_ << "\n";
-  std::cout << "desired generation: " << *desired_generation << "\n";
+  out << "db: " << db_path_ << "\n";
+  out << "desired generation: " << *desired_generation << "\n";
   if (rollout_actions.empty()) {
-    std::cout << "rollout reconcile: no rollout actions for current generation\n";
+    out << "rollout reconcile: no rollout actions for current generation\n";
     return 0;
   }
 
@@ -550,7 +556,7 @@ int SchedulerService::ReconcileRolloutActions() const {
             action.id,
             naim::RolloutActionStatus::Acknowledged,
             "controller-managed eviction assignments enqueued");
-        std::cout << "rollout reconcile: enqueued eviction action id=" << action.id << "\n";
+        out << "rollout reconcile: enqueued eviction action id=" << action.id << "\n";
         changed = true;
         continue;
       }
@@ -567,7 +573,7 @@ int SchedulerService::ReconcileRolloutActions() const {
             &store,
             desired_state->plane_name,
             action.victim_worker_names);
-        std::cout << "rollout reconcile: eviction action id=" << action.id
+        out << "rollout reconcile: eviction action id=" << action.id
                   << " is ready-to-retry\n";
         changed = true;
       }
@@ -596,7 +602,7 @@ int SchedulerService::ReconcileRolloutActions() const {
           current_action->id,
           naim::RolloutActionStatus::ReadyToRetry,
           "preceding eviction completed");
-      std::cout << "rollout reconcile: retry action id=" << current_action->id
+      out << "rollout reconcile: retry action id=" << current_action->id
                 << " is ready-to-retry\n";
       changed = true;
       current_action = FindRolloutActionById(
@@ -606,16 +612,17 @@ int SchedulerService::ReconcileRolloutActions() const {
 
     if (current_action.has_value() &&
         current_action->status == naim::RolloutActionStatus::ReadyToRetry) {
-      std::cout << "rollout reconcile: materializing retry action id="
+      out << "rollout reconcile: materializing retry action id="
                 << current_action->id << "\n";
-      return ApplyReadyRolloutAction(current_action->id);
+      return ApplyReadyRolloutAction(out, current_action->id);
     }
   }
 
   if (!changed) {
-    std::cout << "rollout reconcile: no state changes\n";
+    out << "rollout reconcile: no state changes\n";
   }
   controller_print_service_.PrintPersistedRolloutActions(
+      out,
       store.LoadRolloutActions(desired_state->plane_name));
   if (const auto state = store.LoadDesiredState(); state.has_value()) {
     if (store.LoadDesiredGeneration().has_value()) {
@@ -624,14 +631,14 @@ int SchedulerService::ReconcileRolloutActions() const {
           std::nullopt,
           state->plane_name);
       scheduler_view_service_.PrintRolloutLifecycleEntries(
-          std::cout,
+          out,
           rollout_view.lifecycle);
     }
   }
   return 0;
 }
 
-int SchedulerService::ApplyReadyRolloutAction(int action_id) const {
+int SchedulerService::ApplyReadyRolloutAction(std::ostream& out, int action_id) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
@@ -716,29 +723,29 @@ int SchedulerService::ApplyReadyRolloutAction(int action_id) const {
       action_id,
       "info");
 
-  std::cout << "applied ready rollout action id=" << action_id << "\n";
-  std::cout << "desired generation: " << next_generation << "\n";
-  controller_print_service_.PrintStateSummary(updated_state);
-  std::cout << naim::RenderSchedulingPolicyReport(scheduling_report);
-  controller_print_service_.PrintSchedulerDecisionSummary(updated_state);
-  controller_print_service_.PrintRolloutGateSummary(scheduling_report);
+  out << "applied ready rollout action id=" << action_id << "\n";
+  out << "desired generation: " << next_generation << "\n";
+  controller_print_service_.PrintStateSummary(out, updated_state);
+  out << naim::RenderSchedulingPolicyReport(scheduling_report);
+  controller_print_service_.PrintSchedulerDecisionSummary(out, updated_state);
+  controller_print_service_.PrintRolloutGateSummary(out, scheduling_report);
   return 0;
 }
 
-int SchedulerService::AdvanceActiveSchedulerAction() const {
+int SchedulerService::AdvanceActiveSchedulerAction(std::ostream& out) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
 
   const auto desired_state = store.LoadDesiredState();
   const auto desired_generation = store.LoadDesiredGeneration();
   if (!desired_state.has_value() || !desired_generation.has_value()) {
-    std::cout << "scheduler active-action: no desired state\n";
+    out << "scheduler active-action: no desired state\n";
     return 0;
   }
 
   const auto plane_runtime = store.LoadSchedulerPlaneRuntime(desired_state->plane_name);
   if (!plane_runtime.has_value() || plane_runtime->active_action.empty()) {
-    std::cout << "scheduler active-action: none\n";
+    out << "scheduler active-action: none\n";
     return 0;
   }
 
@@ -791,7 +798,7 @@ int SchedulerService::AdvanceActiveSchedulerAction() const {
         std::nullopt,
         std::nullopt,
         "info");
-    std::cout << "scheduler active-action: rollback-applied worker="
+    out << "scheduler active-action: rollback-applied worker="
               << updated_runtime.active_worker_name
               << " generation=" << rollback_generation << "\n";
     return 0;
@@ -825,7 +832,7 @@ int SchedulerService::AdvanceActiveSchedulerAction() const {
         std::nullopt,
         "info");
     store.ClearSchedulerPlaneRuntime(updated_runtime.plane_name);
-    std::cout << "scheduler active-action: verified worker="
+    out << "scheduler active-action: verified worker="
               << updated_runtime.active_worker_name
               << " phase=" << updated_runtime.phase << "\n";
     return 0;
@@ -833,7 +840,7 @@ int SchedulerService::AdvanceActiveSchedulerAction() const {
 
   if (!verification.timed_out) {
     store.UpsertSchedulerPlaneRuntime(updated_runtime);
-    std::cout << "scheduler active-action: waiting worker="
+    out << "scheduler active-action: waiting worker="
               << updated_runtime.active_worker_name
               << " phase=" << updated_runtime.phase
               << " stable_samples=" << updated_runtime.stable_samples << "/"
@@ -876,7 +883,7 @@ int SchedulerService::AdvanceActiveSchedulerAction() const {
         std::nullopt,
         std::nullopt,
         "warning");
-    std::cout << "scheduler active-action: rollback-planned worker="
+    out << "scheduler active-action: rollback-planned worker="
               << updated_runtime.active_worker_name
               << " generation=" << updated_runtime.action_generation << "\n";
     return 0;
@@ -910,17 +917,19 @@ int SchedulerService::AdvanceActiveSchedulerAction() const {
       std::nullopt,
       "error");
   store.ClearSchedulerPlaneRuntime(updated_runtime.plane_name);
-  std::cout << "scheduler active-action: manual-intervention-required worker="
+  out << "scheduler active-action: manual-intervention-required worker="
             << updated_runtime.active_worker_name
             << " detail=" << verification.detail << "\n";
   return 0;
 }
 
 int SchedulerService::SetRolloutActionStatus(
+    std::ostream& out,
     int action_id,
     const std::string& requested_status,
     const std::optional<std::string>& message) const {
   return SetRolloutActionStatus(
+      out,
       action_id,
       naim::ParseRolloutActionStatus(requested_status),
       message);

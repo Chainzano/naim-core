@@ -570,7 +570,7 @@ void FailedAssignmentRetryUsesItsOwnPlaneGeneration() {
   const naim::controller::AssignmentOrchestrationService service(
       event_service, print_service, "/tmp/naim-test-artifacts");
   Expect(
-      service.RetryHostAssignment(db_path.string(), claimed->id) == 0,
+      service.RetryHostAssignment(std::cout, db_path.string(), claimed->id) == 0,
       "retry should compare against the assignment plane generation");
   const auto retried = store.LoadHostAssignment(claimed->id);
   Expect(

@@ -1,3 +1,5 @@
+#include <array>
+#include <barrier>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -5,6 +7,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -21,6 +24,7 @@
 #include "naim/importing/import_bundle.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/plane_generation_conflict.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -100,6 +104,44 @@ void RegisterGpuHost(const std::string& db_path, const fs::path& storage_root) {
   store.UpsertRegisteredHost(host);
 }
 
+// Two actions at the same time: each answer has the text of its own action only.
+void TestActionsAtTheSameTime(const naim::controller::BundleCliService& service,
+                              const fs::path& folder, const json& content) {
+  struct Request {
+    std::string bundle;
+    std::string expected;
+    int wrong = 0;
+  };
+  std::array<Request, 2> requests;
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    const auto bundle = folder / ("bundle-" + std::to_string(index));
+    fs::create_directories(bundle);
+    auto plane = content;
+    plane["plane_name"] = "request-" + std::to_string(index);
+    std::ofstream(bundle / "desired-state.v2.json") << plane.dump();
+    requests[index].bundle = bundle.string();
+    requests[index].expected =
+        service.ExecutePreviewBundleAction(bundle.string(), std::nullopt).output;
+    Expect(requests[index].expected.contains("plane=request-" + std::to_string(index)),
+           "the answer has the text of the action");
+  }
+  std::barrier start(static_cast<std::ptrdiff_t>(requests.size()));
+  const auto repeat = [&](Request& request) {
+    for (int round = 0; round < 100; ++round) {
+      start.arrive_and_wait();
+      const auto result = service.ExecutePreviewBundleAction(request.bundle, std::nullopt);
+      request.wrong += result.output == request.expected ? 0 : 1;
+    }
+  };
+  {
+    std::jthread other([&]() { repeat(requests[1]); });
+    repeat(requests[0]);
+  }
+  Expect(requests[0].wrong == 0 && requests[1].wrong == 0,
+         "two actions at the same time mixed " + std::to_string(requests[0].wrong) + " and " +
+             std::to_string(requests[1].wrong) + " answers");
+}
+
 }  // namespace
 
 int bundle_cli_service_tests() {
@@ -156,7 +198,7 @@ int bundle_cli_service_tests() {
       });
       const auto save_reason = reason_of([&]() {
         (void)bundle_cli_service.ApplyDesiredState(
-            db_path.string(), refused, artifacts_root.string(), "test-refused");
+            std::cout, db_path.string(), refused, artifacts_root.string(), "test-refused");
       });
       Expect(!reason.empty() && reason == save_reason,
              "a check gives the reason of the save: '" + reason + "', '" + save_reason + "'");
@@ -165,6 +207,7 @@ int bundle_cli_service_tests() {
   }
   Expect(
     bundle_cli_service.ApplyDesiredState(
+      std::cout,
       db_path.string(),
       BuildRenderedState(16),
       artifacts_root.string(),
@@ -172,6 +215,7 @@ int bundle_cli_service_tests() {
     "first apply should succeed");
   Expect(
     bundle_cli_service.ApplyDesiredState(
+      std::cout,
       db_path.string(),
       BuildRenderedState(24),
       artifacts_root.string(),
@@ -195,6 +239,26 @@ int bundle_cli_service_tests() {
     std::abs(stored_state->inference.gpu_memory_utilization - 0.9) < 1e-9,
     "stored desired state should preserve updated gpu_memory_utilization");
 
+  {
+    const auto save = [&](int expected) {
+      return bundle_cli_service.ApplyDesiredState(
+          std::cout, db_path.string(), BuildRenderedState(24), artifacts_root.string(),
+          "test-generation", true, expected);
+    };
+    const int current = *store.LoadDesiredGeneration("apply-runtime-overrides");
+    try {
+      (void)save(current - 1);
+      throw std::logic_error("a save with an old generation must be refused");
+    } catch (const naim::PlaneGenerationConflict& conflict) {
+      Expect(conflict.Current() == current, "the conflict has the current generation");
+    }
+    Expect(*store.LoadDesiredGeneration("apply-runtime-overrides") == current,
+           "a refused save keeps the generation");
+    Expect(save(current) == 0 &&
+               *store.LoadDesiredGeneration("apply-runtime-overrides") == current + 1,
+           "a save with the current generation succeeds");
+  }
+
   const auto serialized_v2 =
     nlohmann::json::parse(naim::SerializeDesiredStateV2Json(*stored_state));
   Expect(
@@ -203,6 +267,7 @@ int bundle_cli_service_tests() {
 
   Expect(
     bundle_cli_service.ApplyDesiredState(
+      std::cout,
       db_path.string(),
       BuildRenderedState(32, true),
       artifacts_root.string(),
@@ -232,7 +297,7 @@ int bundle_cli_service_tests() {
     managed_store.Initialize();
 
     Expect(bundle_cli_service.ApplyDesiredState(
-               managed_db, BuildRenderedState(16, true), managed_artifacts,
+               std::cout, managed_db, BuildRenderedState(16, true), managed_artifacts,
                "managed-rollout-test", false) == 0,
            "managed rollout should stage without a running hostd");
     const auto plane = managed_store.LoadPlane("apply-runtime-overrides");
@@ -349,18 +414,25 @@ int bundle_cli_service_tests() {
     };
     const auto reason = reason_of([&]() {
       (void)bundle_cli_service.ApplyDesiredState(
-          db_path.string(), naim::ImportPlaneBundle(bundle.string()), artifacts_root.string(),
-          "test-unknown-node");
+          std::cout, db_path.string(), naim::ImportPlaneBundle(bundle.string()),
+          artifacts_root.string(), "test-unknown-node");
     });
-    const auto imported = reason_of(
-        [&]() { (void)bundle_cli_service.ImportBundle(db_path.string(), bundle.string()); });
+    const auto imported = reason_of([&]() {
+      (void)bundle_cli_service.ImportBundle(std::cout, db_path.string(), bundle.string());
+    });
     const auto applied = reason_of([&]() {
-      (void)bundle_cli_service.ApplyBundle(db_path.string(), bundle.string(),
+      (void)bundle_cli_service.ApplyBundle(std::cout, db_path.string(), bundle.string(),
                                            artifacts_root.string());
     });
     Expect(reason.contains("unknown-hostd") && imported == reason && applied == reason,
            "a bundle with an unknown node: '" + reason + "', '" + imported + "', '" + applied + "'");
     Expect(!store.LoadPlane("unknown-node-plane").has_value(), "a refused bundle saves no plane");
+  }
+
+  {
+    auto content = serialized_v2;
+    content["infer"]["replicas"] = 1;
+    TestActionsAtTheSameTime(bundle_cli_service, temp_root / "same-time", content);
   }
 
   std::cout << "bundle_cli_service_tests passed\n";

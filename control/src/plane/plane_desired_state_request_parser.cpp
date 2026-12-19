@@ -1,6 +1,14 @@
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
+
+namespace {
+
+constexpr const char* kExpectedGeneration = "expected_generation";
+
+}  // namespace
 
 PlaneDesiredStateRequestParser::ParsedUpsertRequest
 PlaneDesiredStateRequestParser::ParseUpsertRequestBody(const nlohmann::json& body) const {
@@ -27,7 +35,21 @@ PlaneDesiredStateRequestParser::ParseUpsertRequestBody(const nlohmann::json& bod
   return ParsedUpsertRequest{
       std::move(payload),
       source_label,
+      ExpectedGeneration(body),
   };
+}
+
+std::optional<int> PlaneDesiredStateRequestParser::ExpectedGeneration(
+    const nlohmann::json& body) {
+  if (!body.contains(kExpectedGeneration)) {
+    return std::nullopt;
+  }
+  const auto& value = body.at(kExpectedGeneration);
+  if (!value.is_number_integer() || value.get<std::int64_t>() < 0 ||
+      value.get<std::int64_t>() > std::numeric_limits<int>::max()) {
+    throw std::invalid_argument("expected_generation must be a whole number, 0 or more");
+  }
+  return value.get<int>();
 }
 
 nlohmann::json PlaneDesiredStateRequestParser::BuildPatchedUpsertBody(
@@ -45,7 +67,11 @@ nlohmann::json PlaneDesiredStateRequestParser::BuildPatchedUpsertBody(
   if (desired.value("plane_name", std::string{}) != plane_name) {
     throw std::invalid_argument("a patch cannot change plane_name");
   }
-  return nlohmann::json{{"desired_state_v2", std::move(desired)}};
+  nlohmann::json upsert{{"desired_state_v2", std::move(desired)}};
+  if (body.contains(kExpectedGeneration)) {
+    upsert[kExpectedGeneration] = body.at(kExpectedGeneration);
+  }
+  return upsert;
 }
 
 bool PlaneDesiredStateRequestParser::IsDesiredStateV2(const nlohmann::json& value) const {
@@ -56,5 +82,6 @@ nlohmann::json PlaneDesiredStateRequestParser::StripEnvelopeFields(
     const nlohmann::json& body) const {
   nlohmann::json payload = body;
   payload.erase("artifacts_root");
+  payload.erase(kExpectedGeneration);
   return payload;
 }

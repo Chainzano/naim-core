@@ -81,9 +81,10 @@ int plane_restart_tests() {
   const auto lifecycle = std::make_shared<RestartLifecycle>();
   const naim::controller::PlaneService service(db_path.string(), nullptr, lifecycle);
 
-  Expect(service.StartPlane("demo") == 0 && state() == "running", "the plane runs");
+  Expect(service.StartPlane(std::cout, "demo") == 0 && state() == "running", "the plane runs");
   lifecycle->events.clear();
-  Expect(service.RestartPlane("demo") == 0 && state() == "running", "the plane runs again");
+  Expect(service.RestartPlane(std::cout, "demo") == 0 && state() == "running",
+         "the plane runs again");
   Expect(lifecycle->events == std::vector<std::string>({"stopped", "started"}),
          "a restart is a stop and then a start");
 
@@ -91,11 +92,11 @@ int plane_restart_tests() {
        std::vector<std::pair<std::string, std::string>>{{"check", "no GPU is free"},
                                                         {"plan", "the plan failed"}}) {
     lifecycle->failure = "";
-    (void)service.StartPlane("demo");
+    (void)service.StartPlane(std::cout, "demo");
     lifecycle->failure = failure;
     std::string refused;
     try {
-      (void)service.RestartPlane("demo");
+      (void)service.RestartPlane(std::cout, "demo");
     } catch (const naim::controller::PlaneStartRefused& error) {
       refused = error.what();
     }
@@ -121,13 +122,13 @@ int plane_restart_tests() {
     store.ReplaceDesiredState(naim::DesiredStateV2Renderer::Render(member), 1);
   }
   const auto state_of = [&](const std::string& name) { return store.LoadPlane(name)->state; };
-  (void)service.StartPlane("pair");
+  (void)service.StartPlane(std::cout, "pair");
   Expect(state_of("pair--planner") == "running", "the model runs");
   lifecycle->events.clear();
   lifecycle->failure = "check";
   bool refused = false;
   try {
-    (void)service.RestartPlane("pair");
+    (void)service.RestartPlane(std::cout, "pair");
   } catch (const naim::controller::PlaneStartRefused&) {
     refused = true;
   }
@@ -139,7 +140,7 @@ int plane_restart_tests() {
 
   bool unknown = false;
   try {
-    (void)service.RestartPlane("other");
+    (void)service.RestartPlane(std::cout, "other");
   } catch (const naim::controller::PlaneStartRefused&) {
     throw std::runtime_error("an unknown plane was not stopped");
   } catch (const std::runtime_error&) {

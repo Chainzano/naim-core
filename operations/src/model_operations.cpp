@@ -65,7 +65,8 @@ std::vector<Operation> ModelOperations::List() {
        .method = "POST",
        .path = "/api/v1/model-library/inspection",
        .description = "Read a public Hugging Face repository before models.download: access "
-                      "terms, files, and GGUF files by quantization. It stores nothing. Over "
+                      "terms, files, and GGUF files by quantization. download of the answer, or "
+                      "of one variant, is a body for models.download. It stores nothing. Over "
                       "MCP, use a new request_id for each page and for each new try.",
        .apply = true,
        .body = true,
@@ -118,7 +119,7 @@ std::vector<Operation> ModelOperations::List() {
                    .required = false},
                   {.name = "model_id",
                    .type = "string",
-                   .help = "Optional catalog id for the new model.",
+                   .help = "Catalog id for the new model; default is the repository name.",
                    .required = false},
                   OperationField::Optional("source_url", "string",
                                            "One file URL, if there is no source_urls."),

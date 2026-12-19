@@ -5,10 +5,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/model/hugging_face_download.h"
 #include "naim/control/model/hugging_face_hub.h"
 
 namespace {
 
+using naim::controller::HuggingFaceDownload;
 using naim::controller::HuggingFaceHub;
 using naim::controller::ServiceOutcome;
 using nlohmann::json;
@@ -66,6 +68,10 @@ void TestRepository() {
              payload.at("files").at(0) == json({{"path", "README.md"}, {"size_bytes", 0}}),
          "the files are wrong: " + payload.at("files").dump());
   // The letter case does not change the order.
+  auto variants = payload.at("variants");
+  for (auto& variant : variants) {
+    variant.erase("download");
+  }
   const json expected = json::parse(R"([
     {"name":"a-fp16.gguf","quantization":"a-fp16","size_bytes":0,"files":["a-fp16.gguf"]},
     {"name":"model-BF16.gguf","quantization":"BF16","size_bytes":16,
@@ -74,8 +80,25 @@ void TestRepository() {
      "files":["Model.iq3_xs.GGUF"]},
     {"name":"dir/model-Q4_K_M.gguf","quantization":"Q4_K_M","size_bytes":4,
      "files":["dir/model-Q4_K_M.gguf"]}])");
-  Expect(payload.at("variants") == expected,
-         "the variants are wrong: " + payload.at("variants").dump());
+  Expect(variants == expected, "the variants are wrong: " + variants.dump());
+  Expect(payload.at("download") == json{{"source_type", "huggingface_repo"},
+                                        {"source_repo", "Qwen/Qwen3-8B.v2"},
+                                        {"source_revision", "main"},
+                                        {"format", "model-directory"},
+                                        {"model_id", "Qwen3-8B.v2"},
+                                        {"target_subdir", "Qwen/Qwen3-8B.v2"}},
+         "the download of the repository is wrong: " + payload.at("download").dump());
+  const std::string base = "https://huggingface.co/Qwen/Qwen3-8B.v2/resolve/main/";
+  Expect(payload.at("variants").at(1).at("download") ==
+             json{{"source_urls", {base + "model-BF16-00001-of-00002.gguf",
+                                   base + "model-BF16-00002-of-00002.gguf"}},
+                  {"format", "gguf"},
+                  {"model_id", "Qwen3-8B.v2-BF16"},
+                  {"target_subdir", "Qwen/Qwen3-8B.v2/BF16"}},
+         "the download of a variant is wrong");
+  Expect(HuggingFaceDownload("a/b", "x/y").Variant("Q8_0", {"dir/a (1)%.gguf"}).at("source_urls") ==
+             json{"https://huggingface.co/a/b/resolve/x%2Fy/dir/a%20(1)%25.gguf"},
+         "the address of a file is wrong");
 }
 
 // The Hub or the owner of a repository can send any value.
@@ -136,7 +159,7 @@ void TestNoRepository() {
     FakeHub hub{{Answer(status, "{}")}, {}};
     const auto result = hub.Service().Inspect({{"source_repo", "a/none"}});
     Expect(result.outcome == ServiceOutcome::Ok && result.payload.at("found") == false &&
-               result.payload.at("files").empty(),
+               result.payload.at("files").empty() && !result.payload.contains("download"),
            "an absent repository is an answer, not an error");
   }
   for (const auto& answer : {Answer(500, ""), Answer(429, "{}"), Answer(200, "<html>"),

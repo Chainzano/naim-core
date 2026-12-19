@@ -7,6 +7,9 @@
 #include <regex>
 #include <stdexcept>
 #include <utility>
+#include <vector>
+
+#include "naim/control/model/hugging_face_download.h"
 
 namespace naim::controller {
 namespace {
@@ -76,7 +79,14 @@ ServiceResult HuggingFaceHub::Inspect(const json& body) const {
       result["sha"] = sha;
     }
     result["files"] = Files(repository);
+    const HuggingFaceDownload download(repo, revision);
+    result["download"] = download.Repository();
     result["variants"] = Variants(result.at("files"));
+    for (auto& variant : result["variants"]) {
+      variant["download"] = download.Variant(
+          variant.at("quantization").get<std::string>(),
+          variant.at("files").get<std::vector<std::string>>());
+    }
   } catch (const std::exception& error) {
     // A status of 500 or more hides the reason from the operator.
     return {ServiceOutcome::Conflict,

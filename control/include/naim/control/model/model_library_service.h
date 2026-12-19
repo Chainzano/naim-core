@@ -156,7 +156,6 @@ class ModelLibraryService {
       std::string* prefix,
       int* part_index,
       int* part_total);
-  static bool IsVllmFp8ScaleQuantization(const std::string& quantization);
   static bool IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job);
   static std::string DetectEntryQuantization(const std::string& stem_or_prefix);
   static std::string StripKnownQuantizationSuffix(const std::string& stem);

@@ -1,11 +1,11 @@
 import { FieldHint, InfoLabel, ModelLibraryPicker } from "./controls.jsx";
 import {
-  applyLibraryModelToPlaneModel,
   assignProfileModel,
   newPlaneModelEntry,
   planeModelFields,
   planeModelNames,
   updatePlaneModelEntry,
+  withAdditionalModel,
 } from "./planeModels.js";
 import { fieldErrors, pathTitle } from "./planeSchema.js";
 
@@ -26,7 +26,7 @@ const FIELDS = [
 // worker containers; interaction profiles select the model of a request. The
 // form shows the usual fields of an entry. Its other fields stay.
 export function PlaneModels({ schema, formData = [], errorSchema, rawErrors = [], fieldPathId, onChange, registry }) {
-  const { library, plane, update } = registry.formContext;
+  const { chooseModel, library, plane, update } = registry.formContext;
   const profiles = plane.interaction?.profiles || {};
   const modelNames = planeModelNames(plane);
   const change = (models) => onChange(models, fieldPathId.path);
@@ -73,7 +73,11 @@ export function PlaneModels({ schema, formData = [], errorSchema, rawErrors = []
             <ModelLibraryPicker
               items={library}
               selectedPath={values.modelPath}
-              onSelect={(item) => changeEntry(index, applyLibraryModelToPlaneModel(entry, item))}
+              onSelect={(item) => chooseModel("additional_model", item.path, (current, template) => ({
+                ...current,
+                models: (current.models || []).map((model, position) =>
+                  (position === index ? withAdditionalModel(model, template) : model)),
+              }), id)}
             />
             <div className="plane-form-grid">
               {FIELDS.map(input)}

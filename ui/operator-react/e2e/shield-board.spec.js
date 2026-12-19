@@ -40,7 +40,7 @@ function host(name, { vram, memory, plane, status = "ready", runtime = true, gpu
 
 const observations = [
   host("buildhost", { vram: 0.52, memory: 0.4, plane: ["lt-demoapp", "sampleapp-train"], gpuTemp: 71 }),
-  host("gpu01", { vram: 0.94, memory: 0.7, plane: ["lt-demoapp", "maglev-service"], gpuTemp: 66 }),
+  host("gpu01", { vram: 0.94, memory: 0.7, plane: ["lt-demoapp", "maglev-service"], gpuTemp: 86 }),
   host("main", { memory: 0.3, plane: [], status: "stale", runtime: false }),
 ];
 
@@ -81,6 +81,9 @@ test("Overview shows the fleet as a control board", async ({ page }, testInfo) =
   await expect(annunciator.getByRole("link", { name: /Plane fault: alarm, sampleapp-train/ })).toBeVisible();
   await expect(annunciator.getByRole("link", { name: /Node down: alarm, main/ })).toBeVisible();
   await expect(annunciator.getByRole("link", { name: /Memory full: alarm, gpu01 94%/ })).toBeVisible();
+  // The controller gives the levels.
+  await expect(annunciator.getByRole("link", { name: /GPU hot: alarm, 86 °C/ })).toBeVisible();
+  await expect(page.getByText("Red zone: memory from 90%, temperature from 85 °C; temperature scale 0–100 °C")).toBeVisible();
   await expect(annunciator.getByRole("link", { name: /Update staged: alarm, maglev-service/ })).toBeVisible();
 
   const mimic = page.getByRole("group", { name: /Mimic diagram/ });

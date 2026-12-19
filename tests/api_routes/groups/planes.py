@@ -75,7 +75,13 @@ def steps():
     for path in (SCHEMA, TEMPLATES + "llm"):
         result += matrix(path, ("", "plane-key", "viewer", "reader-key"))
     result += [Step("compute template", "viewer", "GET", TEMPLATES + "compute"),
-               Step("unknown template", "viewer", "GET", TEMPLATES + "other")]
+               Step("unknown template", "viewer", "GET", TEMPLATES + "other"),
+               Step("template with names", "viewer", "GET",
+                    TEMPLATES + "llm?plane_name=demo&node=" + NODE),
+               Step("template with a wrong name", "viewer", "GET",
+                    TEMPLATES + "llm?plane_name=Demo"),
+               Step("template with an unknown model", "viewer", "GET",
+                    TEMPLATES + "llm?model=model-ghost")]
     for path in ("", "/start", "/stop", "/restart", "/dashboard", "/unknown", "/nested/start"):
         result += matrix("/api/v1/planes/ghost" + path)
     for path in (TOKEN.format("ghost"), CONVERSATIONS.format("ghost"),
@@ -95,6 +101,16 @@ def steps():
         Step("patch invalid", "admin", "PATCH", "/api/v1/planes/demo",
              {"patch": {"plane_mode": "wrong"}}),
         Step("replace", "admin", "PUT", "/api/v1/planes/demo", {"desired_state_v2": PLANE}),
+        Step("patch the current generation", "admin", "PATCH", "/api/v1/planes/demo",
+             {"patch": {}, "expected_generation": 3}),
+        Step("patch an old generation", "admin", "PATCH", "/api/v1/planes/demo",
+             {"patch": {}, "expected_generation": 3}),
+        Step("replace an old generation", "admin", "PUT", "/api/v1/planes/demo",
+             {"desired_state_v2": PLANE, "expected_generation": 3}),
+        Step("patch a wrong generation", "admin", "PATCH", "/api/v1/planes/demo",
+             {"patch": {}, "expected_generation": "3"}),
+        Step("check the loss of data", "admin", "POST", VALIDATION,
+             {"plane_name": "demo", "patch": {"skills": {"enabled": False}}}),
         Step("check a change", "writer-key", "POST", VALIDATION,
              {"plane_name": "demo", "patch": {"model": {"served_model_name": "checked"}}}),
         Step("check a new plane", "admin", "POST", VALIDATION,

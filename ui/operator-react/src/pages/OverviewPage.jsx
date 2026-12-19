@@ -19,7 +19,6 @@ import { pagePath, planePagePath } from "../app/routes.js";
 import { OnboardingCard } from "../components/common.jsx";
 import { delegationPhaseLabel, delegationTaskBadge, delegationTaskTitle } from "../delegation.js";
 import {
-  ALARM_LEVEL,
   BUS_X,
   RECORDER_SIZE,
   annunciatorWindows,
@@ -182,16 +181,16 @@ function gaugeArc(from, to) {
   return `M ${point(from)} A 46 46 0 ${to - from > 180 ? 1 : 0} 1 ${point(to)}`;
 }
 
-// The red zone starts at the alarm level.
-const GAUGE_SCALE = gaugeArc(-120, needleAngle(ALARM_LEVEL));
-const GAUGE_RED_ZONE = gaugeArc(needleAngle(ALARM_LEVEL), 120);
-
-function Gauge({ label, level, value, meta, onOpen }) {
+// The red zone starts at the alarm level, if the controller gave one.
+function Gauge({ label, level, alarmLevel, value, meta, onOpen }) {
+  const alarmAngle = alarmLevel === undefined ? 120 : needleAngle(alarmLevel);
   return (
     <button className="gauge" type="button" onClick={onOpen} aria-label={`${label}: ${value}. Open chart`}>
       <svg viewBox="0 0 120 84" aria-hidden="true">
-        <path d={GAUGE_SCALE} stroke="var(--text)" strokeWidth="3" fill="none" />
-        <path d={GAUGE_RED_ZONE} stroke="var(--lamp-red)" strokeWidth="7" fill="none" />
+        <path d={gaugeArc(-120, alarmAngle)} stroke="var(--text)" strokeWidth="3" fill="none" />
+        {alarmAngle < 120 ? (
+          <path d={gaugeArc(alarmAngle, 120)} stroke="var(--lamp-red)" strokeWidth="7" fill="none" />
+        ) : null}
         <line
           x1="60"
           y1="62"
@@ -326,6 +325,7 @@ export function OverviewPage() {
     activeModelCount,
     activeModelJobs,
     activeTrainingJobCount,
+    alarmLevels,
     apiError,
     dashboardHostItems,
     delegationEnabled,
@@ -360,12 +360,14 @@ export function OverviewPage() {
     activeModelJobs,
     activeTrainingJobs: activeTrainingJobCount,
     knowledgeClass: knowledgeVaultNavClass,
+    alarmLevels,
   });
   const lit = windows.filter((item) => item.tone !== "off").length;
   const openMemoryChart = (kind) =>
     kind === "VRAM"
       ? openTelemetryChart("GPU VRAM used", serverGpuVramHistory, "Aggregate used GPU VRAM across observed hosts.", (value) => formatChartGigabytesFromMegabytes(value), "server.used_gpu_vram_mb")
       : openTelemetryChart("Memory used", serverMemoryHistory, "Aggregate used host memory over time.", (value) => formatChartGigabytesFromBytes(value), "server.used_memory_bytes");
+  const temperatureAlarm = alarmLevels && alarmLevels.temperature_c / 100;
   const temperatureLevel = (value, count) => (count > 0 ? Number(value) / 100 : null);
   const pens = [
     {
@@ -462,7 +464,13 @@ export function OverviewPage() {
         <div className="shield-columns">
           <section className="shield-section" aria-labelledby="overview-gauges-title">
             <h3 className="shield-title" id="overview-gauges-title">
-              Gauges <small>Red zone: 90% and more; temperature scale 0–100 °C</small>
+              Gauges{" "}
+              <small>
+                {alarmLevels
+                  ? `Red zone: memory from ${percent(alarmLevels.memory_fraction)}, temperature from ${formatTemperature(alarmLevels.temperature_c)}; `
+                  : ""}
+                temperature scale 0–100 °C
+              </small>
             </h3>
             <div className="gauge-row">
               {mimic.nodes.map((node) => (
@@ -470,6 +478,7 @@ export function OverviewPage() {
                   key={node.name}
                   label={node.name}
                   level={node.memoryLevel}
+                  alarmLevel={alarmLevels?.memory_fraction}
                   value={percent(node.memoryLevel)}
                   meta={`${node.memoryKind} used`}
                   onOpen={() => openMemoryChart(node.memoryKind)}
@@ -478,6 +487,7 @@ export function OverviewPage() {
               <Gauge
                 label="CPU temp"
                 level={temperatureLevel(summary.maxCpuTemperatureC, summary.cpuTemperatureHostCount)}
+                alarmLevel={temperatureAlarm}
                 value={summary.cpuTemperatureHostCount > 0 ? formatTemperature(summary.maxCpuTemperatureC) : "n/a"}
                 meta={`${summary.cpuTemperatureHostCount} hosts reporting`}
                 onOpen={() => openTelemetryChart("CPU temperature", serverCpuTempHistory, "Highest reported CPU temperature across observed hosts.", (value) => formatTemperature(value), "server.max_cpu_temp_c")}
@@ -485,6 +495,7 @@ export function OverviewPage() {
               <Gauge
                 label="GPU temp"
                 level={temperatureLevel(summary.maxGpuTemperatureC, summary.gpuTemperatureDeviceCount)}
+                alarmLevel={temperatureAlarm}
                 value={summary.gpuTemperatureDeviceCount > 0 ? formatTemperature(summary.maxGpuTemperatureC) : "n/a"}
                 meta={`${summary.gpuTemperatureDeviceCount} GPUs reporting`}
                 onOpen={() => openTelemetryChart("GPU temperature", serverGpuTempHistory, "Highest reported GPU temperature across observed devices.", (value) => formatTemperature(value), "server.max_gpu_temp_c")}

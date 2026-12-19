@@ -19,7 +19,9 @@ class HuggingFaceHub final {
 
   // `body` has "source_repo" (owner/name) and can have "source_revision"
   // (default "main"). The answer has "found", "gated", "private", "sha", the
-  // "files" and the "variants": the GGUF files by quantization.
+  // "files" and the "variants": the GGUF files by quantization. "download" of
+  // a repository that was found, and of each variant, is a body for
+  // models.download.
   ServiceResult Inspect(const nlohmann::json& body) const;
 
  private:

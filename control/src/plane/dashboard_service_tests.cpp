@@ -397,6 +397,9 @@ void TestHealthySelfServicesPayload() {
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  Expect(
+    payload.at("alarm_levels") == json{{"temperature_c", 85}, {"memory_fraction", 0.9}},
+    "the dashboard has no alarm levels");
   const auto& items = payload.at("self_services").at("items");
   Expect(items.size() == 3, "self-services payload should contain three items");
   Expect(items.at(0).at("id").get<std::string>() == "controller", "controller item order mismatch");

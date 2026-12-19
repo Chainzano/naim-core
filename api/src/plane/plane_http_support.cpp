@@ -61,13 +61,15 @@ naim::controller::ControllerActionResult PlaneHttpSupport::upsert_plane_state_ac
     const std::string& desired_state_json,
     const std::string& artifacts_root,
     const std::optional<std::string>& plane_name,
-    const std::string& source) const {
+    const std::string& source,
+    std::optional<int> expected_generation) const {
   return plane_mutation_service_.ExecuteUpsertPlaneStateAction(
       db_path,
       desired_state_json,
       artifacts_root,
       plane_name,
-      source);
+      source,
+      expected_generation);
 }
 
 naim::controller::ControllerActionResult PlaneHttpSupport::start_plane_action(
@@ -88,13 +90,13 @@ naim::controller::ControllerActionResult PlaneHttpSupport::restart_plane_action(
   return plane_mutation_service_.ExecuteRestartPlaneAction(db_path, plane_name);
 }
 
-void PlaneHttpSupport::check_plane_state(
+nlohmann::json PlaneHttpSupport::validate_plane_state(
     const std::string& db_path,
     const std::string& desired_state_json,
     const std::string& artifacts_root,
     const std::optional<std::string>& plane_name,
     const std::string& source) const {
-  plane_mutation_service_.CheckPlaneState(
+  return plane_mutation_service_.ValidatePlaneState(
       db_path, desired_state_json, artifacts_root, plane_name, source);
 }
 

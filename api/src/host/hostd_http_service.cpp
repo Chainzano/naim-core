@@ -1355,7 +1355,7 @@ HttpResponse HostdHttpService::HandleHostRevoke(
         naim::controller::BuildControllerActionPayload(
             naim::controller::RunControllerActionResult(
                 "revoke-hostd",
-                [&]() { return service.RevokeHost(node_name, message); })),
+                [&](std::ostream& out) { return service.RevokeHost(out, node_name, message); })),
         {});
   } catch (const std::exception& error) {
     return support_.build_failure_response(request, error);
@@ -1393,9 +1393,9 @@ HttpResponse HostdHttpService::HandleHostRotateKey(
         naim::controller::BuildControllerActionPayload(
             naim::controller::RunControllerActionResult(
                 "rotate-hostd-key",
-                [&]() {
+                [&](std::ostream& out) {
                   return service.RotateHostKey(
-                      node_name, public_key_base64, message);
+                      out, node_name, public_key_base64, message);
                 })),
         {});
   } catch (const std::exception& error) {

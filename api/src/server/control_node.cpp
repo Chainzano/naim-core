@@ -36,6 +36,9 @@ int ControlNode::Serve() const {
   auto training_service = factory.CreateTrainingService();
   auto knowledge_vault_http_service = KnowledgeVaultHttpService{};
   auto plane_http_service = factory.CreatePlaneHttpService();
+  plane_http_service.SetModelLibrary([&model_library_service](const std::string& db_path) {
+    return model_library_service.BuildPayload(db_path).at("items");
+  });
   auto skills_factory_http_service =
       factory.CreateSkillsFactoryHttpService(options_.skills_factory_upstream);
   // The model creates skills through the same SkillsFactory route and plane

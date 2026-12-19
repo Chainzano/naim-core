@@ -30,12 +30,15 @@ PlaneMutationService CreatePlaneMutationService(
     const BundleCliService& bundle_cli_service,
     PlaneMutationService::MakePlaneServiceFn make_plane_service) {
   return PlaneMutationService({
-      [&](const std::string& db_path,
+      [&](std::ostream& out,
+          const std::string& db_path,
           const naim::DesiredState& desired_state,
           const std::string& artifacts_root,
-          const std::string& source_label) {
+          const std::string& source_label,
+          std::optional<int> expected_generation) {
         return bundle_cli_service.ApplyDesiredState(
-            db_path, desired_state, artifacts_root, source_label);
+            out, db_path, desired_state, artifacts_root, source_label, true,
+            expected_generation);
       },
       std::move(make_plane_service),
       [&](const std::string& db_path,

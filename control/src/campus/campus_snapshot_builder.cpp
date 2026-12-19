@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <optional>
 
+#include "naim/control/infra/alarm_levels.h"
+
 namespace naim::controller {
 
 using nlohmann::json;
@@ -150,7 +152,7 @@ void CampusSnapshotBuilder::AddGpuTelemetry(const naim::HostObservation& observa
     if (temperature.has_value()) {
       node->max_temperature_c =
           std::max(node->max_temperature_c.value_or(*temperature), *temperature);
-      node->hot = node->hot || *temperature >= CampusPlaneStatusPolicy::kHotGpuTemperatureC;
+      node->hot = node->hot || *temperature >= AlarmLevels::kTemperatureC;
     }
   }
 }

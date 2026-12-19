@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "naim/api/plane/plane_generation_conflict_reply.h"
 #include "naim/control/plane/plane_desired_state_request_parser.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -45,6 +46,9 @@ HttpResponse HandlePlaneDesiredStateUpdate(
 
   try {
     return response(200, apply(body, parsed));
+  } catch (const naim::PlaneGenerationConflict& conflict) {
+    return response(PlaneGenerationConflictReply::kStatus,
+                    PlaneGenerationConflictReply::Payload(conflict));
   } catch (const std::exception& error) {
     // Even JSON and invalid_argument exceptions in this phase are server errors.
     return error_response(500, error);

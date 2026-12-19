@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { compactBytes } from "../app/format.js";
 import {
-  deriveModelTarget,
-  huggingFaceFileUrl,
   inspectHuggingFaceRepo,
   parseHuggingFaceRepo,
 } from "../app/huggingFace.js";
@@ -13,6 +11,7 @@ import { HuggingFaceToken } from "../components/HuggingFaceToken.jsx";
 import { MODEL_DOWNLOAD_TRANSPORT_OPTIONS, MODEL_LIBRARY_FORMAT_OPTIONS, detectModelSourceFormat } from "../modelLibrary.js";
 
 const WHOLE_REPOSITORY = "__repository__";
+const MANUAL_TARGET = "__manual__";
 
 function RepoCheckStatus({ check, connected }) {
   if (check.state === "idle") {
@@ -70,14 +69,6 @@ export function AddModelPage() {
 
   const updateForm = (patch) => setModelDownloadForm((current) => ({ ...current, ...patch }));
 
-  // A storage node is the default target when one is connected.
-  useEffect(() => {
-    if (!modelDownloadForm.targetNodeName && !modelDownloadForm.targetSelectionTouched && storageModelNodes.length > 0) {
-      updateForm({ targetNodeName: String(storageModelNodes[0].node_name), targetRoot: "" });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageModelNodes.length, modelDownloadForm.targetNodeName, modelDownloadForm.targetSelectionTouched]);
-
   // Check the repository shortly after the name stops changing.
   useEffect(() => {
     if (sourceKind !== "huggingface" || !repo) {
@@ -102,25 +93,26 @@ export function AddModelPage() {
     };
   }, [sourceKind, repo, revision]);
 
-  // The selected source sets the download fields, the model id and the folder.
+  // The controller gives the download fields of the selected source. Without
+  // its answer, the download has only the repository.
   useEffect(() => {
     if (sourceKind !== "huggingface") {
       return;
     }
     const selected = variants.find((item) => item.name === variant);
-    const target = deriveModelTarget(repo, selected?.quantization || "");
+    const download = selected?.download || check.result?.download || { source_repo: repo, format: "model-directory" };
     updateForm({
-      sourceRepo: selected ? "" : repo,
-      sourceUrls: selected ? selected.files.map((file) => huggingFaceFileUrl(repo, revision, file)).join("\n") : "",
-      format: selected ? "gguf" : "model-directory",
-      formatLocked: Boolean(selected),
-      modelId: target.modelId,
-      targetSubdir: target.subdir,
+      sourceRepo: download.source_repo || "",
+      sourceUrls: (download.source_urls || []).join("\n"),
+      format: download.format,
+      formatLocked: true,
+      modelId: download.model_id || "",
+      targetSubdir: download.target_subdir || "",
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKind, repo, variant, revision, variants.length]);
+  }, [sourceKind, repo, variant, check]);
 
-  const hasTarget = Boolean(modelDownloadForm.targetNodeName.trim() || modelDownloadForm.targetRoot.trim());
+  const hasTarget = !modelDownloadForm.manualTargetRoot || Boolean(modelDownloadForm.targetRoot.trim());
   const hasSource = sourceKind === "huggingface"
     ? Boolean(repo) && !(check.state === "done" && !check.result.found)
     : Boolean(modelDownloadForm.sourceUrls.trim());
@@ -302,23 +294,25 @@ export function AddModelPage() {
           <select
             id="model-target-node"
             className="text-input"
-            value={modelDownloadForm.targetNodeName}
-            onChange={(event) =>
+            value={modelDownloadForm.manualTargetRoot ? MANUAL_TARGET : modelDownloadForm.targetNodeName}
+            onChange={(event) => {
+              const manualTargetRoot = event.target.value === MANUAL_TARGET;
               updateForm({
-                targetNodeName: event.target.value,
-                targetRoot: event.target.value ? "" : modelDownloadForm.targetRoot,
-                targetSelectionTouched: true,
-              })
-            }
+                manualTargetRoot,
+                targetNodeName: manualTargetRoot ? "" : event.target.value,
+                targetRoot: "",
+              });
+            }}
           >
-            <option value="">Manual target root</option>
+            <option value="">Automatic (NAIM selects the node)</option>
             {storageModelNodes.map((node) => (
               <option key={node.node_name} value={node.node_name}>
                 {node.node_name} - {node.storage_root}
               </option>
             ))}
+            <option value={MANUAL_TARGET}>Manual target root</option>
           </select>
-          {!modelDownloadForm.targetNodeName ? (
+          {modelDownloadForm.manualTargetRoot ? (
             <>
               <label className="field-label" htmlFor="model-target-root">Target root</label>
               <input
@@ -326,7 +320,7 @@ export function AddModelPage() {
                 className="text-input"
                 type="text"
                 value={modelDownloadForm.targetRoot}
-                onChange={(event) => updateForm({ targetRoot: event.target.value, targetSelectionTouched: true })}
+                onChange={(event) => updateForm({ targetRoot: event.target.value })}
                 placeholder="/abs/path/to/model/library"
                 spellCheck="false"
               />

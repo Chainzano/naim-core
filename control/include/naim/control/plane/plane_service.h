@@ -20,17 +20,17 @@ class PlaneService : public IPlaneService {
 
   int ListPlanes() const override;
   int ShowPlane(const std::string& plane_name) const override;
-  int StartPlane(const std::string& plane_name) const override;
-  int StopPlane(const std::string& plane_name) const override;
-  int DeletePlane(const std::string& plane_name) const override;
+  int StartPlane(std::ostream& out, const std::string& plane_name) const override;
+  int StopPlane(std::ostream& out, const std::string& plane_name) const override;
+  int DeletePlane(std::ostream& out, const std::string& plane_name) const override;
   // Stops the plane and starts it. Throws PlaneStartRefused when the start
   // fails and the plane stays stopped.
-  int RestartPlane(const std::string& plane_name) const;
+  int RestartPlane(std::ostream& out, const std::string& plane_name) const;
 
  private:
-  int StartSinglePlane(const std::string& plane_name) const;
-  int StopSinglePlane(const std::string& plane_name) const;
-  int DeleteSinglePlane(const std::string& plane_name) const;
+  int StartSinglePlane(std::ostream& out, const std::string& plane_name) const;
+  int StopSinglePlane(std::ostream& out, const std::string& plane_name) const;
+  int DeleteSinglePlane(std::ostream& out, const std::string& plane_name) const;
   bool FinalizeDeletedPlaneIfReady(
       naim::ControllerStore& store,
       const std::string& plane_name) const;

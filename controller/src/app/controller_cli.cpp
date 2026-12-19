@@ -69,7 +69,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!plane_name.has_value()) {
       return MissingRequired("--plane");
     }
-    return plane_service_.StartPlane(*plane_name);
+    return plane_service_.StartPlane(std::cout, *plane_name);
   }
 
   if (command == "stop-plane") {
@@ -77,7 +77,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!plane_name.has_value()) {
       return MissingRequired("--plane");
     }
-    return plane_service_.StopPlane(*plane_name);
+    return plane_service_.StopPlane(std::cout, *plane_name);
   }
 
   if (command == "delete-plane") {
@@ -85,7 +85,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!plane_name.has_value()) {
       return MissingRequired("--plane");
     }
-    return plane_service_.DeletePlane(*plane_name);
+    return plane_service_.DeletePlane(std::cout, *plane_name);
   }
 
   if (command == "show-host-assignments") {
@@ -146,7 +146,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!bundle_dir.has_value()) {
       return MissingRequired("--bundle");
     }
-    return bundle_cli_service_.ValidateBundle(*bundle_dir);
+    return bundle_cli_service_.ValidateBundle(std::cout, *bundle_dir);
   }
 
   if (command == "preview-bundle") {
@@ -154,7 +154,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!bundle_dir.has_value()) {
       return MissingRequired("--bundle");
     }
-    return bundle_cli_service_.PreviewBundle(*bundle_dir, command_line_.node());
+    return bundle_cli_service_.PreviewBundle(std::cout, *bundle_dir, command_line_.node());
   }
 
   if (command == "plan-bundle") {
@@ -163,6 +163,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--bundle");
     }
     return bundle_cli_service_.PlanBundle(
+        std::cout,
         command_line_.db().value_or("var/controller.sqlite"),
         *bundle_dir);
   }
@@ -173,6 +174,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--bundle");
     }
     return bundle_cli_service_.ApplyBundle(
+        std::cout,
         command_line_.db().value_or("var/controller.sqlite"),
         *bundle_dir,
         command_line_.artifacts_root().value_or("var/artifacts"));
@@ -196,6 +198,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--bundle");
     }
     return bundle_cli_service_.PlanHostOps(
+        std::cout,
         command_line_.db().value_or("var/controller.sqlite"),
         *bundle_dir,
         command_line_.artifacts_root().value_or("var/artifacts"),
@@ -207,15 +210,15 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!worker_name.has_value()) {
       return MissingRequired("--worker");
     }
-    return scheduler_service_.ApplyRebalanceProposal(*worker_name);
+    return scheduler_service_.ApplyRebalanceProposal(std::cout, *worker_name);
   }
 
   if (command == "reconcile-rebalance-proposals") {
-    return scheduler_service_.ReconcileRebalanceProposals();
+    return scheduler_service_.ReconcileRebalanceProposals(std::cout);
   }
 
   if (command == "scheduler-tick") {
-    return scheduler_service_.SchedulerTick();
+    return scheduler_service_.SchedulerTick(std::cout);
   }
 
   if (command == "set-rollout-action-status") {
@@ -228,6 +231,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--status");
     }
     return scheduler_service_.SetRolloutActionStatus(
+        std::cout,
         *action_id,
         *requested_status,
         command_line_.message());
@@ -238,11 +242,11 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!action_id.has_value()) {
       return MissingRequired("--id");
     }
-    return scheduler_service_.EnqueueRolloutEviction(*action_id);
+    return scheduler_service_.EnqueueRolloutEviction(std::cout, *action_id);
   }
 
   if (command == "reconcile-rollout-actions") {
-    return scheduler_service_.ReconcileRolloutActions();
+    return scheduler_service_.ReconcileRolloutActions(std::cout);
   }
 
   if (command == "apply-ready-rollout-action") {
@@ -250,7 +254,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!action_id.has_value()) {
       return MissingRequired("--id");
     }
-    return scheduler_service_.ApplyReadyRolloutAction(*action_id);
+    return scheduler_service_.ApplyReadyRolloutAction(std::cout, *action_id);
   }
 
   if (command == "show-node-availability") {
@@ -269,6 +273,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--availability");
     }
     return assignment_orchestration_service_.SetNodeAvailability(
+        std::cout,
         command_line_.db().value_or("var/controller.sqlite"),
         *requested_node_name,
         naim::ParseNodeAvailability(*requested_availability),
@@ -281,6 +286,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--id");
     }
     return assignment_orchestration_service_.RetryHostAssignment(
+        std::cout,
         command_line_.db().value_or("var/controller.sqlite"),
         *assignment_id);
   }
@@ -301,6 +307,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--bundle");
     }
     return bundle_cli_service_.ImportBundle(
+        std::cout,
         command_line_.db().value_or("var/controller.sqlite"),
         *bundle_dir);
   }
@@ -335,7 +342,7 @@ std::optional<int> ControllerCli::TryRun() const {
     if (!node_name.has_value()) {
       return MissingRequired("--node");
     }
-    return host_registry_service_.RevokeHost(*node_name, command_line_.message());
+    return host_registry_service_.RevokeHost(std::cout, *node_name, command_line_.message());
   }
 
   if (command == "rotate-hostd-key") {
@@ -348,6 +355,7 @@ std::optional<int> ControllerCli::TryRun() const {
       return MissingRequired("--public-key");
     }
     return host_registry_service_.RotateHostKey(
+        std::cout,
         *node_name,
         *public_key,
         command_line_.message());
