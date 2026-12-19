@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/knowledge/knowledge_types.h"
+#include "naim/runtime/knowledge/private_record_guard.h"
 
 namespace naim::knowledge_runtime {
 
@@ -47,7 +48,7 @@ std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::AdmitRecord(const std::
                                                                      const std::string& id,
                                                                      nlohmann::json record,
                                                                      bool deleting) const {
-  if (PrivateId(id) || !record.is_object()) {
+  if (PrivateRecordGuard::IsPrivateId(id) || !record.is_object()) {
     return std::nullopt;
   }
   try {
@@ -91,7 +92,7 @@ std::optional<nlohmann::json> ClientSyncPlaneWriteGuard::AdmitBlock(const std::s
       block.knowledge_id.empty() ? "knowledge." + id : block.knowledge_id;
   const auto owner = block.owner_plane_id.empty() ? record.value("plane_id", std::string{})
                                                   : block.owner_plane_id;
-  if (PrivateBlock(record) || !KnowledgeWritable(knowledge_id) ||
+  if (PrivateRecordGuard::IsPrivateBlock(record) || !KnowledgeWritable(knowledge_id) ||
       (!owner.empty() && owner != filter_.plane_id())) {
     return std::nullopt;
   }
@@ -151,7 +152,7 @@ bool ClientSyncPlaneWriteGuard::RowIsFree(const std::string& key,
 }
 
 bool ClientSyncPlaneWriteGuard::KnowledgeWritable(const std::string& knowledge_id) const {
-  if (PrivateId(knowledge_id) ||
+  if (PrivateRecordGuard::IsPrivateId(knowledge_id) ||
       repository_.GetRaw("client-sync-knowledge-ownership:" + knowledge_id).has_value()) {
     return false;
   }
@@ -165,7 +166,8 @@ bool ClientSyncPlaneWriteGuard::KnowledgeWritable(const std::string& knowledge_i
 
 bool ClientSyncPlaneWriteGuard::BlockWritable(const nlohmann::json& block) const {
   const auto owner = block.value("owner_plane_id", std::string{});
-  return !PrivateBlock(block) && (owner.empty() || owner == filter_.plane_id());
+  return !PrivateRecordGuard::IsPrivateBlock(block) &&
+         (owner.empty() || owner == filter_.plane_id());
 }
 
 bool ClientSyncPlaneWriteGuard::RelationWritable(const nlohmann::json& relation) const {
@@ -184,29 +186,13 @@ bool ClientSyncPlaneWriteGuard::PrivateRelation(const nlohmann::json& relation) 
   const auto private_endpoint = [&](const char* endpoint) {
     const auto id = relation.value(endpoint, std::string{});
     const auto block = repository_.GetJson("blocks:" + id);
-    return PrivateId(id) || (block.has_value() && PrivateBlock(*block));
+    return PrivateRecordGuard::IsPrivateId(id) ||
+           (block.has_value() && PrivateRecordGuard::IsPrivateBlock(*block));
   };
   return private_endpoint("from_block_id") || private_endpoint("to_block_id") ||
          !naim::knowledge::RequestProtectedScopes(relation).empty() ||
          repository_.GetRaw("client-sync-relation-ownership:" +
                             relation.value("relation_id", std::string{})).has_value();
-}
-
-bool ClientSyncPlaneWriteGuard::PrivateId(std::string_view id) {
-  return id.starts_with("skill-data-") || id.starts_with("subject-memory-");
-}
-
-bool ClientSyncPlaneWriteGuard::PrivateBlock(const nlohmann::json& block) {
-  const auto type = block.value("type", std::string{});
-  const auto scopes = block.value("scope_ids", nlohmann::json::array());
-  // The access key of a block joins the scope and the id with a colon. So the
-  // kind of a protected scope without its value is refused too.
-  return type == "skill_data" || type == "subject_memory" ||
-         !naim::knowledge::RequestProtectedScopes(block).empty() ||
-         std::ranges::any_of(scopes, [](const nlohmann::json& scope) {
-           return scope.is_string() &&
-                  naim::knowledge::IsProtectedKnowledgeScope(scope.get<std::string>() + ":");
-         });
 }
 
 }  // namespace naim::knowledge_runtime

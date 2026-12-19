@@ -424,7 +424,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
         block["payload"] = std::move(data);
         block["version_id"] = NewId("v");
         block.erase("expected_version_id");
-        WriteBlock(block);
+        WriteBlockRecord(block);
         repository_->PutJson("client-sync-knowledge-ownership:" + block.at("knowledge_id").get<std::string>(),
             {{"plane_id", access.plane_id}, {"owner_scope", access.owner_scope}});
       } else {

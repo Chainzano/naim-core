@@ -71,6 +71,40 @@ std::set<std::string> Ids(const json& page, const char* collection, const char* 
   return result;
 }
 
+// The data of a subject stays closed for the generic writes of an access key,
+// also after the subject deleted it.
+void DeletedSubjectDataStaysClosedTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  const Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  const auto closed = [](json request) {
+    request["private_closed"] = true;
+    return request;
+  };
+  Push(store, alice, json::array({Write("kv_block", "note", Block("note"))}));
+  const auto refused = [&] {
+    auto next = Block("next");
+    next["knowledge_id"] = "note";
+    return store.WriteBlock(closed(Block("note"))).value("error", "") == "write_refused" &&
+           store.WriteBlock(closed(next)).value("error", "") == "write_refused" &&
+           store.PurgeBlocks(closed({{"block_ids", json::array({"note"})}})).value("error", "") ==
+               "write_refused";
+  };
+  Expect(refused(), "the data of a subject must stay closed");
+  const auto hash = naim::ComputeSha256Hex(Read(store, "note").dump());
+  const auto deletion = Write("kv_block", "note", json::object(), "delete", hash);
+  Expect(Push(store, alice, json::array({deletion})).at("accepted_outbox_ids").size() == 1,
+         "the subject must delete its block");
+  Expect(refused(), "deleted data of a subject must stay closed");
+  store.PurgeBlocks({{"block_ids", json::array({"note"})}});
+  auto next = Block("next");
+  next["knowledge_id"] = "note";
+  Expect(store.WriteBlock(closed(next)).value("error", "") == "write_refused" &&
+             store.WriteBlock(next).contains("block"),
+         "only an administrator must write a knowledge object of a subject after a purge");
+}
+
 void TwoTenantIsolationTest() {
   TemporaryDirectory directory;
   Store store(directory.path());
@@ -646,6 +680,7 @@ int knowledge_client_sync_access_tests() {
   invalid_wire["selected_knowledge_ids"] = json::array({3});
   ExpectThrows<nlohmann::json::exception>([&] { codec.FromAuthenticatedJson(invalid_wire); },
                                          "typed array failure must retain its exception contract");
+  DeletedSubjectDataStaysClosedTest();
   TwoTenantIsolationTest();
   CursorAndConflictTest();
   DeletionPropagationTest();

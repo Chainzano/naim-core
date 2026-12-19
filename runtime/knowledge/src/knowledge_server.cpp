@@ -298,12 +298,15 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   const auto parts = SplitPath(request.path);
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "blocks") {
     auto result = store_.WriteBlock(ParseJsonBody(request));
+    ThrowOnError(result);
     return BuildJsonResponse(result.value("status", std::string{}) == "version_conflict" ? 409 : 201,
                              result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks" &&
       parts[2] == "purge-batch") {
-    return BuildJsonResponse(200, store_.PurgeBlocks(ParseJsonBody(request)));
+    const auto result = store_.PurgeBlocks(ParseJsonBody(request));
+    ThrowOnError(result);
+    return BuildJsonResponse(200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks" &&
       parts[2] == "purge-prefix") {
@@ -443,7 +446,9 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
 HttpResponse KnowledgeServer::HandlePut(const HttpRequest& request) {
   const auto parts = SplitPath(request.path);
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "heads") {
-    return BuildJsonResponse(200, store_.UpdateHead(parts[2], ParseJsonBody(request)));
+    const auto result = store_.UpdateHead(parts[2], ParseJsonBody(request));
+    ThrowOnError(result);
+    return BuildJsonResponse(200, result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "reviews") {
     const auto result = store_.DecideReviewItem(parts[2], ParseJsonBody(request));

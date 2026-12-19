@@ -583,6 +583,12 @@ std::vector<Step> KnowledgeSteps() {
       {"plane record relation", "writer", "POST", plane + "/relations",
        R"({"relation_id":"r1","from_block_id":"b1","to_block_id":"b2"})"},
       {"plane record relation delete", "writer", "DELETE", plane + "/relations/r1", ""},
+      {"private closed operator", "admin", "POST", plane + "/blocks", R"({"block_id":"b1"})"},
+      {"private closed block", "writer", "POST", plane + "/blocks",
+       R"({"block_id":"b1","private_closed":false})"},
+      {"private closed purge", "writer", "POST", plane + "/blocks/purge-batch",
+       R"({"block_ids":["b1"]})"},
+      {"private closed head", "writer", "PUT", plane + "/heads/k1", R"({"head_block_id":"b1"})"},
       {"subject export", "subject", "POST", plane + "/client-sync/export", SyncBody()},
       {"subject push", "subject", "POST", plane + "/client-sync/push", SyncBody()},
       {"subject export identity changed", "subject", "POST", plane + "/client-sync/export",
@@ -648,6 +654,7 @@ void CheckHeaders(const json& records) {
   int memory_requests = 0;
   int sync_requests = 0;
   int plane_limits = 0;
+  int private_limits = 0;
   for (const auto& record : records) {
     const auto step = record.at("step").get<std::string>();
     for (const auto& request : record.at("upstream")) {
@@ -687,13 +694,19 @@ void CheckHeaders(const json& records) {
                        json::array({"knowledge.alpha"}),
                step + ": the controller selects the plane");
       }
+      if (step.starts_with("private closed")) {
+        ++private_limits;
+        Expect(request.at("body").value("private_closed", false) == !step.ends_with("operator"),
+               step + ": only a request of an administrator has the private records");
+      }
       if (step.starts_with("local office")) {
         Expect(headers.at("authorization") == "Bearer <token of local>",
                step + ": the office gets only the plane runtime token");
       }
     }
   }
-  Expect(memory_requests == 5 && sync_requests == 2 && plane_limits == 17,
+  Expect(memory_requests == 5 && sync_requests == 2 && plane_limits == 17 &&
+             private_limits == 4,
          "each owner step and each subject sync step must reach the runtime");
 }
 

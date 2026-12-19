@@ -1693,6 +1693,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           return *refused;
         }
         KnowledgeVaultHttpService::LimitToPlane(&guarded);
+        KnowledgeVaultHttpService::ClosePrivateRecords(&guarded);
       }
       const RoutedRequest guarded_routed(guarded);
       for (const auto &handler : post_auth_handlers_) {

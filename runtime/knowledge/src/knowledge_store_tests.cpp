@@ -2633,6 +2633,87 @@ void PlaneRecordWriteTest() {
   std::cout << "ok: knowledge-store-plane-record-write\n";
 }
 
+void PrivateRecordWriteTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const auto subject = "external_subject:" + std::string(64, 'a');
+  const auto block = [](const std::string& id, const std::string& knowledge, const json& more) {
+    json value{{"block_id", id}, {"knowledge_id", knowledge}, {"title", id}, {"body", "x " + id}};
+    value.update(more);
+    return value;
+  };
+  // The field that the controller sets for a caller that is not an administrator.
+  const auto closed = [](json value) {
+    value["private_closed"] = true;
+    return value;
+  };
+  store.WriteBlock(block("scoped", "k-scoped", {{"scope_ids", json::array({subject})}}));
+  store.WriteBlock(block("owned", "k-owned", {{"scope_ids", json::array({"owner:one"})}}));
+  store.WriteBlock(block("memory", "k-memory", {{"type", "subject_memory"}}));
+  store.WriteBlock(block("skill", "k-skill", {{"type", "skill_data"}}));
+  store.WriteBlock(block("pool", "k-pool", {{"owner_plane_id", "beta"}}));
+  store.WriteBlock(block("older", "k-mixed", json::object()));
+  store.WriteBlock(block("newer", "k-mixed", {{"scope_ids", json::array({subject})}}));
+
+  const auto refused = [&](const json& answer, const std::string& step) {
+    Expect(answer == json{{"error", "write_refused"},
+                          {"message", "the plane cannot change this record"}},
+           "the write must be refused without data: " + step + ": " + answer.dump());
+  };
+  const auto before = store.Status("test").at("latest_event_sequence");
+  for (const std::string id : {"scoped", "owned", "memory", "skill"}) {
+    refused(store.WriteBlock(closed(block(id, "k-" + id, {{"body", "new"}}))), "replace " + id);
+    refused(store.WriteBlock(closed(block(id, "k-" + id, {{"expected_version_id", "wrong"}}))),
+            "read the version of " + id);
+    refused(store.WriteBlock(closed(block("new", "k-" + id, json::object()))),
+            "move the head of " + id);
+    refused(store.PurgeBlocks(closed({{"block_ids", json::array({id})}})), "purge " + id);
+    refused(store.PurgeBlocks(closed({{"block_ids", json::array({"pool", id})}})),
+            "purge a batch with " + id);
+    refused(store.UpdateHead("k-" + id, closed({{"head_block_id", id}})), "head of " + id);
+  }
+  // A private record in place of an open block would close it for each caller.
+  for (const json& mark : {json{{"type", "subject_memory"}}, json{{"type", "skill_data"}},
+                           json{{"scope_ids", json::array({"owner"})}}}) {
+    refused(store.WriteBlock(closed(block("pool", "k-pool", mark))), "close " + mark.dump());
+  }
+  refused(store.UpdateHead("k-mixed", closed({{"head_block_id", "older"}})),
+          "move a private head to an open block");
+  refused(store.PurgeBlocks(closed({{"block_ids", json::array({"subject-memory-none"})}})),
+          "purge a private id without a block");
+  Expect(store.Status("test").at("latest_event_sequence") == before &&
+             store.ReadBlock("pool").contains("block"),
+         "a refused write must change nothing");
+
+  // The planes of one pool replace and purge the blocks of each other.
+  const auto replaced = store.WriteBlock(
+      closed(block("pool", "k-pool", {{"owner_plane_id", "alpha"}, {"body", "next"}})));
+  Expect(replaced.at("block").at("owner_plane_id") == "alpha" &&
+             !replaced.at("block").contains("private_closed"),
+         "a block of another plane must stay open: " + replaced.dump());
+  Expect(store.WriteBlock(closed({{"title", "no id"}})).contains("block") &&
+             store.UpdateHead("k-pool", closed({{"head_block_id", "pool"}})).contains("head"),
+         "a new block and an open head must stay open");
+  const auto purged =
+      store.PurgeBlocks(closed({{"block_ids", json::array({"missing", "older", "pool"})}}));
+  Expect(purged.at("purged").size() == 2 && purged.at("already_absent").size() == 1,
+         "a purge of open blocks must work: " + purged.dump());
+
+  // An administrator has no limit, and a limit field in a stored proposal has no effect.
+  store.WriteOverlay({{"plane_id", "alpha"}, {"capsule_id", "c"}, {"confidence", 0.9},
+                      {"proposed_blocks",
+                       json::array({closed(block("scoped", "k-scoped", {{"body", "merged"}}))})}});
+  Expect(store.TriggerReplicaMerge({{"plane_id", "alpha"}, {"capsule_id", "c"}})
+                 .at("accepted") == 1 &&
+             store.WriteBlock(block("owned", "k-owned", {{"body", "new"}})).contains("block") &&
+             store.PurgeBlocks({{"block_ids", json::array({"memory", "skill", "scoped"})}})
+                     .at("purged").size() == 3,
+         "an administrator must change each record");
+  std::cout << "ok: knowledge-store-private-record-write\n";
+}
+
 void OwnerCandidateBudgetTest() {
   const TempStoreDirectory temp_store;
   naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
@@ -3417,6 +3498,7 @@ int knowledge_store_tests() {
   PlaneClientSyncExportTest();
   PlaneClientSyncPushTest();
   PlaneRecordWriteTest();
+  PrivateRecordWriteTest();
   OwnerCandidateBudgetTest();
   ReadOnlyArchiveTest();
 

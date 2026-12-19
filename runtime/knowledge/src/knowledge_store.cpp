@@ -25,6 +25,7 @@
 
 #include "naim/runtime/knowledge/knowledge_store_keys.h"
 #include "naim/runtime/knowledge/knowledge_text_processor.h"
+#include "naim/runtime/knowledge/private_record_guard.h"
 #include "naim/runtime/knowledge/rocksdb_json_repository.h"
 #include "naim/security/crypto_utils.h"
 
@@ -211,6 +212,13 @@ nlohmann::json KnowledgeStore::CompactStorage(bool force) {
 }
 
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
+  const auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
+  return PrivateRecordGuard(*repository_, payload).AdmitWrite(block) ? WriteBlockRecord(payload)
+                                                                     : Refused();
+}
+
+nlohmann::json KnowledgeStore::WriteBlockRecord(const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
   auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
   if (block.text_index_mode != "full" && block.text_index_mode != "none") {
@@ -706,6 +714,9 @@ nlohmann::json KnowledgeStore::UpdateHead(
   if (head_block_id.empty()) {
     throw std::runtime_error("head_block_id is required");
   }
+  if (!PrivateRecordGuard(*repository_, payload).AdmitHead(knowledge_id, head_block_id)) {
+    return Refused();
+  }
   const auto block_payload = ReadBlock(head_block_id);
   if (block_payload.contains("error") ||
       block_payload.value("status", std::string{}) == "deleted") {
@@ -1026,6 +1037,12 @@ nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
     if (!unique_ids.insert(id).second) {
       throw std::runtime_error("block_ids must be unique");
     }
+  }
+  // One closed block refuses the whole batch, so the caller sees no partial purge.
+  const PrivateRecordGuard private_guard(*repository_, payload);
+  if (!std::ranges::all_of(unique_ids,
+                           [&](const auto& id) { return private_guard.AdmitPurge(id); })) {
+    return Refused();
   }
 
   const auto purged_at = UtcNow();
@@ -2200,7 +2217,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
                                  {"claim_count", claims.size()},
                                  };
 
-  const auto written = WriteBlock(naim::knowledge::KnowledgeJsonCodec::ToJson(block));
+  const auto written = WriteBlockRecord(naim::knowledge::KnowledgeJsonCodec::ToJson(block));
   const std::string event_id = NewId("evt_source");
   const auto sequence = AppendEvent(
     "source.ingested",
@@ -2655,7 +2672,7 @@ std::optional<KnowledgeStore::ProposalRecords> KnowledgeStore::AdmitProposal(
 
 void KnowledgeStore::WriteProposal(const ProposalRecords& records, int& written) {
   for (const auto& block : records.first) {
-    WriteBlock(block);
+    WriteBlockRecord(block);
     ++written;
   }
   for (const auto& relation : records.second) {
@@ -3682,7 +3699,7 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
                                            });
         continue;
       }
-      WriteBlock(local_payload);
+      WriteBlockRecord(local_payload);
       accepted.push_back(outbox_id);
       continue;
     }

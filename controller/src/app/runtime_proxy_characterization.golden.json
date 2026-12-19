@@ -1200,6 +1200,127 @@
   {
     "response": {
       "body": {
+        "answered": "/v1/blocks",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "private closed operator",
+    "upstream": [
+      {
+        "body": {
+          "block_id": "b1",
+          "plane_id": "alpha",
+          "protected_plane": false
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/blocks"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "private closed block",
+    "upstream": [
+      {
+        "body": {
+          "block_id": "b1",
+          "plane_id": "alpha",
+          "private_closed": true,
+          "protected_plane": false
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/blocks"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/blocks/purge-batch",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "private closed purge",
+    "upstream": [
+      {
+        "body": {
+          "block_ids": [
+            "b1"
+          ],
+          "plane_id": "alpha",
+          "private_closed": true,
+          "protected_plane": false
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "method": "POST",
+        "path": "/v1/blocks/purge-batch"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
+        "answered": "/v1/heads/k1",
+        "results": []
+      },
+      "content_type": "application/json",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Runtime": "fake",
+        "x-naim-knowledge-transport": "hostd-runtime-proxy"
+      },
+      "status": 200
+    },
+    "step": "private closed head",
+    "upstream": [
+      {
+        "body": {
+          "head_block_id": "b1",
+          "private_closed": true
+        },
+        "headers": {},
+        "method": "PUT",
+        "path": "/v1/heads/k1"
+      }
+    ]
+  },
+  {
+    "response": {
+      "body": {
         "answered": "/v1/client-sync/export",
         "results": []
       },
