@@ -58,7 +58,11 @@ std::vector<std::string> ModelLibraryPaths::Existing(const std::vector<std::stri
 std::vector<std::string> ModelLibraryPaths::Files(const std::vector<std::string>& paths) {
   std::vector<std::string> files;
   for (const auto& path : paths) {
-    if (!fs::is_directory(fs::symlink_status(path))) {
+    const auto status = fs::symlink_status(path);
+    if (!fs::exists(status)) {
+      continue;
+    }
+    if (!fs::is_directory(status)) {
       files.push_back(path);
       continue;
     }

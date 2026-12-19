@@ -1972,7 +1972,7 @@ export function useOperatorState() {
     if (failed) {
       showError(`The deletion of ${failed.model_id} failed. ${failed.error_message}`);
     }
-    refreshModelLibrary().catch(() => {});
+    refreshModelLibrary().catch(showError);
   }, [modelLibrary.jobs]);
   const hasActiveModelJobsForPolling = Array.isArray(modelLibrary.jobs)
     ? modelLibrary.jobs.some((job) => {
@@ -2603,7 +2603,7 @@ export function useOperatorState() {
   const planesNavLabel = `${runningPlaneCount} running`;
   const planesNavMeta = selectedPlane || `${planes.length} registered`;
   const modelsNavMeta = activeModelJobs > 0
-    ? `${activeModelJobs} download job${activeModelJobs === 1 ? "" : "s"}`
+    ? `${activeModelJobs} active model job${activeModelJobs === 1 ? "" : "s"}`
     : `${activeModelCount} discovered model${activeModelCount === 1 ? "" : "s"}`;
   const knowledgeGraphSummary = summarizeKnowledgeGraph(knowledgeVaultGraph);
   const knowledgeVaultStatusText = String(knowledgeVaultStatus?.status || "inactive");

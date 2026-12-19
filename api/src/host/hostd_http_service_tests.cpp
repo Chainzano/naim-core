@@ -1171,8 +1171,6 @@ void TestModelDownloadStopIsKept() {
   std::cout << "ok: model-download-stop-is-kept\n";
 }
 
-}  // namespace
-
 // The node gets a deletion only after the last check, and the deletion job has
 // the result. A completed deletion is not a source of model files.
 void TestModelDeletionJob() {
@@ -1235,7 +1233,9 @@ void TestModelDeletionJob() {
   const auto action = "assignments/" + std::to_string(assignment.at("id").get<int>()) + "/";
   send(action + "failed", {{"status_message", "disk error"}, {"retry", false}});
   Expect(status("accepted") == "failed", "the job does not show the failure of the node");
-  send(action + "applied", {{"status_message", "deleted"}});
+  const auto receipt = send(
+      action + "progress", {{"model_library_delete", {{"deleted", {path}}, {"missing", {}}}}});
+  Expect(receipt.at("updated") == false, "the fixture assignment is still open");
   Expect(status("accepted") == "completed", "the late result of the node was lost");
 
   queue("in-use");
@@ -1262,6 +1262,8 @@ void TestModelDeletionJob() {
              store.LoadModelLibraryDownloadJob("in-use")->error_message.contains("user-plane"),
          "the node got the deletion of a model that a plane uses");
 }
+
+}  // namespace
 
 int hostd_http_service_tests() {
   naim::InitializeCrypto();

@@ -3,22 +3,19 @@
 #include <filesystem>
 #include <functional>
 #include <system_error>
-#include <thread>
-#include <utility>
 
 namespace naim::controller {
 
-// How the model library runs a deletion on the Controller host. A test gives
-// its own functions.
-struct ModelDeletionRuntime {
-  std::function<void(std::function<void()>)> start = [](std::function<void()> work) {
-    std::thread(std::move(work)).detach();
-  };
+// How the model library runs a deletion on the Controller host. A test
+// overrides the functions.
+class ModelDeletionRuntime {
+ public:
+  virtual ~ModelDeletionRuntime() = default;
+
+  // Runs the work in the background.
+  virtual void Start(std::function<void()> work) const;
   // Removes one file or one empty folder.
-  std::function<void(const std::filesystem::path&, std::error_code&)> remove =
-      [](const std::filesystem::path& path, std::error_code& error) {
-        std::filesystem::remove(path, error);
-      };
+  virtual void Remove(const std::filesystem::path& path, std::error_code& error) const;
 };
 
 }  // namespace naim::controller

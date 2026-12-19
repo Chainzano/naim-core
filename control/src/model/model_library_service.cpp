@@ -59,8 +59,9 @@ constexpr std::array<std::string_view, 5> kKnownGgufQuantizations = {
     "Q4_K_M",
     "IQ4_NL",
 };
-// A node that started a deletion and does not answer in this time lost it.
-constexpr long long kNodeDeletionSeconds = 900;
+// A node renews the lease of its work every 10 seconds. A node without a sign
+// of life in this time lost its deletion.
+constexpr long long kLostNodeSeconds = 300;
 constexpr std::string_view kDefaultGgufQuantization = "Q8_0";
 constexpr std::string_view kVllmFp8ScaleQuantization = "VLLM_FP8_SCALES";
 constexpr std::string_view kVllmFp8ScaleFormat = "vllm/fp8-scales";
@@ -448,7 +449,7 @@ std::vector<naim::ModelLibraryDownloadJobRecord> NodeDownloadJobsForItem(
 ModelLibraryService::ModelLibraryService(
     ModelLibrarySupport support,
     LlamaCppToolPaths conversion_tools,
-    naim::controller::ModelDeletionRuntime deletion_runtime)
+    std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime)
     : support_(std::move(support)),
       state_(std::make_shared<State>()),
       conversion_service_(std::make_shared<ModelConversionService>(
@@ -818,9 +819,16 @@ ServiceResult ModelLibraryService::DeleteEntryByPath(
     const auto resolved_paths = ResolvePaths(it->paths);
     store.UpsertModelLibraryDownloadJob(job);
     lock.unlock();
-    deletion_runtime_.start([service = *this, db_path, id = job.id, resolved_paths] {
-      service.RunLocalDeletion(db_path, id, resolved_paths);
-    });
+    try {
+      deletion_runtime_->Start([service = *this, db_path, id = job.id, resolved_paths] {
+        service.RunLocalDeletion(db_path, id, resolved_paths);
+      });
+    } catch (const std::system_error& error) {
+      FinishLocalDeletion(store, job, error.what());
+      return ServiceResult{
+          ServiceOutcome::InternalError,
+          json{{"status", "internal_error"}, {"message", error.what()}}};
+    }
     return answer(job, "The Controller deletes the model files.");
   }
 
@@ -862,6 +870,32 @@ std::vector<std::string> ModelLibraryService::ResolvePaths(
   return resolved;
 }
 
+std::string ModelLibraryService::RefuseLocalDeletion(
+    const std::string& db_path,
+    const naim::ControllerStore& store,
+    const ModelLibraryDownloadJob& job,
+    const std::vector<std::string>& resolved_paths) const {
+  const ModelUsage usage(store);
+  if (const auto planes = usage.Planes(job.target_paths); !planes.empty()) {
+    return "The plane " + planes.front() + " uses this model now.";
+  }
+  if (const auto training_job = usage.TrainingJob(job.target_paths)) {
+    return "The training job " + *training_job + " uses this model now.";
+  }
+  if (ResolvePaths(job.target_paths) != resolved_paths ||
+      ModelLibraryPaths::Files(job.target_paths) != job.source_urls) {
+    return "The files of the model changed after the request.";
+  }
+  // The catalog also knows a plane that names only the first part of the name.
+  const auto entries = ScanEntries(db_path);
+  const auto entry = std::ranges::find(
+      entries, ModelDeletionJob::ItemPath(job), &ModelLibraryEntry::path);
+  if (entry == entries.end() || entry->paths != job.target_paths) {
+    return "The model changed after the request.";
+  }
+  return entry->deletable ? "" : "A plane uses this model now.";
+}
+
 void ModelLibraryService::RunLocalDeletion(
     const std::string& db_path,
     const std::string& job_id,
@@ -880,22 +914,13 @@ void ModelLibraryService::RunLocalDeletion(
       job->updated_at = support_.utc_now_sql_timestamp();
       store.UpsertModelLibraryDownloadJob(*job);
 
-      // Some time can pass after the request: check the use and the path again.
-      const ModelUsage usage(store);
-      if (const auto planes = usage.Planes(job->target_paths); !planes.empty()) {
-        failure = "The plane " + planes.front() + " uses this model now.";
-      } else if (const auto training_job = usage.TrainingJob(job->target_paths)) {
-        failure = "The training job " + *training_job + " uses this model now.";
-      } else if (ResolvePaths(job->target_paths) != resolved_paths ||
-                 ModelLibraryPaths::Files(job->target_paths) != job->source_urls) {
-        failure = "The files of the model changed after the request.";
-      }
+      failure = RefuseLocalDeletion(db_path, store, *job, resolved_paths);
       for (const auto& file : job->source_urls) {
         if (!failure.empty()) {
           break;
         }
         std::error_code error;
-        deletion_runtime_.remove(file, error);
+        deletion_runtime_->Remove(file, error);
         if (error) {
           failure = "Could not delete " + file + ": " + error.message();
         }
@@ -932,7 +957,7 @@ void ModelLibraryService::RemoveEmptyFolders(const std::filesystem::path& root) 
   // A folder comes after its parent, so the last one goes first.
   for (auto folder = folders.rbegin(); folder != folders.rend(); ++folder) {
     std::error_code error;
-    deletion_runtime_.remove(*folder, error);
+    deletion_runtime_->Remove(*folder, error);
   }
 }
 
@@ -941,9 +966,10 @@ void ModelLibraryService::FinishLocalDeletion(
     ModelLibraryDownloadJob job,
     const std::string& failure) const {
   const auto remaining = ModelLibraryPaths::Existing(job.source_urls);
-  // Download records of the deleted files would keep the item in the catalog.
-  if (failure.empty() || remaining.size() < job.source_urls.size()) {
-    for (const auto& download : NodeDownloadJobsForItem(store, job.target_paths)) {
+  // A download record of the deleted files would keep the item in the catalog.
+  for (const auto& download : NodeDownloadJobsForItem(store, job.target_paths)) {
+    if (failure.empty() || (remaining.size() < job.source_urls.size() &&
+                            !ModelLibraryPaths::AnyExists(download.target_paths))) {
       RemoveDownloadJobMetadata(download);
       store.DeleteModelLibraryDownloadJob(download.id);
     }
@@ -956,11 +982,21 @@ void ModelLibraryService::FinishLocalDeletion(
   store.UpsertModelLibraryDownloadJob(job);
 }
 
-void ModelLibraryService::FailInterruptedDeletions(const std::string& db_path) const {
+void ModelLibraryService::EndInterruptedJobs(const std::string& db_path) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   std::lock_guard<std::mutex> lock(state_->paths_mutex);
   for (auto job : store.LoadModelLibraryDownloadJobs()) {
+    if (ModelLibraryJobKind::MakesFiles(job) && job.node_name.empty() &&
+        job.status == "stopping") {
+      // Its work ended with the previous process.
+      job.status = "stopped";
+      job.phase = "stopped";
+      job.updated_at = support_.utc_now_sql_timestamp();
+      store.UpsertModelLibraryDownloadJob(job);
+      PersistDownloadJobMetadata(job);
+      continue;
+    }
     if (!ModelDeletionJob::IsActive(job)) {
       continue;
     }
@@ -973,8 +1009,11 @@ void ModelLibraryService::FailInterruptedDeletions(const std::string& db_path) c
       const std::string reason = "The Controller stopped before the node started the deletion.";
       store.SupersedeHostAssignmentsForPlane(assignment->plane_name, reason);
       ModelDeletionJob::Fail(job, reason, {}, support_.utc_now_sql_timestamp());
-      store.UpsertModelLibraryDownloadJob(job);
+    } else {
+      // The node could not send a sign of life while the Controller was off.
+      job.updated_at = support_.utc_now_sql_timestamp();
     }
+    store.UpsertModelLibraryDownloadJob(job);
   }
   SettleRemoteDeletions(store);
 }
@@ -1010,28 +1049,33 @@ void ModelLibraryService::SettleRemoteDeletions(naim::ControllerStore& store) co
       store.UpsertModelLibraryDownloadJob(job);
       continue;
     }
-    switch (assignment->status) {
-      case naim::HostAssignmentStatus::Applied:
-        ApplyRemoteDeleteResult(store, *assignment, true, "");
-        break;
-      case naim::HostAssignmentStatus::Failed:
-      case naim::HostAssignmentStatus::Superseded:
-        ApplyRemoteDeleteResult(store, *assignment, false, assignment->status_message);
-        break;
-      default:
-        // The answer with the assignment did not go out, and no attempt is left.
-        if (assignment->status == naim::HostAssignmentStatus::Pending &&
-            assignment->attempt_count >= assignment->max_attempts) {
-          store.SupersedeHostAssignmentsForPlane(assignment->plane_name,
-                                                 assignment->status_message);
-          ApplyRemoteDeleteResult(store, *assignment, false, assignment->status_message);
-        } else if (job.status == "running" &&
-                   ControllerTimeSupport::HeartbeatAgeSeconds(job.updated_at).value_or(0) >
-                       kNodeDeletionSeconds) {
-          const std::string reason = "The node did not give a result in time.";
-          store.SupersedeHostAssignmentsForPlane(assignment->plane_name, reason);
-          ApplyRemoteDeleteResult(store, *assignment, false, reason);
-        }
+    if (assignment->status != naim::HostAssignmentStatus::Pending &&
+        assignment->status != naim::HostAssignmentStatus::Claimed) {
+      ApplyRemoteDeleteResult(store, *assignment,
+                              assignment->status == naim::HostAssignmentStatus::Applied,
+                              assignment->status_message);
+      continue;
+    }
+    std::string reason;
+    const bool silent =
+        ControllerTimeSupport::HeartbeatAgeSeconds(job.updated_at).value_or(0) > kLostNodeSeconds;
+    if (assignment->status == naim::HostAssignmentStatus::Pending &&
+        assignment->attempt_count >= assignment->max_attempts) {
+      // The answer with the assignment did not go out, and no attempt is left.
+      reason = assignment->status_message;
+    } else if (silent && job.status == "running") {
+      reason = "The node gave no sign of life.";
+    } else if (silent) {
+      // A connected node can have other work first.
+      const auto host = store.LoadRegisteredHost(job.node_name);
+      if (!host || !ModelLibraryNodePlacement::HasFreshSession(
+                       ModelLibraryNodePlacement::BuildSummary(*host))) {
+        reason = "The node is not connected.";
+      }
+    }
+    if (!reason.empty()) {
+      store.SupersedeHostAssignmentsForPlane(assignment->plane_name, reason);
+      ApplyRemoteDeleteResult(store, *assignment, false, reason);
     }
   }
 }
@@ -1187,6 +1231,25 @@ std::optional<std::string> ModelLibraryService::BeginRemoteDelete(
   job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertModelLibraryDownloadJob(*job);
   return std::nullopt;
+}
+
+void ModelLibraryService::ApplyRemoteDeleteProgress(
+    naim::ControllerStore& store,
+    const naim::HostAssignment& assignment,
+    const json& progress) {
+  if (progress.contains("model_library_delete")) {
+    ApplyRemoteDeleteResult(store, assignment, true, "");
+    return;
+  }
+  const json payload = json::parse(assignment.desired_state_json, nullptr, false);
+  if (!payload.is_object()) {
+    return;
+  }
+  auto job = store.LoadModelLibraryDownloadJob(payload.value("deletion_job_id", std::string{}));
+  if (job && ModelDeletionJob::IsActive(*job)) {
+    job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+    store.UpsertModelLibraryDownloadJob(*job);
+  }
 }
 
 void ModelLibraryService::ApplyRemoteDeleteResult(
@@ -2019,6 +2082,19 @@ ServiceResult ModelLibraryService::DeleteDownloadJob(
   if (!ModelLibraryJobKind::MakesFiles(*job)) {
     if (job->status == "queued" || job->status == "running") {
       return RefuseJobAction(*job, "removed before it is finished");
+    }
+    // The catalog shows an incomplete model only because of this record.
+    const auto entries = ScanEntries(db_path);
+    if (std::ranges::any_of(entries, [&](const ModelLibraryEntry& entry) {
+          return entry.format == "incomplete" &&
+                 ModelLibraryPaths::Overlap(entry.paths, job->target_paths);
+        })) {
+      return ServiceResult{
+          ServiceOutcome::Conflict,
+          json{{"status", "conflict"},
+               {"message", "Files of this model are left. Delete the model again before you "
+                           "remove this record."},
+               {"job", BuildJobPayload(*job)}}};
     }
     // Only the record goes. Such a job made no files.
     naim::ControllerStore store(db_path);

@@ -1957,6 +1957,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
                 payload.at("job_id"));
         }
       }
+      if (assignment->assignment_type == "model-library-delete") {
+        ModelLibraryService::ApplyRemoteDeleteProgress(context.store(), *assignment, body);
+      }
       if (body.value("lease_only", false)) {
         const bool updated = context.store().RenewHostAssignmentLease(assignment_id);
         return context.EncryptedResponse(&host,

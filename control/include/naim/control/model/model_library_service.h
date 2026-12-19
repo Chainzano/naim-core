@@ -25,7 +25,8 @@ class ModelLibraryService {
   explicit ModelLibraryService(
       ModelLibrarySupport support,
       LlamaCppToolPaths conversion_tools = {},
-      naim::controller::ModelDeletionRuntime deletion_runtime = {});
+      std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime =
+          std::make_shared<naim::controller::ModelDeletionRuntime>());
 
   nlohmann::json BuildPayload(const std::string& db_path) const;
   nlohmann::json BuildJobsPayload(const std::string& db_path) const;
@@ -62,8 +63,8 @@ class ModelLibraryService {
   // Call it once, before the Controller serves requests. A deletion of the
   // previous process becomes failed and does not start again. Only a deletion
   // that a node has already started stays, until the node gives the result or
-  // the time limit is over.
-  void FailInterruptedDeletions(const std::string& db_path) const;
+  // does not answer any more. A local job that was stopping becomes stopped.
+  void EndInterruptedJobs(const std::string& db_path) const;
 
   // Call it when a node gets a Hostd "model-library-delete" assignment, the
   // last moment before the files go. Gives the reason if the node must not
@@ -71,6 +72,14 @@ class ModelLibraryService {
   static std::optional<std::string> BeginRemoteDelete(
       naim::ControllerStore& store,
       const naim::HostAssignment& assignment);
+  // Call it for each progress report of a Hostd "model-library-delete"
+  // assignment. The report shows that the node still works, or it has the
+  // receipt of the deleted files. The receipt counts also when the lease of the
+  // assignment is over, because then Hostd does not send the applied result.
+  static void ApplyRemoteDeleteProgress(
+      naim::ControllerStore& store,
+      const naim::HostAssignment& assignment,
+      const nlohmann::json& progress);
   // Applies the result of a Hostd "model-library-delete" assignment to the
   // deletion job. When the node removed the files, the download job records of
   // the item are removed, so the catalog no longer shows it.
@@ -225,13 +234,19 @@ class ModelLibraryService {
       ModelLibraryDownloadJob job,
       const std::string& failure) const;
   // Ends the deletions whose node assignment ended without a result, for
-  // example because the lease expired, or that a node did not finish in time.
+  // example because the lease expired, and those of a node that is lost.
   void SettleRemoteDeletions(naim::ControllerStore& store) const;
   static std::optional<naim::HostAssignment> LoadDeletionAssignment(
       const naim::ControllerStore& store,
       const ModelLibraryDownloadJob& job);
   static std::string DeletionAssignmentPlane(const std::string& item_path);
   static std::vector<std::string> ResolvePaths(const std::vector<std::string>& paths);
+  // The reason if the files of an accepted deletion must stay now.
+  std::string RefuseLocalDeletion(
+      const std::string& db_path,
+      const naim::ControllerStore& store,
+      const ModelLibraryDownloadJob& job,
+      const std::vector<std::string>& resolved_paths) const;
   // The files that a failed deletion left and that are not a complete model.
   void AddIncompleteEntries(
       const std::vector<ModelLibraryDownloadJob>& jobs,
@@ -241,5 +256,5 @@ class ModelLibraryService {
   ModelLibrarySupport support_;
   std::shared_ptr<State> state_;
   std::shared_ptr<ModelConversionService> conversion_service_;
-  naim::controller::ModelDeletionRuntime deletion_runtime_;
+  std::shared_ptr<const naim::controller::ModelDeletionRuntime> deletion_runtime_;
 };

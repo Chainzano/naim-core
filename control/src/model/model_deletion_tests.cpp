@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -7,6 +8,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include <unistd.h>
@@ -37,8 +40,29 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-// A model library in a new temporary folder. A deletion waits until the test
-// runs it, and the remove of a file can fail.
+// A deletion waits until the test runs it, and the remove of one name fails.
+class TestRuntime final : public ModelDeletionRuntime {
+ public:
+  void Start(std::function<void()> job) const override {
+    if (no_thread) {
+      throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    }
+    work.push_back(std::move(job));
+  }
+  void Remove(const fs::path& path, std::error_code& error) const override {
+    if (path.filename() == refused) {
+      error = std::make_error_code(std::errc::permission_denied);
+    } else {
+      fs::remove(path, error);
+    }
+  }
+
+  bool no_thread = false;
+  std::string refused;
+  mutable std::vector<std::function<void()>> work;
+};
+
+// A model library in a new temporary folder.
 class Library {
  public:
   Library() {
@@ -63,15 +87,6 @@ class Library {
 
   // A new service is a new Controller process.
   std::unique_ptr<ModelLibraryService> Service() {
-    ModelDeletionRuntime runtime;
-    runtime.start = [this](std::function<void()> job) { work.push_back(std::move(job)); };
-    runtime.remove = [this](const fs::path& path, std::error_code& error) {
-      if (path.filename() == refused) {
-        error = std::make_error_code(std::errc::permission_denied);
-      } else {
-        fs::remove(path, error);
-      }
-    };
     return std::make_unique<ModelLibraryService>(ModelLibrarySupport(requests),
                                                  LlamaCppToolPaths{}, runtime);
   }
@@ -98,8 +113,8 @@ class Library {
     return result.payload.at("job").at("id");
   }
   void RunWork() {
-    auto jobs = std::move(work);
-    work.clear();
+    auto jobs = std::move(runtime->work);
+    runtime->work.clear();
     for (const auto& job : jobs) {
       job();
     }
@@ -177,8 +192,7 @@ class Library {
   fs::path folder;
   fs::path root;
   std::string db;
-  std::string refused;
-  std::vector<std::function<void()>> work;
+  std::shared_ptr<TestRuntime> runtime = std::make_shared<TestRuntime>();
   std::unique_ptr<naim::ControllerStore> store;
   std::unique_ptr<ModelLibraryService> service;
 };
@@ -244,7 +258,7 @@ void TestRefusalsInTheRequest() {
   Expect(used.outcome == ServiceOutcome::Conflict &&
              used.payload.at("referenced_by") == json::array({"user-plane"}),
          "a model that a plane uses was accepted");
-  Expect(library.store->LoadModelLibraryDownloadJobs().empty() && library.work.empty() &&
+  Expect(library.store->LoadModelLibraryDownloadJobs().empty() && library.runtime->work.empty() &&
              fs::exists(model) && fs::exists(outside),
          "a refused deletion has a job");
 }
@@ -292,7 +306,7 @@ void TestOneDeletionForEachPath() {
   Library library;
   const auto folder = library.Folder("model");
   const auto id = library.AcceptedId(folder);
-  Expect(library.AcceptedId(folder) == id && library.work.size() == 1,
+  Expect(library.AcceptedId(folder) == id && library.runtime->work.size() == 1,
          "a second request made a second job");
   library.RunWork();
   Expect(library.Delete(folder).outcome == ServiceOutcome::NotFound,
@@ -308,8 +322,7 @@ void TestOtherJobsExclude() {
   for (const std::string kind : {"download", "quantization"}) {
     for (const std::string status : {"queued", "running", "stopping"}) {
       library.AddJob("writer", kind, status, target, "store01");
-      const auto refused = library.Delete(folder).outcome;
-      Expect(refused == ServiceOutcome::Conflict || refused == ServiceOutcome::NotFound,
+      Expect(library.Delete(folder).outcome == ServiceOutcome::Conflict,
              "a deletion started during a job: " + kind + " " + status);
     }
   }
@@ -360,10 +373,10 @@ void TestControllerRestart() {
     if (status == "running") {
       fs::remove(folder + "/parts/tokenizer.json");
     }
-    library.work.clear();
+    library.runtime->work.clear();
 
     library.service = library.Service();
-    library.service->FailInterruptedDeletions(library.db);
+    library.service->EndInterruptedJobs(library.db);
     library.service->BuildPayload(library.db);
     const auto listed = library.Listed(job.id);
     const std::size_t deleted = status == "running" ? 1 : 0;
@@ -372,7 +385,7 @@ void TestControllerRestart() {
                listed.at("deleted_paths").size() == deleted &&
                listed.at("remaining_paths").size() == 3 - deleted,
            "the interrupted deletion is wrong: " + listed.dump());
-    Expect(library.work.empty() && fs::exists(folder + "/model.safetensors"),
+    Expect(library.runtime->work.empty() && fs::exists(folder + "/model.safetensors"),
            "the deletion started again without a request");
     Expect(library.Load(library.AcceptedId(folder)).status == "queued",
            "a new request was refused");
@@ -384,7 +397,7 @@ void TestControllerRestart() {
 void TestDeletionStopsInTheMiddle() {
   Library library;
   const auto folder = library.Folder("model");
-  library.refused = "model.safetensors";
+  library.runtime->refused = "model.safetensors";
   const auto id = library.AcceptedId(folder);
   library.RunWork();
   const auto listed = library.Listed(id);
@@ -397,9 +410,15 @@ void TestDeletionStopsInTheMiddle() {
   Expect(!item.is_null() && item.at("format") == "incomplete" &&
              item.at("size_bytes") == 2 * std::string("fixture").size(),
          "the catalog does not show the files that are left: " + item.dump());
-  library.refused.clear();
+  // The record makes the files visible, so it stays until they are gone.
+  Expect(library.service->DeleteDownloadJob(library.db, id).outcome == ServiceOutcome::Conflict &&
+             !library.Item(folder).is_null(),
+         "the files that are left went out of the catalog");
+  library.runtime->refused.clear();
   library.AcceptedId(folder);
   library.RunWork();
+  Expect(library.service->DeleteDownloadJob(library.db, id).outcome == ServiceOutcome::Ok,
+         "the old record could not be removed");
   Expect(!fs::exists(folder) && library.Item(folder).is_null(),
          "the files that were left could not be deleted");
 }
@@ -414,7 +433,7 @@ void TestJobActions() {
              service.DeleteDownloadJob(library.db, id).outcome == ServiceOutcome::Conflict &&
              library.Load(id).status == "queued",
          "an action changed a queued deletion");
-  library.refused = "config.json";
+  library.runtime->refused = "config.json";
   library.RunWork();
   const auto resumed = service.ResumeDownloadJob(library.db, id);
   Expect(resumed.outcome == ServiceOutcome::Conflict &&
@@ -471,7 +490,10 @@ void TestResumeLeavesTheKindOut() {
     library.AddJob("job", kind, "queued", model);
     library.service = library.Service();
     library.service->BuildPayload(library.db);
-    Expect(library.Load("job").status == "queued" && library.work.empty() && fs::exists(model),
+    // A download that started would change its record in its own thread.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    Expect(library.Load("job").status == "queued" && library.runtime->work.empty() &&
+               fs::exists(model),
            "the resume of the jobs started the kind " + kind);
   }
 }
@@ -558,20 +580,24 @@ void TestSecondCheckForTheNode() {
 }
 
 void TestNodeDeletionEndsWithoutAResult() {
-  for (const std::string end : {"restart", "lease", "time"}) {
+  for (const std::string end : {"restart", "lease", "silent", "not connected"}) {
     Library library;
     const auto id = AcceptNodeDeletion(library);
     if (end == "restart") {
       library.service = library.Service();
-      library.service->FailInterruptedDeletions(library.db);
+      library.service->EndInterruptedJobs(library.db);
       Expect(!library.store->ClaimNextHostAssignment("store01"),
              "the node still got the deletion after the restart");
+    } else if (end == "not connected") {
+      auto job = library.Load(id);
+      job.updated_at = "2026-01-01 00:00:00";
+      library.store->UpsertModelLibraryDownloadJob(job);
     } else {
       const auto claimed = library.store->ClaimNextHostAssignment("store01");
       Expect(claimed && !ModelLibraryService::BeginRemoteDelete(*library.store, *claimed),
              "the fixture did not start");
       library.service = library.Service();
-      library.service->FailInterruptedDeletions(library.db);
+      library.service->EndInterruptedJobs(library.db);
       Expect(library.Load(id).status == "running", "the node is still at work");
       if (end == "lease") {
         library.store->TransitionClaimedHostAssignment(
@@ -591,6 +617,40 @@ void TestNodeDeletionEndsWithoutAResult() {
   }
 }
 
+// Hostd renews its lease while it deletes. A long deletion does not end.
+void TestNodeGivesSignsOfLife() {
+  Library library;
+  const auto id = AcceptNodeDeletion(library);
+  const auto claimed = library.store->ClaimNextHostAssignment("store01");
+  Expect(claimed && !ModelLibraryService::BeginRemoteDelete(*library.store, *claimed),
+         "the fixture did not start");
+  auto job = library.Load(id);
+  job.updated_at = "2026-01-01 00:00:00";
+  library.store->UpsertModelLibraryDownloadJob(job);
+  ModelLibraryService::ApplyRemoteDeleteProgress(*library.store, *claimed,
+                                                 {{"lease_only", true}});
+  Expect(library.Listed(id).at("status") == "running", "a live deletion ended");
+}
+
+void TestStoppingJobAfterARestart() {
+  Library library;
+  const auto model = library.File("model.gguf");
+  library.AddJob("stopping", "download", "stopping", model);
+  library.service = library.Service();
+  library.service->EndInterruptedJobs(library.db);
+  Expect(library.Load("stopping").status == "stopped", "the job stays in the state stopping");
+}
+
+void TestNoThread() {
+  Library library;
+  const auto model = library.File("model.gguf");
+  library.runtime->no_thread = true;
+  Expect(library.Delete(model).outcome == ServiceOutcome::InternalError &&
+             library.store->LoadModelLibraryDownloadJobs().front().status == "failed" &&
+             fs::exists(model),
+         "a deletion without a thread stays queued");
+}
+
 // The node finished, but its answer came after the time limit.
 void TestLateNodeResult() {
   Library library;
@@ -598,7 +658,8 @@ void TestLateNodeResult() {
   const auto assignment = *library.Assignment("store01");
   ModelLibraryService::ApplyRemoteDeleteResult(*library.store, assignment, false, "no answer");
   Expect(library.Load(id).status == "failed", "the fixture did not fail");
-  ModelLibraryService::ApplyRemoteDeleteResult(*library.store, assignment, true, "");
+  ModelLibraryService::ApplyRemoteDeleteProgress(
+      *library.store, assignment, {{"model_library_delete", {{"deleted", {kNodeModel}}}}});
   Expect(library.Load(id).status == "completed" && library.Item(kNodeModel).is_null(),
          "the late result was lost");
 }
@@ -623,6 +684,9 @@ int model_deletion_tests() {
   TestNodeDeletion();
   TestSecondCheckForTheNode();
   TestNodeDeletionEndsWithoutAResult();
+  TestNodeGivesSignsOfLife();
+  TestStoppingJobAfterARestart();
+  TestNoThread();
   TestLateNodeResult();
   std::cout << "model_deletion_tests passed\n";
   return 0;

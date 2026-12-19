@@ -55,7 +55,7 @@ int ControllerCompositionRoot::Serve(
   auto bundle_http_service =
       read_model_support::CreateBundleHttpService(*bundle_cli_service_);
   auto model_library_service = factory_->CreateModelLibraryService();
-  model_library_service.FailInterruptedDeletions(db_path_);
+  model_library_service.EndInterruptedJobs(db_path_);
   auto model_library_http_service =
       factory_->CreateModelLibraryHttpService(model_library_service);
   auto training_service = factory_->CreateTrainingService();

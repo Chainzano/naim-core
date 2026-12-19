@@ -161,7 +161,7 @@ for key in [('buildhost', 'store01'), ('store01', 'buildhost')]:
     if row is None or not row['tcp_reachable']:
         raise SystemExit(f'missing direct LAN link {key}')
 job = con.execute(
-    'select status from model_library_download_jobs where model_id=? and node_name=? and target_paths_json like ?',
+    'select status from model_library_download_jobs where job_kind=\'download\' and model_id=? and node_name=? and target_paths_json like ?',
     ('${MODEL_ID}', 'store01', '%Qwen3.5-9B-Q8_0.gguf%'),
 ).fetchone()
 if job is None or job['status'] != 'completed':

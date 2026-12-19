@@ -20,7 +20,7 @@ class ModelLibraryPaths final {
   static bool AnyExists(const std::vector<std::string>& paths);
   // The paths that exist now. A broken symbolic link exists.
   static std::vector<std::string> Existing(const std::vector<std::string>& paths);
-  // The files of the paths, with the files of each folder. It does not follow
+  // The files of the paths that exist, with the files of each folder. It does not follow
   // a symbolic link to a folder: the link is a file.
   static std::vector<std::string> Files(const std::vector<std::string>& paths);
 
