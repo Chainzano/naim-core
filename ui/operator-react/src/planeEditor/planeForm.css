@@ -1,0 +1,59 @@
+/* The plane form: sections, groups of fields and lists. */
+.plane-schema-form { min-width:0; }
+.plane-section { display:grid; gap:14px; min-width:0; padding:16px; border:1px solid var(--panel-border); border-radius:var(--radius-md); background:var(--card-surface); }
+.plane-section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.plane-section-heading h3 { margin:0; font-size:1.05rem; }
+.plane-section-heading h4 { margin:0; font-size:.95rem; }
+.plane-section .plane-form-section-copy { margin:0; }
+.plane-group { display:grid; gap:12px; min-width:0; padding-block:4px; padding-inline-start:14px; border-inline-start:2px solid var(--panel-border); }
+.plane-fields { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 240px), 1fr)); align-items:start; gap:16px; min-width:0; }
+.plane-field { min-width:0; }
+.plane-field.is-wide { grid-column:1 / -1; }
+.plane-field > .field-label-title { margin-block-end:6px; }
+.plane-field:has(> .field-label-title > .plane-check) { align-self:end; }
+.plane-field-body { display:grid; gap:8px; min-width:0; }
+.plane-field .text-input { width:100%; box-sizing:border-box; }
+.plane-field .text-input[readonly] { color:var(--text-dim); background:transparent; }
+.plane-field .plane-form-textarea { width:100%; box-sizing:border-box; resize:vertical; }
+.plane-check { display:inline-flex; align-items:center; gap:10px; min-height:44px; color:var(--text); cursor:pointer; }
+.plane-check input { flex:none; width:18px; height:18px; margin:0; }
+.plane-field-errors { margin:6px 0 0; padding:0; list-style:none; }
+.plane-derived-name { max-width:100%; margin-block-start:6px; overflow-wrap:anywhere; }
+
+.plane-switch { display:inline-flex; align-items:center; gap:10px; min-height:44px; color:var(--text-dim); cursor:pointer; }
+.plane-switch input { appearance:none; flex:none; position:relative; width:40px; height:22px; margin:0; border:1px solid var(--control-border); border-radius:11px; background:var(--panel-strong); cursor:pointer; }
+.plane-switch input::after { content:""; position:absolute; inset-block-start:3px; inset-inline-start:3px; width:14px; height:14px; border-radius:50%; background:var(--text-dim); transition:transform .15s; }
+.plane-switch input:checked { border-color:var(--blue); background:var(--blue); }
+.plane-switch input:checked::after { background:var(--bg-0); transform:translateX(18px); }
+
+.plane-more { min-width:0; border-block-start:1px solid var(--panel-border); }
+.plane-more > summary { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; color:var(--text-dim); cursor:pointer; list-style:none; }
+.plane-more > summary::-webkit-details-marker { display:none; }
+.plane-more > summary::before { content:"▸"; }
+.plane-more[open] > summary::before { content:"▾"; }
+.plane-more > summary:hover { color:var(--text); }
+.plane-more > summary > span { margin-inline-start:auto; font-size:.8rem; color:var(--text-muted); }
+.plane-more > .plane-fields { padding-block:8px; }
+
+.plane-items { display:grid; gap:10px; min-width:0; }
+.plane-items-row { display:flex; align-items:flex-start; gap:10px; min-width:0; }
+.plane-items-row > div { flex:1; min-width:0; }
+.plane-items-row > button { flex:none; display:grid; place-items:center; width:44px; height:44px; color:var(--text-dim); background:none; border:1px solid var(--control-border); border-radius:var(--radius-md); cursor:pointer; }
+.plane-items-row > button:hover { color:var(--text); }
+.plane-named-entry > div { display:grid; gap:8px; }
+.plane-unknown-ids { display:grid; gap:6px; margin:0; padding:0; list-style:none; overflow-wrap:anywhere; }
+
+.plane-field .skills-factory-selector-layout { align-items:start; }
+.plane-field .skills-factory-group-shell,
+.plane-field .factory-skill-table-shell { max-height:420px; overflow:auto; }
+.plane-field .factory-skill-table thead { position:sticky; top:0; z-index:1; background:var(--bg-1); }
+
+.plane-editor-step.has-error { border-color:var(--red); }
+.plane-editor-step.has-error .plane-editor-step-meta { color:var(--red); }
+.plane-error-link { padding:0; border:0; background:none; color:inherit; font:inherit; font-weight:600; text-align:start; text-decoration:underline; cursor:pointer; }
+
+@media (max-width:640px) {
+  .plane-section { padding:14px 12px; }
+  .plane-group { padding-inline-start:10px; }
+  .plane-error-link { min-height:44px; }
+}

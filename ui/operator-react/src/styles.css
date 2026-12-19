@@ -853,13 +853,6 @@ a:any-link:focus-visible {
   background: rgba(217, 223, 211, 0.66);
 }
 
-.plane-form-section-header {
-  display: grid;
-  gap: 4px;
-  padding-top: 4px;
-  min-width: 0;
-}
-
 .plane-form-section-copy {
   margin: 0;
   color: var(--text-dim);
@@ -910,22 +903,6 @@ a:any-link:focus-visible {
   display: grid;
   gap: 14px;
   padding: 14px 16px 16px;
-}
-
-.plane-form-toggle {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid rgba(31, 78, 140, 0.14);
-  background: rgba(217, 223, 211, 0.54);
-}
-
-.plane-form-toggle-copy {
-  color: var(--text-dim);
-  font-size: 0.9rem;
-  line-height: 1.5;
 }
 
 .factory-skill-table-shell {
@@ -1304,14 +1281,6 @@ a:any-link:focus-visible {
   min-width: 0;
 }
 
-.plane-form-grid-wide {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-}
-
-.plane-form-wide {
-  grid-column: 1 / -1;
-}
-
 .inline-field-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1323,13 +1292,6 @@ a:any-link:focus-visible {
 .plane-form-grid-extra-app-heading {
   align-items: end;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-}
-
-.plane-features-grid {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  min-width: 0;
 }
 
 .plane-form-builder .field-label {
@@ -1351,70 +1313,9 @@ a:any-link:focus-visible {
   color: var(--text-dim);
 }
 
-.plane-feature-toggle {
-  width: 100%;
-  min-height: 78px;
-  padding: 14px 16px;
-  border-radius: var(--radius-md);
-  border: 1px solid rgba(31, 78, 140, 0.34);
-  background:
-    linear-gradient(180deg, rgba(217, 223, 211, 0.96), rgba(217, 223, 211, 0.94));
-  color: #141614;
-  display: grid;
-  gap: 10px;
-  align-content: space-between;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    transform 140ms ease,
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    background 140ms ease,
-    color 140ms ease;
-  box-shadow:
-    inset 0 0 0 1px rgba(31, 78, 140, 0.08),
-    0 12px 24px rgba(20, 22, 20, 0.22);
-}
-
-.plane-feature-toggle:hover:not(:disabled),
-.plane-feature-toggle:focus-visible:not(:disabled) {
-  transform: translateY(-1px);
-  border-color: rgba(31, 78, 140, 0.54);
-  box-shadow:
-    inset 0 0 0 1px rgba(31, 78, 140, 0.18),
-    0 16px 28px rgba(20, 22, 20, 0.28);
-}
-
-.plane-feature-toggle.is-active {
-  border-color: var(--blue);
-  background: var(--bg-2);
-  color: var(--text);
-  box-shadow: inset 3px 0 var(--blue);
-}
-
-.plane-feature-toggle.is-disabled {
-  opacity: 0.72;
-  cursor: not-allowed;
-}
-
-.plane-feature-toggle .field-label-inline {
-  color: inherit;
-  font-weight: 600;
-}
-
-.plane-feature-toggle-state {
-  color: inherit;
-  font-size: 0.76rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  opacity: 0.86;
-}
-
 @media (max-width: 1080px) {
   .plane-form-grid,
-  .plane-form-grid-wide,
   .plane-form-grid-extra-app-heading,
-  .plane-features-grid,
   .skills-factory-selector-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2669,7 +2570,6 @@ a:any-link:focus-visible {
 }
 
 .plane-editor-modal .plane-form-builder,
-.plane-editor-modal .plane-form-toggle,
 .plane-editor-modal .plane-advanced-section,
 .plane-editor-modal .plane-advanced-body,
 .plane-editor-modal .field-label,
@@ -2707,14 +2607,6 @@ a:any-link:focus-visible {
 @media (min-width: 761px) {
   .plane-editor-modal .plane-form-grid {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  }
-
-  .plane-editor-modal .plane-form-grid-wide {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  }
-
-  .plane-editor-modal .plane-features-grid {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
   }
 }
 
@@ -3105,18 +2997,9 @@ button:disabled { cursor:default; }
 .summary-label { letter-spacing:.08em; }
 .summary-card { border-block-start:2px solid var(--panel-border); }
 .plane-form-builder { padding:0; border:0; background:transparent; }
-.plane-form-section, .training-gpus, .training-mixture-source, .email-notifications fieldset {
+.training-gpus, .training-mixture-source, .email-notifications fieldset {
   background:transparent; box-shadow:none;
 }
-.plane-feature-toggle { background:var(--card-surface); box-shadow:none; }
-/* One role of the agent office: a framed card, like a plane model entry. */
-.plane-office-role .plane-form-grid-extra-app-heading { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto; }
-@media (max-width: 1080px) { .plane-office-role .plane-form-grid-extra-app-heading { grid-template-columns: minmax(0, 1fr); } }
-.plane-office-role { display:grid; gap:10px; padding:12px; border:1px solid var(--panel-border); border-radius:var(--radius-md); background:var(--card-surface); }
-.plane-office-agent .plane-form-grid-extra-app-heading { grid-template-columns: minmax(0, 1fr) auto; }
-.plane-office-agent { display:grid; gap:10px; padding:12px; border:1px solid var(--panel-border); border-radius:var(--radius-md); background:var(--card-surface); }
-.plane-office-agents-heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-top:8px; }
-.plane-feature-toggle:hover:not(:disabled) { background:var(--bg-2); box-shadow:none; transform:none; }
 @media (max-width:1200px) and (min-width:641px) {
   .main-grid:not(.is-navigation-collapsed) .side-menu-list { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .main-grid:not(.is-navigation-collapsed) .side-menu-item { align-items:flex-start; }
@@ -3208,7 +3091,6 @@ a.side-menu-item { text-decoration:none; }
 .plane-editor-actions { position:sticky; bottom:0; z-index:2; justify-content:flex-end; flex-wrap:wrap; margin:0 -20px -20px; padding:12px 20px; background:var(--bg-1); border-block-start:1px solid var(--panel-border); }
 @media (min-width:761px) {
   .plane-editor-page .plane-form-grid { grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
-  .plane-editor-page .plane-features-grid { grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
 }
 @media (max-width:860px) { .plane-editor-steps ol { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
 @media (max-width:640px) {

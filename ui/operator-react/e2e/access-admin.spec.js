@@ -455,12 +455,10 @@ test("the plane knowledge merge toggle does not claim access control", async ({ 
   await installApiFixtures(page);
   await page.goto("/planes/new");
   await expect(page.getByRole("heading", { name: "New plane", exact: true })).toBeVisible();
-  const steps = page.getByRole("navigation", { name: "Plane editor steps" });
-  await steps.getByRole("button", { name: "Features", exact: true }).click();
-  const toggle = page.getByRole("button", { name: /^Skip knowledge merge/ });
+  const toggle = page.getByRole("checkbox", { name: "Skip knowledge merge", exact: true });
   await expect(toggle).toBeVisible();
-  await expect(toggle).toHaveAccessibleName(/does not control access: plane APIs always need a credential/);
-  await expect(page.getByRole("button", { name: /Protected Plane/ })).toHaveCount(0);
+  await expect(toggle).toHaveAccessibleDescription(/does not merge the knowledge of the plane/);
+  await expect(page.getByText(/Protected/)).toHaveCount(0);
   await expectNoOverflow(page);
   await capture(page, testInfo, "plane-features");
 });

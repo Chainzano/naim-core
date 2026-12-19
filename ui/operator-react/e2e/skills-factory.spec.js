@@ -425,8 +425,7 @@ test.describe("Skills Factory v2", () => {
     await page.goto("/planes/new");
     await expect(page.getByRole("heading", { name: "New plane", exact: true })).toBeVisible();
     await page.getByRole("navigation", { name: "Plane editor steps" }).getByRole("button", { name: "Features", exact: true }).click();
-    await page.getByRole("button", { name: /^Skills Enable a dedicated plane-scoped Skills service/ }).click();
-    await page.getByText("Skills sources", { exact: true }).click();
+    await page.getByRole("switch", { name: "Skills", exact: true }).check();
     const table = page.locator(".factory-skill-table").filter({ hasText: "CSV report" });
     await expect(table.locator("tr").filter({ hasText: "PDF word count" }).getByText("blocked")).toBeVisible();
     await expect(table.locator("tr").filter({ hasText: "Market overview" }).getByText("no approved version")).toBeVisible();

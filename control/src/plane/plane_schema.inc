@@ -1207,7 +1207,7 @@ R"SCHEMA({
             "mode": {
               "type": "string",
               "description": "How the node gets the files. Without this field: reference for a local source with a path, copy for the others.",
-              "examples": ["reference", "prepare_on_worker", "copy"]
+              "examples": ["reference", "prepare_on_worker", "copy", "download"]
             },
             "local_path": {"type": "string", "description": "Path of the model on the node."},
             "source_node_name": {"type": "string", "description": "Node that stores the model."},
@@ -2461,7 +2461,8 @@ R"SCHEMA({
                   "type": "array",
                   "description": "What these programs can do.",
                   "items": {"type": "string", "enum": ["read", "write", "network", "device"]},
-                  "uniqueItems": true
+                  "uniqueItems": true,
+                  "default": ["read", "device"]
                 },
                 "max_call_tokens": {
                   "type": "integer",
