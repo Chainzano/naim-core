@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "naim/control/campus/campus_request_error.h"
+#include "naim/control/office/office_allow_rule.h"
 #include "naim/control/office/plane_office_service.h"
 
 namespace naim::controller {
@@ -79,12 +80,8 @@ bool CampusInboxService::PolicyHasRule(const json& office, const json& rule) {
   const auto allow = office.value("policies", json::object())
                          .value("dangerous", json::object())
                          .value("allow", json::array());
-  const auto tool = rule.value("tool", std::string());
-  const auto arguments = rule.value("arguments", json::object());
-  return std::any_of(allow.begin(), allow.end(), [&](const json& entry) {
-    return entry.is_object() && entry.value("tool", std::string()) == tool &&
-           entry.value("arguments", json::object()) == arguments;
-  });
+  return std::any_of(allow.begin(), allow.end(),
+                     [&](const json& entry) { return OfficeAllowRule::Same(entry, rule); });
 }
 
 std::string CampusInboxService::RefusalReason(const json& inbox, const Item& item,

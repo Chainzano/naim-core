@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchJson, planePath } from "../../app/api.js";
-import { workOrderBase, workOrderChanged, workOrderPatch, workOrderProblems } from "../../campusActions.js";
+import { workOrderBase, workOrderChanges, workOrderProblems } from "../../campusActions.js";
 
 const MAX_ROLE_AGENTS = 16;
 const LIMITS = { maxAgents: [1, 32], maxActiveWorkers: [1, 16] };
@@ -10,11 +10,14 @@ const LIMITS = { maxAgents: [1, 32], maxActiveWorkers: [1, 16] };
 // blueprint opens.
 export function useWorkOrder(planeName, officeRoles, open) {
   const [state, setState] = useState({ desired: null, loading: false, error: "" });
+  const [order, setOrder] = useState(null);
   const load = useCallback(async () => {
     setState((current) => ({ ...current, loading: true, error: "" }));
     try {
       const plane = await fetchJson(planePath(planeName));
       const desired = plane?.desired_state_v2?.office || {};
+      // The order starts from the new state, which can have changes of another person.
+      setOrder(null);
       setState({ desired, loading: false, error: "" });
     } catch (failure) {
       setState((current) => ({ ...current, loading: false, error: failure?.message || "The desired state is not available." }));
@@ -25,7 +28,6 @@ export function useWorkOrder(planeName, officeRoles, open) {
   }, [open, load]);
   // The base follows the roles of the office; the order starts as the base.
   const base = useMemo(() => (state.desired ? workOrderBase(state.desired, officeRoles) : null), [state.desired, officeRoles]);
-  const [order, setOrder] = useState(null);
   useEffect(() => {
     setOrder((current) => (base && (!current || current.plane !== planeName) ? { ...base, plane: planeName } : current));
   }, [base, planeName]);
@@ -33,7 +35,7 @@ export function useWorkOrder(planeName, officeRoles, open) {
     if (!open) setOrder(null);
   }, [open]);
   const reset = () => base && setOrder({ ...base, plane: planeName });
-  return { desired: state.desired, base, order, setOrder, reset, reload: load, loading: state.loading, error: state.error };
+  return { base, order, setOrder, reset, reload: load, loading: state.loading, error: state.error };
 }
 
 function Stepper({ id, value, min, max, onChange, label }) {
@@ -54,12 +56,12 @@ function Stepper({ id, value, min, max, onChange, label }) {
 }
 
 // The work order panel under the building in blueprint mode. Nothing
-// changes before the operator signs it; the signature is a PATCH of the
-// office part of the desired state.
-export function WorkOrderPanel({ planeName, officeRoles, workOrder, diff, onClose }) {
+// changes before the operator signs it; the controller checks the order and
+// saves it in the desired state.
+export function WorkOrderPanel({ planeName, workOrder, diff, onClose }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({ text: "", error: false });
-  const { desired, base, order, setOrder } = workOrder;
+  const { base, order, setOrder } = workOrder;
   if (workOrder.error) {
     return <section className="pb-work-order panel" aria-label="Work order"><p className="pb-work-error" role="alert">{workOrder.error}</p></section>;
   }
@@ -67,17 +69,20 @@ export function WorkOrderPanel({ planeName, officeRoles, workOrder, diff, onClos
     return <section className="pb-work-order panel" aria-label="Work order"><p role="status">Loading the work order…</p></section>;
   }
   const problems = workOrderProblems(order);
-  const changed = workOrderChanged(base, order);
+  const changes = workOrderChanges(base, order);
+  const changed = Object.keys(changes).length > 0;
   const setRole = (name, value) => setOrder({ ...order, agents: { ...order.agents, [name]: value } });
   const sign = async () => {
     setBusy(true);
     setMessage({ text: "", error: false });
     try {
-      await fetchJson(planePath(planeName), {
-        method: "PATCH",
-        body: JSON.stringify({ patch: workOrderPatch(desired, officeRoles, order) }),
+      const saved = await fetchJson(`${planePath(planeName)}/office-workorder`, {
+        method: "PUT",
+        body: JSON.stringify(changes),
       });
-      setMessage({ text: "The work order is signed. The office uses it after the next restart of the plane.", error: false });
+      const start = saved.restart_required ? "after the next restart of the plane" : "when the plane starts";
+      const text = saved.changed ? `The work order is signed. The office uses it ${start}.` : "The plane has this work order already.";
+      setMessage({ text, error: false });
       await workOrder.reload();
     } catch (failure) {
       setMessage({ text: failure?.message || "The controller refused the work order.", error: true });

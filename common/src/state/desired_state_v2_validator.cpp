@@ -1962,8 +1962,8 @@ void DesiredStateV2Validator::ValidateOffice() const {
     for (const auto& item : limits.items()) {
       const auto range = kLimits.find(item.key());
       if (range == kLimits.end()) fail("limits has unsupported field '" + item.key() + "'");
-      if (!item.value().is_number_integer() || item.value().get<int>() < range->second.first ||
-          item.value().get<int>() > range->second.second)
+      if (!item.value().is_number_integer() || item.value() < range->second.first ||
+          item.value() > range->second.second)
         fail("limits." + item.key() + " must be an integer from " +
              std::to_string(range->second.first) + " to " + std::to_string(range->second.second));
     }
@@ -2031,8 +2031,8 @@ void DesiredStateV2Validator::ValidateOffice() const {
       // A fixed number of agents of the role. Without it, the office starts
       // agents of the role when tasks wait.
       if (role.contains("agents")) {
-        if (!role.at("agents").is_number_integer() || role.at("agents").get<int>() < 1 ||
-            role.at("agents").get<int>() > 16)
+        if (!role.at("agents").is_number_integer() || role.at("agents") < 1 ||
+            role.at("agents") > 16)
           fail("roles." + name + ".agents must be an integer from 1 to 16");
         fixed_agents += role.at("agents").get<int>();
         role_agents[name] = role.at("agents").get<int>();

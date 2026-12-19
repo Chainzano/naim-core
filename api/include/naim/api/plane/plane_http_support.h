@@ -74,6 +74,7 @@ class PlaneHttpSupport final {
   naim::controller::ControllerActionResult delete_plane_action(
       const std::string& db_path,
       const std::string& plane_name) const;
+  const naim::controller::PlaneMutationService& plane_mutation_service() const;
   int default_stale_after_seconds() const;
   const naim::controller::PlaneRegistryService* plane_registry_service() const;
   const naim::controller::ControllerStateService* controller_state_service() const;

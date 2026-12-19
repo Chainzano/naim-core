@@ -307,6 +307,20 @@ void TestPlaneApiAlwaysNeedsCredential() {
   }
   // A managed role key of the plane can only read the office.
   AddKey(store, "naim_key_role", R"(["agents:invoke","policies:read"])", plane);
+  // A user or a program of the plane cannot change its policy or its agents.
+  for (const auto &[method, path] : std::vector<std::pair<std::string, std::string>>{
+           {"POST", base + "/office-policy/allow"}, {"PUT", base + "/office-workorder"}}) {
+    for (const std::string credential :
+         {user_session, std::string("naim_key_bound"), std::string("naim_key_unbound"),
+          std::string("naim_key_role")}) {
+      Expect(fixture.Status(method, path, credential) == 403,
+             method + " " + path + " must refuse a plane credential");
+    }
+    auto service_request = Request(method, path, "", "{}");
+    service_request.headers["x-naim-session-token"] = "legacy-plane-session";
+    Expect(fixture.router.HandleRequest(service_request).status_code == 401,
+           method + " " + path + " must refuse a service session of the plane");
+  }
   AddKey(store, "naim_key_role_other", R"(["agents:invoke"])", "other-plane");
   for (const auto *path : {"/office", "/office/events"}) {
     Expect(fixture.Status("GET", base + path, "naim_key_role") != 401,
@@ -437,6 +451,16 @@ void TestInteractionRuntimeForwardsWithPlaneToken() {
   office_read.path = "/api/v1/planes/" + plane + "/office";
   Expect(!auth.AuthenticatePlaneRequest(store, naim::controller::AuthRequestCredentials::From(office_read), plane).has_value(),
          "the office token allows only the chat routes");
+  // The office and its agents cannot permit their own actions.
+  RouterFixture fixture(db_path, temp.path.string());
+  for (const auto &[method, suffix] : std::vector<std::pair<std::string, std::string>>{
+           {"POST", "/office-policy/allow"}, {"PUT", "/office-workorder"}}) {
+    auto change = office_request;
+    change.method = method;
+    change.path = "/api/v1/planes/" + plane + suffix;
+    Expect(fixture.router.HandleRequest(change).status_code == 401,
+           "the office token must not open " + suffix);
+  }
   std::cout << "ok: interaction-runtime-forwards-with-plane-token" << '\n';
 }
 
@@ -488,6 +512,8 @@ void TestControllerRouteScopeMatrix() {
       {"PATCH", "/api/v1/planes/p", "planes:write"},
       {"POST", "/api/v1/planes/p/restart", "planes:write"},
       {"POST", "/api/v1/plane-editor/validation", "planes:write"},
+      {"POST", "/api/v1/planes/p/office-policy/allow", "planes:write"},
+      {"PUT", "/api/v1/planes/p/office-workorder", "planes:write"},
       {"POST", "/api/v1/model-library/download", "model-library:write"},
       {"POST", "/api/v1/training/jobs", "training:write"},
       {"POST", "/api/v1/skills-factory/skills", "skills:write"},

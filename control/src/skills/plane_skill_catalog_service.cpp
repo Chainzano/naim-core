@@ -1,3 +1,4 @@
+#include "naim/control/plane/plane_state_lock.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 
 #include <algorithm>
@@ -290,6 +291,7 @@ nlohmann::json PlaneSkillCatalogService::AttachSkill(
     const std::string &db_path, const std::string &plane_name,
     const std::string &skill_id, const std::string &fallback_artifacts_root,
     const std::optional<std::vector<std::string>> &allowed_effects) const {
+  const PlaneStateLock lock(db_path, plane_name);
   naim::ControllerStore store(db_path);
   store.Initialize();
   // LoadDesiredStateOrThrow also refuses a plane without its plane record.
@@ -367,6 +369,7 @@ nlohmann::json PlaneSkillCatalogService::UpdateBinding(
   }
   std::sort(allowed_effects.begin(), allowed_effects.end());
 
+  const PlaneStateLock lock(db_path, plane_name);
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto desired_state = LoadDesiredStateOrThrow(store, plane_name);
@@ -403,6 +406,7 @@ nlohmann::json PlaneSkillCatalogService::DetachSkill(
     const std::string &db_path, const std::string &plane_name,
     const std::string &skill_id,
     const std::string &fallback_artifacts_root) const {
+  const PlaneStateLock lock(db_path, plane_name);
   naim::ControllerStore store(db_path);
   store.Initialize();
   auto next_state = LoadDesiredStateOrThrow(store, plane_name);

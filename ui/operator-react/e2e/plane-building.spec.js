@@ -77,7 +77,7 @@ const desiredState = {
   ],
 };
 
-async function mockBuilding(page, office, { desiredOffice = null, patches = [] } = {}) {
+async function mockBuilding(page, office, { desiredOffice = null, orders = [], refusal = null } = {}) {
   await installApiFixtures(page);
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -85,9 +85,14 @@ async function mockBuilding(page, office, { desiredOffice = null, patches = [] }
     if (path === "/api/v1/planes") {
       return json({ items: [{ name: "demoapp-support-eu", state: "running", plane_mode: "llm", generation: 4, applied_generation: 4 }] });
     }
-    if (path === "/api/v1/planes/demoapp-support-eu" && route.request().method() === "PATCH") {
-      patches.push(route.request().postDataJSON());
-      return json({ status: "ok" });
+    if (path === "/api/v1/planes/demoapp-support-eu/office-workorder" && route.request().method() === "PUT") {
+      const order = route.request().postDataJSON();
+      orders.push(order);
+      if (refusal) return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify(refusal) });
+      const roles = desiredOffice.roles.map((role) => ({ ...role, agents: order.agents[role.name] ?? role.agents }));
+      for (const [name, agents] of Object.entries(order.agents)) if (!roles.some((role) => role.name === name)) roles.push({ name, agents });
+      desiredOffice = { ...desiredOffice, roles, limits: { ...desiredOffice.limits, max_agents: 10 } };
+      return json({ status: "ok", changed: true, restart_required: true });
     }
     if (path === "/api/v1/planes/demoapp-support-eu") {
       return json({
@@ -422,11 +427,11 @@ const desiredOffice = {
   roles: [{ name: "action", prompt: "Close the tickets.", tools: ["ticket_close"], priority: 10, agents: 2 }],
 };
 
-test("the blueprint shows a work order in the building and signs it as a PATCH", async ({ page }, testInfo) => {
+test("the blueprint shows a work order in the building and signs it", async ({ page }, testInfo) => {
   test.skip(isPhone(testInfo), "a phone shows the tab strip");
   if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
-  const patches = [];
-  await mockBuilding(page, smallOffice(), { desiredOffice, patches });
+  const orders = [];
+  await mockBuilding(page, smallOffice(), { desiredOffice, orders });
   await page.goto("/planes/demoapp-support-eu");
   await expect(page.getByRole("group", { name: "Building of demoapp-support-eu" })).toContainText("6 agents");
   await page.getByRole("button", { name: "Blueprint · work order" }).click();
@@ -453,21 +458,32 @@ test("the blueprint shows a work order in the building and signs it as a PATCH",
   await shot(page, testInfo, "building-blueprint-problem", ".pb-work-order");
   await order.getByLabel("Agent limit").fill("8");
   await order.getByRole("button", { name: "Sign the work order" }).click();
-  await expect(order.getByRole("status")).toContainText("The work order is signed");
-  expect(patches).toEqual([{
-    patch: {
-      office: {
-        roles: [
-          { name: "action", prompt: "Close the tickets.", tools: ["ticket_close"], priority: 10, agents: 1 },
-          { name: "analysis", prompt: "Analyse the queue.", tools: ["search"], priority: 0, agents: 5 },
-        ],
-        limits: { max_agents: 8, max_active_workers: 4 },
-      },
-    },
-  }]);
+  await expect(order.getByRole("status")).toContainText("The work order is signed. The office uses it after the next restart");
+  // The order has only the changed roles. Another person changed the agent
+  // limit: the form shows the new value, and nothing is open to sign.
+  await expect(order.getByLabel("Agent limit")).toHaveValue("10");
+  await expect(order.getByLabel("analysis", { exact: true })).toHaveValue("5");
+  await expect(order.getByRole("button", { name: "Sign the work order" })).toBeDisabled();
+  await shot(page, testInfo, "building-blueprint-signed", ".pb-work-order");
+  expect(orders).toEqual([{ agents: { action: 1, analysis: 5 } }]);
   expect(await seriousViolations(page)).toEqual([]);
   await page.getByRole("button", { name: "Close the blueprint" }).click();
   await expect(page.locator(".pb-ghost")).toHaveCount(0);
+});
+
+test("a refused work order shows the reason of the controller", async ({ page }, testInfo) => {
+  test.skip(isPhone(testInfo), "a phone shows the tab strip");
+  if (testInfo.project.name.startsWith("desktop-")) await page.setViewportSize({ width: 1440, height: 900 });
+  const message = "The order names a role that only the running office knows, and the office did not answer.";
+  await mockBuilding(page, smallOffice(), { desiredOffice, refusal: { status: "office_unavailable", message } });
+  await page.goto("/planes/demoapp-support-eu");
+  await page.getByRole("button", { name: "Blueprint · work order" }).click();
+  const order = page.getByRole("region", { name: /^Work order/ });
+  await order.getByLabel("analysis", { exact: true }).selectOption("3");
+  await order.getByRole("button", { name: "Sign the work order" }).click();
+  await expect(order.getByRole("alert")).toHaveText(message);
+  await expect(order.getByLabel("analysis", { exact: true })).toHaveValue("3");
+  await shot(page, testInfo, "building-blueprint-refused", ".pb-work-order");
 });
 
 async function seriousViolations(page) {

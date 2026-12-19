@@ -73,21 +73,6 @@ export function ruleMatches(rule, item) {
   );
 }
 
-function sameRule(left, right) {
-  return left?.tool === right?.tool && JSON.stringify(left?.arguments || {}) === JSON.stringify(right?.arguments || {});
-}
-
-// The dangerous.allow list of a plane with the rule. Null when the list has it.
-export function allowListWithRule(office, rule) {
-  const allow = office?.policies?.dangerous?.allow || [];
-  if (allow.some((entry) => sameRule(normalizeRule(entry), rule))) return null;
-  return [...allow, rule];
-}
-
-function normalizeRule(rule) {
-  return buildRule(rule?.tool, rule?.arguments || {});
-}
-
 // The sizes of the waves: the server sends ceil(total * percent / 100) planes in each wave.
 export function waveSizes(total, percent) {
   const size = Math.max(1, Math.ceil((total * percent) / 100));
@@ -126,31 +111,15 @@ export function workOrderProblems(order) {
   return problems;
 }
 
-export function workOrderChanged(base, order) {
-  return base.maxAgents !== order.maxAgents || base.maxActiveWorkers !== order.maxActiveWorkers ||
-    Object.keys(order.agents).some((name) => (base.agents[name] || 0) !== order.agents[name]);
-}
-
-// The office part of the PATCH body. Lists replace the whole list, so the
-// roles go whole; a role of the office that the desired state does not have
-// gets its prompt, tools and priority from the office.
-export function workOrderPatch(desiredOffice = {}, officeRoles = [], order) {
-  const tools = new Set(Object.keys(desiredOffice.tools || {}));
-  const byName = new Map(officeRoles.map((role) => [role.name, role]));
-  const roles = (desiredOffice.roles || []).map((role) => ({ ...role }));
-  for (const role of roles) {
-    const target = order.agents[role.name] || 0;
-    if (target > 0) role.agents = target;
-    else delete role.agents;
-  }
-  for (const [name, target] of Object.entries(order.agents)) {
-    if (target <= 0 || roles.some((role) => role.name === name)) continue;
-    const source = byName.get(name) || {};
-    const role = { name, prompt: source.prompt || `You are the ${name} of the office.`, tools: (source.tools || []).filter((tool) => tools.has(tool)), agents: target };
-    if (Number.isInteger(source.priority) && source.priority !== 100) role.priority = source.priority;
-    roles.push(role);
-  }
-  return { office: { roles, limits: { max_agents: order.maxAgents, max_active_workers: order.maxActiveWorkers } } };
+// The body of the signed work order: only the fields that the operator changed,
+// so that a change of another person stays.
+export function workOrderChanges(base, order) {
+  const agents = Object.entries(order.agents).filter(([name, value]) => (base.agents[name] || 0) !== value);
+  return {
+    ...(agents.length ? { agents: Object.fromEntries(agents) } : {}),
+    ...(base.maxAgents !== order.maxAgents ? { max_agents: order.maxAgents } : {}),
+    ...(base.maxActiveWorkers !== order.maxActiveWorkers ? { max_active_workers: order.maxActiveWorkers } : {}),
+  };
 }
 
 // What the work order changes in the building: new agents (outlines) and

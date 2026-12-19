@@ -15,9 +15,11 @@
 #include "naim/api/plane/plane_desired_state_update_handler.h"
 #include "naim/control/browsing/plane_browsing_service.h"
 #include "naim/control/infra/controller_local_node.h"
+#include "naim/control/infra/service_outcome_code.h"
 #include "naim/control/office/plane_reflection_service.h"
 #include "naim/control/office/vault_reflection_knowledge_transport.h"
 #include "naim/control/plane/plane_start_refused.h"
+#include "naim/control/plane/plane_state_lock.h"
 #include "naim/control/skills/plane_skill_catalog_service.h"
 #include "naim/control/skills/plane_skills_service.h"
 #include "naim/control/voice/plane_voice_service.h"
@@ -297,6 +299,8 @@ PlaneHttpService::HandleRequest(const std::string &db_path,
       {"planes.stop", &PlaneHttpService::StopPlane},
       {"planes.restart", &PlaneHttpService::RestartPlane},
       {"planes.validate", &PlaneHttpService::ValidatePlane},
+      {"office.policy.allow.add", &PlaneHttpService::AddOfficeAllowRule},
+      {"office.workorder.update", &PlaneHttpService::UpdateOfficeWorkOrder},
       {"planes.skills.list", &PlaneHttpService::HandleSkills},
       {"planes.skills.package", &PlaneHttpService::HandleSkills},
       {"planes.skills.read", &PlaneHttpService::HandleSkills},
@@ -553,6 +557,38 @@ HttpResponse PlaneHttpService::ValidatePlane(
     errors.push_back(error.what());
   }
   return answer(200, json{{"status", "ok"}, {"valid", errors.empty()}, {"errors", errors}});
+}
+
+HttpResponse PlaneHttpService::AddOfficeAllowRule(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed) const {
+  return ChangeOffice(db_path, default_artifacts_root, routed,
+                      &naim::controller::PlaneOfficeSettingsService::AddAllowRule);
+}
+
+HttpResponse PlaneHttpService::UpdateOfficeWorkOrder(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed) const {
+  return ChangeOffice(db_path, default_artifacts_root, routed,
+                      &naim::controller::PlaneOfficeSettingsService::UpdateWorkOrder);
+}
+
+HttpResponse PlaneHttpService::ChangeOffice(
+    const std::string &db_path, const std::string &default_artifacts_root,
+    const RoutedRequest &routed, OfficeChange change) const {
+  const auto answer = [&](int status, const json &payload) {
+    return support_.build_json_response(status, payload, {});
+  };
+  try {
+    const naim::controller::PlaneOfficeSettingsService service(support_.plane_mutation_service());
+    const auto result = (service.*change)(
+        db_path, routed.Argument("id"),
+        support_.resolve_artifacts_root(std::nullopt, default_artifacts_root),
+        json::parse(routed.http().body, nullptr, false));
+    return answer(naim::controller::ServiceOutcomeCode::Of(result.outcome), result.payload);
+  } catch (const std::exception &error) {
+    return answer(500, json{{"status", "internal_error"}, {"message", error.what()}});
+  }
 }
 
 HttpResponse PlaneHttpService::ReadPlaneDashboard(
@@ -1078,6 +1114,7 @@ HttpResponse PlaneHttpService::PatchPlane(
     return support_.build_json_response(status, payload, {});
   };
   HttpRequest replacement = request;
+  const naim::controller::PlaneStateLock lock(db_path, plane_name);
   try {
     if (support_.controller_state_service() == nullptr) {
       throw std::runtime_error("controller state service is not configured");

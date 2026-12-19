@@ -104,6 +104,10 @@ naim::controller::ControllerActionResult PlaneHttpSupport::delete_plane_action(
   return plane_mutation_service_.ExecuteDeletePlaneAction(db_path, plane_name);
 }
 
+const naim::controller::PlaneMutationService& PlaneHttpSupport::plane_mutation_service() const {
+  return plane_mutation_service_;
+}
+
 int PlaneHttpSupport::default_stale_after_seconds() const {
   return stale_after_seconds_;
 }
