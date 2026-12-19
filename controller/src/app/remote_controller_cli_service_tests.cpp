@@ -1,0 +1,316 @@
+#include <httplib.h>
+
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "naim/controller/app/controller_command_line.h"
+#include "naim/controller/app/remote_controller_cli_service.h"
+#include "naim/http/controller_http_transport.h"
+
+namespace {
+
+using naim::controller::ControllerCommandLine;
+using naim::controller::RemoteControllerCliService;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error("remote_controller_cli_service_tests: " + message);
+  }
+}
+
+// What a command did: its exit code, its two outputs and its request, for
+// example "POST /api/v1/planes/a/start?x=1".
+struct Result {
+  int exit_code = 0;
+  std::string output;
+  std::string errors;
+  std::string request;
+};
+
+// Keeps the text that a command writes to a standard stream.
+class Capture final {
+ public:
+  explicit Capture(std::ostream& stream) : stream_(stream), before_(stream.rdbuf(text_.rdbuf())) {}
+  ~Capture() { stream_.rdbuf(before_); }
+  Capture(const Capture&) = delete;
+  Capture& operator=(const Capture&) = delete;
+
+  std::string Text() const { return text_.str(); }
+
+ private:
+  std::ostringstream text_;
+  std::ostream& stream_;
+  std::streambuf* before_;
+};
+
+class Controller final {
+ public:
+  Controller() {
+    // Before the body, because a request can have no body and no length.
+    server_.set_pre_routing_handler([this](const auto& request, auto& response) {
+      const std::lock_guard lock(mutex_);
+      request_ = request.method + " " + request.target;
+      headers_ = request.headers;
+      response.status = status;
+      response.set_content(answer, "application/json");
+      return httplib::Server::HandlerResponse::Handled;
+    });
+    server_.set_keep_alive_max_count(1);
+    port_ = server_.bind_to_any_port("127.0.0.1");
+    thread_ = std::thread([this] { server_.listen_after_bind(); });
+    server_.wait_until_ready();
+  }
+  ~Controller() {
+    server_.stop();
+    thread_.join();
+  }
+
+  // As the program: an exception gives the text "error: ..." and the code 1.
+  Result Run(const std::vector<std::string>& arguments) {
+    std::vector<std::string> all{"naim-controller"};
+    all.insert(all.end(), arguments.begin(), arguments.end());
+    std::vector<char*> values;
+    for (auto& argument : all) {
+      values.push_back(argument.data());
+    }
+    const ControllerCommandLine cli(static_cast<int>(values.size()), values.data());
+    request_.clear();
+    Result result;
+    const Capture output(std::cout);
+    const Capture errors(std::cerr);
+    try {
+      result.exit_code = RemoteControllerCliService().ExecuteCommand(
+          ParseControllerEndpointTarget("127.0.0.1:" + std::to_string(port_)),
+          arguments.front(), cli);
+    } catch (const std::exception& error) {
+      std::cerr << "error: " << error.what() << "\n";
+      result.exit_code = 1;
+    }
+    result.output = output.Text();
+    result.errors = errors.Text();
+    const std::lock_guard lock(mutex_);
+    result.request = request_;
+    return result;
+  }
+  std::string Header(const std::string& name) {
+    const std::lock_guard lock(mutex_);
+    const auto header = headers_.find(name);
+    return header == headers_.end() ? "" : header->second;
+  }
+
+  // Set them only between two commands.
+  int status = 200;
+  std::string answer = "{}";
+
+ private:
+  httplib::Server server_;
+  std::mutex mutex_;
+  std::string request_;
+  httplib::Headers headers_;
+  int port_ = 0;
+  std::thread thread_;
+};
+
+struct Case {
+  std::vector<std::string> arguments;
+  std::string request;
+};
+
+// The request of each command, with all its options and with only the
+// necessary ones.
+const std::vector<Case>& Cases() {
+  static const std::vector<Case> cases{
+      {{"list-planes"}, "GET /api/v1/planes"},
+      {{"show-plane", "--plane", "a"}, "GET /api/v1/planes/a"},
+      {{"start-plane", "--plane", "a"}, "POST /api/v1/planes/a/start"},
+      {{"stop-plane", "--plane", "a"}, "POST /api/v1/planes/a/stop"},
+      {{"delete-plane", "--plane", "a"}, "DELETE /api/v1/planes/a"},
+      {{"show-state"}, "GET /api/v1/state"},
+      {{"show-hostd-hosts"}, "GET /api/v1/hostd/hosts?node="},
+      {{"show-hostd-hosts", "--node", "n"}, "GET /api/v1/hostd/hosts?node=n"},
+      {{"revoke-hostd", "--node", "n", "--message", "m"},
+       "POST /api/v1/hostd/hosts/n/revoke?message=m"},
+      {{"rotate-hostd-key", "--node", "n", "--public-key", "key"},
+       "POST /api/v1/hostd/hosts/n/rotate-key?public_key_base64=key&message="},
+      {{"reset-hostd-onboarding", "--node", "n"},
+       "POST /api/v1/hostd/hosts/n/reset-onboarding?message="},
+      {{"set-hostd-storage-role", "--node", "n", "--status", "enabled"},
+       "POST /api/v1/hostd/hosts/n/storage-role?enabled=true&message="},
+      {{"set-hostd-storage-role", "--node", "n", "--status", "disabled", "--message", "m"},
+       "POST /api/v1/hostd/hosts/n/storage-role?enabled=false&message=m"},
+      {{"show-host-assignments", "--node", "n"}, "GET /api/v1/host-assignments?node=n"},
+      {{"show-host-observations"}, "GET /api/v1/host-observations?plane=&node=&stale_after="},
+      {{"show-host-observations", "--plane", "p", "--node", "n", "--stale-after", "5"},
+       "GET /api/v1/host-observations?plane=p&node=n&stale_after=5"},
+      {{"show-host-health", "--node", "n", "--stale-after", "5"},
+       "GET /api/v1/host-health?node=n&stale_after=5"},
+      {{"show-telemetry-health", "--plane", "p"}, "GET /api/v1/telemetry/health?plane=p"},
+      {{"show-disk-state", "--plane", "p", "--node", "n"},
+       "GET /api/v1/disk-state?node=n&plane=p"},
+      {{"show-rollout-actions", "--plane", "p", "--node", "n"},
+       "GET /api/v1/rollout-actions?node=n&plane=p"},
+      {{"show-rebalance-plan", "--plane", "p", "--node", "n", "--stale-after", "5"},
+       "GET /api/v1/rebalance-plan?node=n&plane=p&stale_after=5"},
+      {{"show-events", "--plane", "p", "--node", "n", "--worker", "w", "--category", "c",
+        "--limit", "3"},
+       "GET /api/v1/events?plane=p&node=n&worker=w&category=c&limit=3"},
+      {{"show-events"}, "GET /api/v1/events?plane=&node=&worker=&category=&limit="},
+      {{"show-node-availability"}, "GET /api/v1/node-availability?node="},
+      {{"validate-bundle", "--bundle", "b"}, "POST /api/v1/bundles/validate?bundle=b"},
+      {{"preview-bundle", "--bundle", "b", "--node", "n"},
+       "POST /api/v1/bundles/preview?bundle=b&node=n"},
+      {{"import-bundle", "--bundle", "b"}, "POST /api/v1/bundles/import?bundle=b"},
+      {{"apply-bundle", "--bundle", "b", "--artifacts-root", "r"},
+       "POST /api/v1/bundles/apply?bundle=b&artifacts_root=r"},
+      {{"scheduler-tick"}, "POST /api/v1/scheduler-tick?artifacts_root="},
+      {{"reconcile-rebalance-proposals"},
+       "POST /api/v1/reconcile-rebalance-proposals?artifacts_root="},
+      {{"reconcile-rollout-actions", "--artifacts-root", "r"},
+       "POST /api/v1/reconcile-rollout-actions?artifacts_root=r"},
+      {{"apply-rebalance-proposal", "--worker", "w"},
+       "POST /api/v1/apply-rebalance-proposal?worker=w&artifacts_root="},
+      {{"set-rollout-action-status", "--id", "7", "--status", "s", "--message", "m"},
+       "POST /api/v1/set-rollout-action-status?id=7&status=s&message=m"},
+      {{"enqueue-rollout-eviction", "--id", "7"}, "POST /api/v1/enqueue-rollout-eviction?id=7"},
+      {{"apply-ready-rollout-action", "--id", "7", "--artifacts-root", "r"},
+       "POST /api/v1/apply-ready-rollout-action?id=7&artifacts_root=r"},
+      {{"set-node-availability", "--node", "n", "--availability", "active"},
+       "POST /api/v1/node-availability?node=n&availability=active&message="},
+      {{"retry-host-assignment", "--id", "7"}, "POST /api/v1/retry-host-assignment?id=7"},
+  };
+  return cases;
+}
+
+// The commands that print the field "output" and end with "exit_code".
+const std::set<std::string>& Actions() {
+  static const std::set<std::string> actions{
+      "start-plane",     "stop-plane",
+      "delete-plane",    "revoke-hostd",
+      "rotate-hostd-key", "validate-bundle",
+      "preview-bundle",  "import-bundle",
+      "apply-bundle",    "scheduler-tick",
+      "reconcile-rebalance-proposals", "reconcile-rollout-actions",
+      "apply-rebalance-proposal", "set-rollout-action-status",
+      "enqueue-rollout-eviction", "apply-ready-rollout-action",
+      "set-node-availability", "retry-host-assignment"};
+  return actions;
+}
+
+void TestCommands(Controller& controller) {
+  for (const auto& test : Cases()) {
+    const auto& command = test.arguments.front();
+    const bool action = Actions().contains(command);
+    // These commands print the HTTP status and end with 0 also after an error.
+    const bool with_status = command == "list-planes" || command == "show-plane";
+
+    controller.status = 200;
+    controller.answer = R"({"exit_code":3,"output":"done","value":1})";
+    const auto good = controller.Run(test.arguments);
+    Expect(good.request == test.request, command + " sends " + good.request);
+    Expect(good.errors.empty(), command + " writes an error: " + good.errors);
+    const std::string fields = "  \"exit_code\": 3,\n  \"output\": \"done\",\n  \"value\": 1\n}\n";
+    if (action) {
+      Expect(good.exit_code == 3 && good.output == "done\n", command + " prints " + good.output);
+    } else {
+      Expect(good.exit_code == 0 &&
+                 good.output == (with_status ? "{\n  \"_http_status\": 200,\n" : "{\n") + fields,
+             command + " prints " + good.output);
+    }
+
+    controller.status = 409;
+    controller.answer = R"({"message":"no"})";
+    const auto refused = controller.Run(test.arguments);
+    if (with_status) {
+      Expect(refused.exit_code == 0 && refused.errors.empty() &&
+                 refused.output == "{\n  \"_http_status\": 409,\n  \"message\": \"no\"\n}\n",
+             command + " prints after an error: " + refused.output);
+    } else {
+      Expect(refused.exit_code == 1 && refused.output.empty() &&
+                 refused.errors == "{\n  \"message\": \"no\"\n}\n",
+             command + " writes after an error: " + refused.errors);
+    }
+  }
+}
+
+void TestAnswers(Controller& controller) {
+  controller.status = 200;
+  for (const auto& [answer, output] : std::vector<std::pair<std::string, std::string>>{
+           {R"({"output":"a\nb\n"})", "a\nb\n"},
+           {R"({"value":1})", "{\n  \"value\": 1\n}\n"},
+           {"", "{}\n"}}) {
+    controller.answer = answer;
+    const auto result = controller.Run({"scheduler-tick"});
+    Expect(result.exit_code == 0 && result.output == output,
+           "the answer " + answer + " prints " + result.output);
+  }
+  controller.answer = "<html>";
+  const auto result = controller.Run({"show-state"});
+  Expect(result.exit_code == 1 && result.output.empty() && result.errors.starts_with("error: "),
+         "an answer that is not JSON gives " + result.errors);
+}
+
+void TestMissingOptions(Controller& controller) {
+  const std::vector<std::pair<std::vector<std::string>, std::string>> cases{
+      {{"show-plane"}, "missing required --plane for remote show-plane"},
+      {{"start-plane"}, "missing required --plane for remote start-plane"},
+      {{"stop-plane"}, "missing required --plane for remote stop-plane"},
+      {{"delete-plane"}, "missing required --plane for remote delete-plane"},
+      {{"revoke-hostd"}, "--node is required"},
+      {{"rotate-hostd-key"}, "--node is required"},
+      {{"rotate-hostd-key", "--node", "n"}, "--public-key is required"},
+      {{"reset-hostd-onboarding"}, "--node is required"},
+      {{"set-hostd-storage-role"}, "--node is required"},
+      {{"set-hostd-storage-role", "--node", "n"}, "--status is required"},
+      {{"set-hostd-storage-role", "--node", "n", "--status", "on"},
+       "--status must be enabled or disabled"},
+      {{"validate-bundle"}, "--bundle is required"},
+      {{"preview-bundle"}, "--bundle is required"},
+      {{"import-bundle"}, "--bundle is required"},
+      {{"apply-bundle"}, "--bundle is required"},
+      {{"apply-rebalance-proposal"}, "--worker is required"},
+      {{"set-rollout-action-status"}, "--id is required"},
+      {{"set-rollout-action-status", "--id", "7"}, "--status is required"},
+      {{"enqueue-rollout-eviction"}, "--id is required"},
+      {{"apply-ready-rollout-action"}, "--id is required"},
+      {{"set-node-availability"}, "--node is required"},
+      {{"set-node-availability", "--node", "n"}, "--availability is required"},
+      {{"retry-host-assignment"}, "--id is required"},
+      {{"unknown"}, "command 'unknown' is not available through --controller yet"},
+  };
+  for (const auto& [arguments, text] : cases) {
+    const auto result = controller.Run(arguments);
+    Expect(result.exit_code == 1 && result.output.empty() && result.request.empty() &&
+               result.errors == "error: " + text + "\n",
+           arguments.front() + " without an option gives " + result.errors);
+  }
+}
+
+void TestCredential(Controller& controller) {
+  controller.status = 200;
+  controller.answer = "{}";
+  setenv("NAIM_CONTROLLER_SESSION_TOKEN", "secret", 1);
+  controller.Run({"show-state"});
+  unsetenv("NAIM_CONTROLLER_SESSION_TOKEN");
+  Expect(controller.Header("X-Naim-Session-Token") == "secret",
+         "the request has no credential of the environment");
+}
+
+}  // namespace
+
+int remote_controller_cli_service_tests() {
+  Controller controller;
+  TestCommands(controller);
+  TestAnswers(controller);
+  TestMissingOptions(controller);
+  TestCredential(controller);
+  return 0;
+}
