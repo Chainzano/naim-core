@@ -45,7 +45,7 @@ std::optional<HttpResponse> HandleEmailRequest(const std::string &db_path,
   const auto session = auth.AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
   if (!session)
     return response(401, {{"status", "unauthorized"}});
-  if (session->second.session_kind != "web" || session->first.id <= 0)
+  if (!session->second.IsPersonal() || session->first.id <= 0)
     return response(403, {{"status", "personal_session_required"}});
   if (request.method != "GET" && request.method != "HEAD") {
     const auto origin = request.headers.find("origin");

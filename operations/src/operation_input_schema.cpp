@@ -5,7 +5,14 @@ namespace naim::operations {
 nlohmann::json OperationInputSchema::Of(const Operation& operation) {
   nlohmann::json properties = nlohmann::json::object();
   nlohmann::json required = nlohmann::json::array();
-  for (const auto& argument : PathArguments(operation.path)) {
+  for (auto argument : PathArguments(operation.path)) {
+    if (argument.ends_with('*')) {
+      // The rest of the path has more than one part, or it is empty.
+      argument.pop_back();
+      properties[argument] = {{"type", "string"}, {"maxLength", 2000}};
+      required.push_back(argument);
+      continue;
+    }
     properties[argument] = {{"type", "string"},
                             {"minLength", 1},
                             {"maxLength", 200},
@@ -14,6 +21,11 @@ nlohmann::json OperationInputSchema::Of(const Operation& operation) {
   }
   if (!operation.id_help.empty()) {
     properties["id"]["description"] = operation.id_help;
+  }
+  if (operation.method == "*") {
+    properties["method"] = {{"type", "string"},
+                            {"enum", {"GET", "POST", "PUT", "PATCH", "DELETE"}}};
+    required.push_back("method");
   }
   if (operation.body) {
     properties["body"] = Body(operation);

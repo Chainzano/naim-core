@@ -1,0 +1,429 @@
+#include "naim/cli/cli_app.h"
+
+#include <httplib.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "naim/operations/operation_registry.h"
+
+namespace {
+
+using nlohmann::json;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error("cli_app_tests: " + message);
+  }
+}
+
+// Removes the variables that name a controller or a credential, until the end
+// of the test.
+class CleanEnvironment final {
+ public:
+  CleanEnvironment() {
+    for (const auto* name :
+         {"NAIM_CONTROLLER", "NAIM_CONTROLLER_SESSION_TOKEN", "NAIM_CONTROLLER_TOKEN",
+          "NAIM_CONTROLLER_BEARER_TOKEN", "NAIM_CONTROLLER_COOKIE", "XDG_CONFIG_HOME"}) {
+      const char* value = std::getenv(name);
+      before_.emplace_back(name, value != nullptr ? std::optional<std::string>(value)
+                                                  : std::nullopt);
+      unsetenv(name);
+    }
+    // The user can have a file with an address.
+    setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
+  }
+  ~CleanEnvironment() {
+    for (const auto& [name, value] : before_) {
+      if (value) {
+        setenv(name.c_str(), value->c_str(), 1);
+      } else {
+        unsetenv(name.c_str());
+      }
+    }
+  }
+
+ private:
+  std::vector<std::pair<std::string, std::optional<std::string>>> before_;
+};
+
+class Server final {
+ public:
+  Server() {
+    const auto handler = [this](const httplib::Request& request, httplib::Response& response) {
+      const std::lock_guard lock(mutex_);
+      last_ = request;
+      response.status = status;
+      response.set_content(body, type);
+    };
+    server_.Get(".*", handler);
+    server_.Post(".*", handler);
+    server_.Delete(".*", handler);
+    port_ = server_.bind_to_any_port("127.0.0.1");
+    thread_ = std::thread([this] { server_.listen_after_bind(); });
+    server_.wait_until_ready();
+  }
+  ~Server() {
+    server_.stop();
+    thread_.join();
+  }
+  std::string Address() const { return "127.0.0.1:" + std::to_string(port_); }
+  httplib::Request Last() {
+    const std::lock_guard lock(mutex_);
+    return last_;
+  }
+
+  int status = 200;
+  std::string body = "{}";
+  std::string type = "application/json";
+
+ private:
+  std::mutex mutex_;
+  httplib::Request last_;
+  httplib::Server server_;
+  int port_ = 0;
+  std::thread thread_;
+};
+
+struct Result {
+  int code = 0;
+  std::string out;
+  std::string error;
+};
+
+Result Run(const std::vector<std::string>& arguments, const std::string& input = {}) {
+  std::vector<const char*> argv{"naim-cli"};
+  for (const auto& argument : arguments) {
+    argv.push_back(argument.c_str());
+  }
+  std::istringstream in(input);
+  std::ostringstream out;
+  std::ostringstream error;
+  naim::cli::CliApp app(in, out, error);
+  const int code = app.Run(static_cast<int>(argv.size()), argv.data());
+  return {.code = code, .out = out.str(), .error = error.str()};
+}
+
+void TestCommandLine() {
+  Expect(Run({"--help"}).code == 0 && Run({"--help"}).out.contains("op"), "there is no help");
+  Expect(Run({"--version"}).code == 0 && !Run({"--version"}).out.empty(), "there is no version");
+  for (const auto& wrong : std::vector<std::vector<std::string>>{
+           {}, {"op"}, {"other"}, {"op", "run"}, {"op", "list", "--output", "xml"},
+           {"op", "list", "--module", "other"}, {"op", "describe", "planes.other"},
+           {"op", "run", "planes.list", "--timeout", "-1"}}) {
+    const auto result = Run(wrong);
+    Expect(result.code == 2 && result.out.empty() && !result.error.empty(),
+           "a wrong command has the code " + std::to_string(result.code));
+  }
+}
+
+void TestCatalog() {
+  const auto& all = naim::operations::OperationRegistry::All();
+  const auto list = json::parse(Run({"op", "list", "--output", "json"}).out);
+  Expect(list.size() == all.size(), "the list does not have all operations");
+  for (std::size_t at = 0; at < all.size(); ++at) {
+    Expect(list[at].at("name") == all[at].name && list[at].at("input").is_object(),
+           "the list has a wrong operation " + all[at].name);
+    const auto text = Run({"op", "describe", all[at].name});
+    Expect(text.code == 0 && text.out.contains(all[at].path), all[at].name + " has no text");
+  }
+  const auto planes = Run({"op", "list", "--module", "planes"}).out;
+  Expect(planes.contains("planes.start") && !planes.contains("models.list"),
+         "the list has another module");
+  const auto quantize = Run({"op", "describe", "models.quantize"}).out;
+  Expect(quantize.contains("Arguments in \"body\"") && quantize.contains("necessary"),
+         "the text does not have the body: " + quantize);
+  const auto forward =
+      json::parse(Run({"op", "describe", "office.forward", "--output", "json"}).out).at("input");
+  Expect(forward.at("properties").contains("path") && forward.at("properties").contains("method") &&
+             forward.at("required") == json{"id", "path", "method"},
+         "the schema has other arguments than the command: " + forward.dump());
+}
+
+void TestRun() {
+  Server server;
+  server.body = R"({"planes":[]})";
+  const auto list =
+      Run({"op", "run", "planes.list", "--controller", server.Address(), "--output", "json"});
+  Expect(list.code == 0 && json::parse(list.out) == json{{"planes", json::array()}} &&
+             server.Last().path == "/api/v1/planes" &&
+             !server.Last().has_header("Authorization"),
+         "wrong answer of planes.list: " + list.error);
+
+  // A number is a text in a path and in a query.
+  Run({"op", "run", "events.list", "--controller", server.Address(), "--args",
+       R"({"query":{"limit":5}})"});
+  Expect(server.Last().get_param_value("limit") == "5", "wrong query");
+
+  const auto body = Run({"op", "run", "chat.memory.search", "--controller", server.Address(),
+                         "--subject", "alice", "--args", "-"},
+                        R"({"id":"a","body":{"query":"tea"}})");
+  Expect(body.code == 0 && json::parse(server.Last().body) == json{{"query", "tea"}} &&
+             server.Last().get_header_value("X-Naim-Subject-Id") == "alice",
+         "wrong request from the standard input: " + body.error);
+
+  // The answer can be another file than JSON.
+  server.type = "text/plain";
+  server.body = "a\nb";
+  Expect(Run({"op", "run", "planes.list", "--controller", server.Address()}).out == "a\nb",
+         "the answer is not the same");
+}
+
+void TestRefusals() {
+  Server server;
+  server.status = 403;
+  for (const auto& [body, reason] : std::vector<std::pair<std::string, std::string>>{
+           {R"({"error":{"message":"no access"}})", "no access"},
+           {R"({"status":"x","message":"not now"})", "not now"},
+           {R"({"error":"code"})", "code"},
+           {R"({"other":1})", R"({"other":1})"},
+           {"text", "text"},
+           {R"({"message":"a\u001b[2Jb"})", "a [2Jb"}}) {
+    server.body = body;
+    const auto result = Run({"op", "run", "planes.list", "--controller", server.Address()});
+    Expect(result.code == 1 && result.out.empty() &&
+               result.error == "error: HTTP status 403: " + reason + "\n",
+           "wrong refusal: " + result.error);
+  }
+  const auto none = Run({"op", "run", "planes.list", "--controller", "127.0.0.1:1"});
+  Expect(none.code == 3 && none.out.empty(), "no answer has another code");
+
+  // The program cannot write the answer.
+  server.status = 200;
+  std::istringstream in;
+  std::ostream lost(nullptr);
+  std::ostringstream error;
+  const auto address = server.Address();
+  const std::vector<const char*> command{"naim-cli",     "planes",       "list",
+                                         "--controller", address.c_str()};
+  naim::cli::CliApp app(in, lost, error);
+  Expect(app.Run(static_cast<int>(command.size()), command.data()) == 3 &&
+             error.str().contains("Cannot write"),
+         "a lost answer is complete");
+}
+
+void TestStream() {
+  Server server;
+  server.type = "text/event-stream";
+  server.body = "id: 7\nevent: office.state\ndata: {\"a\":1}\n\nevent: office.error\ndata: x\n\n";
+  const std::vector<std::string> command{
+      "op", "run", "office.stream", "--args", R"({"id":"a"})", "--controller", server.Address()};
+  const auto complete = Run(command);
+  Expect(complete.code == 0 &&
+             complete.out == "{\"data\":{\"a\":1},\"event\":\"office.state\",\"id\":\"7\"}\n"
+                             "{\"data\":\"x\",\"event\":\"office.error\",\"id\":\"7\"}\n",
+         "wrong events: " + complete.out + complete.error);
+  server.body = "data: 1\n\n";
+  Expect(Run(command).code == 3, "a lost stream is complete");
+  server.status = 404;
+  server.type = "application/json";
+  server.body = R"({"message":"no plane"})";
+  Expect(Run(command).code == 1, "a refusal is a stream");
+}
+
+void TestArguments() {
+  const auto refused = [](const std::string& operation, const std::string& arguments,
+                          const std::string& text) {
+    const auto result =
+        Run({"op", "run", operation, "--controller", "127.0.0.1:1", "--args", arguments});
+    Expect(result.code == 2 && result.error.contains(text),
+           "wrong error for " + arguments + ": " + result.error);
+  };
+  refused("planes.get", "{", "not JSON");
+  refused("planes.get", "[]", "not a JSON object");
+  refused("planes.get", "@/nonexistent", "Cannot read the file");
+  refused("planes.get", "{}", "'id' is missing");
+  refused("planes.get", R"({"id":"a","other":1})", "no argument 'other'");
+  refused("planes.get", R"({"id":"a","body":{}})", "no argument 'body'");
+  refused("planes.get", R"({"id":"a","method":"PUT"})", "no argument 'method'");
+  refused("planes.get", R"({"id":{"a":1}})", "'id' is not a text");
+  refused("planes.get", R"({"id":12345678901234567890123})", "'id' is not a text");
+  refused("events.list", R"({"query":[]})", "'query' is not an object");
+  refused("events.list", R"({"query":{"limit":null}})", "'limit' is not a text");
+
+  Server server;
+  const auto forward = Run({"op", "run", "office.forward", "--controller", server.Address(),
+                            "--args", R"({"id":"a","path":"goals/1","method":"GET"})"});
+  Expect(forward.code == 0 && server.Last().path == "/api/v1/planes/a/office/goals/1",
+         "wrong forwarded request: " + forward.error);
+}
+
+// The options of the program after a command, and commands below a command.
+void TestCommands() {
+  Server server;
+  const std::vector<std::string> program{"--controller", server.Address(), "--output", "json"};
+  const auto run = [&](std::vector<std::string> command) {
+    command.insert(command.end(), program.begin(), program.end());
+    return Run(command);
+  };
+  Expect(run({"planes", "start", "a"}).code == 0 && server.Last().method == "POST" &&
+             server.Last().path == "/api/v1/planes/a/start",
+         "wrong request of planes start");
+  Expect(run({"models", "jobs"}).code == 0 && server.Last().method == "GET",
+         "wrong parent command");
+  Expect(run({"nodes", "assignments", "retry", "--id", "5"}).code == 0 && server.Last().method == "POST",
+         "wrong command below a command");
+  const auto before = server.Last().path;
+  for (const auto& wrong : std::vector<std::vector<std::string>>{
+           {"planes", "start"},
+           {"nodes", "assignments", "retry", "--id", "5", "secret"},
+           {"nodes", "assignments", "retry", "--id", "5", "--node", "secret"},
+           {"models", "jobs", "delete", "a", "secret"},
+           {"planes", "start", "a", "--other", "secret"},
+           {"op", "list", "--output", "secret"},
+           {"op", "list", "--timeout", "secret"},
+           {"knowledge", "block", "delete", "a", "--reason=", "--service-id=secret"}}) {
+    const auto result = run(wrong);
+    Expect(result.code == 2 && result.out.empty() && !result.error.contains("secret"),
+           "a wrong command is accepted: " + wrong.at(1) + " " + result.error);
+  }
+  Expect(server.Last().path == before, "a wrong command sent a request");
+}
+
+void TestConnection() {
+  Server server;
+  const auto none = Run({"op", "run", "planes.list"});
+  Expect(none.code == 2 && none.error.contains("no controller address"), none.error);
+  for (const auto* remote : {"naim.example.com", "10.0.0.1:18080", "127.example.com:1",
+                             "localhost.example.com", "[::2]:1", "127.0.0.1.5", "127.0.0.999",
+                             "127.1", "127.", "localhost."}) {
+    const auto result = Run({"op", "run", "planes.list", "--controller", remote});
+    Expect(result.code == 2 && result.error.contains("must start with https://"),
+           std::string("an address without a scheme is accepted: ") + remote);
+  }
+  // The host of this address is example.com.
+  const auto user = Run({"op", "run", "planes.list", "--controller", "localhost:1@example.com"});
+  Expect(user.code == 2 && user.error.contains("not valid"), "an address has a user");
+  for (const auto* local : {"localhost:1", "127.0.0.1:1", "[::1]:1", "http://127.0.0.1:1"}) {
+    Expect(Run({"op", "run", "planes.list", "--controller", local}).code == 3,
+           std::string("a local address is refused: ") + local);
+  }
+
+  setenv("NAIM_CONTROLLER", server.Address().c_str(), 1);
+  setenv("NAIM_CONTROLLER_BEARER_TOKEN", "from-environment", 1);
+  Expect(Run({"op", "run", "planes.list"}).code == 0 &&
+             server.Last().get_header_value("Authorization") == "Bearer from-environment",
+         "the environment is not used");
+
+  const auto file = std::filesystem::temp_directory_path() /
+                    ("naim-cli-key-" + std::to_string(std::hash<std::thread::id>{}(
+                                           std::this_thread::get_id())));
+  std::ofstream(file) << "from-file\n";
+  const auto with_file = Run({"op", "run", "planes.list", "--key-file", file.string()});
+  std::filesystem::remove(file);
+  Expect(with_file.code == 0 &&
+             server.Last().get_header_value("Authorization") == "Bearer from-file",
+         "the file with the key is not used");
+  const auto missing = Run({"op", "run", "planes.list", "--key-file", file.string()});
+  Expect(missing.code == 2 && missing.error.contains("--key-file"),
+         "a key file that is missing is ignored");
+  Expect(Run({"op", "run", "planes.list", "--key-file", ""}).code == 2,
+         "an empty name of the key file is the credential of the environment");
+}
+
+// A controller that checks only the steps of the sign-in. The check of the
+// signature is in cli_session_http_service_tests.
+void TestLogin() {
+  const auto folder = std::filesystem::temp_directory_path() /
+                      ("naim-cli-login-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder);
+  setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
+  unsetenv("NAIM_CONTROLLER");
+  unsetenv("NAIM_CONTROLLER_BEARER_TOKEN");
+  const auto key = (folder / "key").string();
+  Expect(std::system(("ssh-keygen -q -t ed25519 -N '' -f '" + key + "'").c_str()) == 0,
+         "cannot make a key");
+
+  httplib::Server server;
+  std::string host = "127.0.0.1";
+  json challenge;
+  json verify;
+  std::string token;
+  std::string ended;
+  server.Post("/api/v1/auth/cli/challenge", [&](const auto& request, auto& response) {
+    challenge = json::parse(request.body);
+    const auto message = "naim-cli-auth\n" + host + "\nalice\nrandom\n";
+    response.set_content(json{{"challenge_id", "c"}, {"message", message}}.dump(),
+                         "application/json");
+  });
+  server.Post("/api/v1/auth/cli/verify", [&](const auto& request, auto& response) {
+    verify = json::parse(request.body);
+    response.set_content(R"({"token":"secret","expires_at":"2099"})", "application/json");
+  });
+  server.Get("/api/v1/planes", [&](const auto& request, auto& response) {
+    token = request.get_header_value("X-NAIM-Session-Token");
+    response.status = token.empty() ? 401 : 200;
+    response.set_content("{}", "application/json");
+  });
+  server.Post("/api/v1/auth/logout",
+              [&](const auto& request, auto& response) {
+                ended = request.get_header_value("X-NAIM-Session-Token");
+                response.set_content("{}", "application/json");
+              });
+  const auto address = "127.0.0.1:" + std::to_string(server.bind_to_any_port("127.0.0.1"));
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+
+  const auto refused = Run({"planes", "list", "--controller", address});
+  const auto login =
+      Run({"login", "alice", "--ssh-key", key, "--controller", address, "--output", "json"});
+  const auto list = Run({"planes", "list", "--controller", "http://" + address + "/"});
+  const auto permissions = std::filesystem::status(folder / "naim" / "sessions.json").permissions();
+  const auto logout = Run({"logout", "--controller", address});
+  const auto after = Run({"planes", "list", "--controller", address});
+  // The file of the sessions cannot be in a file.
+  ended.clear();
+  setenv("XDG_CONFIG_HOME", key.c_str(), 1);
+  const auto not_kept = Run({"login", "alice", "--ssh-key", key, "--controller", address});
+  setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
+  host = "other.example.com";
+  verify = nullptr;
+  const auto relayed = Run({"login", "alice", "--ssh-key", key, "--controller", address});
+  const auto no_key = Run({"login", "alice", "--ssh-key", "/nonexistent", "--controller", address});
+  server.stop();
+  thread.join();
+  std::filesystem::remove_all(folder);
+  setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
+
+  Expect(refused.code == 1 && refused.error.contains("naim-cli login"), "there is no hint");
+  Expect(login.code == 0 && !login.out.contains("secret") && login.out.contains("2099"),
+         "wrong login: " + login.out + login.error);
+  Expect(challenge.at("username") == "alice" &&
+             challenge.at("fingerprint").get<std::string>().starts_with("SHA256:"),
+         "wrong challenge request");
+  Expect(list.code == 0, "the session is not used");
+  Expect(permissions == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
+         "another user can read the session");
+  Expect(logout.code == 0 && after.code == 1, "the session does not end");
+  Expect(not_kept.code == 3 && ended == "secret", "a session without a file continues");
+  Expect(relayed.code == 2 && verify.is_null() && relayed.error.contains("another host"),
+         "the message of another controller gets a signature");
+  Expect(no_key.code == 2 && no_key.error.contains("ssh-keygen cannot use"),
+         "a missing key is accepted");
+}
+
+}  // namespace
+
+int cli_app_tests() {
+  const CleanEnvironment environment;
+  TestCommandLine();
+  TestCatalog();
+  TestRun();
+  TestRefusals();
+  TestStream();
+  TestArguments();
+  TestCommands();
+  TestConnection();
+  TestLogin();
+  return 0;
+}

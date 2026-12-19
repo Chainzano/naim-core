@@ -494,6 +494,7 @@ target_include_directories(naim-http-decoder-headers INTERFACE "${naim_http_deco
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(CURL REQUIRED)
+find_package(CLI11 CONFIG REQUIRED)
 set(_naim_disable_find_package_icu "${CMAKE_DISABLE_FIND_PACKAGE_ICU}")
 set(CMAKE_DISABLE_FIND_PACKAGE_ICU FALSE)
 find_package(ICU REQUIRED COMPONENTS uc)
@@ -556,7 +557,8 @@ configure_file(control/templates/mcp_common_skill.h.in
 #   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)
 #
 # naim-operations (the operation registry) has no NAIM dependency; naim-api
-# and naim-client (the client of the HTTP API) link it.
+# and naim-client (the client of the HTTP API) link it. naim-cli-core uses only
+# naim-client and naim-operations ─> naim-cli (exe).
 #
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.
 
@@ -565,6 +567,7 @@ add_subdirectory(http)
 add_subdirectory(control)
 add_subdirectory(operations)
 add_subdirectory(client)
+add_subdirectory(cli)
 add_subdirectory(api)
 add_subdirectory(controller)
 add_subdirectory(hostd)

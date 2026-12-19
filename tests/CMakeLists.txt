@@ -23,6 +23,7 @@ if(NAIM_ENABLE_TESTS)
     "${CMAKE_SOURCE_DIR}/control/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/operations/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/client/src/*_tests.cpp"
+    "${CMAKE_SOURCE_DIR}/cli/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/api/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/controller/src/*_tests.cpp"
     "${CMAKE_SOURCE_DIR}/hostd/src/*_tests.cpp"
@@ -77,6 +78,7 @@ if(NAIM_ENABLE_TESTS)
       naim-controller-app
       naim-api
       naim-client
+      naim-cli-core
       naim-operations
       naim-control
       naim-hostd-core

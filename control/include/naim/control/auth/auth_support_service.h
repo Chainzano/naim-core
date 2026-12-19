@@ -16,11 +16,12 @@
 
 class AuthSupportService {
 public:
+  // The person who signed in, in the browser or with naim-cli, or the owner of
+  // an MCP key. A session that belongs to one plane is not accepted.
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerUserSession(
-      naim::ControllerStore &store, const naim::controller::AuthCredentials &credentials,
-      const std::optional<std::string> &session_kind =
-          std::optional<std::string>("web")) const;
+      naim::ControllerStore &store,
+      const naim::controller::AuthCredentials &credentials) const;
 
   std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
   AuthenticateControllerServiceAccount(naim::ControllerStore &store,
@@ -66,7 +67,8 @@ public:
   bool VerifySshDetachedSignature(const std::string &username,
                                   const std::string &public_key,
                                   const std::string &message,
-                                  const std::string &signature) const;
+                                  const std::string &signature,
+                                  const std::string &signature_namespace) const;
 
   std::optional<PendingWebAuthnFlow>
   LoadPendingWebAuthnFlow(const std::string &flow_id) const;
@@ -77,6 +79,10 @@ public:
   LoadPendingSshChallenge(const std::string &challenge_id) const;
   void SavePendingSshChallenge(const PendingSshChallenge &challenge) const;
   void ErasePendingSshChallenge(const std::string &challenge_id) const;
+  // Gives a challenge for a session of naim-cli and erases it, so only one
+  // caller gets it.
+  std::optional<PendingSshChallenge>
+  TakePendingCliChallenge(const std::string &challenge_id) const;
 
   void CleanupExpiredPendingAuthFlows() const;
 

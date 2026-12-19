@@ -77,7 +77,8 @@ class AuthHttpSupport final {
       const std::string& username,
       const std::string& public_key,
       const std::string& message,
-      const std::string& signature) const;
+      const std::string& signature,
+      const std::string& signature_namespace) const;
   std::optional<PendingWebAuthnFlow> LoadPendingWebAuthnFlow(const std::string& flow_id) const;
   void SavePendingWebAuthnFlow(const PendingWebAuthnFlow& flow) const;
   void ErasePendingWebAuthnFlow(const std::string& flow_id) const;
@@ -85,6 +86,8 @@ class AuthHttpSupport final {
       const std::string& challenge_id) const;
   void SavePendingSshChallenge(const PendingSshChallenge& challenge) const;
   void ErasePendingSshChallenge(const std::string& challenge_id) const;
+  std::optional<PendingSshChallenge> TakePendingCliChallenge(
+      const std::string& challenge_id) const;
 
   HttpResponse build_json_response(
       int status_code,
@@ -184,7 +187,8 @@ class AuthHttpSupport final {
       const std::string& public_key,
       const std::string& message,
       const std::string& signature) const {
-    return VerifySshDetachedSignature(username, public_key, message, signature);
+    return VerifySshDetachedSignature(username, public_key, message, signature,
+                                      "naim-plane-auth");
   }
   std::optional<PendingWebAuthnFlow> load_pending_webauthn_flow(
       const std::string& flow_id) const {

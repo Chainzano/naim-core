@@ -3,6 +3,8 @@
 {"method":"POST","path":"/api/v1/apply-rebalance-proposal","operations":["scheduler.proposals.apply"],"query":["worker","artifacts_root"]},
 {"method":"POST","path":"/api/v1/auth/bootstrap/begin","exempt":"sign-in.bootstrap.begin"},
 {"method":"POST","path":"/api/v1/auth/bootstrap/finish","exempt":"sign-in.bootstrap.finish"},
+{"method":"POST","path":"/api/v1/auth/cli/challenge","exempt":"sign-in.cli.challenge"},
+{"method":"POST","path":"/api/v1/auth/cli/verify","exempt":"sign-in.cli.verify"},
 {"method":"GET","path":"/api/v1/auth/installation-grants","operations":["keys.grants.list"]},
 {"method":"POST","path":"/api/v1/auth/installation-grants","operations":["keys.grants.create"]},
 {"method":"GET","path":"/api/v1/auth/installation-grants/audit","operations":["keys.grants.audit"]},

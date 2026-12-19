@@ -37,9 +37,7 @@ AuthHttpSupport::AuthenticateControllerUserSession(
     naim::ControllerStore& store,
     const HttpRequest& request) const {
   return auth_support_.AuthenticateControllerUserSession(
-      store,
-      naim::controller::AuthRequestCredentials::From(request),
-      std::optional<std::string>("web"));
+      store, naim::controller::AuthRequestCredentials::From(request));
 }
 
 std::optional<naim::UserRecord> AuthHttpSupport::RequireControllerAdminUser(
@@ -160,8 +158,10 @@ bool AuthHttpSupport::VerifySshDetachedSignature(
     const std::string& username,
     const std::string& public_key,
     const std::string& message,
-    const std::string& signature) const {
-  return auth_support_.VerifySshDetachedSignature(username, public_key, message, signature);
+    const std::string& signature,
+    const std::string& signature_namespace) const {
+  return auth_support_.VerifySshDetachedSignature(username, public_key, message, signature,
+                                                  signature_namespace);
 }
 
 std::optional<PendingWebAuthnFlow> AuthHttpSupport::LoadPendingWebAuthnFlow(
@@ -188,4 +188,9 @@ void AuthHttpSupport::SavePendingSshChallenge(const PendingSshChallenge& challen
 
 void AuthHttpSupport::ErasePendingSshChallenge(const std::string& challenge_id) const {
   auth_support_.ErasePendingSshChallenge(challenge_id);
+}
+
+std::optional<PendingSshChallenge> AuthHttpSupport::TakePendingCliChallenge(
+    const std::string& challenge_id) const {
+  return auth_support_.TakePendingCliChallenge(challenge_id);
 }

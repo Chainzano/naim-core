@@ -2,6 +2,8 @@
 
 #include <curl/curl.h>
 
+#include <algorithm>
+#include <cctype>
 #include <memory>
 #include <regex>
 
@@ -33,6 +35,14 @@ ControllerAddress::ControllerAddress(const std::string& address) {
         "The controller address has a wrong scheme. Use http://host:port or https://host.");
   }
   base_.erase(base_.find_last_not_of('/') + 1);
+  char* host = nullptr;
+  if (curl_url_get(url.get(), CURLUPART_HOST, &host, 0) == CURLUE_OK) {
+    host_ = std::unique_ptr<char, decltype(&curl_free)>(host, curl_free).get();
+  }
+  std::erase_if(host_, [](const char letter) { return letter == '[' || letter == ']'; });
+  std::ranges::transform(host_, host_.begin(), [](const unsigned char letter) {
+    return static_cast<char>(std::tolower(letter));
+  });
 }
 
 std::string ControllerAddress::Url(const std::string& target) const { return base_ + target; }

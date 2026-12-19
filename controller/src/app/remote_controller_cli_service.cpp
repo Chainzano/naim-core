@@ -1,13 +1,10 @@
 #include "naim/controller/app/remote_controller_cli_service.h"
 
 #include <chrono>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <sstream>
 #include <utility>
 
+#include "naim/client/address_source.h"
 #include "naim/client/client.h"
 #include "naim/client/client_credentials.h"
 
@@ -21,42 +18,7 @@ std::optional<std::string> RemoteControllerCliService::FindAddress(
   if (cli.db()) {
     return std::nullopt;
   }
-  auto address = cli.controller();
-  if (!address) {
-    const char* variable = std::getenv("NAIM_CONTROLLER");
-    address = variable != nullptr && *variable != '\0' ? variable : ReadAddressFile();
-  }
-  if (address) {
-    const auto first = address->find_first_not_of(" \t\r\n");
-    const auto last = address->find_last_not_of(" \t\r\n");
-    *address = first == std::string::npos ? "" : address->substr(first, last - first + 1);
-  }
-  return address;
-}
-
-std::optional<std::string> RemoteControllerCliService::ReadAddressFile() {
-  const char* folder = std::getenv("XDG_CONFIG_HOME");
-  std::filesystem::path path;
-  if (folder != nullptr && *folder != '\0') {
-    path = std::filesystem::path(folder);
-  } else if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-    path = std::filesystem::path(home) / ".config";
-  } else {
-    return std::nullopt;
-  }
-  path = path / "naim" / "controller";
-  // Throws if the folder cannot be read. The command must not use the local
-  // database then.
-  if (!std::filesystem::exists(path)) {
-    return std::nullopt;
-  }
-  std::ifstream file(path);
-  std::ostringstream text;
-  text << file.rdbuf();
-  if (text.str().find_first_not_of(" \t\r\n") == std::string::npos) {
-    return std::nullopt;
-  }
-  return text.str();
+  return client::AddressSource::Find(cli.controller());
 }
 
 int RemoteControllerCliService::ExecuteCommand(const std::string& name,
