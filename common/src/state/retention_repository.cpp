@@ -22,14 +22,31 @@ RetentionSettings RetentionRepository::Load() const {
 }
 
 void RetentionRepository::Save(const RetentionSettings& settings) {
-  Write(kProxyAssignments,
-        std::max(RetentionSettings::kMinimumProxyAssignments, settings.proxy_assignments));
-  Write(kEvents, std::max(RetentionSettings::kMinimumEvents, settings.events));
+  ControllerSettingsRepository repository(db_);
+  for (const auto& [key, value] : ValuesOf(settings)) {
+    if (repository.LoadSetting(key) != value) {
+      repository.UpsertSetting(key, value);
+    }
+  }
 }
 
 void RetentionRepository::SaveMissing(const RetentionSettings& settings) {
-  Save({.proxy_assignments = Read(kProxyAssignments, settings.proxy_assignments),
-        .events = Read(kEvents, settings.events)});
+  ControllerSettingsRepository repository(db_);
+  for (const auto& [key, value] : ValuesOf(settings)) {
+    // Without this check each command waits for the writers of the database.
+    if (!repository.LoadSetting(key)) {
+      repository.InsertSettingIfMissing(key, value);
+    }
+  }
+}
+
+std::map<std::string, std::string> RetentionRepository::ValuesOf(
+    const RetentionSettings& settings) {
+  return {{kProxyAssignments,
+           std::to_string(std::max(RetentionSettings::kMinimumProxyAssignments,
+                                   settings.proxy_assignments))},
+          {kEvents,
+           std::to_string(std::max(RetentionSettings::kMinimumEvents, settings.events))}};
 }
 
 std::int64_t RetentionRepository::Read(const std::string& key, std::int64_t fallback) const {
@@ -39,14 +56,6 @@ std::int64_t RetentionRepository::Read(const std::string& key, std::int64_t fall
     std::from_chars(text->data(), text->data() + text->size(), value);
   }
   return value;
-}
-
-void RetentionRepository::Write(const std::string& key, std::int64_t value) {
-  ControllerSettingsRepository repository(db_);
-  const auto text = std::to_string(value);
-  if (repository.LoadSetting(key) != text) {
-    repository.UpsertSetting(key, text);
-  }
 }
 
 }  // namespace naim

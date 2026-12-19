@@ -250,7 +250,7 @@ a.annunciator-window {
   background: var(--lamp-red);
   color: #fff;
   font-weight: 700;
-  box-shadow: 0 0 14px #e0392b99;
+  box-shadow: 0 0 14px #da352999;
   animation: annunciator-blink 1s steps(2, start) infinite;
 }
 

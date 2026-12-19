@@ -3,6 +3,7 @@
 #include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -69,6 +70,13 @@ class Fixture final {
         {value.at("algorithm"), value.at("wrapped_key"), value.at("nonce"), value.at("ciphertext"),
          value.at("tag")},
         Read("key.pem"), response.at("aad").get<std::string>()));
+  }
+  void Sql(const std::string& text) const {
+    sqlite3* db = nullptr;
+    Expect(sqlite3_open((folder_.path / "controller.sqlite").string().c_str(), &db) == SQLITE_OK &&
+               sqlite3_exec(db, text.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
+           "cannot change the test database");
+    sqlite3_close(db);
   }
   std::size_t AuditCount(const std::string& event, const std::string& outcome) const {
     std::size_t count = 0;
@@ -249,6 +257,68 @@ void TestInstallationGrants() {
   ExpectStatus(grants.Revoke(id, fixture.actor), ServiceOutcome::Conflict, "grant_terminal");
 }
 
+// The token of a grant for the key "runtime".
+std::string NewGrant(Fixture& fixture) {
+  const json account = {{"name", "runtime"}, {"scopes", json::array({"plane:access"})}};
+  const json body = {{"plan_fingerprint", kPlan},
+                     {"node_public_key_pem", fixture.MakeNodeKey()},
+                     {"accounts", json::array({account})}};
+  return InstallationGrants(fixture.store).Create(body, fixture.actor).payload.at("token");
+}
+
+// Two installers have the grant before the first one gets its keys.
+void TestExchangesAtTheSameTime() {
+  Fixture fixture;
+  InstallationGrants grants(fixture.store);
+  const auto token = NewGrant(fixture);
+  const auto first = *grants.Open(token, kInstaller);
+  const auto second = *grants.Open(token, kInstaller);
+  const auto exchange = [&grants](const naim::InstallationGrantRecord& grant,
+                                  const std::string& id) {
+    return grants.Exchange(grant, {{"plan_fingerprint", kPlan}, {"exchange_id", id}}, kInstaller);
+  };
+  const auto done = exchange(first, "one");
+  Expect(done.outcome == ServiceOutcome::Ok, "the first exchange fails");
+  const auto key = *fixture.store.LoadServiceAccountByName("runtime");
+  ExpectStatus(exchange(second, "two"), ServiceOutcome::Conflict, "grant_exchange_conflict");
+  Expect(exchange(second, "one").payload == done.payload, "the same exchange has a new answer");
+  const auto kept = *fixture.store.LoadServiceAccountByName("runtime");
+  Expect(kept.id == key.id && kept.token_hash == key.token_hash && kept.rotated_at.empty(),
+         "the second exchange changes the key");
+  Expect(fixture.AuditCount("access_key.issue", "success") == 1 &&
+             fixture.AuditCount("installation_grant.exchange", "success") == 1,
+         "the second exchange has an event of a new key");
+}
+
+// The last step of the exchange fails.
+void TestFailedExchange() {
+  Fixture fixture;
+  InstallationGrants grants(fixture.store);
+  const auto token = NewGrant(fixture);
+  const auto exchange = [&] {
+    return grants.Exchange(*grants.Open(token, kInstaller),
+                           {{"plan_fingerprint", kPlan}, {"exchange_id", "one"}}, kInstaller);
+  };
+  fixture.Sql(
+      "CREATE TRIGGER no_exchange BEFORE INSERT ON auth_audit_events "
+      "WHEN NEW.event_type = 'installation_grant.exchange' "
+      "BEGIN SELECT RAISE(ABORT, 'no event'); END;");
+  bool failed = false;
+  try {
+    (void)exchange();
+  } catch (const std::exception&) {
+    failed = true;
+  }
+  Expect(failed && !fixture.store.LoadServiceAccountByName("runtime") &&
+             fixture.AuditCount("access_key.issue", "success") == 0 &&
+             grants.List().at(0).at("status") == "pending",
+         "a failed exchange leaves a key, an event or a used grant");
+  fixture.Sql("DROP TRIGGER no_exchange;");
+  Expect(exchange().outcome == ServiceOutcome::Ok &&
+             fixture.AuditCount("access_key.issue", "success") == 1,
+         "the grant does not work after the failure");
+}
+
 void TestInvitesAndRecovery() {
   Fixture fixture;
   RegistrationInvites invites(fixture.store, naim::test::kDefaultSettings.control.links);
@@ -317,6 +387,8 @@ int account_services_tests() {
   TestFirstAdministrator();
   TestAccessKeys();
   TestInstallationGrants();
+  TestExchangesAtTheSameTime();
+  TestFailedExchange();
   TestInvitesAndRecovery();
   TestUserAccess();
   std::cout << "ok: account services\n";

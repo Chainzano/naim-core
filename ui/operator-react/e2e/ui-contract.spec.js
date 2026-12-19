@@ -1,6 +1,7 @@
 import axe from "axe-core";
 import { expect, test } from "@playwright/test";
 import { installApiFixtures } from "./apiFixtures.js";
+import { stopMotion } from "./stopMotion.js";
 
 // [URL path, screenshot name, page heading]
 const views = [
@@ -210,6 +211,7 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
           page.locator(".knowledge-graph-canvas canvas").or(page.getByTestId("knowledge-graph-fallback")),
         ).toBeVisible();
       }
+      await stopMotion(page);
       const violations = await page.evaluate(async () => {
         const result = await window.axe.run(document, {
           runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },

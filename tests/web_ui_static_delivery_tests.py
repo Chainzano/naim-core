@@ -1,6 +1,7 @@
 """Check the real static server at a release boundary, without API credentials."""
 import argparse
 from contextlib import contextmanager
+import ipaddress
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ import urllib.request
 import uuid
 
 
+UPSTREAM_PATHS = ["/api/echo", "/api/v1/events/stream", "/mcp"]
 # Takes the place of the controller: it answers with the headers that tell it who
 # the client is, and ends the connection of each other request.
 UPSTREAM = """{
@@ -32,7 +34,7 @@ def docker(*arguments):
 
 
 @contextmanager
-def server(image, name):
+def server(image, name, *environment):
     config = Path(__file__).resolve().parents[1] / "runtime/web-ui/Caddyfile"
     with tempfile.TemporaryDirectory(prefix="naim-ui-static-") as directory:
         upstream = Path(directory) / "upstream.Caddyfile"
@@ -48,7 +50,8 @@ def server(image, name):
                    "--publish", "127.0.0.1::8080", "--volume", f"{root}:/srv:ro",
                    "--volume", f"{config}:/etc/caddy/Caddyfile:ro",
                    "--volume", f"{upstream}:/etc/caddy/upstream.Caddyfile:ro",
-                   "--env", "NAIM_CONTROLLER_UPSTREAM=127.0.0.1:9000", image)
+                   "--env", "NAIM_CONTROLLER_UPSTREAM=127.0.0.1:9000",
+                   *(f"--env={variable}" for variable in environment), image)
             started = True
             docker("exec", "--detach", name, "caddy", "run", "--adapter", "caddyfile",
                    "--config", "/etc/caddy/upstream.Caddyfile")
@@ -69,7 +72,7 @@ def server(image, name):
                                stdout=subprocess.DEVNULL)
 
 
-class StaticDelivery(unittest.TestCase):
+class WebUi(unittest.TestCase):
     endpoint = ""
 
     def request(self, path, headers=None):
@@ -81,6 +84,15 @@ class StaticDelivery(unittest.TestCase):
         with response:
             return response.status, response.headers, response.read().decode()
 
+    def controller_headers(self, path, forwarded_for):
+        """The client address, the scheme and the host that the controller gets."""
+        status, _, body = self.request(path, {
+            "Host": "naim.example", "X-Forwarded-For": forwarded_for, "X-Forwarded-Proto": "https"})
+        self.assertEqual(status, 200)
+        return body.split("|")
+
+
+class StaticDelivery(WebUi):
     def test_entry_and_client_routes_require_revalidation(self):
         for path in ["/", "/index.html", "/models/training"]:
             with self.subTest(path=path):
@@ -110,23 +122,37 @@ class StaticDelivery(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertNotIn("Release entry", body)
 
-    def test_controller_gets_the_client_address_of_the_last_proxy(self):
-        # This test is the proxy before the Web UI: it adds the last entry. A client
-        # can send the entries before it. A private address is one more proxy.
-        for path in ["/api/echo", "/api/v1/events/stream", "/mcp"]:
-            for entries in ["198.51.100.7", "203.0.113.9, 198.51.100.7",
-                            "203.0.113.9, 198.51.100.7, 10.0.0.3"]:
-                with self.subTest(path=path, entries=entries):
-                    status, _, body = self.request(path, {
-                        "Host": "naim.example", "X-Forwarded-For": entries,
-                        "X-Forwarded-Proto": "https"})
-                    self.assertEqual((status, body), (200, "198.51.100.7|https|naim.example"))
+    def test_a_client_that_is_no_proxy_cannot_name_another_address(self):
+        own_address = self.request("/api/echo")[2].split("|")[0]
+        ipaddress.ip_address(own_address)
+        for path in UPSTREAM_PATHS:
+            with self.subTest(path=path):
+                self.assertEqual(self.controller_headers(path, "198.51.100.7"),
+                                 [own_address, "https", "naim.example"])
 
-    def test_controller_gets_one_address_without_a_proxy(self):
-        _, _, body = self.request("/api/echo")
-        address = body.split("|")[0]
-        self.assertTrue(address)
-        self.assertNotIn(",", address)
+
+class BehindProxy(WebUi):
+    """This test is a proxy of NAIM_WEB_UI_TRUSTED_PROXIES: it adds the last entry. A
+    client can send the entries before it."""
+
+    def test_controller_gets_the_address_that_the_last_proxy_adds(self):
+        for path in UPSTREAM_PATHS:
+            for entries, client in [
+                    ("198.51.100.7", "198.51.100.7"),
+                    ("203.0.113.9, 198.51.100.7", "198.51.100.7"),
+                    # A private address is a client too, not one more proxy.
+                    ("203.0.113.9, 192.168.7.20", "192.168.7.20"),
+                    # The second proxy of the list.
+                    ("203.0.113.9, 198.51.100.7, 192.0.2.10", "198.51.100.7")]:
+                with self.subTest(path=path, entries=entries):
+                    self.assertEqual(self.controller_headers(path, entries),
+                                     [client, "https", "naim.example"])
+
+
+def passes(case, endpoint):
+    case.endpoint = endpoint
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(case)
+    return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
 
 if __name__ == "__main__":
@@ -135,7 +161,11 @@ if __name__ == "__main__":
     parser.add_argument("--container-name", default="naim-ui-static-" + uuid.uuid4().hex)
     args = parser.parse_args()
     with server(args.image, args.container_name) as endpoint:
-        StaticDelivery.endpoint = endpoint
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(StaticDelivery)
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+        passed = passes(StaticDelivery, endpoint)
+        # Docker can give the requests of this test another address than 127.0.0.1.
+        with urllib.request.urlopen(endpoint + "/api/echo", timeout=3) as response:
+            peer = response.read().decode().split("|")[0]
+    with server(args.image, args.container_name,
+                f"NAIM_WEB_UI_TRUSTED_PROXIES={peer} 192.0.2.0/24") as endpoint:
+        passed = passes(BehindProxy, endpoint) and passed
+    raise SystemExit(0 if passed else 1)

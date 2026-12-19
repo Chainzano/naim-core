@@ -96,6 +96,7 @@ int contracts_file_tests();
 int control_node_settings_loader_tests();
 int control_node_tests();
 int client_connections_tests();
+int listen_sockets_tests();
 int controller_http_server_tests();
 int access_audit_tests();
 int route_access_tests();
@@ -361,6 +362,7 @@ int main(int argc, char** argv) {
         {"control_node_settings_loader_tests", control_node_settings_loader_tests},
         {"control_node_tests", control_node_tests},
         {"client_connections_tests", client_connections_tests},
+        {"listen_sockets_tests", listen_sockets_tests},
         {"controller_http_server_tests", controller_http_server_tests},
         {"access_audit_tests", access_audit_tests},
         {"route_access_tests", route_access_tests},
@@ -682,6 +684,7 @@ int main(int argc, char** argv) {
     control_node_settings_loader_tests();
     control_node_tests();
     client_connections_tests();
+    listen_sockets_tests();
     controller_http_server_tests();
     access_audit_tests();
     route_access_tests();

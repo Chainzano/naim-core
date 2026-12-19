@@ -55,5 +55,12 @@ int controller_http_server_support_tests() {
   ExpectInvalidFraming(
       "POST / HTTP/1.1\r\nContent-Length: 184467440737095516160\r\n\r\n",
       "overflowing Content-Length must be rejected");
+  const auto request = ControllerHttpServerSupport::ParseHttpRequest(
+      "GET / HTTP/1.1\r\nX-Forwarded-For: 203.0.113.9\r\nHost: first\r\nHost: second\r\n"
+      "x-forwarded-for:198.51.100.7, 10.0.0.1 \r\n\r\n");
+  Expect(
+      request.headers.at("x-forwarded-for") == "203.0.113.9, 198.51.100.7, 10.0.0.1",
+      "a second X-Forwarded-For line must come after the first one");
+  Expect(request.headers.at("host") == "first", "another repeated header must keep its first line");
   return 0;
 }

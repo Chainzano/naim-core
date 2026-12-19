@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 #include <sqlite3.h>
@@ -25,7 +26,8 @@ class RetentionRepository final {
 
  private:
   std::int64_t Read(const std::string& key, std::int64_t fallback) const;
-  void Write(const std::string& key, std::int64_t value);
+  // The rows of the settings, with the minimum values.
+  static std::map<std::string, std::string> ValuesOf(const RetentionSettings& settings);
 
   sqlite3* db_ = nullptr;
 };

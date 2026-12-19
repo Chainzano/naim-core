@@ -103,6 +103,8 @@ class Deployment(unittest.TestCase):
         for service in config["services"].values():
             self.assertEqual(service["environment"]["NAIM_CONTROLLER_UPSTREAM"],
                              "http://host.docker.internal:18080")
+            # No client of the published port is a proxy.
+            self.assertEqual(service["environment"]["NAIM_WEB_UI_TRUSTED_PROXIES"], "127.0.0.1/32")
 
 
 if __name__ == "__main__":
