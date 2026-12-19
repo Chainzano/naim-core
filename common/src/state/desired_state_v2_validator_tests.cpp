@@ -188,6 +188,31 @@ int desired_state_v2_validator_tests() {
            "llama.cpp MTP config was not projected");
     llama_mtp["runtime"]["speculative_config"]["method"] = "eagle";
     ExpectInvalid(llama_mtp, "llama-non-mtp-speculative");
+    for (const json& tokens : {json(true), json(1.5)}) {
+      llama_mtp["runtime"]["speculative_config"] = mtp;
+      llama_mtp["runtime"]["speculative_config"]["num_speculative_tokens"] = tokens;
+      ExpectInvalid(llama_mtp, "speculative-tokens-" + tokens.dump());
+    }
+  }
+  {
+    // The names go to Docker, so they have only letters, digits and hyphens.
+    auto many = llama_state;
+    many["runtime"]["workers"] = 60;
+    many["infer"]["replicas"] = 60;
+    std::set<std::string> names;
+    for (const auto& instance : RenderValid(many, "sixty-replicas").instances) {
+      Expect(instance.name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") ==
+                 std::string::npos,
+             "not a valid instance name: " + json(instance.name).dump(
+                 -1, ' ', true, json::error_handler_t::replace));
+      Expect(names.insert(instance.name).second, "two instances have the name " + instance.name);
+    }
+    for (const auto* role : {"worker", "infer"}) {
+      for (const auto* suffix : {"-a", "-z", "-aa", "-az", "-ba", "-bh"}) {
+        Expect(names.contains(std::string(role) + "-llama-plane" + suffix),
+               std::string("no ") + role + " with the suffix " + suffix);
+      }
+    }
   }
   {
     // Two tensor-parallel workers on two GPUs of the execution node.
@@ -245,6 +270,11 @@ int desired_state_v2_validator_tests() {
            "interaction.dispatch was not rendered");
     Expect(naim::DesiredStateV2Projector::Project(state)["interaction"]["dispatch"] == dispatch,
            "interaction.dispatch was not projected");
+    auto default_generations = dispatched;
+    default_generations["interaction"]["dispatch"].erase("active_generations");
+    Expect(RenderValid(default_generations, "dispatch-default-generations")
+                   .interaction->dispatch->active_generations == 1,
+           "interaction.dispatch without active_generations must use 1");
     auto invalid = dispatched;
     invalid["interaction"]["dispatch"]["active_generations"] = 5;
     ExpectInvalid(invalid, "dispatch-more-than-model-slots");
@@ -3560,6 +3590,11 @@ int desired_state_v2_validator_tests() {
                 {"required", true}}}}}}}
       };
       const auto state = RenderValid(voice_listener_plane, "voice-listener-plane");
+      for (const json& start : {json{{"type", "script"}}, json{{"type", "command"}}, json("x")}) {
+        auto invalid = voice_listener_plane;
+        invalid["features"]["voice_listener"]["start"] = start;
+        ExpectInvalid(invalid, "voice-listener-start-" + start.dump());
+      }
       const auto voice = FindInstance(state, "voice-module-voice-listener-plane");
       Expect(voice.role == naim::InstanceRole::VoiceModule,
              "voice-listener-plane: voice module role mismatch");
@@ -3698,6 +3733,11 @@ int desired_state_v2_validator_tests() {
               {"memory_cap_mb", 4096}}}}},
       };
       const auto state = RenderValid(voice_maker_plane, "voice-maker-plane");
+      for (const json& start : {json{{"type", "script"}}, json{{"type", "command"}}, json("x")}) {
+        auto invalid = voice_maker_plane;
+        invalid["features"]["voice_maker"]["start"] = start;
+        ExpectInvalid(invalid, "voice-maker-start-" + start.dump());
+      }
       const auto voice = FindInstance(state, "voice-maker-voice-maker-plane");
       Expect(voice.role == naim::InstanceRole::VoiceMaker,
              "voice-maker-plane: voice maker role mismatch");

@@ -19,8 +19,6 @@
   "/features/maglev_service/model_base_url": [
     "desired-state v2 placement.services.app is not the infer node: Maglev Service then needs features.maglev_service.model_base_url"
   ],
-  "/features/voice_listener/start/command": ["the server accepts removed"],
-  "/features/voice_listener/start/type": ["the server accepts \"script\""],
   "/features/voice_maker/codec_chunk_frames": [
     "desired-state v2 features.voice_maker.codec_chunk_ramp values must be positive and not exceed codec_chunk_frames"
   ],
@@ -30,8 +28,6 @@
   "/features/voice_maker/initial_codec_chunk_frames": [
     "desired-state v2 features.voice_maker.initial_codec_chunk_frames must not exceed codec_chunk_frames"
   ],
-  "/features/voice_maker/start/command": ["the server accepts removed"],
-  "/features/voice_maker/start/type": ["the server accepts \"script\""],
   "/infer/backend_images": [
     "runtime.gpu_backend_by_node.node-a requires infer.backend_images.cpu"
   ],
@@ -269,10 +265,6 @@
   ],
   "/runtime/max_num_seqs": [
     "interaction.dispatch.active_generations must not exceed the model slots of the plane (runtime.max_num_seqs times infer.replicas)"
-  ],
-  "/runtime/speculative_config/num_speculative_tokens": [
-    "the server accepts 1.5",
-    "the server accepts true"
   ],
   "/runtime/workers": [
     "desired-state v2 infer.replicas requires runtime.workers to be divisible by replicas",
