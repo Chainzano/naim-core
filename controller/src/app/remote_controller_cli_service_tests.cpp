@@ -105,13 +105,13 @@ class Controller final {
   Controller() {
     // Before the body, because a request can have no body and no length.
     server_.set_pre_routing_handler([this](const auto& request, auto& response) {
-      const std::lock_guard lock(mutex_);
-      request_ = request.method + " " + request.target;
-      headers_ = request.headers;
-      response.status = status;
-      response.set_content(answer, "application/json");
+      if (request.get_header_value_u64("Content-Length") > 0) {
+        return httplib::Server::HandlerResponse::Unhandled;
+      }
+      Answer(request, response);
       return httplib::Server::HandlerResponse::Handled;
     });
+    server_.Post(".*", [this](const auto& request, auto& response) { Answer(request, response); });
     server_.set_keep_alive_max_count(1);
     port_ = server_.bind_to_any_port("127.0.0.1");
     thread_ = std::thread([this] { server_.listen_after_bind(); });
@@ -159,6 +159,17 @@ class Controller final {
   std::string answer = "{}";
 
  private:
+  void Answer(const httplib::Request& request, httplib::Response& response) {
+    const std::lock_guard lock(mutex_);
+    request_ = request.method + " " + request.target;
+    if (!request.body.empty()) {
+      request_ += " " + request.body;
+    }
+    headers_ = request.headers;
+    response.status = status;
+    response.set_content(answer, "application/json");
+  }
+
   httplib::Server server_;
   std::mutex mutex_;
   std::string request_;
@@ -185,15 +196,15 @@ const std::vector<Case>& Cases() {
       {{"show-hostd-hosts"}, "GET /api/v1/hostd/hosts?node="},
       {{"show-hostd-hosts", "--node", "n"}, "GET /api/v1/hostd/hosts?node=n"},
       {{"revoke-hostd", "--node", "n", "--message", "m"},
-       "POST /api/v1/hostd/hosts/n/revoke?message=m"},
+       R"(POST /api/v1/hostd/hosts/n/revoke {"message":"m"})"},
       {{"rotate-hostd-key", "--node", "n", "--public-key", "key"},
-       "POST /api/v1/hostd/hosts/n/rotate-key?public_key_base64=key&message="},
+       R"(POST /api/v1/hostd/hosts/n/rotate-key {"public_key_base64":"key"})"},
       {{"reset-hostd-onboarding", "--node", "n"},
-       "POST /api/v1/hostd/hosts/n/reset-onboarding?message="},
+       "POST /api/v1/hostd/hosts/n/reset-onboarding"},
       {{"set-hostd-storage-role", "--node", "n", "--status", "enabled"},
-       "POST /api/v1/hostd/hosts/n/storage-role?enabled=true&message="},
+       R"(POST /api/v1/hostd/hosts/n/storage-role {"enabled":true})"},
       {{"set-hostd-storage-role", "--node", "n", "--status", "disabled", "--message", "m"},
-       "POST /api/v1/hostd/hosts/n/storage-role?enabled=false&message=m"},
+       R"(POST /api/v1/hostd/hosts/n/storage-role {"enabled":false,"message":"m"})"},
       {{"show-host-assignments", "--node", "n"}, "GET /api/v1/host-assignments?node=n"},
       {{"show-host-observations"}, "GET /api/v1/host-observations?plane=&node=&stale_after="},
       {{"show-host-observations", "--plane", "p", "--node", "n", "--stale-after", "5"},
@@ -367,8 +378,11 @@ void TestValues(Controller& controller) {
   const auto result =
       controller.Run({"revoke-hostd", "--node", "a/b", "--message", "stop now & wait=1"});
   Expect(result.request ==
-             "POST /api/v1/hostd/hosts/a%2Fb/revoke?message=stop%20now%20%26%20wait%3D1",
+             R"(POST /api/v1/hostd/hosts/a%2Fb/revoke {"message":"stop now & wait=1"})",
          "the values are not encoded: " + result.request);
+  const auto events = controller.Run({"show-events", "--plane", "a b&c=1"});
+  Expect(events.request == "GET /api/v1/events?plane=a%20b%26c%3D1&node=&worker=&category=&limit=",
+         "the query is not encoded: " + events.request);
   Expect(controller.Run({"show-plane", "--plane", ""}).request.empty(),
          "the command sends an empty name");
 
@@ -400,7 +414,7 @@ void TestValues(Controller& controller) {
   command.join();
   Expect(once, "the key is read two times");
   const auto key = finished.get();
-  Expect(key.request.contains("public_key_base64=abc"), "the key is not read: " + key.request);
+  Expect(key.request.ends_with(R"({"public_key_base64":"abc"})"), "the key is not read: " + key.request);
 
   controller.answer = "[1]";
   for (const auto* command : {"list-planes", "show-state", "scheduler-tick"}) {

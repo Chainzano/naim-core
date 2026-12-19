@@ -25,6 +25,8 @@ struct RemoteCommand {
   // The fields of the query and the options that give their values. A missing
   // option gives an empty value, which the controller ignores.
   std::vector<std::pair<std::string, std::string>> query = {};
+  // As "query", but for the body. A missing option gives no field.
+  std::vector<std::pair<std::string, std::string>> body = {};
   // In the order of the checks.
   std::vector<std::string> required = {};
 };
