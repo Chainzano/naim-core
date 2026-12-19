@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
+#include <regex>
 #include <vector>
 
 namespace naim::hostd {
@@ -69,12 +71,27 @@ std::string HostdSelfUpdateSupport::BuildHelperContainerName(
   return name.empty() ? "naim-hostd-self-update" : name;
 }
 
+std::string HostdSelfUpdateSupport::ImageLineExpression(const std::string& program) {
+  return "^([[:space:]]*image:[[:space:]]*)([^[:space:]]+/)?" + program +
+         "(-[a-z]+)?(:[^[:space:]]+|@sha256:[a-f0-9]+)?[[:space:]]*$";
+}
+
+bool HostdSelfUpdateSupport::HasImage(const std::filesystem::path& compose_file,
+                                      const std::string& program) {
+  const std::regex expression(ImageLineExpression(program), std::regex::extended);
+  std::ifstream input(compose_file);
+  for (std::string line; std::getline(input, line);) {
+    if (std::regex_match(line, expression)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 HostdSelfUpdatePlan HostdSelfUpdateSupport::BuildPlan(
     const HostdSelfUpdateRequest& request) const {
   const std::string sed_expression =
-      "s#^([[:space:]]*image:[[:space:]]*)registry.example.org/naim/hostd"
-      "(:[^[:space:]]+|@sha256:[a-f0-9]+)?#\\1" +
-      request.hostd_image + "#";
+      "s#" + ImageLineExpression(request.program) + "#\\1" + request.image + "#";
 
   std::string script = "#!/usr/bin/env bash\n"
                        "set -euo pipefail\n";
@@ -84,11 +101,11 @@ HostdSelfUpdatePlan HostdSelfUpdateSupport::BuildPlan(
   }
   script += "sed -i -E " + command_support_.ShellQuote(sed_expression) + " " +
             command_support_.ShellQuote(PathString(request.compose_file)) + "\n"
-            "grep -F " + command_support_.ShellQuote("image: " + request.hostd_image) +
+            "grep -F " + command_support_.ShellQuote("image: " + request.image) +
             " " + command_support_.ShellQuote(PathString(request.compose_file)) +
             " >/dev/null\n"
             "sleep 2\n"
-            "docker image inspect " + command_support_.ShellQuote(request.hostd_image) +
+            "docker image inspect " + command_support_.ShellQuote(request.image) +
             " >/dev/null 2>&1 || docker compose -f " +
             command_support_.ShellQuote(PathString(request.compose_file)) +
             " pull naim-hostd\n"
@@ -128,7 +145,7 @@ HostdSelfUpdatePlan HostdSelfUpdateSupport::BuildPlan(
   for (const std::string& mount : mounts) {
     launch_command += " -v " + command_support_.ShellQuote(mount);
   }
-  launch_command += " " + command_support_.ShellQuote(request.hostd_image) +
+  launch_command += " " + command_support_.ShellQuote(request.image) +
                     " bash -lc " +
                     command_support_.ShellQuote(
                         "bash " + command_support_.ShellQuote(PathString(request.update_script)) +

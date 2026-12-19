@@ -3,6 +3,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -40,7 +41,7 @@ namespace naim::hostd {
 
 class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
  public:
-  HostdAppAssignmentSupport();
+  explicit HostdAppAssignmentSupport(std::string_view program);
 
   naim::DesiredState RebaseStateForRuntimeRoot(
       naim::DesiredState state,
@@ -192,6 +193,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
       int assignment_id, nlohmann::json report, int exit_code,
       const std::string& container_name = {}) const;
+  std::string program_;
   HostdDesiredStatePathSupport path_support_;
   HostdRuntimeTelemetrySupport runtime_telemetry_support_;
   HostdLocalStatePathSupport local_state_path_support_;

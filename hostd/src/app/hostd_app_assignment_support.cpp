@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "naim/core/node_program.h"
 #include "naim/host/app/hostd_training_artifact_publication.h"
 #include "naim/host/app/hostd_training_file_cache.h"
 #include "naim/host/app/hostd_training_gpu_lease.h"
@@ -85,8 +86,9 @@ std::filesystem::path ResolveHostdSelfUpdateComposeFile(
 
 }  // namespace
 
-HostdAppAssignmentSupport::HostdAppAssignmentSupport()
-    : path_support_(),
+HostdAppAssignmentSupport::HostdAppAssignmentSupport(const std::string_view program)
+    : program_(program),
+      path_support_(),
       runtime_telemetry_support_(),
       local_state_path_support_(),
       local_state_repository_(local_state_path_support_),
@@ -2362,9 +2364,12 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
   }
 
   const std::string release_tag = payload.value("release_tag", std::string{});
-  const std::string hostd_image = payload.value("hostd_image", std::string{});
-  if (release_tag.empty() || hostd_image.empty()) {
-    throw std::runtime_error("hostd-self-update payload must contain release_tag and hostd_image");
+  const std::string image_field =
+      program_ == naim::NodeProgram::kNaimCli ? "cli_image" : "hostd_image";
+  const std::string image = payload.value(image_field, std::string{});
+  if (release_tag.empty() || image.empty()) {
+    throw std::runtime_error("hostd-self-update: this node runs " + program_ +
+                             ", and the payload must contain release_tag and " + image_field);
   }
 
   const std::filesystem::path hostd_root =
@@ -2374,6 +2379,10 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
   }
   const std::filesystem::path compose_file =
       ResolveHostdSelfUpdateComposeFile(payload, hostd_compose_file, hostd_root);
+  if (!HostdSelfUpdateSupport::HasImage(compose_file, program_)) {
+    throw std::runtime_error("hostd-self-update: the compose file " + compose_file.string() +
+                             " has no image of " + program_);
+  }
 
   const std::filesystem::path registry_config_dir =
       payload.contains("registry_config_dir") && payload.at("registry_config_dir").is_string()
@@ -2383,7 +2392,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
   // it, or from the registry. The helper then pulls only a missing image.
   const HostdPeerImageSupport::Source peer_images{backend, node_name, state_root};
   compose_runtime_support_.EnsureImageAvailable(
-      hostd_image,
+      image,
       &peer_images,
       std::filesystem::exists(registry_config_dir / "config.json")
           ? std::optional<std::filesystem::path>(registry_config_dir)
@@ -2399,7 +2408,8 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
       HostdSelfUpdateRequest{
           release_tag,
           node_name,
-          hostd_image,
+          program_,
+          image,
           hostd_root,
           compose_file,
           registry_config_dir,
@@ -2424,7 +2434,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
           {"percent", 90},
           {"node_name", node_name},
           {"release_tag", release_tag},
-          {"hostd_image", hostd_image},
+          {image_field, image},
           {"compose_file_path", compose_file.string()},
           {"script_path", update_script.string()},
           {"log_path", update_log.string()},

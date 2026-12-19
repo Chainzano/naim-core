@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <stop_token>
 
+#include "naim/core/node_program.h"
 #include "naim/host/app/hostd_composition_root.h"
 #include "naim/host/app/hostd_host_state_restore_support.h"
 #include "naim/host/config/node_config_loader.h"
@@ -37,7 +38,7 @@ class NodeAgent final {
   NaimNodeConfig node_;
   // The assignment for an update of this program writes this file.
   std::filesystem::path update_marker_;
-  HostdCompositionRoot services_;
+  HostdCompositionRoot services_{naim::NodeProgram::kNaimCli};
 };
 
 }  // namespace naim::hostd

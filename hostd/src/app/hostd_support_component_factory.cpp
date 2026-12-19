@@ -6,16 +6,18 @@
 
 namespace naim::hostd {
 
-std::unique_ptr<HostdAppControllerSupport> HostdSupportComponentFactory::CreateBackendSupport() const {
-  return std::make_unique<HostdAppControllerSupport>();
+std::unique_ptr<HostdAppControllerSupport> HostdSupportComponentFactory::CreateBackendSupport(
+    const std::string_view program) const {
+  return std::make_unique<HostdAppControllerSupport>(program);
 }
 
 std::unique_ptr<HostdAppObservationSupport> HostdSupportComponentFactory::CreateObservationSupport() const {
   return std::make_unique<HostdAppObservationSupport>();
 }
 
-std::unique_ptr<HostdAppAssignmentSupport> HostdSupportComponentFactory::CreateAssignmentSupport() const {
-  return std::make_unique<HostdAppAssignmentSupport>();
+std::unique_ptr<HostdAppAssignmentSupport> HostdSupportComponentFactory::CreateAssignmentSupport(
+    const std::string_view program) const {
+  return std::make_unique<HostdAppAssignmentSupport>(program);
 }
 
 }  // namespace naim::hostd

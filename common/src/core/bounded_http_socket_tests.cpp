@@ -47,6 +47,34 @@ void TestCompleteRequest() {
   naim::platform::CloseSocket(sockets[1]);
 }
 
+void TestJsonDepthLimit() {
+  const auto read = [](const std::size_t levels) {
+    int sockets[2] = {-1, -1};
+    Require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+            "socketpair failed");
+    const std::string body =
+        std::string(levels, '[') + std::string(levels, ']');
+    const std::string request = "POST / HTTP/1.1\r\nContent-Length: " +
+                                std::to_string(body.size()) + "\r\n\r\n" +
+                                body;
+    Require(send(sockets[0], request.data(), request.size(), 0) ==
+                static_cast<ssize_t>(request.size()),
+            "request send failed");
+    const auto result = naim::core::ReadBoundedHttpRequest(
+        sockets[1], naim::core::BoundedHttpReadLimits{}, ExpectedBytes);
+    naim::platform::CloseSocket(sockets[0]);
+    naim::platform::CloseSocket(sockets[1]);
+    return result;
+  };
+  constexpr auto kMax = naim::JsonDepth::kMaxLevels;
+  Require(read(kMax).status == naim::core::BoundedHttpReadStatus::complete,
+          "a body at the depth limit was rejected");
+  const auto refused = read(kMax + 1);
+  Require(naim::core::BoundedHttpReadStatusCode(refused.status) == 400 &&
+              refused.request_data.empty() && !refused.message.empty(),
+          "a body above the depth limit was accepted");
+}
+
 void TestRequestLimit() {
   int sockets[2] = {-1, -1};
   Require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
@@ -162,6 +190,7 @@ int bounded_http_socket_tests() {
   TestConnectionLimiter();
 #if !defined(_WIN32)
   TestCompleteRequest();
+  TestJsonDepthLimit();
   TestRequestLimit();
   TestHeaderLimitWhenTerminatorArrivesInSameRead();
   TestRequestLengthOverflowIsRejected();

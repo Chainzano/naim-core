@@ -624,8 +624,39 @@ void TestReadyStatusExpiresAndFailsClosed() {
          "expired ready status must fail closed when the runtime is unreachable");
   const auto stored =
       naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
-  Expect(stored.has_value() && stored->status == "unavailable",
-         "failed live probe must persist unavailable status");
+  // The test has no token file of the service, as a local command. It did not
+  // ask the runtime, so it must not store a status.
+  Expect(stored.has_value() && stored->status == "ready",
+         "a check that cannot run must not change the stored status");
+}
+
+// The vault of a stopped plane gets no probe: the end of the assignment gives
+// the final status.
+void TestApplyResultGivesTheFinalStatus() {
+  const std::string db_path = MakeTempDbPath("apply-result");
+  const naim::controller::KnowledgeVaultServiceRepository repository;
+  auto record = BuildServiceRecord();
+  record.status = "starting";
+  repository.UpsertService(db_path, record);
+  const naim::controller::KnowledgeVaultService service;
+  naim::HostAssignment assignment;
+  assignment.node_name = record.node_name;
+  assignment.assignment_type = "knowledge-vault-apply";
+  assignment.desired_state_json = R"({"service_id": "kv_default"})";
+  const auto status_after = [&](naim::HostAssignmentStatus result) {
+    service.RecordApplyResult(db_path, assignment, result, "no image");
+    return repository.LoadService(db_path, "kv_default")->status;
+  };
+  Expect(status_after(naim::HostAssignmentStatus::Failed) == "unavailable",
+         "a failed update must not stay in the status starting");
+  Expect(repository.LoadService(db_path, "kv_default")->status_message == "no image",
+         "the record must have the cause");
+  assignment.node_name = "another-node";
+  Expect(status_after(naim::HostAssignmentStatus::Applied) == "unavailable",
+         "another node must not change the vault");
+  assignment.node_name = record.node_name;
+  Expect(status_after(naim::HostAssignmentStatus::Applied) == "ready",
+         "a completed update must not stay in an intermediate status");
 }
 
 void TestStatusReportsUnavailableWhenHostdIsStale() {
@@ -1426,6 +1457,7 @@ int knowledge_vault_service_tests() {
   TestReadyStatusUsesCacheWithoutExtraRequests();
   TestReadyStatusRefreshesIncompleteLineageMetadata();
   TestReadyStatusExpiresAndFailsClosed();
+  TestApplyResultGivesTheFinalStatus();
   TestStatusReportsUnavailableWhenHostdIsStale();
   TestProxyFailsFastWhenHostdIsStale();
   TestProxyTimeoutSupersedesQueuedAssignment();

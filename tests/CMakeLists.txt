@@ -340,6 +340,9 @@ if(NAIM_ENABLE_TESTS)
       add_test(NAME naim-cli-node COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_CURRENT_SOURCE_DIR}/naim_cli_node_tests.py" "$<TARGET_FILE:naim-cli>")
       set_tests_properties(naim-cli-node PROPERTIES TIMEOUT 180)
+      add_test(NAME node-record-script COMMAND "${Python3_EXECUTABLE}" -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/node_record_script_tests.py" "$<TARGET_FILE:naim-cli>")
+      set_tests_properties(node-record-script PROPERTIES TIMEOUT 180)
       add_test(NAME unicode-runtime-artifacts COMMAND "${Python3_EXECUTABLE}" -I
         "${CMAKE_CURRENT_SOURCE_DIR}/unicode_runtime_artifact_tests.py")
       set_tests_properties(unicode-runtime-artifacts PROPERTIES TIMEOUT 120)

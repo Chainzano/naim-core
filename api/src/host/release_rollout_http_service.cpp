@@ -5,6 +5,7 @@
 #include "naim/api/auth/administrator_request.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/control/host/managed_release_rollout.h"
+#include "naim/control/host/release_images.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -49,11 +50,11 @@ HttpResponse ReleaseRolloutHttpService::Start(const std::string& db_path,
     throw std::invalid_argument("message must be a string");
   }
   const auto& manifest = body.at("manifest");
-  ManagedReleaseRollout::CheckManifest(manifest);
+  const ReleaseImages images(manifest);
   // The record comes first: without it, no node gets an update.
   const auto& actor = administrator.actor();
   store.InsertAuthAuditEvent({0, "release.rollout", "requested", actor.user_id, "", actor.origin,
-                              json{{"release_tag", manifest.at("tag")}}.dump(), ""});
+                              json{{"release_tag", images.tag()}}.dump(), ""});
   return support_.build_json_response(
       202,
       ManagedReleaseRollout(db_path).Start(

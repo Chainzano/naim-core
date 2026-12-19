@@ -461,6 +461,8 @@ void TestManagedReleaseRolloutChecksTheManifest() {
         json{{"tag", 1}, {"images", images}}, json{{"tag", "r1"}},
         json{{"tag", "r1"}, {"images", json::object()}},
         json{{"tag", "r1"}, {"images", {{"hostd", 1}}}},
+        json{{"tag", "r1"}, {"images", {{"hostd", "hostd:1"}, {"naim-cli", ""}}}},
+        json{{"tag", "r1"}, {"images", {{"web-ui", "web-ui:1"}}}},
         json{{"tag", "r1"}, {"images", images}, {"gpu_backend", 1}}}) {
     bool refused = false;
     try {
@@ -550,6 +552,13 @@ void TestStartManagedReleaseRollout() {
       connected_a_payload.at("hostd_image").get<std::string>() ==
           "registry.example.org/naim/hostd@sha256:deadbeef",
       "hostd image mismatch");
+
+  Expect(payload.at("skipped_nodes") == json::array({{{"node_name", "disconnected-c"},
+                                                      {"program", "hostd"},
+                                                      {"gpu_backend", "cuda"},
+                                                      {"reason", "node_not_connected"}}}),
+         "the answer must name the node that is not connected");
+  Expect(payload.at("skipped_knowledge_vault_services").empty(), "no vault is skipped");
 
   const auto disconnected_assignments =
       store.LoadHostAssignments("disconnected-c", naim::HostAssignmentStatus::Pending);
@@ -720,6 +729,92 @@ void TestManagedReleaseRolloutPerBackend() {
   fs::remove_all(manifest_path.parent_path());
 }
 
+// A node gets the image of the program that it runs.
+void TestManagedReleaseRolloutPerProgram() {
+  const std::string db_path = MakeTempDbPath("managed-release-rollout-program");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  for (const std::string name : {"old-a", "cli-b"}) {
+    SeedHost(store, name, "/srv/" + name);
+  }
+  auto host = *store.LoadRegisteredHost("cli-b");
+  host.capabilities_json = json{{"program", "naim-cli"}}.dump();
+  store.UpsertRegisteredHost(host);
+  const auto start = [&](const json& images) {
+    return ManagedReleaseRollout(db_path).Start({{"tag", "r1"}, {"images", images}}, "test",
+                                                std::nullopt);
+  };
+  const auto skipped = [](const std::string& node, const std::string& program) {
+    return json::array({{{"node_name", node},
+                         {"program", program},
+                         {"gpu_backend", "cuda"},
+                         {"reason", "no_image"}}});
+  };
+
+  auto answer = start({{"hostd", "hostd:1"}});
+  Expect(answer.at("targeted_nodes") == json::array({"old-a"}) &&
+             answer.at("skipped_nodes") == skipped("cli-b", "naim-cli") &&
+             answer.at("hostd_image") == "hostd:1" && !answer.contains("cli_image"),
+         "a release with hostd only: " + answer.dump());
+  answer = start({{"naim-cli", "naim-cli:1"}});
+  Expect(answer.at("targeted_nodes") == json::array({"cli-b"}) &&
+             answer.at("skipped_nodes") == skipped("old-a", "hostd"),
+         "a release with naim-cli only: " + answer.dump());
+  answer = start({{"naim-cli", "naim-cli:2"}, {"hostd", "hostd:2"}});
+  Expect(answer.at("targeted_count") == 2 && answer.at("skipped_nodes").empty(),
+         "a release with both programs: " + answer.dump());
+  for (const std::string name : {"old-a", "cli-b"}) {
+    const auto pending = store.LoadHostAssignments(name, naim::HostAssignmentStatus::Pending);
+    Expect(pending.size() == 1, "the new release must replace the queued update");
+    const auto payload = json::parse(pending.front().desired_state_json);
+    Expect(payload.at("hostd_image") == "hostd:2" && payload.at("cli_image") == "naim-cli:2",
+           "wrong images for the node " + name);
+  }
+  answer = start({{"knowledge-runtime", "knowledge:1"}});
+  Expect(answer.at("targeted_nodes").empty() && answer.at("skipped_nodes").empty(),
+         "a release of the Knowledge Vault does not concern the programs of the nodes");
+}
+
+// Each vault gets the image, and the answer names each vault that does not.
+void TestManagedReleaseRolloutOfKnowledgeVaults() {
+  const std::string db_path = MakeTempDbPath("managed-release-rollout-vaults");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  SeedHost(store, "on", "/srv/on");
+  SeedHost(store, "off", "/srv/off");
+  auto off = *store.LoadRegisteredHost("off");
+  off.session_state = "disconnected";
+  store.UpsertRegisteredHost(off);
+  const naim::controller::KnowledgeVaultServiceRepository repository;
+  for (const auto& [id, node] : {std::pair<std::string, std::string>{"kv_a", "on"},
+                                 {"kv_b", "on"}, {"kv_c", "off"}, {"kv_d", "gone"}, {"kv_e", ""}}) {
+    naim::controller::KnowledgeVaultServiceRecord vault;
+    vault.service_id = id;
+    vault.node_name = node;
+    vault.image = "knowledge:0";
+    vault.status = "ready";
+    repository.UpsertService(db_path, vault);
+  }
+  const auto answer = ManagedReleaseRollout(db_path).Start(
+      {{"tag", "r1"}, {"images", {{"knowledge-runtime", "knowledge:1"}}}}, "test", std::nullopt);
+  Expect(answer.at("knowledge_vault_apply_count") == 2, "two vaults must get the image");
+  for (const std::string id : {"kv_a", "kv_b"}) {
+    Expect(repository.LoadService(db_path, id)->image == "knowledge:1", "wrong image of " + id);
+  }
+  const auto skipped = [](const std::string& id, const std::string& node,
+                          const std::string& reason) {
+    return json{{"service_id", id}, {"node_name", node}, {"reason", reason}};
+  };
+  Expect(answer.at("skipped_knowledge_vault_services") ==
+             json::array({skipped("kv_c", "off", "node_not_connected"),
+                          skipped("kv_d", "gone", "node_not_registered"),
+                          skipped("kv_e", "", "node_not_registered")}),
+         "the answer must name each skipped vault: " + answer.dump());
+  const auto offline = repository.LoadService(db_path, "kv_c");
+  Expect(offline->image == "knowledge:0" && offline->status == "ready",
+         "the record of a skipped vault must not change");
+}
+
 int host_registry_service_tests() {
   TestCurrentStorageRootOverridesRegistration();
   TestPayloadShowsLinkAddress();
@@ -735,6 +830,8 @@ int host_registry_service_tests() {
   TestResetOnboardingRejectsActiveAssignments();
   TestManagedReleaseRolloutChecksTheManifest();
   TestStartManagedReleaseRollout();
+  TestManagedReleaseRolloutPerProgram();
+  TestManagedReleaseRolloutOfKnowledgeVaults();
   TestManagedReleaseRolloutPerBackend();
   std::cout << "host registry service tests passed\n";
   return 0;
