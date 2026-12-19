@@ -20,4 +20,12 @@ ClientResponse Client::Call(const ClientRequest& request) const {
   return transport_.Send(call, credentials_);
 }
 
+ClientResponse Client::Stream(const ClientRequest& request, EventHandler& handler) const {
+  const auto call = RequestBuilder::Build(request);
+  if (!operations::OperationRegistry::Find(request.operation)->stream) {
+    throw ClientRequestError(request.operation + ": the answer is not a stream of events.");
+  }
+  return transport_.Stream(call, credentials_, handler);
+}
+
 }  // namespace naim::client

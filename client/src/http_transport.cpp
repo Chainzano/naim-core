@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -14,6 +15,14 @@
 
 namespace naim::client {
 
+namespace {
+
+constexpr std::string_view kEventStream = "text/event-stream";
+// CheckProgress has the same types without the header of libcurl.
+static_assert(sizeof(curl_off_t) == sizeof(std::int64_t));
+
+}  // namespace
+
 HttpTransport::HttpTransport(ControllerAddress address, ClientOptions options)
     : address_(std::move(address)), options_(std::move(options)) {
   Initialize();
@@ -21,10 +30,26 @@ HttpTransport::HttpTransport(ControllerAddress address, ClientOptions options)
 
 ClientResponse HttpTransport::Send(const HttpCall& call,
                                    const ClientCredentials& credentials) const {
+  return Perform(call, credentials, {.limit = options_.max_response_bytes});
+}
+
+ClientResponse HttpTransport::Stream(const HttpCall& call, const ClientCredentials& credentials,
+                                     EventHandler& handler) const {
+  return Perform(call, credentials,
+                 {.limit = options_.max_response_bytes,
+                  .handler = &handler,
+                  .idle_timeout = options_.stream_idle_timeout});
+}
+
+ClientResponse HttpTransport::Perform(const HttpCall& call, const ClientCredentials& credentials,
+                                      Transfer transfer) const {
   const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
                                                                  curl_easy_cleanup);
   // Without "Expect:" libcurl waits before it sends a large body.
-  std::vector<std::string> lines{"Accept: application/json", "Expect:"};
+  const bool stream = transfer.handler != nullptr;
+  std::vector<std::string> lines{
+      stream ? "Accept: text/event-stream, application/json" : "Accept: application/json",
+      "Expect:"};
   if (call.method != "GET") {
     // Some routes need this type also for a request without a body.
     lines.push_back("Content-Type: application/json");
@@ -45,7 +70,6 @@ ClientResponse HttpTransport::Send(const HttpCall& call,
     }
   }
 
-  Transfer transfer{.response = {}, .limit = options_.max_response_bytes};
   const auto set = [&](CURLoption option, auto value) {
     ready = ready && curl_easy_setopt(curl.get(), option, value) == CURLE_OK;
   };
@@ -64,7 +88,13 @@ ClientResponse HttpTransport::Send(const HttpCall& call,
   // Finds a controller that is gone while the client waits without a limit.
   set(CURLOPT_TCP_KEEPALIVE, 1L);
   set(CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(options_.connect_timeout.count()));
-  set(CURLOPT_TIMEOUT_MS, static_cast<long>(options_.timeout.count()));
+  if (stream) {
+    set(CURLOPT_NOPROGRESS, 0L);
+    set(CURLOPT_XFERINFOFUNCTION, &CheckProgress);
+    set(CURLOPT_XFERINFODATA, static_cast<void*>(&transfer));
+  } else {
+    set(CURLOPT_TIMEOUT_MS, static_cast<long>(options_.timeout.count()));
+  }
   set(CURLOPT_HTTPHEADER, headers.get());
   if (call.method == "GET") {
     set(CURLOPT_HTTPGET, 1L);
@@ -85,21 +115,22 @@ ClientResponse HttpTransport::Send(const HttpCall& call,
   }
 
   const auto result = curl_easy_perform(curl.get());
-  if (transfer.too_large) {
-    throw ClientTransportError("The answer of the controller is larger than the limit.");
+  if (transfer.error) {
+    std::rethrow_exception(transfer.error);
   }
-  if (result != CURLE_OK) {
+  if (result != CURLE_OK && !transfer.ended) {
     throw ClientTransportError(std::string("The controller gave no complete answer: ") +
                                curl_easy_strerror(result) + ".");
   }
-  long status = 0;
-  curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
+  if (transfer.events && !transfer.ended && !transfer.events->Complete()) {
+    throw ClientTransportError("The stream of the controller ended in the middle of an event.");
+  }
+  const auto status = transfer.response.status;
   if (status >= 300 && status < 400 && status != 304) {
     throw ClientTransportError("The controller address gives a redirect (HTTP status " +
                                std::to_string(status) +
                                "). The client does not follow it. Use the final address.");
   }
-  transfer.response.status = static_cast<int>(status);
   return std::move(transfer.response);
 }
 
@@ -114,12 +145,16 @@ void HttpTransport::Initialize() {
 
 std::size_t HttpTransport::ReceiveHeader(char* bytes, std::size_t size, std::size_t count,
                                          void* data) {
-  auto& headers = static_cast<Transfer*>(data)->response.headers;
+  auto& transfer = *static_cast<Transfer*>(data);
+  auto& response = transfer.response;
   const std::string_view line(bytes, size * count);
   try {
+    transfer.last_byte = std::chrono::steady_clock::now();
     if (line.starts_with("HTTP/")) {
       // The headers before were those of an interim answer.
-      headers.clear();
+      response.headers.clear();
+      const auto status = line.substr(std::min(line.find(' '), line.size()));
+      response.status = std::atoi(std::string(status).c_str());
     } else if (const auto colon = line.find(':'); colon != std::string_view::npos) {
       std::string name(line.substr(0, colon));
       std::ranges::transform(name, name.begin(), [](const unsigned char letter) {
@@ -127,9 +162,17 @@ std::size_t HttpTransport::ReceiveHeader(char* bytes, std::size_t size, std::siz
       });
       const auto first = line.find_first_not_of(" \t", colon + 1);
       const auto last = line.find_last_not_of(" \t\r\n");
-      headers[name] = first <= last ? line.substr(first, last - first + 1) : "";
+      response.headers[name] = first <= last ? line.substr(first, last - first + 1) : "";
+    } else if (transfer.handler != nullptr && response.Succeeded() && !transfer.events) {
+      // The empty line after the headers.
+      const auto type = response.headers.find("content-type");
+      if (type != response.headers.end() &&
+          curl_strnequal(type->second.c_str(), kEventStream.data(), kEventStream.size()) != 0) {
+        transfer.events.emplace(*transfer.handler, transfer.limit);
+      }
     }
-  } catch (const std::exception&) {
+  } catch (...) {
+    transfer.error = std::current_exception();
     return 0;
   }
   return line.size();
@@ -138,17 +181,46 @@ std::size_t HttpTransport::ReceiveHeader(char* bytes, std::size_t size, std::siz
 std::size_t HttpTransport::ReceiveBody(char* bytes, std::size_t size, std::size_t count,
                                        void* data) {
   auto& transfer = *static_cast<Transfer*>(data);
-  const auto length = size * count;
-  if (length > transfer.limit - transfer.response.body.size()) {
-    transfer.too_large = true;
-    return 0;
+  const std::string_view part(bytes, size * count);
+  try {
+    if (transfer.events) {
+      transfer.ended = !transfer.events->Read(part);
+      // The time of the handler is not a silence of the controller.
+      transfer.last_byte = std::chrono::steady_clock::now();
+      return transfer.ended ? CURL_WRITEFUNC_ERROR : part.size();
+    }
+    if (part.size() > transfer.limit - transfer.response.body.size()) {
+      throw ClientTransportError("The answer of the controller is larger than the limit.");
+    }
+    transfer.response.body.append(part);
+    transfer.last_byte = std::chrono::steady_clock::now();
+  } catch (...) {
+    transfer.error = std::current_exception();
+    return CURL_WRITEFUNC_ERROR;
+  }
+  return part.size();
+}
+
+int HttpTransport::CheckProgress(void* data, std::int64_t, std::int64_t, std::int64_t,
+                                 std::int64_t) {
+  auto& transfer = *static_cast<Transfer*>(data);
+  // libcurl calls this function also after the end and after an error.
+  if (transfer.ended || transfer.error) {
+    return 1;
   }
   try {
-    transfer.response.body.append(bytes, length);
-  } catch (const std::exception&) {
-    return 0;
+    const auto start = std::chrono::steady_clock::now();
+    const auto idle = start - transfer.last_byte;
+    transfer.ended = !transfer.handler->KeepWaiting();
+    // As in ReceiveBody: without the time of the handler.
+    transfer.last_byte += std::chrono::steady_clock::now() - start;
+    if (!transfer.ended && transfer.idle_timeout.count() > 0 && idle > transfer.idle_timeout) {
+      throw ClientTransportError("The controller sent nothing during the time limit.");
+    }
+  } catch (...) {
+    transfer.error = std::current_exception();
   }
-  return length;
+  return transfer.ended || transfer.error ? 1 : 0;
 }
 
 }  // namespace naim::client
