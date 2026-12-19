@@ -87,6 +87,7 @@ std::vector<Operation> AccessOperations::List() {
        .description = "Create a login link.",
        .apply = true,
        .body = true,
+       .body_required = false,
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "access.login-links.revoke",
        .module = "access",

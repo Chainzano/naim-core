@@ -128,7 +128,6 @@ std::vector<Operation> KeyOperations::List() {
        .path = "/api/v1/mcp/keys/{id}/revoke",
        .description = "Revoke an MCP key.",
        .apply = true,
-       .body = true,
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "keys.conversations.read",
        .module = "keys",

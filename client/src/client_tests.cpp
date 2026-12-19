@@ -179,7 +179,7 @@ void TestEachOperation() {
       request.arguments[name] = "value-" + name;
       path.replace(path.find("{" + pattern + "}"), pattern.size() + 2, "value-" + name);
     }
-    if (operation.body || forwarded) {
+    if (operation.body) {
       request.body = Body(operation);
     }
     if (operation.stream) {

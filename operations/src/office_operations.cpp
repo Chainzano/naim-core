@@ -20,6 +20,8 @@ std::vector<Operation> OfficeOperations::List() {
        .path = "/api/v1/planes/{id}/office/{path*}",
        .description = "Send a request to the office of a plane.",
        .apply = true,
+       .body = true,
+       .body_required = false,
        .scopes = {"plane:access", "agents:invoke"},
        .mcp_exclusion = McpExclusion::kForwarded},
       {.name = "office.policy.allow.add",

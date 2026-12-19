@@ -47,8 +47,7 @@ void TestRequests() {
              account.body == R"({"expected_sessions":2})",
          "wrong request: " + account.target);
 
-  // The server takes a list here. The other operation has an optional body, and
-  // the registry does not name it.
+  // The server takes a list here.
   const auto executors = RequestBuilder::Build(
       {.operation = "delegation.executors.set", .body = json::array({1, 2})});
   Expect(executors.body == "[1,2]", "wrong body of a list");

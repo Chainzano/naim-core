@@ -145,6 +145,13 @@ std::vector<Operation> SkillOperations::List() {
        .description = "Check and test a draft version. Passed: it becomes the current version. "
                       "Failed: rejected with problems.",
        .apply = true,
+       .body = true,
+       .body_required = false,
+       .fields = {{.name = "plane",
+                   .type = "string",
+                   .help = "Use the skill runner of this plane. Default: the skill runner of the "
+                           "controller.",
+                   .required = false}},
        .scopes = {"skills:write"}},
       {.name = "skills.version.revoke",
        .module = "skills",

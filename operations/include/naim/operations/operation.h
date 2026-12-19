@@ -25,6 +25,8 @@ struct Operation {
   // false: the operation only reads.
   bool apply = false;
   bool body = false;
+  // false: the operation also works without its body.
+  bool body_required = true;
   // The smallest revision that the body can name. Empty: the body has no
   // revision.
   std::optional<int> revision = std::nullopt;

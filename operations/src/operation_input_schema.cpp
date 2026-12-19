@@ -17,7 +17,9 @@ nlohmann::json OperationInputSchema::Of(const Operation& operation) {
   }
   if (operation.body) {
     properties["body"] = Body(operation);
-    required.push_back("body");
+    if (operation.body_required) {
+      required.push_back("body");
+    }
   }
   properties["query"] = {
       {"type", "object"},
