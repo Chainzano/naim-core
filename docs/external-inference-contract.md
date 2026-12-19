@@ -624,6 +624,16 @@ data of one owner (subject memory, skill data).
 - `client-sync/export` on the path of a plane, for each caller that is not an administrator
   session: the records of the plane, its `selected_knowledge_ids` and the records without a plane.
   The cursors are opaque and are valid for one plane.
+- `client-sync/push` on the path of a plane, for each caller that is not an administrator session:
+  the plane changes its records and the records without a plane. Its selected records of other
+  planes are read only, and private owner data is closed. The plane changes a relation if it can
+  change the block `from_block_id` and can read the block `to_block_id`. A block that does not exist
+  refuses nothing. A delete of a block deletes its relations, so a block without a plane stays if it
+  has a relation that the plane cannot change, and each block stays if it has a private relation. A
+  stored record keeps its owner plane, and a new record can have only the plane of the path or no
+  plane. A refused write is an item of `conflicts` with the reason `write_refused` and without
+  `remote_payload`. The other writes of the batch are processed. The knowledge runtime applies the
+  limit: an earlier runtime ignores it.
 - Only the exact form of a Knowledge Vault path is accepted, with and without a plane. Another form
   gives 404.
 

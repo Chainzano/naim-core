@@ -564,6 +564,11 @@ std::vector<Step> KnowledgeSteps() {
       {"plane export empty body", "writer", "POST", plane + "/client-sync/export", ""},
       {"plane export viewer", "viewer", "POST", plane + "/client-sync/export",
        R"({"plane_only":false})"},
+      {"plane push operator", "admin", "POST", plane + "/client-sync/push", R"({"writes":[]})"},
+      {"plane push", "writer", "POST", plane + "/client-sync/push",
+       R"({"writes":[],"plane_only":false,"plane_id":"beta","selected_knowledge_ids":["other"]})"},
+      {"plane push viewer", "viewer", "POST", plane + "/client-sync/push",
+       R"({"writes":[],"plane_only":false})"},
       {"subject export", "subject", "POST", plane + "/client-sync/export", SyncBody()},
       {"subject push", "subject", "POST", plane + "/client-sync/push", SyncBody()},
       {"subject export identity changed", "subject", "POST", plane + "/client-sync/export",
@@ -623,10 +628,12 @@ void CheckHeaders(const json& records) {
   const std::set<std::string> operator_sync{"knowledge export operator",
                                             "knowledge push operator",
                                             "plane export operator", "plane export",
-                                            "plane export empty body", "plane export viewer"};
+                                            "plane export empty body", "plane export viewer",
+                                            "plane push operator", "plane push",
+                                            "plane push viewer"};
   int memory_requests = 0;
   int sync_requests = 0;
-  int plane_exports = 0;
+  int plane_syncs = 0;
   for (const auto& record : records) {
     const auto step = record.at("step").get<std::string>();
     for (const auto& request : record.at("upstream")) {
@@ -656,10 +663,10 @@ void CheckHeaders(const json& records) {
                    access.at("plane_id") == "alpha",
                step + ": the sync context is the checked subject");
       }
-      if (request.at("path") == "/v1/client-sync/export" && step.starts_with("plane export")) {
-        ++plane_exports;
-        Expect(request.at("body").value("plane_only", false) == (step != "plane export operator"),
-               step + ": only the export of an administrator has all planes");
+      if (step.starts_with("plane export") || step.starts_with("plane push")) {
+        ++plane_syncs;
+        Expect(request.at("body").value("plane_only", false) == !step.ends_with("operator"),
+               step + ": only the client sync of an administrator has all planes");
         Expect(request.at("body").at("plane_id") == "alpha" &&
                    request.at("body").at("selected_knowledge_ids") ==
                        json::array({"knowledge.alpha"}),
@@ -671,7 +678,7 @@ void CheckHeaders(const json& records) {
       }
     }
   }
-  Expect(memory_requests == 5 && sync_requests == 2 && plane_exports == 4,
+  Expect(memory_requests == 5 && sync_requests == 2 && plane_syncs == 7,
          "each owner step and each subject sync step must reach the runtime");
 }
 
