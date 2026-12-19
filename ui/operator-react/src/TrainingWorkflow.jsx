@@ -3,7 +3,7 @@ import TrainingRecoverySource, { TrainingExecutorVersion, TrainingAttemptSource,
 import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
-import { cudaTrainingNodes } from "./trainingNodeResources.js";
+import { cudaTrainingNodes, trainingNodeName } from "./trainingNodeResources.js";
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./trainingWorkflow.css";
@@ -23,6 +23,7 @@ import { WorkflowFieldType, WorkflowLegend, WorkflowStatus, WorkflowType } from 
 
 export { workflowOutputs } from "./trainingWorkflowTypes.js";
 
+const GPU_NODES_RETRY_MS = 15000;
 const TrainingPlanGenerator = React.lazy(() => import("./TrainingPlanGenerator.jsx"));
 const ExecutorParameters = React.lazy(() => import("./ExecutorParameters.jsx"));
 
@@ -120,6 +121,7 @@ function WorkflowNode({ data, selected, isConnectable }) {
   </div>;
 }
 const nodeTypes = { workflow: WorkflowNode };
+const emptyWorkflow = { name: "New experiment", gpu_budget_hours: 0, graph: { nodes: [], edges: [] } };
 
 export function arrangeWorkflow(graph, measuredNodes = []) {
   const heights = new Map(measuredNodes.map(node => [node.id, node.measured?.height]));
@@ -132,19 +134,6 @@ export function arrangeWorkflow(graph, measuredNodes = []) {
   }
   const rows = new Map();
   return { ...graph, nodes: graph.nodes.map((node) => { const column = depth.get(node.id) || 0; const y = rows.get(column) || 0; rows.set(column, y + (heights.get(node.id) || 232) + 48); return { ...node, position: { x: column * 330, y } }; }) };
-}
-
-export function workflowTemplate(kind, definitions) {
-  if (kind === "empty") return { nodes: [], edges: [] };
-  const create = (id, type, values = {}) => ({ id, type, version: 1, settings: { ...Object.fromEntries(definitions.find((b) => b.type === type).fields.map((f) => [f.key, copy(f.default)])), ...values }, position: { x: 0, y: 0 } });
-  const edge = (source, target, targetHandle) => ({ id: `${source}-${target}-${targetHandle}`, source, target, targetHandle, sourceHandle: "output" });
-  const nodes = [create("model", "model"), create("dataset", "dataset"), create("inputs", "verify"), create("training", "train", { method: kind === "speech" ? "ctc_head" : "sft_lora" })];
-  const edges = [edge("model", "training", "model"), edge("dataset", "inputs", "dataset"), edge("inputs", "training", "dataset")];
-  if (kind === "speech") {
-    nodes.push(create("evaluation", "evaluate"), create("save", "publish"));
-    edges.push(edge("training", "evaluation", "model"), edge("inputs", "evaluation", "dataset"), edge("training", "save", "model"), edge("evaluation", "save", "check"));
-  } else { nodes.push(create("evaluation", "evaluate", { method: "sft_evaluate" }), create("save", "publish")); edges.push(edge("training", "evaluation", "model"), edge("inputs", "evaluation", "dataset"), edge("training", "save", "model"), edge("evaluation", "save", "check")); }
-  return arrangeWorkflow({ nodes, edges });
 }
 
 function WorkflowActivity({ jobId, fetchJson, path }) {
@@ -210,7 +199,7 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
   const fieldId = key => `${instanceId}-${key}`;
   const navigate = useNavigate();
   const [resources, setResources] = useState({ datasets: [], models: [] });
-  const [definitions, setDefinitions] = useState(() => initialRun?.catalogue?.blocks || []); const [draft, setDraft] = useState(() => initialRun ? { graph: initialRun.graph, output_name: initialRun.output_name } : null); const [drafts, setDrafts] = useState([]);
+  const [definitions, setDefinitions] = useState(() => initialRun?.catalogue?.blocks || []); const [templates, setTemplates] = useState([]); const [draft, setDraft] = useState(() => initialRun ? { graph: initialRun.graph, output_name: initialRun.output_name } : null); const [drafts, setDrafts] = useState([]);
   const [followActive, setFollowActive] = useState(true);
   const [updatePendingRuntime, setUpdatePendingRuntime] = useState(false);
   const [updatePendingExecutor, setUpdatePendingExecutor] = useState(false);
@@ -270,6 +259,9 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
   const savedCurrent = graph.nodes.find((node) => node.id === selected);
   const currentStage = run?.stages?.find((stage) => stage.key === selected);
   const canRecover = canControl && !currentStage?.recovery_pending && ["failed", "stopped", "awaiting_budget"].includes(currentStage?.status);
+  // A run that cannot change does not load the resources, and it shows each node.
+  const needsResources = !runId || canRecover;
+  const gpuNodes = readOnly && !canRecover ? nodes.map(trainingNodeName) : resources.gpu_nodes;
   const searched = graph.edges.some(edge => edge.target === selected && edge.targetHandle === "parameters");
   const recoverySource = currentStage?.recovery_options?.find(option => option.compatible &&
     recoverySourceKey(option) === recoverySources[selected]);
@@ -292,22 +284,26 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
     const controller = new AbortController();
     const load = (endpoint, apply) => fetchJson(path(endpoint), { signal: controller.signal })
       .then(value => { if (active) apply(value); }).catch(e => { if (active) setError(e.message); });
-    if (!runId || !initialRun?.catalogue?.blocks) void load("blocks", value => setDefinitions(value.blocks));
+    if (!runId || !initialRun?.catalogue?.blocks) void load("blocks", value => { setDefinitions(value.blocks); setTemplates(value.templates || []); });
     if (!runId) {
       void load("drafts", value => setDrafts(value.drafts || []));
-      void load("resources", value => setResources({ datasets: [], models: [], artifacts: [], ...value }));
     }
     return () => { active = false; controller.abort(); alive.current = false; clearTimeout(timer.current); if (latest.current && savedEdit.current !== edits.current) void flush().catch(() => {}); };
   }, [fetchJson, path, runId]);
   useEffect(() => {
-    if (!runId || !canRecover) return;
+    if (!needsResources) return;
     let active = true;
+    let timer;
     const controller = new AbortController();
-    fetchJson(path("resources"), { signal: controller.signal }).then(value => {
+    // A node can report its GPUs later, so an empty list is read again.
+    const read = showError => fetchJson(path("resources"), { signal: controller.signal }).then(value => {
       if (active) setResources({ datasets: [], models: [], artifacts: [], ...value });
-    }).catch(e => { if (active) setError(e.message); });
-    return () => { active = false; controller.abort(); };
-  }, [runId, canRecover, fetchJson, path]);
+      return value.gpu_nodes?.length > 0;
+    }).catch(e => { if (active) showError?.(e.message); return false; })
+      .then(hasGpuNodes => { if (active && !hasGpuNodes) timer = setTimeout(read, GPU_NODES_RETRY_MS); });
+    void read(setError);
+    return () => { active = false; controller.abort(); clearTimeout(timer); };
+  }, [needsResources, fetchJson, path]);
   useEffect(() => {
     if (!runId) return;
     let active = true;
@@ -354,7 +350,7 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
   function update(values) { const value = { ...latest.current, ...values }; latest.current = value; edits.current++; setDraft(value); setSaveState("Unsaved changes"); setValidation(null); setEstimate(null); clearTimeout(timer.current); timer.current = setTimeout(() => flush().catch((e) => setError(e.message)), 600); }
   function changeGraph(value, remember = true) { if (readOnly) return; if (remember) { setPast((items) => [...items.slice(-39), copy(graph)]); setFuture([]); } update({ graph: value }); }
   async function act(action) { setBusy(true); setError(""); try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); } }
-  async function create(kind) { await flush(); const response = await fetchJson(path("drafts"), send("POST", { output_name: kind === "empty" ? "New experiment" : kind === "speech" ? "Speech training" : "LoRA training", gpu_budget_hours: kind === "empty" ? 0 : 2, graph: workflowTemplate(kind, definitions) })); accept(response.draft); setDrafts((items) => [response.draft, ...items]); }
+  async function create(template) { await flush(); const response = await fetchJson(path("drafts"), send("POST", { output_name: template.name, gpu_budget_hours: template.gpu_budget_hours, graph: template.graph })); accept(response.draft); setDrafts((items) => [response.draft, ...items]); }
   function connect(connection) {
     const source = graph.nodes.find((node) => node.id === connection.source); const target = graph.nodes.find((node) => node.id === connection.target);
     const port = byType.get(target?.type)?.inputs.find((item) => item.key === connection.targetHandle);
@@ -432,7 +428,7 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
   function fieldControl(field) {
     const value = current.settings?.[field.key] ?? field.default; const id = fieldId(`wf-${current.id}-${field.key}`); const props = { id, className: "text-input", value, disabled: busy || (readOnly && !canRecover), onChange: (event) => settings({ [field.key]: field.type === "number" ? (event.target.value === "" ? "" : Number(event.target.value)) : event.target.value }) };
     let control;
-    if (field.type === "schema") control = <React.Suspense fallback={<p role="status">Loading operation settings…</p>}><ExecutorParameters key={id} id={id} schema={{ ...withResources(field.schema, nodes, resources, { ...current.settings, ...value }, observations), title: field.label, description: field.help || field.schema.description }} value={value} disabled={busy || (readOnly && !canRecover) || completeState} Help={FieldHelp} onChange={next => settings({ [field.key]: next })}
+    if (field.type === "schema") control = <React.Suspense fallback={<p role="status">Loading operation settings…</p>}><ExecutorParameters key={id} id={id} schema={{ ...withResources(field.schema, nodes, { ...resources, gpu_nodes: gpuNodes }, { ...current.settings, ...value }), title: field.label, description: field.help || field.schema.description }} value={value} disabled={busy || (readOnly && !canRecover) || completeState} Help={FieldHelp} onChange={next => settings({ [field.key]: next })}
       formContext={{ fetchJson, path, storageNode:current.settings.node_name, credentialProfiles:resources.credential_profiles, sourceType:value?.source_type || field.schema.properties?.source_type?.default }}
       uiSchema={{ ...(value?.source_type === "storage" && field.schema.properties?.source ? { source:{ "ui:widget":"TrainingStorageSource" } } : {}),
         ...(field.schema.properties?.credential_profile ? {credential_profile:{"ui:widget":"TrainingCredentialSelect"}} : {}) }} /></React.Suspense>;
@@ -446,7 +442,7 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
     } else if (field.type === "node") {
       const needsGpu = definition.fields.some(item => item.type === "gpus");
       const remote = definition.controller_check;
-      const choices = remote ? remote.nodes.filter(node => node.session_state === "connected").map(node => ({ value: node.node_name, label: `${remote.name} · ${node.node_name}` })) : needsGpu ? cudaTrainingNodes(nodes, observations) : nodes;
+      const choices = remote ? remote.nodes.filter(node => node.session_state === "connected").map(node => ({ value: node.node_name, label: `${remote.name} · ${node.node_name}` })) : needsGpu ? cudaTrainingNodes(nodes, gpuNodes) : nodes;
       const unavailable = value && !choices.some(node => (node.value || node.node_name) === value);
       control = <><select {...props}><option value="">{needsGpu ? "Select a CUDA node" : "Select a node"}</option>{unavailable && <option value={value} disabled>{value} · {needsGpu ? "CUDA telemetry unavailable" : "unavailable"}</option>}{choices.map(node => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name || node.value}</option>)}</select>{needsGpu && !choices.length && <p className="list-detail">No registered node reports CUDA GPUs. Check its connection and GPU telemetry.</p>}</>;
     }
@@ -496,8 +492,8 @@ export default function TrainingWorkflow({ canManage = true, canControl = canMan
     {error && <div className="error-banner" role="alert">{error}<button type="button" className="ghost-button" onClick={() => setError("")}>Dismiss</button></div>}
     {runId && !run && <p role="status">Loading run workflow…</p>}
     {!draft && !runId && drafts.length > 0 && <div className="wf-field"><label htmlFor={fieldId("wf-open-draft")}>Open a saved draft</label><select id={fieldId("wf-open-draft")} className="text-input" defaultValue="" onChange={event => act(async () => accept((await fetchJson(path(`drafts/${event.target.value}`))).draft))}><option value="">Choose a draft</option>{drafts.map(item => <option key={item.id} value={item.id}>{item.output_name || item.id}</option>)}</select></div>}
-    {!draft && !runId && <React.Suspense fallback={<p role="status">Loading plan templates…</p>}><TrainingPlanGenerator fetchJson={fetchJson} path={path} nodes={nodes} resources={resources} observations={observations} Help={FieldHelp} onCreated={value => { accept(value); setDrafts(items => [value, ...items]); }} /></React.Suspense>}
-    {!draft && !runId && <div className="wf-welcome"><span className="wf-emblem" aria-hidden="true">◇</span><h4>Build a custom workflow</h4><p>Add actions from any installed method, then connect their inputs and outputs.</p><div className="toolbar"><button className="primary-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("empty"))}>Create empty workflow</button><button className="ghost-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("speech"))}>Create speech workflow</button><button className="ghost-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("lora"))}>Create LoRA workflow</button></div></div>}
+    {!draft && !runId && <React.Suspense fallback={<p role="status">Loading plan templates…</p>}><TrainingPlanGenerator fetchJson={fetchJson} path={path} nodes={nodes} resources={resources} Help={FieldHelp} onCreated={value => { accept(value); setDrafts(items => [value, ...items]); }} /></React.Suspense>}
+    {!draft && !runId && <div className="wf-welcome"><span className="wf-emblem" aria-hidden="true">◇</span><h4>Build a custom workflow</h4><p>Add actions from any installed method, then connect their inputs and outputs.</p><div className="toolbar"><button className="primary-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create(emptyWorkflow))}>Create empty workflow</button><button className="ghost-button" disabled={!templates.length || busy} type="button" onClick={() => act(() => create(templates.find(item => item.id === "speech")))}>Create speech workflow</button><button className="ghost-button" disabled={!templates.length || busy} type="button" onClick={() => act(() => create(templates.find(item => item.id === "lora")))}>Create LoRA workflow</button></div></div>}
     {draft && <>
       <div className="wf-plan-settings">
         <div className="wf-field"><div className="wf-field-title"><label htmlFor={fieldId("wf-name")}>Run name</label><FieldHelp label="Run name">A name for the whole experiment. All stages and attempts stay in one History entry.</FieldHelp></div><input id={fieldId("wf-name")} className="text-input" disabled={readOnly} value={draft.output_name || ""} onChange={(event) => update({ output_name: event.target.value })} /></div>

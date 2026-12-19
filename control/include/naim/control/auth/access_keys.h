@@ -26,7 +26,8 @@ class AccessKeys final {
 
   explicit AccessKeys(naim::ControllerStore& store);
 
-  // Makes a key and does not save it. Throws if the name or a scope is wrong.
+  // Makes a key and does not save it. Throws std::invalid_argument if the
+  // name or a scope is wrong.
   static NewKey Make(const Request& request);
 
   // Saves the key and gives the stored record. replace: a key with this name

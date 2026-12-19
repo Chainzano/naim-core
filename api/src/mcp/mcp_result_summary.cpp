@@ -29,6 +29,7 @@ void McpResultSummary::Apply(const std::string& operation, const Json& options, 
     if (!detail) {
       SelectInList(result, "blocks",
                    {"type", "title", "description", "category", "inputs", "outputs"});
+      SelectInList(result, "templates", {"id", "name", "gpu_budget_hours"});
     }
   }
   if (!detail && result.contains("run")) {

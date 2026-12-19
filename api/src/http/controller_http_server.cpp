@@ -29,20 +29,10 @@ using nlohmann::json;
 namespace naim::controller {
 namespace {
 
-constexpr std::size_t kMaxConcurrentConnections = 256;
 constexpr std::size_t kMaxRequestHeaderBytes = 64 * 1024;
 constexpr std::size_t kMaxRequestBytes = 64 * 1024 * 1024;
 constexpr auto kRequestReadIdleTimeout = std::chrono::seconds(15);
-
-class ActiveConnectionGuard final {
- public:
-  explicit ActiveConnectionGuard(std::atomic<std::size_t>* counter)
-      : counter_(counter) {}
-  ~ActiveConnectionGuard() { counter_->fetch_sub(1); }
-
- private:
-  std::atomic<std::size_t>* counter_;
-};
+constexpr std::chrono::seconds kOpenRequestTime{3};
 
 void SendJsonErrorAndClose(
     const ControllerHttpServer::SocketHandle client_fd,
@@ -54,14 +44,6 @@ void SendJsonErrorAndClose(
   response.body = json{{"status", "error"}, {"message", message}}.dump();
   ControllerNetworkManager::SendHttpResponse(client_fd, response);
   ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
-}
-
-std::atomic<bool>* g_controller_http_server_stop_requested = nullptr;
-
-void ControllerHttpServerSignalHandler(int) {
-  if (g_controller_http_server_stop_requested != nullptr) {
-    g_controller_http_server_stop_requested->store(true);
-  }
 }
 
 struct SseStreamRequest {
@@ -165,16 +147,6 @@ bool ControllerHttpServer::StopsWithClient(const RoutedRequest& request) {
            request.http().headers.contains("x-naim-managed-inference");
   }
   return ManagedOperationsHttpService::IsInvocation(request);
-}
-
-void ControllerHttpServer::InstallSignalHandlers(
-    std::atomic<bool>* stop_requested) {
-  g_controller_http_server_stop_requested = stop_requested;
-  ::signal(SIGINT, ControllerHttpServerSignalHandler);
-  ::signal(SIGTERM, ControllerHttpServerSignalHandler);
-#if !defined(_WIN32)
-  ::signal(SIGPIPE, SIG_IGN);
-#endif
 }
 
 std::string ControllerHttpServer::BuildSseEventName(
@@ -570,17 +542,21 @@ void ControllerHttpServer::StreamLiveSse(
   ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
 }
 
-int ControllerHttpServer::Serve(const Config& config) {
-  auto state = std::make_shared<SharedState>();
-  state->stop_requested.store(false);
-  InstallSignalHandlers(&state->stop_requested);
-  struct SignalScope {
+int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
+#if !defined(_WIN32)
+  // A client can close its connection before it has the full answer.
+  ::signal(SIGPIPE, SIG_IGN);
+#endif
+  const auto state = std::make_shared<SharedState>();
+  const std::stop_callback on_stop(stop, [state] { state->stop_requested.store(true); });
+  // The streams also end when the server ends with an error.
+  struct OpenRequests {
     std::shared_ptr<SharedState> state;
-    ~SignalScope() {
+    ~OpenRequests() {
       state->stop_requested.store(true);
-      g_controller_http_server_stop_requested = nullptr;
+      state->connections.Stop(kOpenRequestTime);
     }
-  } signal_scope{state};
+  } open_requests{state};
 
   naim::ControllerStore store(config.db_path);
   store.Initialize();
@@ -618,6 +594,7 @@ int ControllerHttpServer::Serve(const Config& config) {
   if (config.on_ready) config.on_ready();
 
   while (!state->stop_requested.load()) {
+    state->connections.Clean();
 
     if (deps_.pull_connector_socket) {
       deps_.pull_connector_socket();
@@ -658,12 +635,6 @@ int ControllerHttpServer::Serve(const Config& config) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
       throw std::runtime_error("accept failed: " + error);
     }
-    if (state->active_connections.fetch_add(1) >= kMaxConcurrentConnections) {
-      state->active_connections.fetch_sub(1);
-      SendJsonErrorAndClose(client_fd, 503, "too many concurrent connections");
-      continue;
-    }
-
     std::array<char, INET_ADDRSTRLEN> remote_address_buffer{};
     const char* remote_address_text = inet_ntop(
         AF_INET,
@@ -674,9 +645,8 @@ int ControllerHttpServer::Serve(const Config& config) {
         remote_address_text == nullptr ? std::string{} : remote_address_text;
     const auto deps = deps_;
     const std::string db_path = config.db_path;
-    std::thread([client_fd, db_path, deps, state, remote_address,
-                 listener_host]() {
-      ActiveConnectionGuard connection_guard(&state->active_connections);
+    const auto answer = [client_fd, db_path, deps, state, remote_address,
+                         listener_host](ClientConnections::Connection& connection) {
       std::string request_data;
       std::array<char, 8192> buffer{};
       std::size_t expected_request_bytes = 0;
@@ -742,6 +712,7 @@ int ControllerHttpServer::Serve(const Config& config) {
         SendJsonErrorAndClose(client_fd, 400, "incomplete HTTP request");
         return;
       }
+      state->connections.MarkRequested(connection);
 
       HttpRequest request = ControllerHttpServerSupport::ParseHttpRequest(request_data);
       request.remote_address = remote_address;
@@ -810,7 +781,10 @@ int ControllerHttpServer::Serve(const Config& config) {
         return;
       }
       ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
-    }).detach();
+    };
+    if (!state->connections.Start(client_fd, answer)) {
+      SendJsonErrorAndClose(client_fd, 503, "too many concurrent connections");
+    }
   }
 
   return 0;

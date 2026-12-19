@@ -2098,7 +2098,40 @@
         "method": "string",
         "path": "string"
       },
-      "schema_version": "number"
+      "schema_version": "number",
+      "templates": [
+        {
+          "gpu_budget_hours": "number",
+          "graph": {
+            "edges": [
+              {
+                "id": "string",
+                "source": "string",
+                "sourceHandle": "string",
+                "target": "string",
+                "targetHandle": "string"
+              }
+            ],
+            "nodes": [
+              {
+                "id": "string",
+                "position": {
+                  "x": "number",
+                  "y": "number"
+                },
+                "settings": {
+                  "model_id": "string",
+                  "model_path": "string"
+                },
+                "type": "string",
+                "version": "number"
+              }
+            ]
+          },
+          "id": "string",
+          "name": "string"
+        }
+      ]
     },
     "status": 200,
     "step": "blocks"
@@ -2116,6 +2149,7 @@
       ],
       "credential_profiles": [],
       "datasets": [],
+      "gpu_nodes": [],
       "models": [],
       "native_sources": [],
       "packages": [],

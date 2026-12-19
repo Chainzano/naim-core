@@ -106,9 +106,23 @@ class HostdObservationService {
       const std::string& state_root,
       int interval_ms,
       int ttl_ms) const;
-  // The storage phase runs before the controller: it makes no backend.
-  // Throws when one or more parts of the host state could not be restored.
+  // Writes the report of RestoreHostState. Throws when one or more parts of the
+  // host state could not be restored.
   void RestoreLocalHostState(
+      const std::optional<std::string>& db_path,
+      const std::optional<std::string>& controller_url,
+      const std::optional<std::string>& host_private_key_path,
+      const std::optional<std::string>& controller_fingerprint,
+      const std::optional<std::string>& onboarding_key,
+      const std::optional<std::string>& onboarding_key_file,
+      const std::string& node_name,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      HostStateRestorePhase phase) const;
+  // Returns the report. Its "failures" are the parts that could not be
+  // restored. The storage phase runs before the controller: it makes no backend.
+  nlohmann::json RestoreHostState(
       const std::optional<std::string>& db_path,
       const std::optional<std::string>& controller_url,
       const std::optional<std::string>& host_private_key_path,

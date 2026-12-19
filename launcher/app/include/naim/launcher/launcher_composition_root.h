@@ -1,10 +1,10 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 #include "naim/install/app/hostd_registration_service.h"
-#include "naim/install/app/launcher_doctor_service.h"
-#include "naim/install/cli/launcher_command_line.h"
+#include "naim/launcher/launcher_doctor_service.h"
 #include "naim/install/config/generated_config_loader.h"
 #include "naim/install/config/install_layout.h"
 #include "naim/install/install/launcher_install_service.h"
@@ -12,6 +12,7 @@
 #include "naim/install/platform/process_runner.h"
 #include "naim/install/platform/signal_manager.h"
 #include "naim/install/run/launcher_run_service.h"
+#include "naim/launcher/launcher_command_line.h"
 
 namespace naim::launcher {
 
@@ -22,8 +23,9 @@ class LauncherCompositionRoot {
   int Run(const LauncherCommandLine& command_line, const char* argv0) const;
 
  private:
-  bool RunningInManagedServiceMode() const;
-  bool SystemdAvailable() const;
+  void RunServiceCommand(const std::string& action,
+                         const std::string& role,
+                         const ServiceOptions& options) const;
 
   std::unique_ptr<SignalManager> signal_manager_;
   std::unique_ptr<LauncherPathResolver> path_resolver_;

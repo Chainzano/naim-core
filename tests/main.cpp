@@ -89,6 +89,9 @@ int mcp_protocol_tests();
 int mcp_module_tests();
 int operation_registry_tests();
 int route_table_tests();
+int contracts_file_tests();
+int control_node_tests();
+int controller_http_server_tests();
 int route_access_tests();
 int route_lists_tests();
 int route_actions_tests();
@@ -136,12 +139,14 @@ int hostd_cli_request_resolution_support_tests();
 int hostd_assignment_lock_tests();
 int hostd_assignment_service_tests();
 int generated_config_loader_tests();
+int launcher_options_reader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
 int http_message_support_tests();
 int client_tests();
 int client_request_builder_tests();
 int client_stream_tests();
+int client_steps_tests();
 int cli_app_tests();
 int mcp_stdio_server_tests();
 int cli_session_http_service_tests();
@@ -334,6 +339,9 @@ int main(int argc, char** argv) {
         {"mcp_module_tests", mcp_module_tests},
         {"operation_registry_tests", operation_registry_tests},
         {"route_table_tests", route_table_tests},
+        {"contracts_file_tests", contracts_file_tests},
+        {"control_node_tests", control_node_tests},
+        {"controller_http_server_tests", controller_http_server_tests},
         {"route_access_tests", route_access_tests},
         {"route_lists_tests", route_lists_tests},
         {"route_actions_tests", route_actions_tests},
@@ -399,6 +407,7 @@ int main(int argc, char** argv) {
         {"client_tests", client_tests},
         {"client_request_builder_tests", client_request_builder_tests},
         {"client_stream_tests", client_stream_tests},
+        {"client_steps_tests", client_steps_tests},
         {"cli_app_tests", cli_app_tests},
         {"mcp_stdio_server_tests", mcp_stdio_server_tests},
         {"cli_session_http_service_tests", cli_session_http_service_tests},
@@ -419,6 +428,7 @@ int main(int argc, char** argv) {
         {"stored_placement_upgrade_tests", stored_placement_upgrade_tests},
         {"desired_state_policy_service_tests", desired_state_policy_service_tests},
         {"generated_config_loader_tests", generated_config_loader_tests},
+        {"launcher_options_reader_tests", launcher_options_reader_tests},
         {"hostd_assignment_lock_tests", hostd_assignment_lock_tests},
         {"hostd_bootstrap_active_model_support_tests",
          hostd_bootstrap_active_model_support_tests},
@@ -543,6 +553,7 @@ int main(int argc, char** argv) {
     client_tests();
     client_request_builder_tests();
     client_stream_tests();
+    client_steps_tests();
     cli_app_tests();
     mcp_stdio_server_tests();
     cli_session_http_service_tests();
@@ -634,6 +645,9 @@ int main(int argc, char** argv) {
     mcp_module_tests();
     operation_registry_tests();
     route_table_tests();
+    contracts_file_tests();
+    control_node_tests();
+    controller_http_server_tests();
     route_access_tests();
     route_lists_tests();
     route_actions_tests();
@@ -682,6 +696,7 @@ int main(int argc, char** argv) {
     hostd_assignment_service_tests();
     hostd_repo_root_support_tests();
     generated_config_loader_tests();
+    launcher_options_reader_tests();
     browsing_server_tests();
     interaction_runtime_server_tests();
     office_runtime_tests();

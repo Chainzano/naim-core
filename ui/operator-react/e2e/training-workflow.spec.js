@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import axe from "axe-core";
-import { readFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-const raw = await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc", import.meta.url), "utf8");
-const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
+import { naimContracts } from "../naimContracts.js";
+const { catalogue } = naimContracts.training;
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
 test("remote check selects its own node and GPU without a local worker registration", async ({page}, testInfo) => {
@@ -491,7 +491,7 @@ async function fixture(page, role = "admin", extraBlocks = []) {
       if (path.endsWith("/logs") || path.endsWith("/events")) return reply({ events: [{ sequence: 12001, payload: { phase: "training", message: "Execution fixture progress", ts: 1792051200 } }] });
       if (job) return reply({ job });
     }
-    if (path.endsWith("/training/resources")) return reply({ checkpoint_jobs: [{ id: "bounded-source", name: "Bounded speech reader", node_name: "buildhost", checkpoints: [{ step: 100 }, { step: 200 }] }], datasets: [{ id: prepared.id, name: prepared.output_name, artifact: prepared.result.dataset_artifact, inspection: prepared.result.inspection }], models: [{ id: "base:encoder", name: "Speech encoder", path: "/models/base", node_name: "buildhost" }, { id: "reader:previous", job_id: "previous", name: "Selected reader", path: "/models/base", node_name: "buildhost", training_config: { decoder: "word_embeddings", reader_layers: 12, learning_rate: .00003, selection_metric: "fleurs_wer", feature_cache_paths: ["/cache/libri", "/cache/fleurs"], dataset_root: "/old/data", gpu_budget_hours: 16, max_runtime_seconds: 60 } }] });
+    if (path.endsWith("/training/resources")) return reply({ gpu_nodes: ["buildhost"], checkpoint_jobs: [{ id: "bounded-source", name: "Bounded speech reader", node_name: "buildhost", checkpoints: [{ step: 100 }, { step: 200 }] }], datasets: [{ id: prepared.id, name: prepared.output_name, artifact: prepared.result.dataset_artifact, inspection: prepared.result.inspection }], models: [{ id: "base:encoder", name: "Speech encoder", path: "/models/base", node_name: "buildhost" }, { id: "reader:previous", job_id: "previous", name: "Selected reader", path: "/models/base", node_name: "buildhost", training_config: { decoder: "word_embeddings", reader_layers: 12, learning_rate: .00003, selection_metric: "fleurs_wer", feature_cache_paths: ["/cache/libri", "/cache/fleurs"], dataset_root: "/old/data", gpu_budget_hours: 16, max_runtime_seconds: 60 } }] });
     if (path.endsWith("/training/blocks")) return reply({ ...catalogue, blocks: [...catalogue.blocks, ...extraBlocks] });
     if (path.endsWith("/training/drafts")) {
       if (method === "POST") { const draft = { ...route.request().postDataJSON(), id: `draft-${drafts.length + 1}`, revision: 1 }; drafts.unshift(draft); return reply({ draft }, 201); }
@@ -1077,8 +1077,8 @@ test("registered executor fields retain focus and expose named outputs", async (
 test("CUDA action node choices keep storage available for file actions", async ({page}, testInfo) => {
   const state = await fixture(page);
   await page.route("**/api/v1/hostd/hosts**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({items:[{node_name:"buildhost",session_state:"connected"},{node_name:"store01",session_state:"connected"}]})}));
-  let devices=[{gpu_device:"0",name:"CUDA GPU",free_vram_mb:95000}];
-  await page.route("**/api/v1/host-observations**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({observations:[{node_name:"buildhost",gpu_telemetry:{devices}},{node_name:"store01",gpu_telemetry:{devices:[]}}]})}));
+  let gpuNodes=["buildhost"];
+  await page.route("**/api/v1/training/resources", route => route.fulfill({contentType:"application/json",body:JSON.stringify({storage_nodes:[{node_name:"store01",connected:true}],gpu_nodes:gpuNodes})}));
   await page.goto("/training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByRole("button",{name:"Create speech workflow",exact:true}).click();
@@ -1092,7 +1092,8 @@ test("CUDA action node choices keep storage available for file actions", async (
   await expect(compute).not.toContainText("store01");
   await compute.selectOption("buildhost");
   await page.getByRole("button",{name:"Save draft",exact:true}).click();
-  devices=[];
+  gpuNodes=[];
+  await page.clock.install();
   await page.reload();
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption(state.drafts[0].id);
@@ -1104,6 +1105,9 @@ test("CUDA action node choices keep storage available for file actions", async (
   await expect(editor.getByText("No registered node reports CUDA GPUs. Check its connection and GPU telemetry.")).toBeVisible();
   await compute.scrollIntoViewIfNeeded();
   await screenshot(page,testInfo,"cuda-node-unavailable");
+  gpuNodes=["buildhost"];
+  await page.clock.runFor(15000);
+  await expect(compute.locator('option[value="buildhost"]')).toBeEnabled();
   expect(state.errors).toEqual([]);
 });
 test("operators generate an editable plan with registered storage resources", async ({ page }, testInfo) => {
@@ -1118,7 +1122,7 @@ test("operators generate an editable plan with registered storage resources", as
       low:{ type:"number", title:"Minimum", description:"The smallest allowed value." }, high:{ type:"number", title:"Maximum", description:"The largest allowed value." },
       log:{ type:"boolean", title:"Logarithmic", description:"Sample orders of magnitude.", default:false } } } },
     dataset:{ type:"string", title:"Input dataset", description:"Select checked data from a registered storage node.", "x-naim-resource": { collection:"artifacts", match:{ kind:"dataset", format:"naim-records-v1" } } } } };
-  await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], artifacts:[
+  await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], gpu_nodes:["buildhost"], artifacts:[
     { id:"saved:data:dataset", name:"Speech data · checked version", node_name:"buildhost", storage_node:"store01", kind:"dataset", format:"naim-records-v1" },
     { id:"wrong:model", name:"Wrong model", kind:"model", format:"naim-records-v1" },
     { id:"wrong:format", name:"Wrong format", kind:"dataset", format:"unprepared" },

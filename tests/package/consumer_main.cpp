@@ -2,9 +2,12 @@
 #include <optional>
 
 #include "naim/api/http/controller_listener_policy.h"
+#include "naim/api/server/control_node.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/core/stop_signal.h"
 #include "naim/host/app/hostd_bootstrap_model_artifact_support.h"
 #include "naim/http/controller_http_transport.h"
+#include "naim/install/install/node_install_service.h"
 #include "naim/operations/operation_registry.h"
 
 int main() {
@@ -19,8 +22,12 @@ int main() {
       LooksLikeRecognizedModelDirectory("/naim-package-check/missing");
   const bool has_operations =
       naim::operations::OperationRegistry::Find("planes.list") != nullptr;
+  // These objects start nothing. The check is that the program links.
+  const naim::controller::ControlNode server({.db_path = "/naim-package-check/missing"});
+  const naim::StopSignal stop(naim::controller::ControlNode::kStopLimit);
+  const auto services = naim::launcher::NodeInstallService::ServicesOf({"compute", "storage"});
   if (target.port != 18080 || timestamp.empty() || model_directory ||
-      !has_operations) {
+      !has_operations || stop.Token().stop_requested() || services.size() != 1) {
     std::cerr << "installed Naim package check failed\n";
     return 1;
   }

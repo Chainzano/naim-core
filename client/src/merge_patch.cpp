@@ -1,6 +1,6 @@
-#include "naim/cli/merge_patch.h"
+#include "naim/client/merge_patch.h"
 
-namespace naim::cli {
+namespace naim::client {
 
 using nlohmann::json;
 
@@ -22,4 +22,4 @@ json MergePatch::Build(const json& before, const json& after) {
   return patch;
 }
 
-}  // namespace naim::cli
+}  // namespace naim::client

@@ -80,6 +80,16 @@ inline int ShutdownSocket(const SocketHandle socket_handle) {
   return shutdown(socket_handle, SD_BOTH);
 }
 
+// Gives another handle of the same socket, or kInvalidSocket.
+inline SocketHandle DuplicateSocket(const SocketHandle socket_handle) {
+  WSAPROTOCOL_INFOW info{};
+  if (WSADuplicateSocketW(socket_handle, GetCurrentProcessId(), &info) != 0) {
+    return kInvalidSocket;
+  }
+  return WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0,
+                    WSA_FLAG_OVERLAPPED);
+}
+
 inline int Poll(PollFd* fds, const unsigned long count, const int timeout_ms) {
   return WSAPoll(fds, count, timeout_ms);
 }
@@ -173,6 +183,11 @@ inline int CloseSocket(const SocketHandle socket_handle) {
 
 inline int ShutdownSocket(const SocketHandle socket_handle) {
   return shutdown(socket_handle, SHUT_RDWR);
+}
+
+// Gives another handle of the same socket, or kInvalidSocket.
+inline SocketHandle DuplicateSocket(const SocketHandle socket_handle) {
+  return fcntl(socket_handle, F_DUPFD_CLOEXEC, 0);
 }
 
 inline int Poll(PollFd* fds, const unsigned long count, const int timeout_ms) {

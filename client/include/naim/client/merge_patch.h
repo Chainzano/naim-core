@@ -2,7 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
-namespace naim::cli {
+namespace naim::client {
 
 // Makes a JSON merge patch (RFC 7396).
 class MergePatch final {
@@ -12,4 +12,4 @@ class MergePatch final {
   static nlohmann::json Build(const nlohmann::json& before, const nlohmann::json& after);
 };
 
-}  // namespace naim::cli
+}  // namespace naim::client

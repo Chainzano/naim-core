@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { naimContracts } from "../naimContracts.js";
 
 test("opening the editor stops hidden history and job streams, and History refreshes on return", async ({ page }) => {
   const calls = new Map();
@@ -15,10 +15,7 @@ test("opening the editor stops hidden history and job streams, and History refre
     if (path.endsWith("/training/jobs")) return json({ jobs: [{id:"active-job",status:"running",method:"dataset_prepare"}] });
     if (path.endsWith("/training/jobs/saved-job")) return json({ job });
     if (/\/saved-job\/(metrics|logs|events)$/.test(path)) return json({ events: [] });
-    if (path.endsWith("/training/blocks")) {
-      const source = await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc", import.meta.url), "utf8");
-      return json(JSON.parse(source.slice(source.indexOf("(") + 1, source.lastIndexOf(")CATALOG"))));
-    }
+    if (path.endsWith("/training/blocks")) return json(naimContracts.training.catalogue);
     return json({ items: [], nodes: [], jobs: [], observations: [], events: [], plans: [], drafts: [], artifacts: [], datasets: [], models: [] });
   });
   await page.goto("/training");
@@ -51,10 +48,7 @@ test("an open graph uses one snapshot and does not load editor resources", async
     if (path.endsWith("/training/runs/selected-graph")) { details++;return json({run}); }
     if (path.endsWith("/selected-graph/snapshot")) { snapshots++;return json({run}); }
     if (/\/training\/(resources|drafts)$/.test(path)) { editorRequests++; return json({}); }
-    if (path.endsWith("/training/blocks")) {
-      const source=await readFile(new URL("../../../control/src/training/training_workflow_catalog.inc",import.meta.url),"utf8");
-      return json(JSON.parse(source.slice(source.indexOf("(")+1,source.lastIndexOf(")CATALOG"))));
-    }
+    if (path.endsWith("/training/blocks")) return json(naimContracts.training.catalogue);
     return json({items:[],nodes:[],jobs:[],observations:[],events:[],plans:[],drafts:[],artifacts:[],datasets:[],models:[]});
   });
   await page.goto("/training?run=selected-graph");
