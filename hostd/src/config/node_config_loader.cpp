@@ -95,6 +95,10 @@ NaimNodeConfig LoadGeneratedTomlConfig(const std::filesystem::path& config_path)
       config.host_private_key = value;
     } else if (key == "trusted_controller_fingerprint") {
       config.controller_fingerprint = value;
+    } else if (key == "inventory_scan_interval_sec") {
+      config.inventory_scan_interval_sec = std::stoi(value);
+    } else if (key == "managed_disk_trim_interval_sec") {
+      config.managed_disk_trim_interval_sec = std::stoi(value);
     }
   }
   return config;

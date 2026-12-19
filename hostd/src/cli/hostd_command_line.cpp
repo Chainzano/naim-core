@@ -144,7 +144,7 @@ std::string HostdCommandLine::ResolveStateRoot(
 }
 
 ComposeMode HostdCommandLine::ResolveComposeMode(
-    const std::optional<std::string>& compose_mode_arg) const {
+    const std::optional<std::string>& compose_mode_arg) {
   if (!compose_mode_arg.has_value() || *compose_mode_arg == "skip") {
     return ComposeMode::Skip;
   }

@@ -49,7 +49,7 @@ PATH_USES = {
         "return request.path;": "link of an answer",
         'std::string path = request.path + "?"': "link of an answer",
         "error.what(), request.path);": "field of an answer"},
-    "controller/src/app/controller_composition_root.cpp": {
+    "api/src/server/control_node.cpp": {
         '"no SkillsFactory route for " + request.path': "text of an error"},
     "control/src/auth/auth_support_service.cpp": {
         'credentials.path == "/api/v1/planes/" + plane_name + "/reflection"': "access check",

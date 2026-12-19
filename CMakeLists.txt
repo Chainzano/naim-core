@@ -557,8 +557,8 @@ configure_file(control/templates/mcp_common_skill.h.in
 #   └─ naim-worker-runtime (llama) └─ naim-workerd (exe)
 #
 # naim-operations (the operation registry) has no NAIM dependency; naim-api
-# and naim-client (the client of the HTTP API) link it. naim-cli-core uses only
-# naim-client and naim-operations ─> naim-cli (exe).
+# and naim-client (the client of the HTTP API) link it. naim-cli-core uses
+# naim-client, naim-api, naim-hostd-core and naim-launcher-core ─> naim-cli (exe).
 #
 # naim-tests compiles only *_tests.cpp sources and links the module libraries.
 

@@ -3,13 +3,13 @@
 #include <filesystem>
 #include <string>
 
-#include "naim/install/cli/launcher_command_line.h"
+#include "naim/install/app/hostd_registration_options.h"
 
 namespace naim::launcher {
 
 class HostdRegistrationService {
  public:
-  void Connect(const LauncherCommandLine& command_line) const;
+  void Connect(const HostdRegistrationOptions& options) const;
 
  private:
   std::string ReadPublicKeyBase64Argument(const std::string& value) const;

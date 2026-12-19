@@ -42,8 +42,8 @@ class HostdCommandLine {
       const std::optional<std::string>& artifacts_root_arg) const;
   std::string ResolveStateRoot(
       const std::optional<std::string>& state_root_arg) const;
-  ComposeMode ResolveComposeMode(
-      const std::optional<std::string>& compose_mode_arg) const;
+  static ComposeMode ResolveComposeMode(
+      const std::optional<std::string>& compose_mode_arg);
 
  private:
   std::optional<std::string> FindOptionValue(const std::string& option_name) const;

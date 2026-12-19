@@ -225,7 +225,7 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   const char* data = request_text.c_str();
   std::size_t remaining = request_text.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, 0);
+    const ssize_t written = naim::platform::SendSocket(fd, data, remaining);
     if (written <= 0) {
       const std::string error = naim::platform::LastSocketErrorMessage();
       throw std::runtime_error("failed to write " + proxy_label + " request: " + error);

@@ -447,7 +447,6 @@ void HostdComposeRuntimeSupport::EnsureImageAvailable(
     const std::string& image,
     const HostdPeerImageSupport::Source* peer_source,
     const std::optional<std::filesystem::path>& registry_config_dir) const {
-  static std::set<std::string> ensured_images;
   if (image.empty()) {
     return;
   }
@@ -457,13 +456,11 @@ void HostdComposeRuntimeSupport::EnsureImageAvailable(
         BuildNaimRuntimeImage(*repo_root, image);
       }
 
-      ensured_images.insert(image);
       return;
     }
   }
 
-  if (ensured_images.count(image) > 0 || DockerImageExists(image)) {
-    ensured_images.insert(image);
+  if (DockerImageExists(image)) {
     return;
   }
 
@@ -487,7 +484,6 @@ void HostdComposeRuntimeSupport::EnsureImageAvailable(
   if (!DockerImageExists(image)) {
     throw std::runtime_error("required runtime image is still unavailable after pull: " + image);
   }
-  ensured_images.insert(image);
 }
 
 void HostdComposeRuntimeSupport::EnsureComposeImagesAvailable(

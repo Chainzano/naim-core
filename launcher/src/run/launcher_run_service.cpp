@@ -34,8 +34,8 @@
 #include "naim/host/app/hostd_controller_transport_support.h"
 #include "naim/host/app/hostd_reporting_support.h"
 #include "naim/host/backend/hostd_backend_factory.h"
-#include "naim/install/run/hostd_peer_service.h"
-#include "naim/install/run/launcher_runtime_lock.h"
+#include "naim/host/peer/hostd_peer_service.h"
+#include "naim/host/agent/node_lock.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -793,7 +793,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   const auto supervisor_lock_path =
       options.state_root / options.node_name / "hostd-supervisor.lock";
   const auto supervisor_lock =
-      LauncherRuntimeLock::TryAcquire(supervisor_lock_path);
+      naim::hostd::NodeLock::TryAcquire(supervisor_lock_path);
   if (!supervisor_lock.has_value()) {
     throw std::runtime_error(
         "another hostd supervisor already owns node '" + options.node_name +
@@ -835,7 +835,16 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
       HostdSelfUpdateMarkerPath(options.state_root, options.node_name);
   std::error_code marker_error;
   std::filesystem::remove(self_update_marker, marker_error);
-  HostdPeerService peer_service(options);
+  naim::hostd::NaimNodeConfig peer_options;
+  peer_options.node_name = options.node_name;
+  peer_options.controller_url = options.controller_url;
+  peer_options.storage_root = options.storage_root;
+  peer_options.state_root = options.state_root.string();
+  peer_options.host_private_key = options.host_private_key_path.string();
+  peer_options.controller_fingerprint = options.controller_fingerprint;
+  peer_options.onboarding_key = options.onboarding_key;
+  peer_options.onboarding_key_file = options.onboarding_key_file.string();
+  naim::hostd::HostdPeerService peer_service(std::move(peer_options));
   peer_service.Start();
   if (peer_service.enabled()) {
     std::cout << "peer_discovery=enabled\n";

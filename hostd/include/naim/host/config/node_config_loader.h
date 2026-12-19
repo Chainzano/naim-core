@@ -19,6 +19,9 @@ struct NaimNodeConfig {
   std::optional<std::string> controller_fingerprint;
   std::optional<std::string> onboarding_key;
   std::optional<std::string> onboarding_key_file;
+  int inventory_scan_interval_sec = 3600;
+  // 0: never.
+  int managed_disk_trim_interval_sec = 3600;
 };
 
 class NodeConfigLoader {

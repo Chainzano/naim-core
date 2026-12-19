@@ -62,7 +62,7 @@ int plane_desired_state_request_parser_tests();
 int desired_state_v2_validator_tests();
 int plane_registry_service_tests();
 int process_runner_tests();
-int launcher_runtime_lock_tests();
+int node_lock_tests();
 int read_model_service_tests();
 int runtime_status_tests();
 int plane_skills_service_tests();
@@ -140,6 +140,7 @@ int client_stream_tests();
 int cli_app_tests();
 int cli_session_http_service_tests();
 int custom_commands_tests();
+int local_commands_tests();
 int operation_commands_tests();
 int table_writer_tests();
 int event_stream_parser_tests();
@@ -375,7 +376,7 @@ int main(int argc, char** argv) {
         {"hostd_bootstrap_transfer_support_tests",
          hostd_bootstrap_transfer_support_tests},
         {"http_hostd_backend_tests", http_hostd_backend_tests},
-        {"launcher_runtime_lock_tests", launcher_runtime_lock_tests},
+        {"node_lock_tests", node_lock_tests},
         {"process_runner_tests", process_runner_tests},
         {"bundle_cli_service_tests", bundle_cli_service_tests},
         {"connector_store_tests", connector_store_tests},
@@ -388,6 +389,7 @@ int main(int argc, char** argv) {
         {"cli_app_tests", cli_app_tests},
         {"cli_session_http_service_tests", cli_session_http_service_tests},
         {"custom_commands_tests", custom_commands_tests},
+        {"local_commands_tests", local_commands_tests},
         {"operation_commands_tests", operation_commands_tests},
         {"table_writer_tests", table_writer_tests},
         {"event_stream_parser_tests", event_stream_parser_tests},
@@ -529,6 +531,7 @@ int main(int argc, char** argv) {
     cli_app_tests();
     cli_session_http_service_tests();
     custom_commands_tests();
+    local_commands_tests();
     operation_commands_tests();
     table_writer_tests();
     event_stream_parser_tests();
@@ -588,7 +591,7 @@ int main(int argc, char** argv) {
     desired_state_v2_validator_tests();
     plane_registry_service_tests();
     process_runner_tests();
-    launcher_runtime_lock_tests();
+    node_lock_tests();
     read_model_service_tests();
     runtime_status_tests();
     plane_skills_service_tests();

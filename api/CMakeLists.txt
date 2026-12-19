@@ -2,7 +2,8 @@
 #
 #   naim-api   HTTP server, router, route handlers (*_http_service,
 #              *_http_support), interaction streams, task delegation
-#              endpoint and the MCP endpoint and operations. It uses the
+#              endpoint and the MCP endpoint and operations. ControlNode is
+#              the complete server of a control node. The library uses the
 #              domain services of Naim::Control. Naim::Control does not
 #              depend on this library.
 

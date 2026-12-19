@@ -4,7 +4,6 @@
 #include <optional>
 #include <string>
 
-#include "naim/control/auth/auth_support_service.h"
 #include "naim/control/bundle/bundle_cli_service_interface.h"
 #include "naim/control/host/host_registry_service_interface.h"
 #include "naim/control/plane/plane_service_interface.h"
@@ -40,7 +39,6 @@ class ControllerCompositionRoot final : public IControllerServeService {
   std::unique_ptr<ControllerComponentFactory> factory_;
   std::string db_path_;
   std::string artifacts_root_;
-  std::unique_ptr<AuthSupportService> auth_support_;
   std::unique_ptr<IBundleCliService> bundle_cli_service_;
   std::unique_ptr<IReadModelCliService> read_model_cli_service_;
   std::unique_ptr<IHostRegistryService> host_registry_service_;

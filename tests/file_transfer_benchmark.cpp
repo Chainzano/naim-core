@@ -1,6 +1,6 @@
 // Explicit opt-in LAN transport benchmark. Fixture grants authorize only
 // generated payloads under a dedicated benchmark storage root. No user keys.
-#include "naim/install/run/hostd_peer_service.h"
+#include "naim/host/peer/hostd_peer_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/storage/file_batch.h"
 #include <chrono>
@@ -101,13 +101,13 @@ int main(int argc, char **argv) {
              config.at("bind").get<std::string>().c_str(), 1);
       setenv("NAIM_HOSTD_DISCOVERY_MODE", "off", 1);
       setenv("NAIM_HOSTD_DISCOVERY_PEERS", "127.0.0.1", 1);
-      naim::launcher::HostdRunOptions options;
+      naim::hostd::NaimNodeConfig options;
       options.node_name = "transfer-benchmark-fixture";
       options.controller_url = "http://127.0.0.1:1";
       options.storage_root = (root / "storage").string();
       options.state_root = root / "state";
       fs::create_directories(options.storage_root);
-      naim::launcher::HostdPeerService server(options);
+      naim::hostd::HostdPeerService server(options);
       for (std::size_t i = 0; i < count; ++i)
         server.AuthorizeUploadForTesting(
             token + ":single:" + std::to_string(i), Path("single", i),

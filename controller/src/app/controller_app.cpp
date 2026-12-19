@@ -1,7 +1,8 @@
 #include "naim/controller/app/controller_app.h"
 
+#include "naim/api/server/controller_main_includes.h"
 #include "naim/controller/app/controller_composition_root.h"
-#include "naim/controller/app/controller_main_includes.h"
+#include "naim/controller/app/remote_controller_cli_service.h"
 
 #include "naim/control/auth/plane_service_tokens.h"
 #include "naim/control/auth/registration_invites.h"

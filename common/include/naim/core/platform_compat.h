@@ -275,8 +275,13 @@ inline ssize_t ReceiveSocket(const SocketHandle socket_handle, char *buffer,
   return result;
 }
 
+// A connection that the other side closed gives an error, and not a signal that
+// stops the program.
 inline ssize_t SendSocket(const SocketHandle socket_handle, const char *buffer,
                           std::size_t size, int flags = 0) {
+#if defined(MSG_NOSIGNAL)
+  flags |= MSG_NOSIGNAL;
+#endif
   ssize_t result;
   do {
     result = send(socket_handle, buffer, size, flags);
