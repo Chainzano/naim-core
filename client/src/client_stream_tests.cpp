@@ -99,15 +99,23 @@ void SendStream(httplib::Response& response, std::function<void(httplib::DataSin
 }
 
 // Sends one event and then nothing, until the client or the test ends.
-void SendThenWait(const std::atomic<Server*>& server, httplib::Response& response) {
-  SendStream(response, [&server](httplib::DataSink& sink) {
-    sink.os << "data: 1\n\n" << std::flush;
+void SendThenWait(const std::atomic<Server*>& server, httplib::Response& response,
+                  const std::string& event = "data: 1\n\n") {
+  SendStream(response, [&server, event](httplib::DataSink& sink) {
+    sink.os << event << std::flush;
     const auto end = std::chrono::steady_clock::now() + 20s;
     while (!server.load()->stopping && sink.is_writable() &&
            std::chrono::steady_clock::now() < end) {
       std::this_thread::sleep_for(5ms);
     }
   });
+}
+
+naim::client::ClientRequest Chat() {
+  return {.operation = "chat.stream",
+          .arguments = {{"id", "plane"}},
+          .body = nlohmann::json{{"messages", nlohmann::json::array()}},
+          .subject_id = "alice"};
 }
 
 void TestEvents() {
@@ -129,10 +137,7 @@ void TestEvents() {
     }
     return true;
   };
-  const auto response = server.Connect().Stream({.operation = "chat.stream",
-                                                 .arguments = {{"id", "plane"}},
-                                                 .body = {{"messages", nlohmann::json::array()}}},
-                                                events);
+  const auto response = server.Connect().Stream(Chat(), events);
   Expect(response.status == 200 && response.body.empty(), "a stream gives another answer");
   Expect(events.all == std::vector<std::string>{"1", "[DONE]"}, "the events are not complete");
   Expect(waited, "the client keeps an event until a later part comes");
@@ -140,8 +145,64 @@ void TestEvents() {
   Expect(request.method == "POST" &&
              request.path == "/api/v1/planes/plane/interaction/chat/completions/stream" &&
              request.get_header_value("Accept").starts_with("text/event-stream") &&
-             request.get_header_value("Authorization").ends_with("secret"),
+             request.get_header_value("Authorization").ends_with("secret") &&
+             request.get_header_value("X-Naim-Subject-Id") == "alice",
          "the request of a stream is wrong");
+}
+
+void ExpectLost(const Server& server, const naim::client::ClientRequest& request,
+                const std::size_t count, const std::string& message) {
+  Events events;
+  try {
+    server.Connect().Stream(request, events);
+  } catch (const ClientTransportError& error) {
+    Expect(std::string(error.what()).contains("before its last event") &&
+               events.all.size() == count,
+           "another error: " + message);
+    return;
+  }
+  Expect(false, message);
+}
+
+// The end of the connection is the end of the stream only after the last event.
+void TestLostStream() {
+  const auto send = [](const std::string& text) {
+    return [text](const httplib::Request&, httplib::Response& response) {
+      SendStream(response, [text](httplib::DataSink& sink) { sink.os << text << std::flush; });
+    };
+  };
+  Server open(send("data: 1\n\n"));
+  ExpectLost(open, Chat(), 1, "a chat without its last event is complete");
+  ExpectLost(open, {.operation = "events.stream"}, 1, "a stream without an end is complete");
+  Server broken(send("data: 1\n\ndata: [DONE]"));
+  ExpectLost(broken, Chat(), 1, "a stream that ends in an event is complete");
+
+  // The controller saves the chat after the last event.
+  std::atomic<bool> saved = false;
+  Server saving([&](const httplib::Request&, httplib::Response& response) {
+    SendStream(response, [&](httplib::DataSink& sink) {
+      sink.os << "data: [DONE]\n\n" << std::flush;
+      std::this_thread::sleep_for(500ms);
+      saved = true;
+    });
+  });
+  Events events;
+  saving.Connect({.stream_idle_timeout = 100ms}).Stream(Chat(), events);
+  Expect(saved && events.all.size() == 1, "the client does not wait for the end of the connection");
+
+  std::atomic<Server*> at = nullptr;
+  Server waiting([&](const httplib::Request&, httplib::Response& response) {
+    SendThenWait(at, response, "data: [DONE]\n\n");
+  });
+  at = &waiting;
+  const auto start = std::chrono::steady_clock::now();
+  waiting.Connect().Stream(Chat(), events);
+  Expect(std::chrono::steady_clock::now() - start < 15s, "a complete stream has no time limit");
+
+  Server failed(send("event: office.error\ndata: {}\n\ndata: 2\n\n"));
+  Events office;
+  failed.Connect().Stream({.operation = "office.stream", .arguments = {{"id", "plane"}}}, office);
+  Expect(office.all == std::vector<std::string>{"{}"}, "events come after the last event");
 }
 
 void TestOtherAnswers() {
@@ -242,20 +303,20 @@ void TestLimits() {
         sink.os << ": wait\n\n" << std::flush;
         std::this_thread::sleep_for(100ms);
       }
-      sink.os << "data: end\n\n" << std::flush;
+      sink.os << "data: [DONE]\n\n" << std::flush;
     });
   });
   Events kept;
   slow.Connect({.timeout = 1000ms, .stream_idle_timeout = 2000ms})
-      .Stream({.operation = "events.stream"}, kept);
-  Expect(kept.all == std::vector<std::string>{"end"}, "a slow stream ends too early");
+      .Stream(Chat(), kept);
+  Expect(kept.all == std::vector<std::string>{"[DONE]"}, "a slow stream ends too early");
 
   // The handler is slow, the controller is not.
   Server quick([](const httplib::Request&, httplib::Response& response) {
     SendStream(response, [](httplib::DataSink& sink) {
       sink.os << "data: 1\n\n" << std::flush;
       std::this_thread::sleep_for(100ms);
-      sink.os << "data: 2\n\n" << std::flush;
+      sink.os << "data: [DONE]\n\n" << std::flush;
     });
   });
   Events busy;
@@ -263,20 +324,8 @@ void TestLimits() {
     std::this_thread::sleep_for(2500ms);
     return true;
   };
-  quick.Connect({.stream_idle_timeout = 2000ms}).Stream({.operation = "events.stream"}, busy);
+  quick.Connect({.stream_idle_timeout = 2000ms}).Stream(Chat(), busy);
   Expect(busy.all.size() == 2, "the time of the handler is a silence of the controller");
-
-  Server broken([](const httplib::Request&, httplib::Response& response) {
-    SendStream(response, [](httplib::DataSink& sink) { sink.os << "data: 1\n\ndata: 2"; });
-  });
-  Events part;
-  try {
-    broken.Connect().Stream({.operation = "events.stream"}, part);
-    Expect(false, "a stream that ends in an event is complete");
-  } catch (const ClientTransportError& error) {
-    Expect(std::string(error.what()).contains("middle of an event") && part.all.size() == 1,
-           "another error for a stream that ends in an event");
-  }
 
   Server large([](const httplib::Request&, httplib::Response& response) {
     SendStream(response, [](httplib::DataSink& sink) {
@@ -306,6 +355,7 @@ void TestWrongOperation() {
 
 int client_stream_tests() {
   TestEvents();
+  TestLostStream();
   TestOtherAnswers();
   TestEnd();
   TestLimits();

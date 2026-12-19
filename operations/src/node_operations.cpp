@@ -5,6 +5,10 @@
 
 namespace naim::operations {
 
+OperationField NodeOperations::Message() {
+  return OperationField::Optional("message", "string", "The reason of the change.");
+}
+
 std::vector<Operation> NodeOperations::List() {
   return {
       {.name = "nodes.create",
@@ -14,6 +18,7 @@ std::vector<Operation> NodeOperations::List() {
        .description = "Register a node and create its onboarding key.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("node_name", "string", "The name of the node.")},
        .scopes = {"hostd:write"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "nodes.peer-links",
@@ -32,6 +37,7 @@ std::vector<Operation> NodeOperations::List() {
        .apply = true,
        .body = true,
        .body_required = false,
+       .fields = {Message()},
        .scopes = {"hostd:write"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "nodes.rotate-key",
@@ -41,6 +47,9 @@ std::vector<Operation> NodeOperations::List() {
        .description = "Replace the public key of a node.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("public_key_base64", "string",
+                                           "The new public key of the node."),
+                  Message()},
        .scopes = {"hostd:write"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "nodes.reset-onboarding",
@@ -51,6 +60,7 @@ std::vector<Operation> NodeOperations::List() {
        .apply = true,
        .body = true,
        .body_required = false,
+       .fields = {Message()},
        .scopes = {"hostd:write"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "nodes.storage-role",
@@ -60,6 +70,8 @@ std::vector<Operation> NodeOperations::List() {
        .description = "Enable or disable the storage role of a node.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("enabled", "boolean", "true: the node can store data."),
+                  Message()},
        .scopes = {"hostd:write"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "nodes.pool",
@@ -69,6 +81,8 @@ std::vector<Operation> NodeOperations::List() {
        .description = "Put a node in a placement pool.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("pool", "string",
+                                           "The pool of the node. null: no pool.")},
        .scopes = {"hostd:write"},
        .mcp_exclusion = McpExclusion::kNoModule},
       {.name = "nodes.availability.list",
@@ -141,6 +155,8 @@ std::vector<Operation> NodeOperations::List() {
        .description = "Update the connected nodes and their Knowledge Vaults to a release.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("manifest", "object", "The release manifest."),
+                  Message()},
        .mcp_exclusion = McpExclusion::kNoModule},
   };
 }

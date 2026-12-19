@@ -35,17 +35,21 @@ class HttpTransport final {
     // nullptr: the request is not for a stream.
     EventHandler* handler = nullptr;
     std::chrono::milliseconds idle_timeout{0};
+    std::string last_event = {};
     ClientResponse response = {};
     // Empty: the answer is not a stream, or not yet.
     std::optional<EventStreamParser> events = std::nullopt;
     std::chrono::steady_clock::time_point last_byte = std::chrono::steady_clock::now();
-    // The handler ended the stream.
+    // The handler ended the stream, or the controller keeps a complete stream
+    // open.
     bool ended = false;
     // libcurl is C code, so an exception of a callback waits here.
     std::exception_ptr error = nullptr;
   };
 
   static void Initialize();
+  // true: the last event of the stream came.
+  static bool Complete(const Transfer& transfer);
   ClientResponse Perform(const HttpCall& call, const ClientCredentials& credentials,
                          Transfer transfer) const;
   static std::size_t ReceiveHeader(char* bytes, std::size_t size, std::size_t count, void* data);

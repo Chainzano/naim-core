@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "naim/client/client_request_error.h"
 #include "naim/client/controller_address.h"
@@ -118,6 +119,23 @@ void TestWrongRequests() {
   ExpectRefused(update("planes.get", json::object()), "a GET request has no body");
 }
 
+void TestSubject() {
+  const auto memory = [](std::optional<std::string> subject) {
+    return ClientRequest{.operation = "chat.memory.list",
+                         .arguments = {{"id", "a"}},
+                         .subject_id = std::move(subject)};
+  };
+  Expect(!RequestBuilder::Build(memory(std::nullopt)).subject_id, "a request has a subject");
+  for (const auto& subject :
+       std::vector<std::string>{"alice", "Alice B", "\xD0\x90", std::string(256, 'a')}) {
+    Expect(RequestBuilder::Build(memory(subject)).subject_id == subject, "wrong subject");
+  }
+  for (const auto& subject : std::vector<std::string>{
+           "", " a", "a ", "a\r\nCookie: b", "a\tb", "a\x7f", std::string(257, 'a')}) {
+    ExpectRefused(memory(subject), "the subject must have");
+  }
+}
+
 void TestAddresses() {
   for (const auto& [address, url] :
        {std::pair{"127.0.0.1:18080", "http://127.0.0.1:18080/a"},
@@ -159,6 +177,7 @@ int client_request_builder_tests() {
   TestRequests();
   TestForwardedRequests();
   TestWrongRequests();
+  TestSubject();
   TestAddresses();
   return 0;
 }

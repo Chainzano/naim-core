@@ -34,7 +34,7 @@ FUNCTIONS = {
     # The service sends these requests to the Knowledge Vault.
     ("api/src/knowledge/knowledge_vault_request_reader.cpp", "From"): [
         "knowledge." + name for name in (
-            "search", "context", "blocks", "block.create", "block.read", "block.update",
+            "search", "context", "block.create", "block.read",
             "block.delete", "graph.neighborhood", "graph.overview", "route")],
     ("api/src/mcp/mcp_http.cpp", "HandleMcpRequest"): ["keys.mcp.list"],
     ("api/src/office/plane_office_stream_request.cpp", "StartAfter"): ["office.stream"],

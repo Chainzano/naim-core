@@ -10,6 +10,10 @@ namespace naim::operations {
 class ChatOperations final {
  public:
   static std::vector<Operation> List();
+
+ private:
+  // The most used fields of a chat completion.
+  static std::vector<OperationField> ChatFields();
 };
 
 }  // namespace naim::operations

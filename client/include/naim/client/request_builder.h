@@ -20,11 +20,13 @@ class RequestBuilder final {
   static std::string Method(const operations::Operation& operation, const ClientRequest& request);
   static std::string Path(const operations::Operation& operation, const ClientRequest& request);
   static std::string Query(const operations::Operation& operation, const ClientRequest& request);
-  // The registry does not name all bodies. The client refuses only a body
-  // without a necessary field and a body of a GET request.
+  // Refuses a body without a necessary field and a body of a GET request. An
+  // unknown field passes.
   static std::optional<std::string> Body(const operations::Operation& operation,
                                          const std::string& method,
                                          const ClientRequest& request);
+  static std::optional<std::string> Subject(const operations::Operation& operation,
+                                            const ClientRequest& request);
   // One part of a path. The controller compares the text of the path and does
   // not decode it, so only the characters that a path cannot have are encoded.
   static std::string PathPart(const operations::Operation& operation, const std::string& name,

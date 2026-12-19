@@ -10,6 +10,10 @@ namespace naim::operations {
 class KeyOperations final {
  public:
   static std::vector<Operation> List();
+
+ private:
+  // The limits of an MCP key.
+  static std::vector<OperationField> McpFields(std::vector<OperationField> first);
 };
 
 }  // namespace naim::operations

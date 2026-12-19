@@ -77,20 +77,14 @@ void TestFormat() {
                "an event without its end");
 }
 
-void TestComplete() {
-  for (const auto& [bytes, complete] : std::vector<std::pair<std::string, bool>>{
-           {"", true},
-           {"id: 1\ndata: 1\n\n", true},
-           {"data: 1\n\n: wait\n", true},
-           {"data: 1", false},
-           {"data: 1\n", false},
-           {"data: 1\n\nevent: a\n", false},
-           {"data: 1\n\nid: 2\n", false},
-           {"id: 2\n: wait\n", false}}) {
+void TestLastEvent() {
+  for (const auto& [last, count] : std::vector<std::pair<std::string, std::size_t>>{
+           {"[DONE]", 2}, {"delta", 1}, {"", 3}, {"other", 3}}) {
     Events events;
-    EventStreamParser parser(events, 1024);
-    parser.Read(bytes);
-    Expect(parser.Complete() == complete, "wrong answer for the end after: " + bytes);
+    EventStreamParser parser(events, 1024, last);
+    const bool open = parser.Read("event: delta\ndata: 1\n\ndata: [DONE]\n\ndata: 2\n\n");
+    Expect(open && parser.Complete() == (count != 3) && events.all.size() == count,
+           "wrong end of the stream for the last event '" + last + "'");
   }
 }
 
@@ -154,7 +148,7 @@ void TestControllerFrames() {
 
 int event_stream_parser_tests() {
   TestFormat();
-  TestComplete();
+  TestLastEvent();
   TestEnd();
   TestLimit();
   TestControllerFrames();

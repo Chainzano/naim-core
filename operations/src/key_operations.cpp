@@ -1,8 +1,26 @@
 #include "naim/operations/key_operations.h"
 
+#include <utility>
+
 #include "naim/operations/mcp_exclusion.h"
+#include "naim/operations/operation_field_list.h"
 
 namespace naim::operations {
+
+std::vector<OperationField> KeyOperations::McpFields(std::vector<OperationField> first) {
+  return OperationFieldList::Join(
+      std::move(first),
+      {OperationField::Optional("enabled", "boolean", "false: the key does not work."),
+       OperationField::Optional("expires_at_unix", "integer",
+                                "The end of the key in Unix seconds. 0: no end."),
+       OperationField::Optional("gpu_limit_hours", "number",
+                                "The GPU time for training. Default: 0, no GPU work."),
+       OperationField::Optional("permissions", "object",
+                                "For each module of keys.mcp.catalog: read and manage, true or "
+                                "false."),
+       OperationField::Optional("model_delete", "string",
+                                "none, training or all. Default: none.")});
+}
 
 std::vector<Operation> KeyOperations::List() {
   return {
@@ -20,6 +38,16 @@ std::vector<Operation> KeyOperations::List() {
        .description = "Create an access key.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("name", "string", "The name of the key."),
+                  {.name = "scopes",
+                   .type = "array",
+                   .help = "The scopes that the key permits.",
+                   .items = "string"},
+                  OperationField::Optional("plane_name", "string", "The plane that the key opens."),
+                  OperationField::Optional("expires_at", "string",
+                                           "The end of the key in UTC. Default: one year."),
+                  OperationField::Optional("ensure", "boolean",
+                                           "true: replace the key that has this name.")},
        .scopes = {"service-accounts:write"},
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "keys.access.rotate",
@@ -49,6 +77,16 @@ std::vector<Operation> KeyOperations::List() {
        .description = "Create an installation grant.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("plan_fingerprint", "string",
+                                           "The fingerprint of the installation plan."),
+                  OperationField::Required("node_public_key_pem", "string",
+                                           "The public RSA key of the node."),
+                  {.name = "accounts",
+                   .type = "array",
+                   .help = "The access keys that the installation gets.",
+                   .items = "object"},
+                  OperationField::Optional("expires_in_seconds", "integer",
+                                           "From 300 to 3600. Default: 3600.")},
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "keys.grants.audit",
        .module = "keys",
@@ -91,6 +129,9 @@ std::vector<Operation> KeyOperations::List() {
        .description = "Create an MCP key.",
        .apply = true,
        .body = true,
+       .fields = McpFields(
+           {OperationField::Required("name", "string", "The name of the key."),
+            OperationField::Required("model", "string", "The model that uses the key.")}),
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "keys.mcp.read",
        .module = "keys",
@@ -105,6 +146,12 @@ std::vector<Operation> KeyOperations::List() {
        .description = "Change the permissions of an MCP key.",
        .apply = true,
        .body = true,
+       .fields = McpFields(
+           {OperationField::Required("revision", "integer", "The revision from the last read."),
+            OperationField::Optional("name", "string", "The name of the key."),
+            OperationField::Optional("model", "string", "The model that uses the key."),
+            OperationField::Optional("revoked", "boolean",
+                                     "true: revoke the key. This is final.")}),
        .mcp_exclusion = McpExclusion::kCredentials},
       {.name = "keys.mcp.impact",
        .module = "keys",
@@ -145,6 +192,9 @@ std::vector<Operation> KeyOperations::List() {
        .description = "Delete the conversations of a service account in a plane.",
        .apply = true,
        .body = true,
+       .fields = {OperationField::Required("expected_sessions", "integer",
+                                           "The number of conversations from "
+                                           "keys.conversations.read.")},
        .mcp_exclusion = McpExclusion::kCredentials},
   };
 }

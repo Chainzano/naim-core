@@ -10,6 +10,9 @@ namespace naim::operations {
 class PlaneOperations final {
  public:
   static std::vector<Operation> List();
+
+ private:
+  static std::vector<OperationField> DesiredStateFields();
 };
 
 }  // namespace naim::operations
