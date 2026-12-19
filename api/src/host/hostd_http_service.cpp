@@ -1,4 +1,5 @@
 #include "naim/api/host/hostd_http_service.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/control/host/hostd_session_store.h"
 #include "naim/runtime/training_publication_control.h"
 #include "naim/security/host_session_protocol.h"
@@ -142,10 +143,6 @@ void CompleteTrainingJobFromAssignment(
       *job,
       "event",
       json{{"phase", phase}, {"status", status}, {"message", error_message}});
-}
-
-bool StartsWithPathPrefix(const std::string& path, const std::string& prefix) {
-  return path.rfind(prefix, 0) == 0;
 }
 
 bool IsSafeRelativePath(const std::string& value) {
@@ -676,85 +673,48 @@ HostdHttpService::HostdHttpService(HostdHttpSupport support)
 
 std::optional<HttpResponse> HostdHttpService::HandleRequest(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  if (!StartsWithPathPrefix(request.path, "/api/v1/hostd/")) {
-    return std::nullopt;
+    const naim::controller::RoutedRequest& request) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"node-agent.register", &HostdHttpService::HandleRegister},
+      {"nodes.create", &HostdHttpService::HandleHosts},
+      {"nodes.peer-links", &HostdHttpService::HandlePeerLinks},
+      {"node-agent.file-transfer.create", &HostdHttpService::HandleFileTransferTickets},
+      {"node-agent.file-transfer.validate", &HostdHttpService::HandleFileTransferTicketValidate},
+      {"node-agent.image-transfer.create", &HostdHttpService::HandleImageTransferTickets},
+      {"node-agent.controller-checks", &HostdHttpService::HandleControllerCheckExchange},
+      {"node-agent.training-budget", &HostdHttpService::HandleTrainingBudgetExchange},
+      {"node-agent.training-uploads", &HostdHttpService::HandleTrainingUploadExchange},
+      {"node-agent.file-upload.create", &HostdHttpService::HandleFileUploadTickets},
+      {"node-agent.file-upload.validate", &HostdHttpService::HandleFileUploadTicketValidate},
+      {"node-agent.session.open", &HostdHttpService::HandleSessionOpen},
+      {"node-agent.session.heartbeat", &HostdHttpService::HandleSessionHeartbeat},
+      {"node-agent.assignments.next", &HostdHttpService::HandleNextAssignment},
+      {"node-agent.model-chunks.request", &HostdHttpService::HandleModelArtifactChunkRequest},
+      {"node-agent.model-chunks.poll", &HostdHttpService::HandleModelArtifactChunkPoll},
+      {"node-agent.model-manifest.request", &HostdHttpService::HandleModelArtifactManifestRequest},
+      {"node-agent.model-manifest.poll", &HostdHttpService::HandleModelArtifactManifestPoll},
+      {"node-agent.observations", &HostdHttpService::HandleObservations},
+      {"node-agent.telemetry", &HostdHttpService::HandleTelemetry},
+      {"node-agent.events", &HostdHttpService::HandleEvents},
+      {"node-agent.disk-state.read", &HostdHttpService::HandleDiskRuntimeState},
+      {"node-agent.disk-state.write", &HostdHttpService::HandleDiskRuntimeState},
+      {"node-agent.disk-state.load", &HostdHttpService::HandleDiskRuntimeStateLoad},
+  };
+  static const naim::controller::RouteActions<RoutedAction> routed_actions{
+      {"nodes.revoke", &HostdHttpService::HandleHostRevoke},
+      {"nodes.rotate-key", &HostdHttpService::HandleHostRotateKey},
+      {"nodes.reset-onboarding", &HostdHttpService::HandleHostResetOnboarding},
+      {"nodes.storage-role", &HostdHttpService::HandleHostStorageRole},
+      {"nodes.pool", &HostdHttpService::HandleHostPool},
+      {"node-agent.assignments.report", &HostdHttpService::HandleAssignmentAction},
+  };
+  if (const auto* action = actions.FindPath(request)) {
+    return (this->**action)(db_path, request.http());
   }
-  if (request.path == "/api/v1/hostd/register") {
-    return HandleRegister(db_path, request);
+  if (const auto* action = routed_actions.FindPath(request)) {
+    return (this->**action)(db_path, request);
   }
-  if (request.path == "/api/v1/hostd/hosts") {
-    return HandleHosts(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/peer-links") {
-    return HandlePeerLinks(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/file-transfer-tickets") {
-    return HandleFileTransferTickets(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/file-transfer-tickets/validate") {
-    return HandleFileTransferTicketValidate(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/image-transfer-tickets") {
-    return HandleImageTransferTickets(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/controller-checks/exchange")
-    return HandleControllerCheckExchange(db_path, request);
-  if (request.path == "/api/v1/hostd/training-budget/exchange") {
-    return HandleTrainingBudgetExchange(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/training-uploads/exchange") {
-    return HandleTrainingUploadExchange(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/file-upload-tickets") {
-    return HandleFileUploadTickets(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/file-upload-tickets/validate") {
-    return HandleFileUploadTicketValidate(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/hostd/hosts/")) {
-    return HandleHostPath(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/session/open") {
-    return HandleSessionOpen(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/session/heartbeat") {
-    return HandleSessionHeartbeat(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/assignments/next") {
-    return HandleNextAssignment(db_path, request);
-  }
-  if (StartsWithPathPrefix(request.path, "/api/v1/hostd/assignments/")) {
-    return HandleAssignmentAction(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/model-artifacts/chunks/request") {
-    return HandleModelArtifactChunkRequest(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/model-artifacts/chunks/poll") {
-    return HandleModelArtifactChunkPoll(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/model-artifacts/manifest/request") {
-    return HandleModelArtifactManifestRequest(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/model-artifacts/manifest/poll") {
-    return HandleModelArtifactManifestPoll(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/observations") {
-    return HandleObservations(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/telemetry") {
-    return HandleTelemetry(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/events") {
-    return HandleEvents(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/disk-runtime-state") {
-    return HandleDiskRuntimeState(db_path, request);
-  }
-  if (request.path == "/api/v1/hostd/disk-runtime-state/load") {
-    return HandleDiskRuntimeStateLoad(db_path, request);
-  }
-  return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+  return std::nullopt;
 }
 
 namespace {
@@ -1482,207 +1442,207 @@ HttpResponse HostdHttpService::HandleFileUploadTicketValidate(
   }
 }
 
-HttpResponse HostdHttpService::HandleHostPath(
+HttpResponse HostdHttpService::HandleHostRevoke(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const std::string remainder =
-      request.path.substr(std::string("/api/v1/hostd/hosts/").size());
-  if (remainder.empty()) {
-    return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+    const naim::controller::RoutedRequest& routed) const {
+  const HttpRequest& request = routed.http();
+  if (request.method != "POST") {
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
-  const auto revoke_pos = remainder.find("/revoke");
-  if (revoke_pos != std::string::npos &&
-      revoke_pos + std::string("/revoke").size() == remainder.size()) {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string node_name = remainder.substr(0, revoke_pos);
-    try {
-      const json body = ParseJsonBody(request);
-      const std::optional<std::string> message =
-          body.contains("message") && body["message"].is_string()
-              ? std::make_optional(body["message"].get<std::string>())
-              : std::nullopt;
-      const auto service =
-          naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
-      return support_.build_json_response(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              naim::controller::RunControllerActionResult(
-                  "revoke-hostd",
-                  [&]() { return service.RevokeHost(node_name, message); })),
-          {});
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
+  const std::string node_name = routed.Argument("id");
+  try {
+    const json body = ParseJsonBody(request);
+    const std::optional<std::string> message =
+        body.contains("message") && body["message"].is_string()
+            ? std::make_optional(body["message"].get<std::string>())
+            : std::nullopt;
+    const auto service =
+        naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+    return support_.build_json_response(
+        200,
+        naim::controller::BuildControllerActionPayload(
+            naim::controller::RunControllerActionResult(
+                "revoke-hostd",
+                [&]() { return service.RevokeHost(node_name, message); })),
+        {});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(
+        500,
+        json{{"status", "internal_error"},
+             {"message", error.what()},
+             {"path", request.path}},
+        {});
   }
-  const auto rotate_pos = remainder.find("/rotate-key");
-  if (rotate_pos != std::string::npos &&
-      rotate_pos + std::string("/rotate-key").size() == remainder.size()) {
-    if (request.method != "POST") {
+}
+
+HttpResponse HostdHttpService::HandleHostRotateKey(
+    const std::string& db_path,
+    const naim::controller::RoutedRequest& routed) const {
+  const HttpRequest& request = routed.http();
+  if (request.method != "POST") {
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
+  }
+  const std::string node_name = routed.Argument("id");
+  try {
+    const json body = ParseJsonBody(request);
+    const std::string public_key_base64 =
+        body.value("public_key_base64", std::string{});
+    if (public_key_base64.empty()) {
       return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
+          400,
+          json{{"status", "bad_request"},
+               {"message", "missing required field 'public_key_base64'"}},
+          {});
     }
-    const std::string node_name = remainder.substr(0, rotate_pos);
-    try {
-      const json body = ParseJsonBody(request);
-      const std::string public_key_base64 =
-          body.value("public_key_base64", std::string{});
-      if (public_key_base64.empty()) {
-        return support_.build_json_response(
-            400,
-            json{{"status", "bad_request"},
-                 {"message", "missing required field 'public_key_base64'"}},
-            {});
+    const std::optional<std::string> message =
+        body.contains("message") && body["message"].is_string()
+            ? std::make_optional(body["message"].get<std::string>())
+            : std::nullopt;
+    const auto service =
+        naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+    return support_.build_json_response(
+        200,
+        naim::controller::BuildControllerActionPayload(
+            naim::controller::RunControllerActionResult(
+                "rotate-hostd-key",
+                [&]() {
+                  return service.RotateHostKey(
+                      node_name, public_key_base64, message);
+                })),
+        {});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(
+        500,
+        json{{"status", "internal_error"},
+             {"message", error.what()},
+             {"path", request.path}},
+        {});
+  }
+}
+
+HttpResponse HostdHttpService::HandleHostResetOnboarding(
+    const std::string& db_path,
+    const naim::controller::RoutedRequest& routed) const {
+  const HttpRequest& request = routed.http();
+  if (request.method != "POST") {
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
+  }
+  const std::string node_name = routed.Argument("id");
+  try {
+    const json body = ParseJsonBody(request);
+    const std::optional<std::string> message =
+        body.contains("message") && body["message"].is_string()
+            ? std::make_optional(body["message"].get<std::string>())
+            : std::nullopt;
+    const auto service =
+        naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+    return support_.build_json_response(
+        200,
+        service.ResetHostOnboardingPayload(node_name, message),
+        {});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(
+        409,
+        json{{"status", "conflict"},
+             {"message", error.what()},
+             {"path", request.path}},
+        {});
+  }
+}
+
+HttpResponse HostdHttpService::HandleHostStorageRole(
+    const std::string& db_path,
+    const naim::controller::RoutedRequest& routed) const {
+  const HttpRequest& request = routed.http();
+  if (request.method != "POST") {
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
+  }
+  const std::string node_name = routed.Argument("id");
+  try {
+    const json body = ParseJsonBody(request);
+    std::optional<bool> enabled;
+    if (body.contains("enabled") && body["enabled"].is_boolean()) {
+      enabled = body["enabled"].get<bool>();
+    } else if (const auto query_enabled = FindQueryStringValue(request, "enabled");
+               query_enabled.has_value()) {
+      if (*query_enabled == "true" || *query_enabled == "1" ||
+          *query_enabled == "enabled") {
+        enabled = true;
+      } else if (*query_enabled == "false" || *query_enabled == "0" ||
+                 *query_enabled == "disabled") {
+        enabled = false;
       }
-      const std::optional<std::string> message =
-          body.contains("message") && body["message"].is_string()
-              ? std::make_optional(body["message"].get<std::string>())
-              : std::nullopt;
-      const auto service =
-          naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+    }
+    if (!enabled.has_value()) {
       return support_.build_json_response(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              naim::controller::RunControllerActionResult(
-                  "rotate-hostd-key",
-                  [&]() {
-                    return service.RotateHostKey(
-                        node_name, public_key_base64, message);
-                  })),
-          {});
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
+          400,
+          json{{"status", "bad_request"},
+               {"message", "missing required boolean field or query "
+                           "parameter 'enabled'"}},
           {});
     }
+    std::optional<std::string> message;
+    if (body.contains("message") && body["message"].is_string()) {
+      message = body["message"].get<std::string>();
+    } else {
+      message = FindQueryStringValue(request, "message");
+    }
+    const auto service =
+        naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+    return support_.build_json_response(
+        200,
+        service.SetHostStorageRolePayload(
+            node_name,
+            *enabled,
+            message),
+        {});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(
+        409,
+        json{{"status", "conflict"},
+             {"message", error.what()},
+             {"path", request.path}},
+        {});
   }
-  const auto reset_onboarding_pos = remainder.find("/reset-onboarding");
-  if (reset_onboarding_pos != std::string::npos &&
-      reset_onboarding_pos + std::string("/reset-onboarding").size() == remainder.size()) {
-    if (request.method != "POST") {
-      return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string node_name = remainder.substr(0, reset_onboarding_pos);
-    try {
-      const json body = ParseJsonBody(request);
-      const std::optional<std::string> message =
-          body.contains("message") && body["message"].is_string()
-              ? std::make_optional(body["message"].get<std::string>())
-              : std::nullopt;
-      const auto service =
-          naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
-      return support_.build_json_response(
-          200,
-          service.ResetHostOnboardingPayload(node_name, message),
-          {});
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          409,
-          json{{"status", "conflict"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
+}
+
+HttpResponse HostdHttpService::HandleHostPool(
+    const std::string& db_path,
+    const naim::controller::RoutedRequest& routed) const {
+  const HttpRequest& request = routed.http();
+  if (request.method != "POST") {
+    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
   }
-  const auto storage_role_pos = remainder.find("/storage-role");
-  if (storage_role_pos != std::string::npos &&
-      storage_role_pos + std::string("/storage-role").size() == remainder.size()) {
-    if (request.method != "POST") {
+  const std::string node_name = routed.Argument("id");
+  try {
+    const json body = ParseJsonBody(request);
+    if (!body.contains("pool") || !(body["pool"].is_string() || body["pool"].is_null())) {
       return support_.build_json_response(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string node_name = remainder.substr(0, storage_role_pos);
-    try {
-      const json body = ParseJsonBody(request);
-      std::optional<bool> enabled;
-      if (body.contains("enabled") && body["enabled"].is_boolean()) {
-        enabled = body["enabled"].get<bool>();
-      } else if (const auto query_enabled = FindQueryStringValue(request, "enabled");
-                 query_enabled.has_value()) {
-        if (*query_enabled == "true" || *query_enabled == "1" ||
-            *query_enabled == "enabled") {
-          enabled = true;
-        } else if (*query_enabled == "false" || *query_enabled == "0" ||
-                   *query_enabled == "disabled") {
-          enabled = false;
-        }
-      }
-      if (!enabled.has_value()) {
-        return support_.build_json_response(
-            400,
-            json{{"status", "bad_request"},
-                 {"message", "missing required boolean field or query "
-                             "parameter 'enabled'"}},
-            {});
-      }
-      std::optional<std::string> message;
-      if (body.contains("message") && body["message"].is_string()) {
-        message = body["message"].get<std::string>();
-      } else {
-        message = FindQueryStringValue(request, "message");
-      }
-      const auto service =
-          naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
-      return support_.build_json_response(
-          200,
-          service.SetHostStorageRolePayload(
-              node_name,
-              *enabled,
-              message),
-          {});
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          409,
-          json{{"status", "conflict"},
-               {"message", error.what()},
-               {"path", request.path}},
+          400,
+          json{{"status", "bad_request"},
+               {"message", "missing required field 'pool' (string, or null to remove)"}},
           {});
     }
+    const std::string pool = body["pool"].is_null() ? "" : body["pool"].get<std::string>();
+    const auto service =
+        naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
+    return support_.build_json_response(200, service.SetHostPoolPayload(node_name, pool), {});
+  } catch (const std::invalid_argument& error) {
+    return support_.build_json_response(
+        400, json{{"status", "bad_request"}, {"message", error.what()}}, {});
+  } catch (const std::out_of_range& error) {
+    return support_.build_json_response(
+        404, json{{"status", "not_found"}, {"message", error.what()}}, {});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(
+        500,
+        json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
+        {});
   }
-  const auto pool_pos = remainder.find("/pool");
-  if (pool_pos != std::string::npos && pool_pos + std::string("/pool").size() == remainder.size()) {
-    if (request.method != "POST") {
-      return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const std::string node_name = remainder.substr(0, pool_pos);
-    try {
-      const json body = ParseJsonBody(request);
-      if (!body.contains("pool") || !(body["pool"].is_string() || body["pool"].is_null())) {
-        return support_.build_json_response(
-            400,
-            json{{"status", "bad_request"},
-                 {"message", "missing required field 'pool' (string, or null to remove)"}},
-            {});
-      }
-      const std::string pool = body["pool"].is_null() ? "" : body["pool"].get<std::string>();
-      const auto service =
-          naim::controller::HostRegistryService(db_path, support_.host_registry_event_sink());
-      return support_.build_json_response(200, service.SetHostPoolPayload(node_name, pool), {});
-    } catch (const std::invalid_argument& error) {
-      return support_.build_json_response(
-          400, json{{"status", "bad_request"}, {"message", error.what()}}, {});
-    } catch (const std::out_of_range& error) {
-      return support_.build_json_response(
-          404, json{{"status", "not_found"}, {"message", error.what()}}, {});
-    } catch (const std::exception& error) {
-      return support_.build_json_response(
-          500,
-          json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
-          {});
-    }
-  }
-  return support_.build_json_response(404, json{{"status", "not_found"}}, {});
 }
 
 HttpResponse HostdHttpService::HandleSessionOpen(
@@ -1976,15 +1936,10 @@ HttpResponse HostdHttpService::HandleNextAssignment(
 
 HttpResponse HostdHttpService::HandleAssignmentAction(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const std::string remainder =
-      request.path.substr(std::string("/api/v1/hostd/assignments/").size());
-  const auto slash = remainder.find('/');
-  if (slash == std::string::npos) {
-    return support_.build_json_response(404, json{{"status", "not_found"}}, {});
-  }
-  const int assignment_id = std::stoi(remainder.substr(0, slash));
-  const std::string action = remainder.substr(slash + 1);
+    const naim::controller::RoutedRequest& routed) const {
+  const HttpRequest& request = routed.http();
+  const int assignment_id = std::stoi(routed.Argument("id"));
+  const std::string& action = routed.Argument("action");
   if (request.method != "POST") {
     return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
   }

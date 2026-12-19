@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -11,6 +13,7 @@
 #include "naim/api/auth/auth_http_support.h"
 #include "naim/api/auth/login_link_http_service.h"
 #include "naim/control/auth/auth_support_service.h"
+#include "naim/operations/route_table.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -81,7 +84,7 @@ struct Fixture {
       request.headers.try_emplace("content-type", "application/json");
     }
     request.headers.try_emplace("user-agent", "LoginLinkTest/1.0");
-    const auto response = service.HandleRequest(db_path, request);
+    const auto response = service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
     Expect(response.has_value(), path + " must be handled");
     return Reply{response->status_code, json::parse(response->body, nullptr, false),
                  response->headers};
@@ -257,6 +260,34 @@ void TestCreateRedeemAndRestrictions() {
   std::cout << "ok: login-link-create-redeem-restrict" << '\n';
 }
 
+// A new route below these paths must be closed to link sessions too.
+void TestEveryCredentialRouteIsClosed() {
+  Fixture fixture;
+  auto &store = fixture.store;
+  const auto owner = store.CreateBootstrapAdmin("owner");
+  const auto owner_session = fixture.auth.CreateControllerSession(store, owner.id, "web");
+  const auto link_session =
+      CookieToken(fixture.Redeem(fixture.Create(owner_session).body.at("token"), "198.51.100.40"));
+  const std::vector<std::string> roots{
+      "/api/v1/auth/login-links",     "/api/v1/auth/ssh-keys",
+      "/api/v1/auth/users",           "/api/v1/auth/invites",
+      "/api/v1/auth/service-accounts", "/api/v1/auth/installation-grants",
+      "/api/v1/user-storage"};
+  for (const auto &route : naim::operations::RouteTable::Instance().Routes()) {
+    if (route.path == "/api/v1/auth/login-links/redeem" ||
+        std::ranges::none_of(roots, [&](const auto &root) {
+          return route.path == root || route.path.starts_with(root + "/");
+        })) {
+      continue;
+    }
+    Expect(fixture.Call("POST", route.path, link_session, json::object())
+                   .body.at("error")
+                   .at("code") == "login_link_session_restricted",
+           route.path + " must refuse a change by a link session");
+  }
+  std::cout << "ok: login-link-credential-routes" << '\n';
+}
+
 void TestUsesExpiryAndDisabledOwner() {
   Fixture fixture;
   auto &store = fixture.store;
@@ -322,6 +353,7 @@ void TestFailedAttemptLimit() {
 
 int login_link_http_service_tests() {
   TestCreateRedeemAndRestrictions();
+  TestEveryCredentialRouteIsClosed();
   TestUsesExpiryAndDisabledOwner();
   TestFailedAttemptLimit();
   std::cout << "login_link_http_service_tests passed" << '\n';

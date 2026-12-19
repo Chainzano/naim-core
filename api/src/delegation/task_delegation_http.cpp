@@ -1,6 +1,7 @@
 #include "naim/api/delegation/task_delegation_http.h"
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/control/auth/auth_support_service.h"
 #include "naim/control/auth/mcp_keys.h"
 #include "naim/control/infra/controller_time_support.h"
@@ -23,7 +24,6 @@
 namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
-constexpr auto Root = "/api/v1/delegation";
 constexpr auto ProfilesKey = "delegation.executor-profiles";
 constexpr std::size_t Maximum = 1024 * 1024;
 const std::set<std::string> Families = {"llm",   "training", "worker",
@@ -647,15 +647,169 @@ Json TaskDelegationHttp::RunTraining(
   }
 }
 
+HttpResponse TaskDelegationHttp::ListTasks(const RoutedRequest &, const Caller &caller) {
+  // Owner-scoped journal view. The peer label comes from the approved
+  // peer registry, never from the task itself.
+  auto tasks = tasks_.List(caller.owner);
+  std::map<std::string, std::string> labels;
+  for (const auto &entry : tasks_.Peers())
+    if (entry.value("active", false))
+      labels[entry.at("approval").at("identity")
+                 .at("fingerprint")
+                 .get<std::string>()] =
+          EndpointLabel(entry.at("approval").at("endpoint")
+                            .get<std::string>());
+  for (auto &task : tasks) {
+    const auto peer = task.at("peer").get<std::string>();
+    std::string label;
+    if (peer == "local") {
+      label = "local";
+    } else if (!peer.empty()) {
+      const auto found = labels.find(peer);
+      label = found != labels.end() ? found->second : peer.substr(0, 12);
+    }
+    task["peer_label"] = label;
+    task["delegated"] = !peer.empty() && peer != "local";
+  }
+  return Reply(200, {{"tasks", tasks}});
+}
+
+HttpResponse TaskDelegationHttp::CreateTask(const RoutedRequest &routed, const Caller &caller) {
+  const HttpRequest &request = routed.http();
+  if (request.mcp_identity && request.mcp_identity->read_only)
+    return Reply(403, {{"error", "read_only_principal"}});
+  const auto task =
+      TaskDelegation::ValidateTask(Json::parse(request.body), Now());
+  bool permitted = false;
+  for (const auto &profile : Profiles())
+    if (profile.at("operation") == task.at("operation") &&
+        std::find(profile.at("allowed_user_ids").begin(),
+                  profile.at("allowed_user_ids").end(),
+                  caller.user_id) !=
+            profile.at("allowed_user_ids").end()) {
+      (void)Input(task, profile);
+      permitted = true;
+      break;
+    }
+  if (!permitted)
+    return Reply(403, {{"error", "task_operation_not_granted"}});
+  auto state = tasks_.Submit(caller.owner, task);
+  if (state.contains("id"))
+    state["execution_id"] = state.at("id");
+  state["id"] = task.at("id");
+  return Reply(state.contains("error") ? 409 : 202, state);
+}
+
+HttpResponse TaskDelegationHttp::ReadTask(const RoutedRequest &routed, const Caller &caller) {
+  const auto &id = routed.Argument("id");
+  const auto &query = routed.http().query_params;
+  const auto cursor = query.find("after");
+  auto state = tasks_.Read(caller.owner, id,
+                           cursor == query.end() ? 0 : std::stoll(cursor->second));
+  state["id"] = id;
+  return Reply(200, state);
+}
+
+HttpResponse TaskDelegationHttp::CancelTask(const RoutedRequest &routed, const Caller &caller) {
+  const auto &identity = routed.http().mcp_identity;
+  if (identity && identity->read_only)
+    return Reply(405, {{"error", "method_not_allowed"}});
+  const auto &id = routed.Argument("id");
+  auto state = tasks_.Cancel(caller.owner, id);
+  state["id"] = id;
+  return Reply(200, state);
+}
+
+HttpResponse TaskDelegationHttp::ListInterrupted(const RoutedRequest &, const Caller &) {
+  return Reply(200, {{"tasks", tasks_.Interrupted()}});
+}
+
+HttpResponse TaskDelegationHttp::ConfirmStopped(const RoutedRequest &routed, const Caller &caller) {
+  const HttpRequest &request = routed.http();
+  const auto body = Json::parse(request.body);
+  if (body.at("stopped") != true)
+    return Reply(422, {{"error", "backend_stop_confirmation_required"}});
+  return Reply(200, tasks_.ConfirmStopped(body.at("peer"),
+                                          body.at("execution_id"), caller.owner));
+}
+
+HttpResponse TaskDelegationHttp::ReadIdentity(const RoutedRequest &, const Caller &) {
+  return Reply(200, tasks_.Identity());
+}
+
+HttpResponse TaskDelegationHttp::ListPeers(const RoutedRequest &, const Caller &) {
+  return Reply(200, {{"peers", tasks_.Peers()}});
+}
+
+HttpResponse TaskDelegationHttp::ApprovePeer(const RoutedRequest &routed, const Caller &) {
+  const HttpRequest &request = routed.http();
+  auto approval = Json::parse(request.body);
+  approval["endpoint"] =
+      TrainingControllerEndpoint(approval.at("endpoint"));
+  return Reply(201, tasks_.Approve(approval));
+}
+
+HttpResponse TaskDelegationHttp::RevokePeer(const RoutedRequest &routed, const Caller &) {
+  tasks_.Revoke(routed.Argument("id"));
+  return Reply(200, {{"revoked", true}});
+}
+
+HttpResponse TaskDelegationHttp::ListExecutors(const RoutedRequest &, const Caller &) {
+  return Reply(200, {{"executors", Profiles()}});
+}
+
+HttpResponse TaskDelegationHttp::SetExecutors(const RoutedRequest &routed, const Caller &) {
+  const HttpRequest &request = routed.http();
+  const auto profiles = Json::parse(request.body);
+  if (!profiles.is_array() || profiles.size() > 32 ||
+      request.body.size() > 256 * 1024)
+    return Reply(422, {{"error", "bounded_executor_list_required"}});
+  std::set<std::pair<std::string, std::string>> distinct;
+  std::map<std::string, Json> resources;
+  for (const auto &profile : profiles) {
+    CheckedProfile(profile);
+    if (!distinct.emplace(profile.at("runtime"), profile.at("operation"))
+             .second)
+      return Reply(422, {{"error", "duplicate_executor_profile"}});
+    const auto runtime = profile.at("runtime").get<std::string>();
+    const Json limits = {profile.at("slots"), profile.at("memory_bytes"),
+                         profile.at("backend"), profile.at("platform")};
+    if (resources.contains(runtime) && resources.at(runtime) != limits)
+      return Reply(422, {{"error", "shared_runtime_limits_must_match"}});
+    resources[runtime] = limits;
+  }
+  ControllerStore(database_).UpsertControllerSetting(ProfilesKey, profiles.dump());
+  return Reply(200, {{"updated", true}});
+}
+
 std::optional<HttpResponse>
-TaskDelegationHttp::Handle(const HttpRequest &request) {
-  if (request.path != Root &&
-      !request.path.starts_with(std::string(Root) + "/"))
+TaskDelegationHttp::Handle(const RoutedRequest &routed) {
+  static const RouteActions<bool> exchange{{"peer.delegation", true}};
+  static const RouteActions<bool> task{{"delegation.tasks.read", true}};
+  static const RouteActions<Action> user_actions{
+      {"delegation.tasks.list", &TaskDelegationHttp::ListTasks},
+      {"delegation.tasks.create", &TaskDelegationHttp::CreateTask},
+      {"delegation.tasks.read", &TaskDelegationHttp::ReadTask},
+      {"delegation.tasks.cancel", &TaskDelegationHttp::CancelTask},
+  };
+  static const RouteActions<Action> admin_actions{
+      {"delegation.interrupted", &TaskDelegationHttp::ListInterrupted},
+      {"delegation.confirm-stopped", &TaskDelegationHttp::ConfirmStopped},
+      {"delegation.identity", &TaskDelegationHttp::ReadIdentity},
+      {"delegation.peers.list", &TaskDelegationHttp::ListPeers},
+      {"delegation.peers.approve", &TaskDelegationHttp::ApprovePeer},
+      {"delegation.peers.revoke", &TaskDelegationHttp::RevokePeer},
+      {"delegation.executors.list", &TaskDelegationHttp::ListExecutors},
+      {"delegation.executors.set", &TaskDelegationHttp::SetExecutors},
+  };
+  if (!exchange.HasPath(routed) && !user_actions.HasPath(routed) &&
+      !admin_actions.HasPath(routed))
     return std::nullopt;
+  const HttpRequest &request = routed.http();
   try {
     if (request.body.size() > 6 * 1024 * 1024)
       return Reply(413, {{"error", "message_too_large"}});
-    if (request.path == std::string(Root) + "/exchange") {
+    if (exchange.HasPath(routed)) {
       if (request.method != "POST")
         return Reply(405, {{"error", "method_not_allowed"}});
       try {
@@ -669,12 +823,12 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
         AuthSupportService().AuthenticateControllerUserSession(store, naim::controller::AuthRequestCredentials::From(request));
     if (!principal)
       return Reply(401, {{"error", "authentication_required"}});
-    const auto suffix = request.path.substr(std::string(Root).size());
-    const auto owner =
+    const Caller caller{
+        principal->first.id,
         "user-" + std::to_string(principal->first.id) +
-        (request.mcp_identity
-             ? ":key-" + naim::ComputeSha256Hex(request.mcp_identity->key_id)
-             : "");
+            (request.mcp_identity
+                 ? ":key-" + naim::ComputeSha256Hex(request.mcp_identity->key_id)
+                 : "")};
     if (request.method != "GET" && request.method != "HEAD") {
       const auto origin = request.headers.find("origin");
       if (origin != request.headers.end() &&
@@ -685,125 +839,14 @@ TaskDelegationHttp::Handle(const HttpRequest &request) {
           !content->second.starts_with("application/json"))
         return Reply(415, {{"error", "json_required"}});
     }
-    if (suffix == "/tasks" && request.method == "GET") {
-      // Owner-scoped journal view. The peer label comes from the approved
-      // peer registry, never from the task itself.
-      auto tasks = tasks_.List(owner);
-      std::map<std::string, std::string> labels;
-      for (const auto &entry : tasks_.Peers())
-        if (entry.value("active", false))
-          labels[entry.at("approval").at("identity")
-                     .at("fingerprint")
-                     .get<std::string>()] =
-              EndpointLabel(entry.at("approval").at("endpoint")
-                                .get<std::string>());
-      for (auto &task : tasks) {
-        const auto peer = task.at("peer").get<std::string>();
-        std::string label;
-        if (peer == "local") {
-          label = "local";
-        } else if (!peer.empty()) {
-          const auto found = labels.find(peer);
-          label = found != labels.end() ? found->second : peer.substr(0, 12);
-        }
-        task["peer_label"] = label;
-        task["delegated"] = !peer.empty() && peer != "local";
-      }
-      return Reply(200, {{"tasks", tasks}});
-    }
-    if (suffix == "/tasks" && request.method == "POST") {
-      if (request.mcp_identity && request.mcp_identity->read_only)
-        return Reply(403, {{"error", "read_only_principal"}});
-      const auto task =
-          TaskDelegation::ValidateTask(Json::parse(request.body), Now());
-      bool permitted = false;
-      for (const auto &profile : Profiles())
-        if (profile.at("operation") == task.at("operation") &&
-            std::find(profile.at("allowed_user_ids").begin(),
-                      profile.at("allowed_user_ids").end(),
-                      principal->first.id) !=
-                profile.at("allowed_user_ids").end()) {
-          (void)Input(task, profile);
-          permitted = true;
-          break;
-        }
-      if (!permitted)
-        return Reply(403, {{"error", "task_operation_not_granted"}});
-      auto state = tasks_.Submit(owner, task);
-      if (state.contains("id"))
-        state["execution_id"] = state.at("id");
-      state["id"] = task.at("id");
-      return Reply(state.contains("error") ? 409 : 202, state);
-    }
-    if (suffix.starts_with("/tasks/")) {
-      const auto id = suffix.substr(7);
-      if (id.empty() || id.find('/') != std::string::npos)
-        return Reply(404, {{"error", "task_not_found"}});
-      Json state;
-      if (request.method == "GET") {
-        const auto cursor = request.query_params.find("after");
-        state = tasks_.Read(owner, id,
-                            cursor == request.query_params.end()
-                                ? 0
-                                : std::stoll(cursor->second));
-      } else if (request.method == "DELETE" &&
-                 !(request.mcp_identity && request.mcp_identity->read_only)) {
-        state = tasks_.Cancel(owner, id);
-      } else {
-        return Reply(405, {{"error", "method_not_allowed"}});
-      }
-      state["id"] = id;
-      return Reply(200, state);
-    }
+    if (const auto *action = user_actions.Find(routed))
+      return (this->**action)(routed, caller);
+    if (task.HasPath(routed))
+      return Reply(405, {{"error", "method_not_allowed"}});
     if (principal->first.role != "admin" || request.mcp_identity)
       return Reply(403, {{"error", "administrator_session_required"}});
-    if (suffix == "/interrupted" && request.method == "GET")
-      return Reply(200, {{"tasks", tasks_.Interrupted()}});
-    if (suffix == "/confirm-stopped" && request.method == "POST") {
-      const auto body = Json::parse(request.body);
-      if (body.at("stopped") != true)
-        return Reply(422, {{"error", "backend_stop_confirmation_required"}});
-      return Reply(200, tasks_.ConfirmStopped(body.at("peer"),
-                                              body.at("execution_id"), owner));
-    }
-    if (suffix == "/identity" && request.method == "GET")
-      return Reply(200, tasks_.Identity());
-    if (suffix == "/peers" && request.method == "GET")
-      return Reply(200, {{"peers", tasks_.Peers()}});
-    if (suffix == "/peers" && request.method == "POST") {
-      auto approval = Json::parse(request.body);
-      approval["endpoint"] =
-          TrainingControllerEndpoint(approval.at("endpoint"));
-      return Reply(201, tasks_.Approve(approval));
-    }
-    if (suffix.starts_with("/peers/") && request.method == "DELETE") {
-      tasks_.Revoke(suffix.substr(7));
-      return Reply(200, {{"revoked", true}});
-    }
-    if (suffix == "/executors" && request.method == "GET")
-      return Reply(200, {{"executors", Profiles()}});
-    if (suffix == "/executors" && request.method == "PUT") {
-      const auto profiles = Json::parse(request.body);
-      if (!profiles.is_array() || profiles.size() > 32 ||
-          request.body.size() > 256 * 1024)
-        return Reply(422, {{"error", "bounded_executor_list_required"}});
-      std::set<std::pair<std::string, std::string>> distinct;
-      std::map<std::string, Json> resources;
-      for (const auto &profile : profiles) {
-        CheckedProfile(profile);
-        if (!distinct.emplace(profile.at("runtime"), profile.at("operation"))
-                 .second)
-          return Reply(422, {{"error", "duplicate_executor_profile"}});
-        const auto runtime = profile.at("runtime").get<std::string>();
-        const Json limits = {profile.at("slots"), profile.at("memory_bytes"),
-                             profile.at("backend"), profile.at("platform")};
-        if (resources.contains(runtime) && resources.at(runtime) != limits)
-          return Reply(422, {{"error", "shared_runtime_limits_must_match"}});
-        resources[runtime] = limits;
-      }
-      store.UpsertControllerSetting(ProfilesKey, profiles.dump());
-      return Reply(200, {{"updated", true}});
-    }
+    if (const auto *action = admin_actions.Find(routed))
+      return (this->**action)(routed, caller);
     return Reply(405, {{"error", "method_not_allowed"}});
   } catch (const TaskDelegationError &error) {
     return Reply(

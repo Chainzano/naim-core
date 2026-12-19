@@ -41,6 +41,8 @@ void TestActions() {
   Expect(actions.Find(RoutedRequest(wrong_method)) == nullptr &&
              actions.HasPath(RoutedRequest(wrong_method)),
          "a wrong method has no action, but the handler has the path");
+  Expect(*actions.FindPath(RoutedRequest(wrong_method)) == 1,
+         "the path must give its action for a wrong method");
 
   for (const auto* path : {"/api/v1/model-library/", "/api/v1/planes", "/api/v1/unknown"}) {
     const auto other = Request("GET", path);
@@ -58,6 +60,10 @@ void TestArguments() {
   const RoutedRequest request(http);
   Expect(request.Argument("id") == "a%2Fb" && request.Argument("action") == "pause",
          "the arguments must be as they are in the path");
+  const auto wrong_method = Request("GET", "/api/v1/campus/rollouts/a/pause");
+  Expect(RoutedRequest(wrong_method).route() == nullptr &&
+             RoutedRequest(wrong_method).Argument("id") == "a",
+         "a wrong method keeps the arguments of the path");
   try {
     request.Argument("plane");
   } catch (const std::logic_error&) {

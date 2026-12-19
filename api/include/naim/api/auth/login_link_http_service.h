@@ -2,12 +2,12 @@
 
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_http_support.h"
+#include "naim/api/http/routed_request.h"
 #include "naim/http/controller_http_types.h"
 
 #include "naim/state/sqlite_store.h"
@@ -31,18 +31,21 @@ class LoginLinkHttpService final {
 
   // Handles /api/v1/auth/login-links and its sub-paths.
   std::optional<HttpResponse> HandleRequest(const std::string &db_path,
-                                            const HttpRequest &request) const;
+                                            const naim::controller::RoutedRequest &request) const;
 
   // Returns a 403 answer when a login link session calls a route that
   // changes credentials, keys or users. Otherwise returns nothing.
   std::optional<HttpResponse> RestrictLinkSession(
-      const std::string &db_path, const HttpRequest &request) const;
+      const std::string &db_path, const naim::controller::RoutedRequest &request) const;
 
   // The login link part of /api/v1/auth/state, or null for other sessions.
   static nlohmann::json SessionPayload(const naim::UserRecord &user,
                                        const naim::AuthSessionRecord &session);
 
  private:
+  using Action = HttpResponse (LoginLinkHttpService::*)(naim::ControllerStore &store,
+                                                        const HttpRequest &request) const;
+
   HttpResponse HandleCollection(naim::ControllerStore &store,
                                 const HttpRequest &request) const;
   HttpResponse HandleRevoke(naim::ControllerStore &store,
@@ -60,7 +63,6 @@ class LoginLinkHttpService final {
   bool IsSameOriginRequest(const HttpRequest &request) const;
   std::string LabelField(const nlohmann::json &body) const;
 
-  static bool PathIsOrUnder(const std::string &path, std::string_view root);
   static std::string ApiTime(const std::string &value);
   static nlohmann::json NullableApiTime(const std::string &value);
   static std::string HeaderValue(const HttpRequest &request, const std::string &key);

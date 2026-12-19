@@ -1,5 +1,6 @@
 #pragma once
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/delegation/task_delegation.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -15,11 +16,32 @@ public:
   using LocalRequest = std::function<HttpResponse(const HttpRequest &)>;
   explicit TaskDelegationHttp(std::string database);
   void SetLocalRequest(LocalRequest request);
-  std::optional<HttpResponse> Handle(const HttpRequest &request);
+  std::optional<HttpResponse> Handle(const RoutedRequest &routed);
   TaskDelegation &tasks() { return tasks_; }
   void Shutdown() { tasks_.Shutdown(); }
 
 private:
+  // The user who sends a request, and the owner name of the tasks.
+  struct Caller {
+    int user_id;
+    std::string owner;
+  };
+  using Action = HttpResponse (TaskDelegationHttp::*)(const RoutedRequest &routed,
+                                                      const Caller &caller);
+
+  HttpResponse ListTasks(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse CreateTask(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ReadTask(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse CancelTask(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ListInterrupted(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ConfirmStopped(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ReadIdentity(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ListPeers(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ApprovePeer(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse RevokePeer(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse ListExecutors(const RoutedRequest &routed, const Caller &caller);
+  HttpResponse SetExecutors(const RoutedRequest &routed, const Caller &caller);
+
   nlohmann::json Profiles() const;
   nlohmann::json Capabilities(const std::string &operation) const;
   nlohmann::json Profile(const nlohmann::json &capability) const;

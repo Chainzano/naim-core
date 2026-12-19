@@ -369,7 +369,8 @@ void TestNativeRegistrationAndAuthentication() {
   request.body = json{{"flow_id", flow.flow_id},
                       {"response", authentication_payload.at("response")}}
                      .dump();
-  const auto rejected_login = http.HandleRequest(database, request);
+  const auto rejected_login =
+      http.HandleRequest(database, naim::controller::RoutedRequest(request));
   Expect(rejected_login && rejected_login->status_code == 403 &&
              json::parse(rejected_login->body).at("error").at("code") == "forbidden",
          "a signed stale passkey must return an authentication refusal, not "
@@ -381,7 +382,8 @@ void TestNativeRegistrationAndAuthentication() {
          "counter");
   store.UpdateWebAuthnCredentialCounter(EncodeBase64Url(credential_id), 0,
                                         "2026-10-19 00:00:00");
-  const auto accepted_login = http.HandleRequest(database, request);
+  const auto accepted_login =
+      http.HandleRequest(database, naim::controller::RoutedRequest(request));
   Expect(accepted_login && accepted_login->status_code == 200 &&
              accepted_login->headers.contains("Set-Cookie") &&
              store.LoadWebAuthnCredentialById(EncodeBase64Url(credential_id))

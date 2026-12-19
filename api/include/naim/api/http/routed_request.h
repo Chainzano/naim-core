@@ -24,6 +24,7 @@ class RoutedRequest final {
   // An argument of the path as it is in the request, for example "id". A known
   // path has its arguments also with a wrong method.
   const std::string& Argument(const std::string& name) const;
+  const std::map<std::string, std::string>& arguments() const;
 
  private:
   const HttpRequest& request_;

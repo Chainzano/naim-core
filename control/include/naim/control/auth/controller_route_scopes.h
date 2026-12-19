@@ -19,9 +19,8 @@ struct ControllerRouteScope {
 
 // Plane interaction routes (/api/v1/planes/<name>/interaction, skills,
 // webgateway, voice, apps, knowledge-vault) do not use this table. They need
-// a browser session or a key with plane:access. Authentication routes
-// (/api/v1/auth/) and node agent routes (/api/v1/hostd/ except the operator
-// routes) have their own checks.
+// a browser session or a key with plane:access. Node agent routes
+// (/api/v1/hostd/ except the operator routes) have their own checks.
 inline constexpr std::array kControllerRouteScopes{
     ControllerRouteScope{true, "/api/v1/", "controller:read"},
     // Training peer, runtime and credential routes are for other
@@ -37,8 +36,29 @@ inline constexpr std::array kControllerRouteScopes{
     ControllerRouteScope{false, "/api/v1/hostd/hosts", "hostd:write"},
 };
 
+// The routes of these prefixes check the caller themselves and do not accept an
+// access key. An unknown path there must give a key the same 401, so that the
+// answer does not show which routes exist.
+inline constexpr std::array<std::string_view, 3> kSessionOnlyPrefixes{
+    "/api/v1/auth/",
+    "/api/v1/delegation",
+    "/api/v1/me/",
+};
+
+inline bool IsSessionOnlyPath(std::string_view path) {
+  for (const auto prefix : kSessionOnlyPrefixes) {
+    if (path.starts_with(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 inline std::optional<std::string>
 RequiredControllerServiceScope(std::string_view method, std::string_view path) {
+  if (IsSessionOnlyPath(path)) {
+    return std::nullopt;
+  }
   const bool read = method == "GET" || method == "HEAD";
   for (const auto &route : kControllerRouteScopes) {
     if (route.read == read && path.starts_with(route.path_prefix)) {

@@ -122,12 +122,10 @@ int ServeControllerHttp(
   pre_auth_handlers.push_back(std::make_unique<HostdHttpRouteHandler>(hostd_http_service));
   pre_auth_handlers.push_back(std::make_unique<TrainingControllerExchangeRouteHandler>());
 
-  pre_auth_handlers.push_back(std::make_unique<CommunicationServiceHandlerPreAuth>(
+  pre_auth_handlers.push_back(std::make_unique<CommunicationServiceHandler>(
     *communication_service));
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers;
-  post_auth_handlers.push_back(std::make_unique<CommunicationServiceHandler>(
-    *communication_service));
 
   post_auth_handlers.push_back(std::make_unique<BundleHttpRouteHandler>(bundle_http_service));
   post_auth_handlers.push_back(

@@ -211,7 +211,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
           .dump();
 
   const auto challenge_response =
-      service.HandleRequest(db_path.string(), challenge_request);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(challenge_request));
   Expect(challenge_response.has_value(), "ssh challenge route should respond");
   Expect(challenge_response->status_code == 200,
          "ssh challenge should succeed");
@@ -246,7 +246,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
           .dump();
 
   const auto verify_response =
-      service.HandleRequest(db_path.string(), verify_request);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(verify_request));
   Expect(verify_response.has_value(), "ssh verify route should respond");
   Expect(verify_response->status_code == 200, "ssh verify should succeed");
   Expect(verify_response->headers.contains("Set-Cookie"),
@@ -307,7 +307,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
           .dump();
 
   const auto create_response =
-      service.HandleRequest(db_path.string(), create_request);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(create_request));
   Expect(create_response.has_value(),
          "user-storage create route should respond");
   Expect(create_response->status_code == 201,
@@ -325,7 +325,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   list_request.headers["x-naim-session-token"] = admin_token;
   list_request.query_params["search"] = "terminal-a";
   const auto list_response =
-      service.HandleRequest(db_path.string(), list_request);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(list_request));
   Expect(list_response.has_value(), "user-storage list route should respond");
   Expect(list_response->status_code == 200, "user-storage list should succeed");
   Expect(json::parse(list_response->body).at("items").size() == 1,
@@ -347,7 +347,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
       }
           .dump();
   const auto insecure_response =
-      service.HandleRequest(db_path.string(), insecure_challenge);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(insecure_challenge));
   Expect(insecure_response.has_value(),
          "secured challenge route should respond");
   Expect(insecure_response->status_code == 403,
@@ -358,7 +358,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   HttpRequest forbidden_challenge = insecure_challenge;
   forbidden_challenge.headers["x-forwarded-proto"] = "https";
   const auto spoofed_forwarded_response =
-      service.HandleRequest(db_path.string(), forbidden_challenge);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
   Expect(spoofed_forwarded_response.has_value(),
          "spoofed proxy route should respond");
   Expect(
@@ -367,7 +367,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   forbidden_challenge.remote_address = "172.20.0.2";
   setenv("NAIM_TRUST_PROXY_HEADERS", "true", 1);
   const auto forbidden_response =
-      service.HandleRequest(db_path.string(), forbidden_challenge);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
   Expect(forbidden_response.has_value(),
          "secured allowlist route should respond");
   Expect(forbidden_response->status_code == 403,
@@ -376,7 +376,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   store.ReplaceDesiredState(
       BuildSecuredDesiredState("secured-plane", secured_user_id), 3);
   const auto accepted_response =
-      service.HandleRequest(db_path.string(), forbidden_challenge);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(forbidden_challenge));
   Expect(accepted_response.has_value(),
          "secured accepted route should respond");
   Expect(
@@ -396,7 +396,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
       }
           .dump();
   const auto fingerprint_only_response =
-      service.HandleRequest(db_path.string(), fingerprint_only_challenge);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(fingerprint_only_challenge));
   Expect(fingerprint_only_response.has_value(),
          "fingerprint-only challenge should respond");
   Expect(fingerprint_only_response->status_code == 200,
@@ -443,7 +443,7 @@ void TestServiceAccountStatusIsOwnActiveMetadataOnly() {
   request.method = "GET";
   request.path = "/api/v1/auth/service-account/status";
   request.headers["authorization"] = "bEaReR " + token;
-  const auto response = service.HandleRequest(db_path.string(), request);
+  const auto response = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request));
   Expect(response.has_value() && response->status_code == 200,
          "own active service account status should be available");
   const auto payload = json::parse(response->body);
@@ -464,35 +464,35 @@ void TestServiceAccountStatusIsOwnActiveMetadataOnly() {
   for (const auto &denied_token :
        {"naim_sa_missing", "naim_sa_synthetic_expired", "naim_sa_synthetic_revoked"}) {
     request.headers["authorization"] = std::string("Bearer ") + denied_token;
-    Expect(service.HandleRequest(db_path.string(), request)->status_code == 401,
+    Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 401,
            "unknown, expired and revoked service accounts must fail");
   }
   const auto user_token = auth_support.CreateControllerSession(store, admin.id, "web");
   request.headers["authorization"] = "Bearer " + user_token;
-  Expect(service.HandleRequest(db_path.string(), request)->status_code == 401,
+  Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 401,
          "user sessions must not become service account introspection");
   request.headers.clear();
   request.headers["cookie"] = "naim.sid=" + user_token;
   request.headers["x-naim-session-token"] = token;
-  Expect(service.HandleRequest(db_path.string(), request)->status_code == 401,
+  Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 401,
          "service status must not fall back to cookies or legacy headers");
   request.headers.clear();
   request.headers["authorization"] = "Bearer " + token;
   request.query_params["account_id"] = "status-foreign";
-  Expect(service.HandleRequest(db_path.string(), request)->status_code == 400,
+  Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 400,
          "service status must not accept an account selector");
   request.query_params.clear();
   request.body = "{}";
-  Expect(service.HandleRequest(db_path.string(), request)->status_code == 400,
+  Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 400,
          "service status must not accept a request body");
   request.body.clear();
   request.method = "POST";
-  Expect(service.HandleRequest(db_path.string(), request)->status_code == 405,
+  Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 405,
          "service status must not accept a mutating method");
   request.method = "GET";
   request.path = "/api/v1/auth/me";
   request.headers["authorization"] = "Bearer " + user_token;
-  Expect(service.HandleRequest(db_path.string(), request)->status_code == 200,
+  Expect(service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(request))->status_code == 200,
          "ordinary user session status must still work");
   std::cout << "ok: service-account-own-status" << '\n';
 }
@@ -656,7 +656,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
            {"scopes", json::array({"plane:access", "subject:access", "knowledge:read",
                                     "knowledge:write", "knowledge:delete"})}}
           .dump();
-  const auto created_response = service.HandleRequest(db_path.string(), create);
+  const auto created_response = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(create));
   Expect(created_response.has_value() && created_response->status_code == 201,
          "service account creation should succeed");
   const auto created = json::parse(created_response->body);
@@ -680,7 +680,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   managed_create.body = json{{"name", "managed-analysis"},
       {"plane_name", "sentinel-analysis"},
       {"scopes", json::array({"agents:invoke", "policies:read", "plane:access"})}}.dump();
-  const auto managed_response = service.HandleRequest(db_path.string(), managed_create);
+  const auto managed_response = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(managed_create));
   Expect(managed_response && managed_response->status_code == 201,
          "Managed role scope registration failed");
   const auto managed_token = json::parse(managed_response->body).at("token").get<std::string>();
@@ -706,7 +706,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
       json{{"name", "knowledge-archive-reader"},
            {"scopes", json::array({"knowledge:archive:read"})}}.dump();
   const auto archive_reader_response =
-      service.HandleRequest(db_path.string(), create_archive_reader);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(create_archive_reader));
   Expect(archive_reader_response.has_value() &&
              archive_reader_response->status_code == 201,
          "administrator should be able to issue a scoped archive reader");
@@ -774,7 +774,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
            {"ensure", true}}
           .dump();
   const auto ensured_by_service =
-      service.HandleRequest(db_path.string(), ensure_pool_account);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(ensure_pool_account));
   Expect(ensured_by_service.has_value() && ensured_by_service->status_code == 200 &&
              json::parse(ensured_by_service->body).value("ensured", false) &&
              json::parse(ensured_by_service->body)
@@ -786,7 +786,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   rotate.method = "POST";
   rotate.path = "/api/v1/auth/service-accounts/" + id + "/rotate";
   rotate.headers["x-naim-session-token"] = admin_token;
-  const auto rotated_response = service.HandleRequest(db_path.string(), rotate);
+  const auto rotated_response = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(rotate));
   Expect(rotated_response.has_value() && rotated_response->status_code == 200,
          "service account rotation should succeed");
   const auto rotated = json::parse(rotated_response->body);
@@ -808,7 +808,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   revoke.method = "DELETE";
   revoke.path = "/api/v1/auth/service-accounts/" + id;
   revoke.headers["x-naim-session-token"] = admin_token;
-  const auto revoked = service.HandleRequest(db_path.string(), revoke);
+  const auto revoked = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(revoke));
   Expect(revoked.has_value() && revoked->status_code == 200,
          "service account revocation should succeed");
   Expect(!auth_support
@@ -886,7 +886,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
                      {"expires_in_seconds", 3600},
                      {"accounts", accounts}}
                     .dump();
-  const auto created_response = service.HandleRequest(db_path.string(), create);
+  const auto created_response = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(create));
   Expect(created_response.has_value() && created_response->status_code == 201,
          "installation grant creation should succeed");
   const auto created = json::parse(created_response->body);
@@ -910,7 +910,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
            {"exchange_id", "exchange-1"}}
           .dump();
   const auto mismatch =
-      service.HandleRequest(db_path.string(), mismatched_exchange);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(mismatched_exchange));
   Expect(mismatch.has_value() && mismatch->status_code == 409,
          "installation exchange should reject a different plan fingerprint");
 
@@ -920,7 +920,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
                        {"exchange_id", "exchange-1"}}
                       .dump();
   const auto exchange_response =
-      service.HandleRequest(db_path.string(), exchange);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(exchange));
   Expect(exchange_response.has_value() && exchange_response->status_code == 200,
          "installation grant exchange should succeed");
   const auto exchanged = json::parse(exchange_response->body);
@@ -954,7 +954,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
                        "service-accounts:write") == deployer_scopes.end(),
          "deployer account must not receive service-account administration");
 
-  const auto retry = service.HandleRequest(db_path.string(), exchange);
+  const auto retry = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(exchange));
   Expect(retry.has_value() && retry->status_code == 200 &&
              retry->body == exchange_response->body,
          "retrying the same exchange id should return the durable envelope");
@@ -963,7 +963,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
                                    {"exchange_id", "exchange-2"}}
                                   .dump();
   const auto conflict =
-      service.HandleRequest(db_path.string(), conflicting_exchange);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(conflicting_exchange));
   Expect(conflict.has_value() && conflict->status_code == 409,
          "a grant must reject a second exchange identity");
 
@@ -975,7 +975,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   acknowledge.body =
       json{{"receipt", credentials.at("receipt").get<std::string>()}}.dump();
   const auto acknowledged =
-      service.HandleRequest(db_path.string(), acknowledge);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(acknowledge));
   Expect(acknowledged.has_value() && acknowledged->status_code == 200,
          "installation receipt acknowledgement should succeed");
   const auto terminal_grant = store.LoadInstallationGrantById(grant_id);
@@ -988,7 +988,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   Expect(bootstrap.has_value() && !bootstrap->revoked_at.empty(),
          "acknowledgement should revoke the temporary bootstrap account");
   const auto exchange_after_ack =
-      service.HandleRequest(db_path.string(), exchange);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(exchange));
   Expect(exchange_after_ack.has_value() && exchange_after_ack->status_code == 403,
          "acknowledged grant should no longer be exchangeable");
 
@@ -996,7 +996,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   audit.method = "GET";
   audit.path = "/api/v1/auth/installation-grants/audit";
   audit.headers["x-naim-session-token"] = admin_token;
-  const auto audit_response = service.HandleRequest(db_path.string(), audit);
+  const auto audit_response = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(audit));
   Expect(audit_response.has_value() && audit_response->status_code == 200 &&
              json::parse(audit_response->body).at("items").size() >= 3,
          "installation grant lifecycle should be visible in the audit API");
@@ -1008,14 +1008,14 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
                                {"accounts", accounts}}
                               .dump();
   const auto revocable_response =
-      service.HandleRequest(db_path.string(), create_revocable);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(create_revocable));
   const auto revocable = json::parse(revocable_response->body);
   HttpRequest revoke;
   revoke.method = "DELETE";
   revoke.path = "/api/v1/auth/installation-grants/" +
                 revocable.at("id").get<std::string>();
   revoke.headers["x-naim-session-token"] = admin_token;
-  const auto revoked = service.HandleRequest(db_path.string(), revoke);
+  const auto revoked = service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(revoke));
   Expect(revoked.has_value() && revoked->status_code == 200,
          "an administrator should be able to revoke an unused grant");
 
@@ -1036,7 +1036,7 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
            {"exchange_id", "expired-exchange"}}
           .dump();
   const auto expired_response =
-      service.HandleRequest(db_path.string(), expired_exchange);
+      service.HandleRequest(db_path.string(), naim::controller::RoutedRequest(expired_exchange));
   Expect(expired_response.has_value() && expired_response->status_code == 403,
          "expired installation grants must fail closed");
 
@@ -1074,11 +1074,11 @@ void TestPersonalEmailSessionAndOriginGuards() {
   const auto admin=store.CreateBootstrapAdmin("admin");
   naim::AuthSessionRecord session;session.token_hash=naim::ComputeSha256Hex("email-web-token");session.user_id=admin.id;session.session_kind="web";session.expires_at="2099-01-01 00:00:00";store.InsertAuthSession(session);
   AuthSupportService auth;HttpRequest request;request.path="/api/v1/me/notifications/email";request.method="GET";
-  auto result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==401,"email requires login");
+  auto result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==401,"email requires login");
   request.headers["cookie"]="naim.sid=email-web-token";request.method="PUT";request.headers["content-type"]="application/json";request.headers["host"]="naim.example";request.headers["origin"]="https://untrusted.example";request.body=R"({"email":"one@example.com","user_id":999})";
-  result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==403,"email rejects cross-origin writes");
-  request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
-  session.token_hash=naim::ComputeSha256Hex("email-service-token");session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code!=200,"service session cannot manage personal email");
+  result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==403,"email rejects cross-origin writes");
+  request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
+  session.token_hash=naim::ComputeSha256Hex("email-service-token");session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,naim::controller::RoutedRequest(request));Expect(result&&result->status_code!=200,"service session cannot manage personal email");
 }
 
 void TestOperatorRoutesRequireAccess() {
@@ -1240,7 +1240,7 @@ void TestOperatorRoutesRequireAccess() {
   logout.method = "POST";
   logout.path = "/api/v1/auth/logout";
   logout.headers["cookie"] = "naim.sid=reader-web";
-  Expect(auth_http.HandleRequest(db_path.string(), logout)->status_code == 200,
+  Expect(auth_http.HandleRequest(db_path.string(), naim::controller::RoutedRequest(logout))->status_code == 200,
          "logout succeeds");
   Expect(router.AuthorizeOperatorStream(stream).has_value(),
          "logout revokes the session");

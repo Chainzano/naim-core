@@ -72,7 +72,7 @@ HttpResponse Send(
   const HostdHttpService& service,
   const std::string& db_path,
   HttpRequest request) {
-  const auto response = service.HandleRequest(db_path, request);
+  const auto response = service.HandleRequest(db_path, naim::controller::RoutedRequest(request));
   Expect(response.has_value(), "hostd service should handle request " + request.path);
   return *response;
 }

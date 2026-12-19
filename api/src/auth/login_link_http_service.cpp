@@ -4,8 +4,10 @@
 #include <cctype>
 #include <map>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/security/crypto_utils.h"
 
@@ -13,19 +15,10 @@ using nlohmann::json;
 
 namespace {
 
-constexpr std::string_view kLoginLinksPath = "/api/v1/auth/login-links";
-constexpr std::string_view kRedeemPath = "/api/v1/auth/login-links/redeem";
 constexpr std::string_view kTokenPrefix = "naim_ll_";
 constexpr std::size_t kTokenHexSize = 64;
 constexpr std::size_t kMaxLabelSize = 80;
 constexpr std::size_t kMaxUserAgentSize = 256;
-
-// A login link session cannot change anything under these routes.
-constexpr std::string_view kCredentialRoutes[] = {
-    "/api/v1/auth/ssh-keys",           "/api/v1/auth/users",
-    "/api/v1/auth/invites",            "/api/v1/auth/service-accounts",
-    "/api/v1/auth/installation-grants", "/api/v1/user-storage",
-};
 
 }  // namespace
 
@@ -44,19 +37,44 @@ json LoginLinkHttpService::SessionPayload(const naim::UserRecord &user,
 
 std::optional<HttpResponse>
 LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
-                                          const HttpRequest &request) const {
-  const bool read = request.method == "GET" || request.method == "HEAD";
-  bool restricted = PathIsOrUnder(request.path, kLoginLinksPath) &&
-                    request.path != kRedeemPath;
-  for (const auto route : kCredentialRoutes) {
-    restricted = restricted || (!read && PathIsOrUnder(request.path, route));
-  }
+                                          const naim::controller::RoutedRequest &request) const {
+  // One name for each path. true: the session cannot read the path either.
+  static const naim::controller::RouteActions<bool> credential_paths{
+      {"access.login-links.list", true},
+      {"access.login-links.revoke", true},
+      {"access.ssh-keys.list", false},
+      {"access.ssh-keys.delete", false},
+      {"access.users.read", false},
+      {"access.users.list", false},
+      {"access.users.sessions", false},
+      {"access.users.sessions.revoke", false},
+      {"access.users.passkeys", false},
+      {"access.users.passkeys.delete", false},
+      {"access.users.recover", false},
+      {"access.invites.list", false},
+      {"access.invites.revoke", false},
+      {"keys.access.list", false},
+      {"keys.access.rotate", false},
+      {"keys.access.revoke", false},
+      {"keys.grants.list", false},
+      {"keys.grants.revoke", false},
+      {"keys.grants.audit", false},
+      {"installer.grant.exchange", false},
+      {"installer.grant.acknowledge", false},
+      {"access.connections.list", false},
+      {"access.connections.update", false},
+      {"access.connections.log", false},
+  };
+  const bool read = request.http().method == "GET" || request.http().method == "HEAD";
+  const auto *closed = credential_paths.FindPath(request);
+  const bool restricted = closed != nullptr && (*closed || !read);
   if (!restricted) {
     return std::nullopt;
   }
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto session = support_.authenticate_controller_user_session(store, request);
+  const auto session =
+      support_.authenticate_controller_user_session(store, request.http());
   if (!session.has_value() || session->second.login_link_id <= 0) {
     return std::nullopt;
   }
@@ -67,10 +85,18 @@ LoginLinkHttpService::RestrictLinkSession(const std::string &db_path,
 
 std::optional<HttpResponse>
 LoginLinkHttpService::HandleRequest(const std::string &db_path,
-                                    const HttpRequest &request) const {
-  if (!PathIsOrUnder(request.path, kLoginLinksPath)) {
+                                    const naim::controller::RoutedRequest &routed) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"sign-in.login-link", &LoginLinkHttpService::HandleRedeem},
+      {"access.login-links.list", &LoginLinkHttpService::HandleCollection},
+      {"access.login-links.create", &LoginLinkHttpService::HandleCollection},
+  };
+  static const naim::controller::RouteActions<bool> item{{"access.login-links.revoke", true}};
+  const auto *action = actions.FindPath(routed);
+  if (action == nullptr && !item.HasPath(routed)) {
     return std::nullopt;
   }
+  const HttpRequest &request = routed.http();
   try {
     if (!IsSameOriginRequest(request)) {
       return Respond(403, {{"status", "same_origin_json_required"},
@@ -78,14 +104,10 @@ LoginLinkHttpService::HandleRequest(const std::string &db_path,
     }
     naim::ControllerStore store(db_path);
     store.Initialize();
-    if (request.path == kRedeemPath) {
-      return HandleRedeem(store, request);
+    if (action != nullptr) {
+      return (this->**action)(store, request);
     }
-    if (request.path == kLoginLinksPath) {
-      return HandleCollection(store, request);
-    }
-    return HandleRevoke(store, request,
-                        request.path.substr(kLoginLinksPath.size() + 1));
+    return HandleRevoke(store, request, routed.Argument("id"));
   } catch (const json::exception &error) {
     return Respond(400, {{"status", "bad_request"}, {"message", error.what()}});
   } catch (const std::invalid_argument &error) {
@@ -285,12 +307,6 @@ std::string LoginLinkHttpService::LabelField(const json &body) const {
         "label must have at most 80 characters and no control characters");
   }
   return label;
-}
-
-bool LoginLinkHttpService::PathIsOrUnder(const std::string &path,
-                                         std::string_view root) {
-  return path == root || (path.size() > root.size() && path.starts_with(root) &&
-                          path[root.size()] == '/');
 }
 
 std::string LoginLinkHttpService::ApiTime(const std::string &value) {
