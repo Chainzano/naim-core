@@ -5,7 +5,10 @@
 #   /vcpkg                the third-party packages, release part, and their toolchain file
 #   /share                a link to /naim/share
 #   /scripts              the scripts that the repositories of NAIM share
-#   /library.json         commit, branch, version, backend, compiler, vcpkg commit
+#   /library.json         commit, branch, origin, version, backend, compiler, vcpkg commit
+#
+# NAIM_LIBRARY_ORIGIN is "release", "gate" or "local" (the default). The other
+# repositories use only the package of a release.
 #
 # The target naim-package must be complete. The libraries are static: a consumer
 # must use the compiler of library.json.
@@ -16,6 +19,11 @@ repo_root="$(cd -- "${script_dir}/../.." && pwd)"
 
 if [[ $# != 2 ]]; then
   echo "usage: pack-library.sh <build folder> <new or empty folder>" >&2
+  exit 1
+fi
+origin="${NAIM_LIBRARY_ORIGIN:-local}"
+if [[ ! "${origin}" =~ ^(release|gate|local)$ ]]; then
+  echo "error: NAIM_LIBRARY_ORIGIN must be release, gate or local, got '${origin}'" >&2
   exit 1
 fi
 build_dir="$(cd -- "$1" && pwd)"
@@ -98,7 +106,7 @@ branch="${NAIM_RELEASE_BRANCH:-$(git -C "${repo_root}" rev-parse --abbrev-ref HE
 version="$(sed -n 's/^set(PACKAGE_VERSION "\(.*\)")$/\1/p' \
   "${package}"/naim/lib*/cmake/Naim/NaimConfigVersion.cmake)"
 python3 - "${package}/library.json" \
-  "commit=${commit}" "branch=${branch}" "version=${version}" \
+  "commit=${commit}" "branch=${branch}" "origin=${origin}" "version=${version}" \
   "backend=$(<"${build_dir}/naim-runtime-backend.txt")" \
   "compiler=$("${compiler}" --version | head -n1)" \
   "triplet=${triplet}" \
