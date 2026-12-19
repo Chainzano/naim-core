@@ -26,6 +26,8 @@ class ModelLibraryHttpService {
   HttpResponse List(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Update(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Delete(const std::string& db_path, const HttpRequest& request) const;
+  // The receipt of a model deletion: body fields plan_id and run_id.
+  HttpResponse DeletionStatus(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse HuggingFaceStatus(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse SaveHuggingFaceToken(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse Download(const std::string& db_path, const HttpRequest& request) const;
