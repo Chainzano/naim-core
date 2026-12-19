@@ -107,6 +107,8 @@ GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
     } else if (current_section == "hostd") {
       if (key == "node_name") {
         config.hostd.node_name = UnquoteTomlValue(raw_value);
+      } else if (key == "roles") {
+        config.hostd.roles = UnquoteTomlValue(raw_value);
       } else if (key == "controller_url") {
         config.hostd.controller_url = UnquoteTomlValue(raw_value);
       } else if (key == "onboarding_key") {

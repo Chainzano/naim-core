@@ -176,6 +176,7 @@ void LauncherInstallService::InstallController(
         trim_interval,
         options.internal_listen_host,
         {},
+        command_line.FindFlagValue("--roles").value_or(""),
     };
   }
 
@@ -306,6 +307,7 @@ void LauncherInstallService::InstallHostd(
   options.execution_mode =
       command_line.FindFlagValue("--execution-mode").value_or(options.execution_mode);
   options.listen_address = command_line.FindFlagValue("--listen").value_or("");
+  options.roles = command_line.FindFlagValue("--roles").value_or("");
   options.storage_root =
       command_line.FindFlagValue("--storage-root").value_or(options.storage_root);
   options.compose_mode =
@@ -510,6 +512,9 @@ std::string LauncherInstallService::RenderConfigToml(
   if (hostd) {
     out << "[hostd]\n";
     out << "node_name = \"" << hostd->node_name << "\"\n";
+    if (!hostd->roles.empty()) {
+      out << "roles = \"" << hostd->roles << "\"\n";
+    }
     out << "controller_url = \"" << hostd->controller_url << "\"\n";
     if (!hostd->onboarding_key_file.empty()) {
       out << "onboarding_key_file = \""

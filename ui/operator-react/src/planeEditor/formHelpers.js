@@ -129,7 +129,6 @@ export function hostHasStorageCapability(host) {
 export function hostHasExecutionCapability(host) {
   const roles = hostRoles(host);
   return (
-    roles.includes("worker") ||
     roles.includes("infer") ||
     roles.includes("compute") ||
     hostGpuCount(host) > 0 ||
@@ -148,15 +147,12 @@ export function hostPurposeRank(host, purpose) {
     }
     return 2;
   }
-  if (
-    roles.includes("worker") ||
-    roles.includes("infer") ||
-    roles.includes("compute") ||
-    hostGpuCount(host) > 0
-  ) {
-    return 0;
-  }
-  return 1;
+  // The role says more than the GPU: the controller refuses GPU work on a
+  // storage node that has one.
+  const execution = host?.derived_role
+    ? roles.includes("compute")
+    : roles.includes("infer") || roles.includes("compute") || hostGpuCount(host) > 0;
+  return execution ? 0 : 1;
 }
 
 export function chooseDefaultPlaneNode(hostdHosts, purpose = "execution") {

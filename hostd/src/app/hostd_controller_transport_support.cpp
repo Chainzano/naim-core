@@ -444,7 +444,7 @@ naim::HostAssignment ParseAssignmentPayload(const nlohmann::json& payload) {
 }
 
 nlohmann::json BuildHostObservationPayload(const naim::HostObservation& observation) {
-  return json{
+  json payload{
       {"node_name", observation.node_name},
       {"plane_name", observation.plane_name},
       {"applied_generation",
@@ -464,6 +464,10 @@ nlohmann::json BuildHostObservationPayload(const naim::HostObservation& observat
       {"cpu_telemetry_json", observation.cpu_telemetry_json},
       {"heartbeat_at", observation.heartbeat_at},
   };
+  if (observation.roles) {
+    payload["roles"] = *observation.roles;
+  }
+  return payload;
 }
 
 nlohmann::json BuildHostTelemetryPayload(const naim::HostTelemetryFrame& frame) {

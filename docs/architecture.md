@@ -48,19 +48,25 @@ Managed node lifecycle:
 
 Canonical role rules:
 
-- `Storage`
+- `storage`
   - no GPU
   - disk capacity `> 100 GB`
-- `Worker`
+- `compute`
   - one or more GPUs
   - RAM `>= 32 GB`
   - disk capacity `> 100 GB`
 
 Storage capability is tracked independently from the single `derived_role`. A node can therefore
-be derived as `Worker` and also be storage-role eligible when it has sufficient storage capacity.
+be derived as `compute` and also be storage-role eligible when it has sufficient storage capacity.
 
 Nodes that do not match either rule remain connected and observable, but they are not eligible for
 role-dependent placement until later scans show a matching inventory.
+
+`naim-cli node install --role` writes the roles of the node to its configuration, and the node
+declares them in its reports. The controller then gives only a declared role, and only to a node
+with the hardware for it. For example, a node with a GPU that declares only `storage` is a
+`storage` node. The `storage` role of a node with both roles is set at the first report of a new
+declaration; an operator can change it later.
 
 ## Placement Contracts
 
@@ -73,9 +79,9 @@ Current architectural contract:
 
 - when a model is uploaded or imported, the operator chooses a destination node
 - only nodes with enough free capacity for the full resulting artifact are eligible targets
-- without quantization, eligible targets may be either `Storage` or `Worker`
-- with quantization, eligible targets must be `Worker`
-- when quantization is requested, the same `Worker` both stores and quantizes the model
+- without quantization, eligible targets may be either `storage` or `compute`
+- with quantization, eligible targets must be `compute`
+- when quantization is requested, the same `compute` node both stores and quantizes the model
 - the node list shown in `naim` must expose role, capacity, telemetry, and current plane
   participation so that placement is explainable
 

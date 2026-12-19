@@ -277,7 +277,7 @@ describe("default node of a new plane", () => {
       {
         node_name: "hostd-node",
         state: "connected",
-        roles: ["storage", "worker"],
+        roles: ["storage", "compute"],
         gpu_count: 1,
       },
     ];
@@ -300,7 +300,7 @@ describe("default node of a new plane", () => {
       {
         node_name: "local-hostd",
         state: "connected",
-        roles: ["worker"],
+        roles: ["compute"],
         gpu_count: 1,
       },
     ];
@@ -314,7 +314,7 @@ describe("default node of a new plane", () => {
       {
         node_name: "buildhost",
         session_state: "connected",
-        derived_role: "worker",
+        derived_role: "compute",
         capacity_summary: {
           gpu_count: 4,
           storage_root: "/var/lib/naim/storage",
@@ -333,6 +333,15 @@ describe("default node of a new plane", () => {
 
     expect(chooseDefaultPlaneNode(hosts, "execution")).toBe("buildhost");
     expect(chooseDefaultPlaneNode(hosts, "storage")).toBe("store01");
+  });
+
+  it("does not propose a storage node with a GPU for execution", () => {
+    const hosts = [
+      { node_name: "a", session_state: "connected", derived_role: "storage", capacity_summary: { gpu_count: 2 } },
+      { node_name: "b", session_state: "connected", derived_role: "compute", capacity_summary: { gpu_count: 1 } },
+    ];
+
+    expect(chooseDefaultPlaneNode(hosts, "execution")).toBe("b");
   });
 });
 

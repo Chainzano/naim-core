@@ -3278,6 +3278,7 @@ int plane_skills_service_tests() {
     {
       AuthSupportService auth;
       std::string admin_token;
+      std::string admin_cli_token;
       std::string reader_token;
       {
         naim::ControllerStore store(db_path);
@@ -3286,6 +3287,7 @@ int plane_skills_service_tests() {
         store.CreateRegistrationInvite(admin.id, "invite-grant-reader", "2099-01-01 00:00:00");
         const auto reader = store.CreateInvitedUser("invite-grant-reader", "grant-reader");
         admin_token = auth.CreateControllerSession(store, admin.id, "web");
+        admin_cli_token = auth.CreateControllerSession(store, admin.id, "cli");
         reader_token = auth.CreateControllerSession(store, reader.id, "web");
       }
       const naim::controller::PlaneSkillEgressGrantHttpService http;
@@ -3310,6 +3312,8 @@ int plane_skills_service_tests() {
              "another user gets 403 on the revoke");
       Expect(json::parse(call("GET", "", admin_token, "").body).at("grants").size() == 1,
              "the owner lists its grant");
+      Expect(json::parse(call("GET", "", admin_cli_token, "").body).at("grants").size() == 1,
+             "the sessions of one user have the same grants");
       Expect(call("DELETE", "/" + grant_id, admin_token, "").status_code == 200,
              "the owner revokes its grant");
       Expect(call("PUT", "", admin_token, "").status_code == 405, "other methods are refused");

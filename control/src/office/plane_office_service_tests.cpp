@@ -78,10 +78,12 @@ void ApprovalDeciders() {
   Expect(PlaneOfficeService::DeciderOf(user, session).size() == 128,
          "a long decider must fit the office record");
   session = {};
-  session.session_kind = "web";
   user.id = 7;
-  Expect(PlaneOfficeService::DeciderOf(user, session) == "user:7",
-         "a stored user must decide as user:<id>");
+  for (const auto* kind : {"web", "cli"}) {
+    session.session_kind = kind;
+    Expect(PlaneOfficeService::DeciderOf(user, session) == "user:7",
+           std::string("a stored user must decide as user:<id>: ") + kind);
+  }
   session.session_kind = "secured_ssh";
   Expect(PlaneOfficeService::DeciderOf(user, session).empty(),
          "a secured SSH session has no named principal");

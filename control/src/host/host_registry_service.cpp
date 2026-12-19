@@ -11,6 +11,8 @@
 #include <utility>
 
 #include "naim/control/host/managed_release_rollout.h"
+#include "naim/control/host/node_inventory.h"
+#include "naim/control/host/node_role.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
@@ -22,15 +24,6 @@ namespace {
 using nlohmann::json;
 
 constexpr int kPeerLinkFreshSeconds = 120;
-
-struct HostInventorySummary {
-  std::string storage_root;
-  int gpu_count = 0;
-  std::uint64_t total_memory_bytes = 0;
-  std::uint64_t storage_total_bytes = 0;
-  std::uint64_t storage_free_bytes = 0;
-  bool has_storage_capacity = false;
-};
 
 std::string TrimWhitespace(const std::string& value) {
   std::size_t start = 0;
@@ -49,12 +42,8 @@ std::string TrimWhitespace(const std::string& value) {
 }
 
 json ParseCapabilitiesJson(const std::string& capabilities_json) {
-  if (capabilities_json.empty()) {
-    return json::object();
-  }
-  return json::parse(capabilities_json, nullptr, false).is_discarded()
-             ? json::object()
-             : json::parse(capabilities_json, nullptr, false);
+  auto capabilities = json::parse(capabilities_json, nullptr, false);
+  return capabilities.is_object() ? capabilities : json::object();
 }
 
 json BuildTransportCapabilities(const naim::RegisteredHostRecord& host) {
@@ -79,81 +68,6 @@ json BuildTransportCapabilities(const naim::RegisteredHostRecord& host) {
       {"supports_resumable_transfer",
        transport.value("supports_resumable_transfer", false)},
   };
-}
-
-HostInventorySummary BuildInventorySummary(
-    const naim::RegisteredHostRecord& host,
-    const std::optional<naim::HostObservation>& observation) {
-  HostInventorySummary summary;
-  const json capabilities = ParseCapabilitiesJson(host.capabilities_json);
-  if (capabilities.contains("storage_root") && capabilities["storage_root"].is_string()) {
-    summary.storage_root = capabilities["storage_root"].get<std::string>();
-  }
-  if (observation.has_value()) {
-    if (!observation->gpu_telemetry_json.empty()) {
-      summary.gpu_count = static_cast<int>(
-          naim::DeserializeGpuTelemetryJson(observation->gpu_telemetry_json).devices.size());
-    }
-    if (!observation->cpu_telemetry_json.empty()) {
-      summary.total_memory_bytes =
-          naim::DeserializeCpuTelemetryJson(observation->cpu_telemetry_json).total_memory_bytes;
-    }
-    if (!observation->disk_telemetry_json.empty()) {
-      const auto disk = naim::DeserializeDiskTelemetryJson(observation->disk_telemetry_json);
-      // The authenticated current inventory overrides the initial registration path.
-      for (const auto& item : disk.items) {
-        if (item.disk_name == "storage-root" && !item.mount_point.empty()) {
-          summary.storage_root = item.mount_point;
-          break;
-        }
-      }
-      for (const auto& item : disk.items) {
-        if (item.disk_name == "storage-root" ||
-            (!summary.storage_root.empty() && item.mount_point == summary.storage_root)) {
-          summary.storage_total_bytes = item.total_bytes;
-          summary.storage_free_bytes = item.free_bytes;
-          summary.has_storage_capacity = item.total_bytes > 0;
-          if (summary.storage_root.empty()) {
-            summary.storage_root = item.mount_point;
-          }
-          break;
-        }
-      }
-    }
-  }
-  return summary;
-}
-
-constexpr std::uint64_t kStorageRoleMinDiskBytes =
-    100ULL * 1024ULL * 1024ULL * 1024ULL;
-constexpr std::uint64_t kWorkerMinRamBytes =
-    32ULL * 1024ULL * 1024ULL * 1024ULL;
-
-std::pair<std::string, std::string> DeriveRole(const HostInventorySummary& summary) {
-  if (summary.gpu_count == 0 &&
-      summary.storage_total_bytes > kStorageRoleMinDiskBytes) {
-    return {"storage", "eligible: no gpu, disk > 100 GB"};
-  }
-  if (summary.gpu_count >= 1 &&
-      summary.total_memory_bytes >= kWorkerMinRamBytes &&
-      summary.storage_total_bytes > kStorageRoleMinDiskBytes) {
-    return {"worker", "eligible: gpu >= 1, ram >= 32 GB, disk > 100 GB"};
-  }
-  if (summary.storage_total_bytes <= kStorageRoleMinDiskBytes) {
-    return {"ineligible", "disk <= 100 GB"};
-  }
-  if (summary.gpu_count >= 1 && summary.total_memory_bytes < kWorkerMinRamBytes) {
-    return {"ineligible", "gpu present but ram < 32 GB"};
-  }
-  return {"ineligible", "inventory does not match storage or worker role"};
-}
-
-bool IsStorageRoleEligible(
-    const HostInventorySummary& inventory,
-    const std::string& derived_role) {
-  return !inventory.storage_root.empty() &&
-         inventory.storage_total_bytes > kStorageRoleMinDiskBytes &&
-         (derived_role == "storage" || derived_role == "worker");
 }
 
 }  // namespace
@@ -192,13 +106,13 @@ json HostRegistryService::BuildPayload(
         observation_it == observation_by_node.end()
             ? std::nullopt
             : std::optional<naim::HostObservation>(observation_it->second);
-    const auto inventory = BuildInventorySummary(host, observation);
-    const auto [derived_role, role_reason] =
-        host.derived_role.empty() ? DeriveRole(inventory)
-                                  : std::pair<std::string, std::string>(
-                                        host.derived_role,
-                                        host.role_reason.empty() ? DeriveRole(inventory).second
-                                                                 : host.role_reason);
+    const auto inventory = NodeInventory::Read(host, observation);
+    auto [derived_role, role_reason] = NodeRole::Decide(
+        inventory, ParseCapabilitiesJson(host.capabilities_json).value("declared_roles", json::array()));
+    if (!host.derived_role.empty()) {
+      derived_role = host.derived_role;
+      role_reason = host.role_reason.empty() ? role_reason : host.role_reason;
+    }
     std::set<std::string> plane_participation;
     if (observation.has_value() && !observation->plane_name.empty()) {
       plane_participation.insert(observation->plane_name);
@@ -255,11 +169,12 @@ json HostRegistryService::BuildPayload(
          host.onboarding_state.empty() ? json("none") : json(host.onboarding_state)},
         {"session_state", host.session_state},
         {"derived_role", derived_role},
-        {"role_eligible", derived_role == "storage" || derived_role == "worker"},
+        {"role_eligible",
+         derived_role == NodeRole::kStorage || derived_role == NodeRole::kCompute},
         {"storage_role_enabled", host.storage_role_enabled},
         {"pool", host.pool.empty() ? json(nullptr) : json(host.pool)},
         {"storage_role_eligible",
-         IsStorageRoleEligible(inventory, derived_role)},
+         NodeRole::PermitsStorage(inventory, derived_role)},
         {"role_reason", role_reason.empty() ? json(nullptr) : json(role_reason)},
         {"last_inventory_scan_at",
          host.last_inventory_scan_at.empty() ? json(nullptr) : json(host.last_inventory_scan_at)},
@@ -529,10 +444,11 @@ nlohmann::json HostRegistryService::SetHostStorageRolePayload(
       observations.empty()
           ? std::nullopt
           : std::optional<naim::HostObservation>(observations.front());
-  const auto inventory = BuildInventorySummary(*host, observation);
+  const auto inventory = NodeInventory::Read(*host, observation);
   const std::string derived_role =
-      host->derived_role.empty() ? DeriveRole(inventory).first : host->derived_role;
-  if (enabled && !IsStorageRoleEligible(inventory, derived_role)) {
+      host->derived_role.empty() ? NodeRole::Decide(inventory, json::array()).role
+                                 : host->derived_role;
+  if (enabled && !NodeRole::PermitsStorage(inventory, derived_role)) {
     throw std::runtime_error(
         "registered host '" + node_name +
         "' is not eligible for storage role");

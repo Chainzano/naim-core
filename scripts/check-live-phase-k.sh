@@ -151,7 +151,7 @@ local_auth_header=(-H "X-Naim-Session-Token: ${local_auth_token}")
 "${build_dir}/naim-node" run controller --db "${local_db_path}" --artifacts-root "${local_artifacts_root}" --listen-host 127.0.0.1 --listen-port "${local_http_port}" --with-hostd --node node-a --runtime-root "${local_runtime_root}" --state-root "${local_hostd_state_root}" --poll-interval-sec 1 --skills-factory-listen-port "${local_skills_port}" --skip-systemctl >/tmp/naim-phase-k-local.log 2>&1 &
 local_controller_pid="$!"
 wait_for_http "http://127.0.0.1:${local_http_port}/health"
-sqlite3 "${local_db_path}" "UPDATE registered_hosts SET derived_role='worker', role_reason='phase-k live fixture', capabilities_json='{"capacity_summary":{"gpu_count":1,"storage_root":"/tmp/naim","storage_total_bytes":200000000000,"storage_free_bytes":150000000000,"total_memory_bytes":137438953472}}' WHERE node_name='node-a';"
+sqlite3 "${local_db_path}" "UPDATE registered_hosts SET derived_role='compute', role_reason='phase-k live fixture', capabilities_json='{"capacity_summary":{"gpu_count":1,"storage_root":"/tmp/naim","storage_total_bytes":200000000000,"storage_free_bytes":150000000000,"total_memory_bytes":137438953472}}' WHERE node_name='node-a';"
 curl -fsS "${local_auth_header[@]}" -X POST "http://127.0.0.1:${local_http_port}/api/v1/planes/phase-k-local/start" | grep -F '"action":"start-plane"' >/dev/null
 "${build_dir}/naim-hostd" apply-next-assignment --db "${local_db_path}" --node node-a --runtime-root "${local_runtime_root}" --state-root "${local_hostd_state_root}" --compose-mode skip >/dev/null
 "${build_dir}/naim-hostd" report-observed-state --db "${local_db_path}" --node node-a --state-root "${local_hostd_state_root}" >/dev/null

@@ -142,7 +142,7 @@ import json, sqlite3, sys
 con = sqlite3.connect('${CONTROLLER_DB}')
 con.row_factory = sqlite3.Row
 hosts = {row['node_name']: row for row in con.execute('select * from registered_hosts')}
-for node, role in [('buildhost', 'worker'), ('store01', 'storage')]:
+for node, role in [('buildhost', 'compute'), ('store01', 'storage')]:
     row = hosts.get(node)
     if row is None:
         raise SystemExit(f'missing host {node}')

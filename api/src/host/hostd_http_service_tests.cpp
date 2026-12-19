@@ -468,6 +468,79 @@ void TestObservationUpdatesStoredStorageRoot() {
       "a rejected replay must not change the accepted sequence");
 }
 
+void TestObservationAppliesDeclaredRoles() {
+  const auto db_path = MakeTempDbPath("declared-roles");
+  const std::string node = "declared-roles";
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = node;
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "disconnected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db_path, node, keys.private_key_base64, "test");
+  naim::DiskTelemetrySnapshot disks;
+  naim::DiskTelemetryRecord disk;
+  disk.node_name = node;
+  disk.disk_name = "storage-root";
+  disk.mount_point = "/srv/current";
+  disk.total_bytes = 1000ULL << 30;
+  disks.items.push_back(disk);
+  int sequence = 0;
+  const auto report = [&](const json& roles, int gpus) {
+    naim::GpuTelemetrySnapshot gpu;
+    for (int index = 0; index < gpus; ++index) {
+      gpu.devices.emplace_back().gpu_device = std::to_string(index);
+    }
+    naim::CpuTelemetrySnapshot cpu;
+    cpu.total_memory_bytes = 64ULL << 30;
+    json body{{"node_name", node},
+              {"status", "idle"},
+              {"gpu_telemetry_json", naim::SerializeGpuTelemetryJson(gpu)},
+              {"cpu_telemetry_json", naim::SerializeCpuTelemetryJson(cpu)},
+              {"disk_telemetry_json", naim::SerializeDiskTelemetryJson(disks)}};
+    if (!roles.is_null()) body["roles"] = roles;
+    return Send(service, db_path,
+                EncryptedHostRequest("/api/v1/hostd/observations", node, token,
+                                     "observations/upsert", ++sequence, body))
+        .status_code;
+  };
+  const auto expect = [&](const std::string& role, bool storage, const std::string& message) {
+    const auto stored = *store.LoadRegisteredHost(node);
+    Expect(stored.derived_role == role && stored.storage_role_enabled == storage,
+           message + ": " + stored.derived_role);
+  };
+  Expect(report({"compute", "storage"}, 0) == 200, "a report with roles must be accepted");
+  expect("storage", true, "a node without a GPU has only the role storage");
+  Expect(report({"compute", "storage"}, 1) == 200, "a second report must be accepted");
+  expect("compute", true, "a node with both roles has compute and the storage role");
+
+  naim::controller::HostRegistryService registry(db_path, TestEventSink());
+  registry.SetHostStorageRolePayload(node, false, std::nullopt);
+  Expect(report({"compute", "storage"}, 1) == 200 && report({"compute", "storage"}, 0) == 200 &&
+             report({"compute", "storage"}, 1) == 200,
+         "the next reports must be accepted");
+  expect("compute", false, "the choice of the operator must stay");
+  Expect(report(nullptr, 1) == 200, "a report of an older node must be accepted");
+  expect("compute", false, "the declared roles must stay");
+  Expect(report({"storage"}, 1) == 200, "a new declaration must be accepted");
+  expect("storage", true, "a node with a GPU can have only the role storage");
+  Expect(report({"compute"}, 0) == 200, "a declaration without the hardware must be accepted");
+  expect("ineligible", false, "a node must lose a role that it does not declare");
+  Expect(report(json::array(), 0) == 200, "an empty declaration must be accepted");
+  expect("storage", false, "a node without a declaration has the role of its hardware");
+  Expect(report({"storage"}, 1) == 200, "a declaration after an empty one must be accepted");
+  expect("storage", true, "the role storage must come back");
+  Expect(report({"worker"}, 1) != 200, "an unknown role must be refused");
+  expect("storage", true, "a refused report must change nothing");
+}
+
 void TestObservationPersistsTrainingProtocols() {
   const auto db_path = MakeTempDbPath("training-protocols");
   const std::string node = "training-worker";
@@ -1269,6 +1342,7 @@ int hostd_http_service_tests() {
   naim::InitializeCrypto();
   TestIndependentWorkerClientSessions();
   TestObservationUpdatesStoredStorageRoot();
+  TestObservationAppliesDeclaredRoles();
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
   TestEmptyFileUploadTicket();

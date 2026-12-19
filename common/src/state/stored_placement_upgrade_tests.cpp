@@ -198,6 +198,17 @@ void TestStoredRecords() {
     Expect(store.UpgradeStoredPlacement() == 1, "one record must change");
     Expect(store.UpgradeStoredPlacement() == 0, "a second run must change nothing");
   }
+  {
+    naim::ControllerStore store(db_path.string());
+    naim::RegisteredHostRecord host;
+    host.node_name = "n1";
+    host.derived_role = "worker";
+    store.UpsertRegisteredHost(host);
+    Expect(store.UpgradeStoredNodeRoles() == 1 && store.UpgradeStoredNodeRoles() == 0,
+           "one role must change, and only one time");
+    Expect(store.LoadRegisteredHost("n1")->derived_role == "compute",
+           "the stored role must have its new name");
+  }
   const json stored = json::parse(LoadStoredJson(db_path, "legacy"));
   Expect(stored.at("placement") == json{{"execution_node", "buildhost"}},
          "the stored record must have the execution node");

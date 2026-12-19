@@ -136,8 +136,9 @@ const hostdHosts = [
   {
     node_name: "buildhost",
     session_state: "connected",
-    derived_role: "worker",
+    derived_role: "compute",
     role_eligible: true,
+    storage_role_eligible: true,
     capacity_summary: {
       gpu_count: 4,
       storage_free_bytes: 250_000_000_000,
@@ -160,6 +161,7 @@ const hostdHosts = [
     session_state: "connected",
     derived_role: "storage",
     role_eligible: true,
+    storage_role_eligible: true,
     capacity_summary: {
       gpu_count: 0,
       storage_free_bytes: 17_000_000_000_000,
@@ -597,7 +599,7 @@ test("nodes page renders host roles, capacity, LAN peers, and node overview", as
   await expect(page.getByRole("heading", { name: "Naim nodes" })).toBeVisible();
 
   const hpcCard = page.locator(".node-card").filter({ hasText: "buildhost" }).first();
-  await expect(hpcCard.locator(".role-badges .tag", { hasText: "worker" })).toBeVisible();
+  await expect(hpcCard.locator(".role-badges .tag", { hasText: "compute" })).toBeVisible();
   await expect(hpcCard.getByText("GPU count")).toBeVisible();
   await expect(hpcCard.getByText("LAN peers")).toBeVisible();
   await expect(hpcCard.getByText("1/1 direct")).toBeVisible();

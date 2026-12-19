@@ -38,8 +38,8 @@ Supported plane shapes:
   disks, runtime configs, and host telemetry on managed nodes
 - secure outbound `naim-node -> naim` connectivity, so managed nodes can connect from behind NAT
   or firewalls without needing a permanent public IP
-- node inventory scans on connect plus periodic rescans, with controller-derived `Storage` /
-  `Worker` role assignment
+- node inventory scans on connect plus periodic rescans, with controller-derived `storage` /
+  `compute` role assignment
 - `llama.cpp` replica orchestration: each replica on one node, replicas on one or more nodes
 - controller-owned interaction endpoints:
   - `/api/v1/planes/<plane>/interaction/status`
@@ -73,15 +73,18 @@ At a high level:
 
 Canonical node-role rules are currently:
 
-- `Storage`: no GPU, disk `> 100 GB`
-- `Worker`: one or more GPUs, RAM `>= 32 GB`, disk `> 100 GB`
+- `storage`: no GPU, disk `> 100 GB`
+- `compute`: one or more GPUs, RAM `>= 32 GB`, disk `> 100 GB`
 
-Storage capability is tracked separately from the single `derived_role`, so a `Worker` with
+Storage capability is tracked separately from the single `derived_role`, so a `compute` node with
 sufficient storage can also be storage-role eligible and operate in both roles when that storage
 role is enabled.
 
 Nodes that do not meet either rule stay connected and observable, but they are not eligible for
 role-dependent placement until a later scan changes their inventory classification.
+
+A node of `naim-cli` declares its roles in its reports. The controller then gives only a declared
+role, and only to a node with the hardware for it.
 
 For replica-parallel `llama.cpp`, the effective instance topology is:
 
@@ -326,9 +329,9 @@ It currently supports:
 - discovery of cached models
 - direct downloads into configured roots
 - multipart downloads
-- placement-aware model import onto connected `Storage` or `Worker` nodes with sufficient free
+- placement-aware model import onto connected `storage` or `compute` nodes with sufficient free
   capacity
-- worker-only quantization target selection, where the selected `Worker` both stores and quantizes
+- compute-only quantization target selection, where the selected `compute` node both stores and quantizes
   the model artifact
 - stop, resume, hide, and delete operations
 - persistent download jobs across controller restart
@@ -340,8 +343,8 @@ Current placement contract:
 
 - model import requires an explicit destination node choice
 - only nodes with enough free capacity for the full resulting artifact are shown as eligible
-- non-quantized imports may target either `Storage` or `Worker`
-- quantized imports may target only `Worker`
+- non-quantized imports may target either `storage` or `compute`
+- quantized imports may target only `compute`
 
 For plane-local support services, the current target contract is:
 

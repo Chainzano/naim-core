@@ -1987,6 +1987,14 @@ ControllerStore::BeginInteractionOwnerRemoval(
       AsSqlite(db_), plane_name, owner_kind, owner_user_id, expected_sessions);
 }
 
+int ControllerStore::UpgradeStoredNodeRoles() {
+  SqliteStatement statement(AsSqlite(db_),
+                            "UPDATE registered_hosts SET derived_role='compute' "
+                            "WHERE derived_role='worker'");
+  statement.StepDone();
+  return sqlite3_changes(AsSqlite(db_));
+}
+
 int ControllerStore::UpgradeStoredPlacement() {
   return StoredPlacementUpgrade(AsSqlite(db_)).Run();
 }

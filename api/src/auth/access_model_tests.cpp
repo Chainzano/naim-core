@@ -507,6 +507,7 @@ void TestControllerRouteScopeMatrix() {
   const auto reader = add_user("reader", "user");
   RouterFixture fixture(db_path, temp.path.string());
   const auto admin_web = fixture.auth.CreateControllerSession(store, admin.id, "web");
+  const auto admin_cli = fixture.auth.CreateControllerSession(store, admin.id, "cli");
   const auto operator_web =
       fixture.auth.CreateControllerSession(store, operator_user.id, "web");
   const auto reader_web = fixture.auth.CreateControllerSession(store, reader.id, "web");
@@ -540,7 +541,8 @@ void TestControllerRouteScopeMatrix() {
     const bool read = row.method == "GET";
     const bool training = row.path.starts_with("/api/v1/training/jobs");
     Expect(fixture.Status(row.method, row.path, "") == 401, label + ": no credential");
-    Expect(fixture.Status(row.method, row.path, admin_web) == kAdmitted,
+    Expect(fixture.Status(row.method, row.path, admin_web) == kAdmitted &&
+               fixture.Status(row.method, row.path, admin_cli) == kAdmitted,
            label + ": administrator");
     Expect(fixture.Status(row.method, row.path, reader_web) == (read ? kAdmitted : 403),
            label + ": user");

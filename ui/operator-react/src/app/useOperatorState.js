@@ -3037,12 +3037,7 @@ export function useOperatorState() {
   }
   function isStorageRoleEligible(host) {
     const registry = host?.registry || host || {};
-    const capacity = registry?.capacity_summary || {};
-    return (
-      registry?.storage_role_eligible === true ||
-      isStorageRoleSelected(host) ||
-      Boolean(capacity.storage_root || registry?.storage_root)
-    );
+    return registry?.storage_role_eligible === true || isStorageRoleSelected(host);
   }
   function isKnowledgeVaultServiceActive() {
     const status = String(knowledgeVaultStatus?.status || "").toLowerCase();
@@ -3068,8 +3063,8 @@ export function useOperatorState() {
     const registry = host?.registry || host || {};
     const capacity = registry?.capacity_summary || {};
     const roles = [];
-    if (String(registry?.derived_role || "").toLowerCase() === "worker") {
-      roles.push("worker");
+    if (String(registry?.derived_role || "").toLowerCase() === "compute") {
+      roles.push("compute");
     }
     if (isStorageRoleSelected(host)) {
       roles.push("storage");
@@ -3083,7 +3078,7 @@ export function useOperatorState() {
     return roles.length > 0 ? roles : ["unclassified"];
   }
   function rolePillClass(role) {
-    if (role === "worker") {
+    if (role === "compute") {
       return "is-healthy";
     }
     if (role === "storage") {

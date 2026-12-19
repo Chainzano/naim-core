@@ -75,6 +75,11 @@ NaimNodeConfig LoadGeneratedTomlConfig(const std::filesystem::path& config_path)
     }
     if (key == "node_name") {
       config.node_name = value;
+    } else if (key == "roles") {
+      std::istringstream roles(value);
+      for (std::string role; std::getline(roles, role, ',');) {
+        config.roles.push_back(Trim(role));
+      }
     } else if (key == "controller_url") {
       config.controller_url = value;
     } else if (key == "onboarding_key") {
@@ -190,6 +195,9 @@ NaimNodeConfig NodeConfigLoader::Load(
     const auto& hostd = value.at("hostd");
     if (hostd.contains("node_name") && hostd.at("node_name").is_string()) {
       config.node_name = hostd.at("node_name").get<std::string>();
+    }
+    if (hostd.contains("roles")) {
+      config.roles = hostd.at("roles").get<std::vector<std::string>>();
     }
     if (hostd.contains("controller_url") && hostd.at("controller_url").is_string()) {
       config.controller_url = hostd.at("controller_url").get<std::string>();

@@ -89,7 +89,7 @@ void RegisterGpuHost(const std::string& db_path, const fs::path& storage_root) {
   host.session_state = "connected";
   host.transport_mode = "out";
   host.execution_mode = "mixed";
-  host.derived_role = "worker";
+  host.derived_role = "compute";
   host.storage_role_enabled = true;
   host.session_expires_at =
       naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);

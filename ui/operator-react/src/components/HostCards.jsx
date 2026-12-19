@@ -82,7 +82,7 @@ export function HostServiceControls({ host }) {
               ? "Admin role required"
               : storageEligible
                 ? "Select this node for storage-capable services"
-                : "Host has not reported a usable storage root yet"
+                : "This node is not eligible for the storage role"
         }
       >
         <input
@@ -269,7 +269,7 @@ export function HostOverviewModal({ host }) {
             <div className="metric-row"><span>CPU temp</span><strong>{cpu.temperature_available ? formatTemperature(cpu.max_temperature_c ?? cpu.temperature_c) : "n/a"}</strong></div>
             {showStorageDetails ? (
               <>
-                <div className="metric-row"><span>Storage role</span><strong>{storageSelected ? "selected" : "available"}</strong></div>
+                <div className="metric-row"><span>Storage role</span><strong>{storageSelected ? "selected" : storageEligible ? "available" : "not eligible"}</strong></div>
                 <div className="metric-row"><span>Storage root</span><strong>{capacity.storage_root || "n/a"}</strong></div>
                 <div className="metric-row"><span>Storage total</span><strong>{storageTotalBytes > 0 ? compactBytes(storageTotalBytes) : "n/a"}</strong></div>
                 <div className="metric-row"><span>Storage free</span><strong>{storageFreeBytes > 0 ? compactBytes(storageFreeBytes) : "n/a"}</strong></div>

@@ -172,7 +172,7 @@ def main() -> None:
                 "nodes": [
                     {
                         "node_name": "worker-node",
-                        "derived_role": "worker",
+                        "derived_role": "compute",
                         "storage_role_enabled": False,
                     }
                 ]
