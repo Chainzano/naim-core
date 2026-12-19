@@ -5,6 +5,7 @@
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/runtime/knowledge/client_sync_plane_filter.h"
 #include "naim/runtime/knowledge/client_sync_plane_write_guard.h"
+#include "naim/runtime/knowledge/client_sync_write_check.h"
 
 #include <algorithm>
 #include <chrono>
@@ -3633,13 +3634,31 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
                         };
 }
 
+nlohmann::json KnowledgeStore::PushConflict(const nlohmann::json& write,
+                                            const std::string& reason,
+                                            const nlohmann::json& local_payload,
+                                            const nlohmann::json& remote_payload) {
+  const auto type = write.value("entity_type", std::string{});
+  const auto entity_id = write.value("entity_id", std::string{});
+  // The client refuses the record of another entity.
+  const auto* id = type == "kv_block" ? "block_id" : "relation_id";
+  const bool same = remote_payload.value(id, std::string{}) == entity_id;
+  return {{"outbox_id", write.value("outbox_id", std::string{})},
+          {"entity_type", type},
+          {"entity_id", entity_id},
+          {"operation", write.value("operation", std::string{"upsert"})},
+          {"reason", reason},
+          {"local_payload", local_payload},
+          {"remote_payload", same ? remote_payload : nlohmann::json::object()}};
+}
+
 nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
   const ClientSyncPlaneWriteGuard write_guard(*repository_, payload);
-  std::unique_lock lock(mutation_mutex_, std::defer_lock);
-  if (write_guard.active()) {
-    // The check of a write and the write are one step for other writers.
-    lock.lock();
-  }
+  // The check of a write and the write are one step for other writers.
+  std::lock_guard lock(mutation_mutex_);
+  // One write that the store cannot do must not hide the result of the others.
+  const ClientSyncWriteCheck write_check(*repository_);
+  write_check.RequireFields(payload);
   nlohmann::json accepted = nlohmann::json::array();
   nlohmann::json conflicts = nlohmann::json::array();
   for (const auto& write : payload.value("writes", nlohmann::json::array())) {
@@ -3654,6 +3673,11 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
     const auto admitted = write_guard.Admit(write);
     if (!admitted.has_value()) {
       conflicts.push_back(ClientSyncPlaneWriteGuard::Refusal(write));
+      continue;
+    }
+    if (operation == "delete" && entity_id.empty()) {
+      conflicts.push_back(PushConflict(write, "invalid_write", nlohmann::json::object(),
+                                       nlohmann::json::object()));
       continue;
     }
     const nlohmann::json& local_payload = *admitted;
@@ -3699,7 +3723,14 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
                                            });
         continue;
       }
-      WriteBlockRecord(local_payload);
+      const auto fault = write_check.BlockFault(local_payload);
+      const bool written = !fault.has_value() &&
+          WriteBlockRecord(local_payload).value("status", std::string{}) != "version_conflict";
+      if (!written) {
+        conflicts.push_back(PushConflict(write, fault.value_or("version_conflict"), local_payload,
+                                         remote.value_or(nlohmann::json::object())));
+        continue;
+      }
       accepted.push_back(outbox_id);
       continue;
     }
@@ -3726,6 +3757,19 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
                                            {"local_payload", local_payload},
                                            {"remote_payload", nlohmann::json::object()},
                                            });
+        continue;
+      }
+      if (write_check.RelationStored(local_payload)) {
+        accepted.push_back(outbox_id);
+        continue;
+      }
+      if (const auto fault = write_check.RelationFault(local_payload)) {
+        const auto key = *fault == "relation_exists"
+            ? repository_->GetRaw("relations:" + local_payload.value("relation_id", std::string{}))
+            : std::nullopt;
+        const auto stored = key.has_value() ? repository_->GetJson(*key) : std::nullopt;
+        conflicts.push_back(PushConflict(write, *fault, local_payload,
+                                         stored.value_or(nlohmann::json::object())));
         continue;
       }
       WriteRelationWithAccess(local_payload, nullptr);

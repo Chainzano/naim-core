@@ -1,6 +1,7 @@
 #include "naim/api/host/hostd_http_service.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/control/host/hostd_session_store.h"
+#include "naim/http/http_message_support.h"
 #include "naim/runtime/training_publication_control.h"
 #include "naim/security/host_session_protocol.h"
 
@@ -40,6 +41,7 @@
 #include "naim/state/sqlite_store.h"
 #include <mutex>
 
+using naim::controller::HttpMessageSupport;
 using nlohmann::json;
 
 namespace {
@@ -169,13 +171,6 @@ std::optional<std::string> FindQueryStringValue(
     return std::nullopt;
   }
   return it->second;
-}
-
-json ParseJsonBody(const HttpRequest& request) {
-  if (request.body.empty()) {
-    return json::object();
-  }
-  return json::parse(request.body);
 }
 
 bool SqlTimestampIsFresh(const HostdHttpSupport& support, const std::string& timestamp, int seconds) {
@@ -788,7 +783,7 @@ class HostdRequestContext {
       const HttpRequest& request,
       naim::RegisteredHostRecord* host,
       const std::string& message_type) {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     if (!body.value("encrypted", false)) {
       return body;
     }
@@ -870,7 +865,7 @@ HttpResponse HostdHttpService::HandleRegister(
     return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string node_name = body.value("node_name", std::string{});
     if (node_name.empty()) {
       return support_.build_json_response(
@@ -948,12 +943,7 @@ HttpResponse HostdHttpService::HandleRegister(
                   ? json(nullptr)
                   : json(host.controller_public_key_fingerprint)}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -963,7 +953,7 @@ HttpResponse HostdHttpService::HandleHosts(
   try {
     HostdRequestContext context(support_, db_path);
     if (request.method == "POST") {
-      const json body = ParseJsonBody(request);
+      const json body = HttpMessageSupport::ParseJsonBody(request);
       const std::string node_name = body.value("node_name", std::string{});
       if (node_name.empty()) {
         return context.Json(
@@ -988,12 +978,7 @@ HttpResponse HostdHttpService::HandleHosts(
         context.MakeHostRegistryService().BuildPayload(
             FindQueryStringValue(request, "node")));
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1133,12 +1118,7 @@ HttpResponse HostdHttpService::HandleFileTransferTickets(
              {"expires_at", ticket.expires_at},
              {"max_chunk_bytes", ticket.max_chunk_bytes}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1201,12 +1181,7 @@ HttpResponse HostdHttpService::HandleImageTransferTickets(
              {"source_endpoint", *source_endpoint},
              {"expires_at", ticket.expires_at}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1268,12 +1243,7 @@ HttpResponse HostdHttpService::HandleFileTransferTicketValidate(
              {"expires_at", ticket->expires_at},
              {"max_chunk_bytes", ticket->max_chunk_bytes}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1364,12 +1334,7 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
              {"expires_at", ticket.expires_at},
              {"max_chunk_bytes", ticket.max_chunk_bytes}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1433,12 +1398,7 @@ HttpResponse HostdHttpService::HandleFileUploadTicketValidate(
              {"expires_at", ticket->expires_at},
              {"max_chunk_bytes", ticket->max_chunk_bytes}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1452,7 +1412,7 @@ HttpResponse HostdHttpService::HandleHostRevoke(
   }
   const std::string node_name = routed.Argument("id");
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::optional<std::string> message =
         body.contains("message") && body["message"].is_string()
             ? std::make_optional(body["message"].get<std::string>())
@@ -1467,12 +1427,7 @@ HttpResponse HostdHttpService::HandleHostRevoke(
                 [&]() { return service.RevokeHost(node_name, message); })),
         {});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1486,7 +1441,7 @@ HttpResponse HostdHttpService::HandleHostRotateKey(
   }
   const std::string node_name = routed.Argument("id");
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string public_key_base64 =
         body.value("public_key_base64", std::string{});
     if (public_key_base64.empty()) {
@@ -1513,12 +1468,7 @@ HttpResponse HostdHttpService::HandleHostRotateKey(
                 })),
         {});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1532,7 +1482,7 @@ HttpResponse HostdHttpService::HandleHostResetOnboarding(
   }
   const std::string node_name = routed.Argument("id");
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::optional<std::string> message =
         body.contains("message") && body["message"].is_string()
             ? std::make_optional(body["message"].get<std::string>())
@@ -1563,7 +1513,7 @@ HttpResponse HostdHttpService::HandleHostStorageRole(
   }
   const std::string node_name = routed.Argument("id");
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     std::optional<bool> enabled;
     if (body.contains("enabled") && body["enabled"].is_boolean()) {
       enabled = body["enabled"].get<bool>();
@@ -1619,7 +1569,7 @@ HttpResponse HostdHttpService::HandleHostPool(
   }
   const std::string node_name = routed.Argument("id");
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     if (!body.contains("pool") || !(body["pool"].is_string() || body["pool"].is_null())) {
       return support_.build_json_response(
           400,
@@ -1638,10 +1588,7 @@ HttpResponse HostdHttpService::HandleHostPool(
     return support_.build_json_response(
         404, json{{"status", "not_found"}, {"message", error.what()}}, {});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1652,7 +1599,7 @@ HttpResponse HostdHttpService::HandleSessionOpen(
     return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string node_name = body.value("node_name", std::string{});
     if (node_name.empty()) {
       return support_.build_json_response(
@@ -1753,12 +1700,7 @@ HttpResponse HostdHttpService::HandleSessionOpen(
                             {"controller_sequence", session.response_sequence},
                         });
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1817,12 +1759,7 @@ HttpResponse HostdHttpService::HandleSessionHeartbeat(
             {"last_heartbeat_at", current.last_heartbeat_at},
         });
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -1925,12 +1862,7 @@ HttpResponse HostdHttpService::HandleNextAssignment(
       } catch (...) {
       }
     }
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2163,12 +2095,7 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
     }
     return context.Json(404, json{{"status", "not_found"}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-	        {});
+    return support_.build_failure_response(request, error);
 	  }
 	}
 
@@ -2287,12 +2214,7 @@ HttpResponse HostdHttpService::HandleModelArtifactChunkRequest(
              {"offset", offset},
              {"max_bytes", max_bytes}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2360,12 +2282,7 @@ HttpResponse HostdHttpService::HandleModelArtifactChunkPoll(
              {"status_message", assignment->status_message},
              {"progress", progress}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2494,12 +2411,7 @@ HttpResponse HostdHttpService::HandleModelArtifactManifestRequest(
              {"source_node_name", *source_node_name},
              {"source_paths", source_paths}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2567,12 +2479,7 @@ HttpResponse HostdHttpService::HandleModelArtifactManifestPoll(
              {"status_message", assignment->status_message},
              {"progress", progress}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2649,12 +2556,7 @@ HttpResponse HostdHttpService::HandleObservations(
              {"node_name", observation.node_name},
              {"updated", true}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2698,12 +2600,7 @@ HttpResponse HostdHttpService::HandleTelemetry(
              {"updated", updated},
              {"sequence", frame.sequence}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2755,12 +2652,7 @@ HttpResponse HostdHttpService::HandleEvents(
         "events/append",
         json{{"service", "naim-controller"}, {"appended", true}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2831,12 +2723,7 @@ HttpResponse HostdHttpService::HandleDiskRuntimeState(
     }
     return context.Json(405, json{{"status", "method_not_allowed"}});
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 
@@ -2885,12 +2772,7 @@ HttpResponse HostdHttpService::HandleDiskRuntimeStateLoad(
                  : json(nullptr)},
         });
   } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_failure_response(request, error);
   }
 }
 

@@ -81,13 +81,13 @@ std::optional<HttpResponse> TrainingJobHttpService::HandlePreparation(
   }
   nlohmann::json body;
   if (const auto* post = posts.Find(request)) {
-    if (auto rejected = ParseBody(request.http(), 400, "bad_request", body)) {
+    if (auto rejected = ParseBody(request.http(), body)) {
       return rejected;
     }
     return TrainingHttpReply::Of((*post)(training_, caller, db_path, artifacts_root, body));
   }
   if (create_job.Find(request) != nullptr) {
-    if (auto rejected = ParseBody(request.http(), 500, "internal_error", body)) {
+    if (auto rejected = ParseBody(request.http(), body)) {
       return rejected;
     }
     return TrainingHttpReply::Of(training_.CreateJob(caller, db_path, artifacts_root, body));
@@ -174,15 +174,13 @@ std::optional<HttpResponse> TrainingJobHttpService::HandleJob(const std::string&
 }
 
 std::optional<HttpResponse> TrainingJobHttpService::ParseBody(const HttpRequest& request,
-                                                              int error_status,
-                                                              const std::string& error_status_text,
                                                               nlohmann::json& body) {
   try {
     body = HttpMessageSupport::ParseJsonBody(request);
     return std::nullopt;
   } catch (const std::exception& error) {
-    return TrainingHttpReply::Payload(
-        error_status, {{"status", error_status_text}, {"message", error.what()}});
+    return TrainingHttpReply::Payload(400,
+                                      {{"status", "bad_request"}, {"message", error.what()}});
   }
 }
 

@@ -338,7 +338,7 @@
   {
     "error": {
       "code": "bad_request",
-      "message": "[json.exception.parse_error.101] parse error at line 1, column 2: syntax error while parsing object key - invalid literal; last read: '{b'; expected string literal"
+      "message": "request body is not valid JSON"
     },
     "shape": {
       "api_version": "string",

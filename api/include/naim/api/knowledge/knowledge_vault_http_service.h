@@ -74,7 +74,6 @@ class KnowledgeVaultHttpService final {
   static bool HasExactForm(std::string_view path);
   static bool IsOpenForPlane(const std::string& method, std::string_view path);
   static HttpResponse RouteNotFound();
-  static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static KnowledgeVaultCandidatesQuery CandidatesQuery(const HttpRequest& request);
 
   KnowledgeVaultService service_;

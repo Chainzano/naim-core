@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <curl/curl.h>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <set>
@@ -203,14 +204,24 @@ void TaskDelegationHttp::SetLocalRequest(LocalRequest request) {
   local_request_ = std::move(request);
 }
 
-Json TaskDelegationHttp::Profiles() const {
+Json TaskDelegationHttp::Profiles(Json *left_out) const {
   ControllerStore store(database_);
   const auto profiles = store.LoadControllerSetting(ProfilesKey);
   auto loaded = profiles ? Json::parse(*profiles) : Json::array();
   if (!loaded.is_array() || loaded.size() > 32)
     Fail("invalid_profile", "Use a bounded executor profile list.");
-  for (const auto &profile : loaded) CheckedProfile(profile);
-  return loaded;
+  auto valid = Json::array();
+  for (std::size_t index = 0; index < loaded.size(); ++index) {
+    try {
+      valid.push_back(CheckedProfile(loaded.at(index)));
+    } catch (const std::exception &error) {
+      std::cerr << "[naim-controller] stored executor profile " << index
+                << " is not valid and is not used: " << error.what() << "\n";
+      if (left_out != nullptr)
+        left_out->push_back({{"index", index}, {"error", error.what()}});
+    }
+  }
+  return valid;
 }
 
 Json TaskDelegationHttp::CheckedProfile(const Json &profile) {
@@ -340,7 +351,7 @@ Json TaskDelegationHttp::CheckedProfile(const Json &profile) {
         Fail("invalid_profile",
              "Use only approved model and runtime preparation fields.");
     if (preparation.contains("path") &&
-        (preparation.at("path") != "/api/v1/model-library/downloads" ||
+        (preparation.at("path") != "/api/v1/model-library/download" ||
          !preparation.at("body").is_object()))
       Fail("invalid_profile",
            "Use the registered local model materialization service.");
@@ -755,7 +766,11 @@ HttpResponse TaskDelegationHttp::RevokePeer(const RoutedRequest &routed, const C
 }
 
 HttpResponse TaskDelegationHttp::ListExecutors(const RoutedRequest &, const Caller &) {
-  return Reply(200, {{"executors", Profiles()}});
+  auto left_out = Json::array();
+  Json body = {{"executors", Profiles(&left_out)}};
+  if (!left_out.empty())
+    body["left_out"] = left_out;
+  return Reply(200, body);
 }
 
 HttpResponse TaskDelegationHttp::SetExecutors(const RoutedRequest &routed, const Caller &) {

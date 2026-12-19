@@ -1,3 +1,4 @@
+#include "naim/runtime/knowledge/client_sync_write_check.h"
 #include "naim/runtime/knowledge/knowledge_store.h"
 
 #include "naim/knowledge/client_sync_access_codec.h"
@@ -302,6 +303,8 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
   if (!payload.contains("writes") || !payload.at("writes").is_array()) {
     throw std::invalid_argument("Client sync writes must be an array");
   }
+  const ClientSyncWriteCheck write_check(*repository_);
+  write_check.RequireFields(payload);
   // New block records can precede their relations in the same existing batch.
   std::map<std::string, json> staged_blocks;
   for (const auto& write : payload.at("writes")) {
@@ -321,6 +324,21 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
     const auto block = repository_->GetJson("blocks:" + id);
     return block.has_value() && ClientSyncBlockVisible(*block, access);
   };
+  // The record that the store writes for a block of the account.
+  const auto account_block = [&](const std::string& id, const json& incoming) {
+    auto block = incoming;
+    block["block_id"] = id;
+    block["knowledge_id"] = incoming.value("knowledge_id", id);
+    block["owner_plane_id"] = access.plane_id;
+    block["scope_ids"] = json::array({access.owner_scope});
+    auto data = incoming.value("payload", json::object());
+    if (!data.is_object()) data = {{"value", data}};
+    data["_maglev_client_record"] = ClientSyncRecordPolicy{}.ClientMetadata(incoming);
+    block["payload"] = std::move(data);
+    block["version_id"] = NewId("v");
+    block.erase("expected_version_id");
+    return block;
+  };
   // Validate the full batch before a conflict payload or a mutation can escape.
   for (const auto& write : payload.at("writes")) {
     ClientSyncRecordPolicy{}.ValidateFields(write, {"outbox_id", "entity_type", "entity_id", "operation", "base_hash", "payload"});
@@ -332,6 +350,16 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
         (operation == "delete" ? !access.may_delete : !access.may_write)) throw Denied();
     const auto incoming = write.value("payload", json::object());
     if (!incoming.is_object()) throw std::invalid_argument("Invalid client sync payload");
+    // Only the form of a write can refuse the batch here. A fault that depends
+    // on a stored record is a conflict, after the check of its owner.
+    const auto outbox_id = write.find("outbox_id");
+    if (outbox_id == write.end() || !outbox_id->is_string() ||
+        (operation == "upsert" &&
+         (type == "kv_block"
+              ? write_check.BlockFault(account_block(id, incoming)) == "invalid_block"
+              : write_check.RelationFault(incoming) == "invalid_relation"))) {
+      throw std::invalid_argument("Invalid client sync write");
+    }
     if (type == "kv_block") {
       const auto current = repository_->GetJson("blocks:" + id);
       if (current.has_value() && !ClientSyncBlockOwned(*current, access)) throw Denied();
@@ -392,7 +420,10 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
           ? ClientSyncRelationRecord(*current, access) : current.value_or(json::object());
       const auto current_hash = type == "kv_relation" && current.has_value()
           ? current_record.at("_sync_hash").get<std::string>() : naim::ComputeSha256Hex(current_record.dump());
-      if (current.has_value() && !base_hash.empty() && current_hash != base_hash) {
+      const bool outdated =
+          current.has_value() && !base_hash.empty() && current_hash != base_hash;
+      if (outdated || (type == "kv_block" && operation == "upsert" &&
+                       write_check.BlockFault(account_block(id, incoming)).has_value())) {
         auto remote = access.may_read ? current_record : json::object();
         if (access.may_read) {
           remote["_sync_visibility"] = "subject";
@@ -400,7 +431,8 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
           remote["_sync_hash"] = current_hash;
         }
         conflicts.push_back({{"outbox_id", outbox_id}, {"entity_type", type}, {"entity_id", id},
-                             {"operation", operation}, {"reason", "remote_changed"},
+                             {"operation", operation},
+                             {"reason", outdated ? "remote_changed" : "knowledge_changed"},
                              {"local_payload", incoming}, {"remote_payload", remote}});
         continue;
       }
@@ -413,17 +445,7 @@ json KnowledgeStore::ClientSyncPush(const json& payload, const Access& access) {
           }
         }
       } else if (type == "kv_block") {
-        auto block = incoming;
-        block["block_id"] = id;
-        block["knowledge_id"] = incoming.value("knowledge_id", id);
-        block["owner_plane_id"] = access.plane_id;
-        block["scope_ids"] = json::array({access.owner_scope});
-        auto data = incoming.value("payload", json::object());
-        if (!data.is_object()) data = {{"value", data}};
-        data["_maglev_client_record"] = ClientSyncRecordPolicy{}.ClientMetadata(incoming);
-        block["payload"] = std::move(data);
-        block["version_id"] = NewId("v");
-        block.erase("expected_version_id");
+        const auto block = account_block(id, incoming);
         WriteBlockRecord(block);
         repository_->PutJson("client-sync-knowledge-ownership:" + block.at("knowledge_id").get<std::string>(),
             {{"plane_id", access.plane_id}, {"owner_scope", access.owner_scope}});

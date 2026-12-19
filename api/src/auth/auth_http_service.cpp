@@ -13,18 +13,13 @@
 #include "naim/control/auth/registration_invites.h"
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/http/http_message_support.h"
 #include "naim/security/crypto_utils.h"
 
+using naim::controller::HttpMessageSupport;
 using nlohmann::json;
 
 namespace {
-
-json ParseJsonBody(const HttpRequest &request) {
-  if (request.body.empty()) {
-    return json::object();
-  }
-  return json::parse(request.body);
-}
 
 bool ParseOptionalBooleanField(const json &body, const char *key,
                                bool default_value) {
@@ -307,7 +302,7 @@ HttpResponse AuthHttpService::HandleInstallationGrants(
     }
     if (request.method != "POST")
       return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
-    const auto body = ParseJsonBody(request);
+    const auto body = HttpMessageSupport::ParseJsonBody(request);
     const auto plan_fingerprint = support_.trim(body.value("plan_fingerprint", ""));
     const auto node_public_key_pem = body.value("node_public_key_pem", "");
     const auto expires_in_seconds = body.value("expires_in_seconds", 3600);
@@ -365,7 +360,7 @@ HttpResponse AuthHttpService::HandleInstallationGrantExchange(
                        {{"reason", "invalid_or_expired_grant"}});
       return support_.build_json_response(403, {{"status", "invalid_or_expired_grant"}}, {});
     }
-    const auto body = ParseJsonBody(request);
+    const auto body = HttpMessageSupport::ParseJsonBody(request);
     const auto plan_fingerprint = support_.trim(body.value("plan_fingerprint", ""));
     const auto exchange_id = support_.trim(body.value("exchange_id", ""));
     if (plan_fingerprint != grant->plan_fingerprint || exchange_id.empty() ||
@@ -466,7 +461,7 @@ HttpResponse AuthHttpService::HandleInstallationGrantAck(
                            ? store.LoadActiveInstallationGrantByTokenHash(
                                  naim::ComputeSha256Hex(*token))
                            : std::nullopt;
-    const auto receipt = ParseJsonBody(request).value("receipt", "");
+    const auto receipt = HttpMessageSupport::ParseJsonBody(request).value("receipt", "");
     const auto receipt_hash = naim::ComputeSha256Hex(receipt);
     if (!grant.has_value() || grant->id != id || receipt.empty() ||
         grant->receipt_hash != receipt_hash) {
@@ -580,7 +575,7 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
     if (request.method != "POST")
       return support_.build_json_response(
           405, json{{"status", "method_not_allowed"}}, {});
-    const auto body = ParseJsonBody(request);
+    const auto body = HttpMessageSupport::ParseJsonBody(request);
     const auto name = support_.trim(body.value("name", ""));
     const auto plane_name = support_.trim(body.value("plane_name", ""));
     const auto scopes = body.value("scopes", json::array());
@@ -727,8 +722,7 @@ HttpResponse AuthHttpService::HandleState(const std::string &db_path,
         },
         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(
-        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -810,8 +804,7 @@ HttpResponse AuthHttpService::HandleMe(const std::string &db_path,
     return support_.build_json_response(
         200, json{{"user", support_.build_user_payload(session->first)}}, {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(
-        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -826,8 +819,7 @@ HttpResponse AuthHttpService::HandleLogout(const std::string &db_path,
     store.Initialize();
     support_.RevokeControllerSession(store, request);
   } catch (const std::exception &error) {
-    return support_.build_json_response(
-        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
   return support_.build_json_response(
       200, json{{"status", "logged_out"}},
@@ -842,7 +834,7 @@ AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string username =
         support_.trim(body.value("username", std::string{}));
     if (username.empty()) {
@@ -888,11 +880,7 @@ AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
                                              {"options", options}},
                                         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -904,7 +892,7 @@ AuthHttpService::HandleBootstrapFinish(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string flow_id = body.value("flow_id", std::string{});
     if (flow_id.empty() || !body.contains("response")) {
       return support_.build_json_response(
@@ -957,11 +945,7 @@ AuthHttpService::HandleBootstrapFinish(const std::string &db_path,
         {{"Set-Cookie",
           support_.session_cookie_header(session_token, request)}});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -973,7 +957,7 @@ AuthHttpService::HandleLoginBegin(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string username =
         support_.trim(body.value("username", std::string{}));
     if (username.empty()) {
@@ -1041,8 +1025,7 @@ AuthHttpService::HandleLoginBegin(const std::string &db_path,
                                              {"options", options}},
                                         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(
-        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1054,7 +1037,7 @@ AuthHttpService::HandleLoginFinish(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string flow_id = body.value("flow_id", std::string{});
     if (flow_id.empty() || !body.contains("response")) {
       return support_.build_json_response(
@@ -1134,11 +1117,7 @@ AuthHttpService::HandleLoginFinish(const std::string &db_path,
         {{"Set-Cookie",
           support_.session_cookie_header(session_token, request)}});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1167,8 +1146,7 @@ AuthHttpService::HandleInviteLookup(const std::string &db_path,
     return support_.build_json_response(
         valid ? 200 : 404, json{{"valid", valid}, {"invite", payload}}, {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(
-        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1180,7 +1158,7 @@ AuthHttpService::HandleRegisterBegin(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string invite_token = body.value("invite_token", std::string{});
     std::string username = support_.trim(body.value("username", std::string{}));
     if (invite_token.empty()) {
@@ -1255,8 +1233,7 @@ AuthHttpService::HandleRegisterBegin(const std::string &db_path,
                                              {"options", options}},
                                         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(
-        500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1268,7 +1245,7 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string flow_id = body.value("flow_id", std::string{});
     if (flow_id.empty() || !body.contains("response")) {
       return support_.build_json_response(
@@ -1339,11 +1316,7 @@ AuthHttpService::HandleRegisterFinish(const std::string &db_path,
         {{"Set-Cookie",
           support_.session_cookie_header(session_token, request)}});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1447,7 +1420,7 @@ HttpResponse AuthHttpService::HandleSshKeys(const std::string &db_path,
       return support_.build_json_response(200, json{{"items", items}}, {});
     }
     if (request.method == "POST") {
-      const json body = ParseJsonBody(request);
+      const json body = HttpMessageSupport::ParseJsonBody(request);
       const std::string public_key =
           support_.trim(body.value("public_key", std::string{}));
       if (public_key.empty()) {
@@ -1480,11 +1453,7 @@ HttpResponse AuthHttpService::HandleSshKeys(const std::string &db_path,
     return support_.build_json_response(
         405, json{{"status", "method_not_allowed"}}, {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1563,7 +1532,7 @@ AuthHttpService::HandleUserStorage(const std::string &db_path,
       return support_.build_json_response(
           405, json{{"status", "method_not_allowed"}}, {});
     }
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     naim::SecuredConnectionUserRecord user;
     user.id =
         "scu_" + support_.sanitize_token_for_path(naim::RandomTokenBase64(18));
@@ -1592,11 +1561,7 @@ AuthHttpService::HandleUserStorage(const std::string &db_path,
                                              {"path", request.path}},
                                         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1629,7 +1594,7 @@ AuthHttpService::HandleUserStorageItem(const std::string &db_path,
       return support_.build_json_response(
           405, json{{"status", "method_not_allowed"}}, {});
     }
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     naim::SecuredConnectionUserRecord next = *current;
     if (body.contains("name")) {
       next.name = support_.trim(body.value("name", std::string{}));
@@ -1660,11 +1625,7 @@ AuthHttpService::HandleUserStorageItem(const std::string &db_path,
                                              {"path", request.path}},
                                         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1724,7 +1685,7 @@ AuthHttpService::HandleSshChallenge(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string username = support_.trim(
         body.value("username", body.value("name", std::string{})));
     const std::string plane_name =
@@ -1887,11 +1848,7 @@ AuthHttpService::HandleSshChallenge(const std::string &db_path,
              {"message", challenge.message}},
         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }
 
@@ -1903,7 +1860,7 @@ AuthHttpService::HandleSshVerify(const std::string &db_path,
         405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
-    const json body = ParseJsonBody(request);
+    const json body = HttpMessageSupport::ParseJsonBody(request);
     const std::string challenge_id = body.value("challenge_id", std::string{});
     const std::string signature = body.value("signature", std::string{});
     const bool issue_cookie =
@@ -2086,10 +2043,6 @@ AuthHttpService::HandleSshVerify(const std::string &db_path,
                                              {"path", request.path}},
                                         {});
   } catch (const std::exception &error) {
-    return support_.build_json_response(500,
-                                        json{{"status", "internal_error"},
-                                             {"message", error.what()},
-                                             {"path", request.path}},
-                                        {});
+    return HttpMessageSupport::BuildFailureResponse(request, error);
   }
 }

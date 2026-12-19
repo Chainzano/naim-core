@@ -12,6 +12,7 @@
 #include <rocksdb/write_batch.h>
 
 #include "naim/security/crypto_utils.h"
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -103,6 +104,132 @@ void DeletedSubjectDataStaysClosedTest() {
   Expect(store.WriteBlock(closed(next)).value("error", "") == "write_refused" &&
              store.WriteBlock(next).contains("block"),
          "only an administrator must write a knowledge object of a subject after a purge");
+}
+
+// A push with writes that the store cannot do gives a result for each
+// write: stored, or a conflict with its reason.
+void BadWriteKeepsTheBatchResultTest() {
+  TemporaryDirectory directory;
+  Store store(directory.path());
+  store.Open();
+  for (const auto* id : {"first", "second"}) store.WriteBlock(Block(id));
+  const auto stored = store.WriteRelation(Relation("used", "first", "second")).at("relation");
+  auto mistyped = Relation("mistyped", "first", "second");
+  mistyped["confidence"] = "high";
+  auto unindexed = Block("unindexed");
+  unindexed["text_index_mode"] = "some";
+  auto moved = Block("first");
+  moved["knowledge_id"] = "another";
+  auto outdated = Block("second", "new text");
+  outdated["expected_version_id"] = "v-old";
+  const auto writes = json::array({
+      Write("kv_block", "before", Block("before")),
+      Write("kv_block", "unindexed", unindexed),
+      Write("kv_block", "first", moved),
+      Write("kv_block", "second", outdated),
+      Write("kv_relation", "", json::object(), "delete"),
+      Write("kv_relation", "open", Relation("open", "", "second")),
+      Write("kv_relation", "used", Relation("used", "second", "first")),
+      Write("kv_relation", "mistyped", mistyped),
+      Write("kv_relation", "after", Relation("after", "before", "second")),
+  });
+  const auto reasons = [](const json& result) {
+    std::map<std::string, std::string> found;
+    for (const auto& row : result.at("conflicts"))
+      found[row.at("entity_id").get<std::string>()] = row.at("reason").get<std::string>();
+    return found;
+  };
+  const auto result = store.ClientSyncPush({{"writes", writes}});
+  Expect(result.at("status") == "conflicts" &&
+             result.at("accepted_outbox_ids") == json::array({"outbox-before", "outbox-after"}),
+         "the answer must name the stored writes of a batch with bad writes");
+  Expect(reasons(result) == std::map<std::string, std::string>{{"unindexed", "invalid_block"},
+                                                               {"first", "knowledge_changed"},
+                                                               {"second", "version_conflict"},
+                                                               {"", "invalid_write"},
+                                                               {"open", "invalid_relation"},
+                                                               {"used", "relation_exists"},
+                                                               {"mistyped", "invalid_relation"}},
+         "the answer must give the reason for each write that is not stored");
+  const auto same = Write("kv_relation", "used", Relation("used", "first", "second"));
+  const auto again = store.ClientSyncPush({{"writes", json::array({same})}});
+  Expect(again.at("accepted_outbox_ids") == json::array({"outbox-used"}) &&
+             again.at("conflicts").empty(),
+         "the same relation sent again must be accepted");
+  Expect(result.at("conflicts").at(5).at("remote_payload") == stored &&
+             Ids(store.ClientSyncExport(json::object()), "relations", "relation_id") ==
+                 std::set<std::string>{"after", "used"},
+         "a bad relation must not change the stored relations");
+
+  // The same batch on the path of a plane.
+  const auto limited = store.ClientSyncPush({{"writes", json::array({
+      Write("kv_block", "plane-note", Block("plane-note")),
+      Write("kv_relation", "plane-open", Relation("plane-open", "", "plane-note")),
+      Write("kv_relation", "plane-edge", Relation("plane-edge", "plane-note", "second")),
+  })}, {"plane_id", "plane-one"}, {"plane_only", true}});
+  Expect(limited.at("accepted_outbox_ids") ==
+                 json::array({"outbox-plane-note", "outbox-plane-edge"}) &&
+             limited.at("conflicts").size() == 1,
+         "a batch on the path of a plane must name its stored writes");
+
+  // A batch of an account is checked in full before its first write.
+  const Access alice{"plane-one", "external_subject:stable-service:alice", {}, true, true, true};
+  auto unnamed = Write("kv_relation", "own-edge", Relation("own-edge", "own", "own"));
+  unnamed.erase("outbox_id");
+  mistyped["from_block_id"] = mistyped["to_block_id"] = "own";
+  for (const auto& bad : {unnamed, Write("kv_relation", "mistyped", mistyped),
+                          Write("kv_block", "unindexed", unindexed)}) {
+    ExpectThrows<std::invalid_argument>(
+        [&] { Push(store, alice, json::array({Write("kv_block", "own", Block("own")), bad})); },
+        "a write that is not valid must be refused");
+    Expect(!store.ReadBlock("own").contains("block"),
+           "a refused batch of an account must store nothing");
+  }
+  // A fault that depends on a stored record keeps the result of the others.
+  Push(store, alice, json::array({Write("kv_block", "own", Block("own"))}));
+  auto renamed = Block("own");
+  renamed["knowledge_id"] = "another";
+  for (const std::string hash : {"", "outdated"}) {
+    const auto mixed = Push(store, alice, json::array({
+        Write("kv_block", "more" + hash, Block("more" + hash)),
+        Write("kv_block", "own", renamed, "upsert", hash)}));
+    Expect(mixed.at("accepted_outbox_ids") == json::array({"outbox-more" + hash}) &&
+               mixed.at("conflicts").at(0).at("reason") ==
+                   (hash.empty() ? "knowledge_changed" : "remote_changed") &&
+               mixed.at("conflicts").at(0).at("remote_payload").at("_sync_visibility") ==
+                   "subject",
+           "a changed knowledge object must be a conflict of one write");
+  }
+  auto bob = alice;
+  bob.owner_scope = "external_subject:stable-service:bob";
+  for (const auto& guess : {Block("own"), renamed}) {
+    ExpectThrows<naim::knowledge::ClientSyncAccessDenied>(
+        [&] { Push(store, bob, json::array({Write("kv_block", "own", guess)})); },
+        "a block of another account must give the same refusal for each knowledge id");
+  }
+  auto untyped = Write("kv_block", "late", Block("late"));
+  untyped["base_hash"] = nullptr;
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        store.ClientSyncPush(
+            {{"writes", json::array({Write("kv_block", "early", Block("early")), untyped})}});
+      },
+      "a push with a field of a wrong type must be refused");
+  ExpectThrows<std::invalid_argument>(
+      [&] {
+        Push(store, alice,
+             json::array({Write("kv_block", "early", Block("early")), untyped}));
+      },
+      "a push of an account with a field of a wrong type must be refused");
+  Expect(!store.ReadBlock("early").contains("block"),
+         "a push with a field of a wrong type must store nothing");
+  // The server sets these fields, and a delete does not use the record.
+  auto own = Block("own");
+  own["owner_plane_id"] = 5;
+  Push(store, alice, json::array({Write("kv_block", "own", own)}));
+  const auto deletion = Write("kv_block", "own", {{"title", nullptr}}, "delete");
+  Expect(Push(store, alice, json::array({deletion})).at("accepted_outbox_ids").size() == 1,
+         "fields that the server does not use must not refuse a write");
 }
 
 void TwoTenantIsolationTest() {
@@ -681,6 +808,7 @@ int knowledge_client_sync_access_tests() {
   ExpectThrows<nlohmann::json::exception>([&] { codec.FromAuthenticatedJson(invalid_wire); },
                                          "typed array failure must retain its exception contract");
   DeletedSubjectDataStaysClosedTest();
+  BadWriteKeepsTheBatchResultTest();
   TwoTenantIsolationTest();
   CursorAndConflictTest();
   DeletionPropagationTest();

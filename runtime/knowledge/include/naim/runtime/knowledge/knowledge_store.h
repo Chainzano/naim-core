@@ -263,6 +263,11 @@ private:
   // The answer to a write that a request with `plane_only` or `private_closed`
   // cannot do. It has no data of a stored record.
   static nlohmann::json Refused();
+  // The item of `conflicts` for a write of a push batch that is not stored.
+  static nlohmann::json PushConflict(const nlohmann::json& write,
+                                     const std::string& reason,
+                                     const nlohmann::json& local_payload,
+                                     const nlohmann::json& remote_payload);
   // The blocks and the relations of a proposal.
   using ProposalRecords = std::pair<std::vector<nlohmann::json>, std::vector<nlohmann::json>>;
   // Nothing if one record is refused.
