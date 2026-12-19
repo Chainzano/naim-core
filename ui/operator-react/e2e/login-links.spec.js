@@ -61,7 +61,7 @@ function createLinkController() {
       return json(route, 201, {
         link,
         token,
-        login_url: `http://127.0.0.1:4174/login-link#${token}`,
+        login_url: "",
         token_visible_once: true,
       });
     }

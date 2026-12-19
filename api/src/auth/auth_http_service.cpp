@@ -14,6 +14,7 @@
 #include "naim/control/auth/registration_invites.h"
 #include "naim/control/auth/service_account_scopes.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/infra/public_link.h"
 #include "naim/http/http_message_support.h"
 #include "naim/security/crypto_utils.h"
 
@@ -1353,7 +1354,7 @@ HttpResponse AuthHttpService::HandleInvites(const std::string &db_path,
               naim::controller::kRegistrationInviteLifetimeSeconds));
       json item = support_.build_invite_payload(invite);
       item["token"] = token;
-      item["registration_url"] = support_.build_registration_url(request, token);
+      item["registration_url"] = naim::controller::PublicLink("NAIM_INVITE_PATH", token);
       return support_.build_json_response(
           200, json{{"invite", item}, {"token_visible_once", true}},
           {{"Cache-Control", "no-store"}});

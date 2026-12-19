@@ -6,6 +6,7 @@
 
 #include "naim/api/http/route_actions.h"
 #include "naim/control/auth/registration_invites.h"
+#include "naim/control/infra/public_link.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
@@ -239,7 +240,7 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
     audit("user.recovery_invite.create", user->id, {{"invite_id", invite.id}});
     json payload = support_.build_invite_payload(invite);
     payload["token"] = token;
-    payload["registration_url"] = support_.build_registration_url(request, token);
+    payload["registration_url"] = naim::controller::PublicLink("NAIM_INVITE_PATH", token);
     return respond(200, {{"invite", std::move(payload)},
                          {"token_visible_once", true}});
   } catch (const json::exception &error) {

@@ -1,4 +1,5 @@
 #include "naim/control/notifications/email_service.h"
+#include "naim/control/infra/public_link.h"
 #include "naim/control/notifications/mail.hpp"
 #include "naim/state/sqlite_statement.h"
 #include <algorithm>
@@ -452,13 +453,9 @@ void EmailService::Collect() {
       if (category == "training") {
         const auto run_id = Text(events.raw(), 6);
         event["run"] = run_id;
-        const char *base = std::getenv("NAIM_PUBLIC_URL");
-        if (base && std::string(base).starts_with("https://")) {
-          std::string root(base);
-          while (root.ends_with('/'))
-            root.pop_back();
-          event["run_url"] = root + "/training?run=" + run_id;
-        }
+        if (const auto link = PublicLink("NAIM_TRAINING_RUN_PATH", run_id);
+            link.starts_with("https://"))
+          event["run_url"] = link;
       }
       const auto delivery_id = "naim-event-" + std::to_string(owner) + "-" +
                                std::to_string(cursor) + "-" +

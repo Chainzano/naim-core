@@ -346,10 +346,7 @@ public:
         q.BindText(2, type);
         q.BindText(3, severity);
         q.BindText(4, run.value("output_name", std::string{}) + ": " + message);
-        q.BindText(5, Json{{"run_id", run.at("id")},
-                           {"path",
-                            "/training?run=" + run.at("id").get<std::string>()}}
-                          .dump());
+        q.BindText(5, Json{{"run_id", run.at("id")}}.dump());
         q.StepDone();
       }
       Exec("COMMIT");
