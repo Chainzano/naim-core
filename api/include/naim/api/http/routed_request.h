@@ -1,6 +1,6 @@
 #pragma once
 
-#include <optional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -21,13 +21,15 @@ class RoutedRequest final {
   const operations::Route* route() const;
   // The routes of the path for all methods.
   const std::vector<const operations::Route*>& path_routes() const;
-  // An argument of the path as it is in the request, for example "id".
+  // An argument of the path as it is in the request, for example "id". A known
+  // path has its arguments also with a wrong method.
   const std::string& Argument(const std::string& name) const;
 
  private:
   const HttpRequest& request_;
-  std::optional<operations::RouteMatch> match_;
   std::vector<const operations::Route*> path_routes_;
+  const operations::Route* route_;
+  std::map<std::string, std::string> arguments_;
 };
 
 }  // namespace naim::controller
