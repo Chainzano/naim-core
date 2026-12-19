@@ -30,10 +30,15 @@ export function deriveModelTarget(repo, quantization = "") {
 }
 
 // The controller asks the Hub: the access terms, the files and the GGUF files by quantization.
-export function inspectHuggingFaceRepo(repo, revision, { signal } = {}) {
-  return fetchJson(modelLibraryPath("inspection"), {
+export async function inspectHuggingFaceRepo(repo, revision, { signal } = {}) {
+  const result = await fetchJson(modelLibraryPath("inspection"), {
     method: "POST",
     body: JSON.stringify({ source_repo: repo, source_revision: revision || "main" }),
     signal,
   });
+  // fetchJson gives an empty object for a body that is cut or stopped.
+  if (typeof result.found !== "boolean") {
+    throw new Error("the controller did not give a complete answer");
+  }
+  return result;
 }

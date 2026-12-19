@@ -65,7 +65,8 @@ std::vector<Operation> ModelOperations::List() {
        .method = "POST",
        .path = "/api/v1/model-library/inspection",
        .description = "Read a public Hugging Face repository before models.download: access "
-                      "terms, files, and GGUF files by quantization. It stores nothing.",
+                      "terms, files, and GGUF files by quantization. It stores nothing. Over "
+                      "MCP, use a new request_id for each page and for each new try.",
        .apply = true,
        .body = true,
        .fields = {{.name = "source_repo",

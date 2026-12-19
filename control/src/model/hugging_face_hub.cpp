@@ -127,6 +127,11 @@ json HuggingFaceHub::Variants(const json& files) {
   static const std::regex part(R"(-\d{5}-of-\d{5}(?=\.gguf$))", std::regex::icase);
   static const std::regex projector("mmproj", std::regex::icase);
   static const std::regex gguf(R"(\.gguf$)", std::regex::icase);
+  const auto lower = [](std::string value) {
+    std::ranges::transform(value, value.begin(),
+                           [](unsigned char letter) { return std::tolower(letter); });
+    return value;
+  };
   // The parts of a split file have one name without the part number.
   std::map<std::pair<std::string, std::string>, json> variants;
   for (const auto& file : files) {
@@ -137,7 +142,7 @@ json HuggingFaceHub::Variants(const json& files) {
     }
     const auto name = std::regex_replace(path, part, "");
     const auto quantization = Quantization(name);
-    auto& variant = variants[{quantization, name}];
+    auto& variant = variants[{lower(quantization), name}];
     if (variant.is_null()) {
       variant = {{"name", name},
                  {"quantization", quantization},
@@ -156,8 +161,9 @@ json HuggingFaceHub::Variants(const json& files) {
 }
 
 std::string HuggingFaceHub::Quantization(const std::string& file_name) {
-  static const std::regex label(R"([-_.](I?Q\d+(?:_[A-Z0-9]+)*|BF16|F16|F32)\.gguf$)",
-                                std::regex::icase);
+  // The limits of the parts keep the search linear for each file name.
+  static const std::regex label(
+      R"([-_.](I?Q\d{1,2}(?:_[A-Z0-9]{1,8}){0,4}|BF16|F16|F32)\.gguf$)", std::regex::icase);
   const auto base = file_name.substr(file_name.rfind('/') + 1);
   std::smatch match;
   if (!std::regex_search(base, match, label)) {

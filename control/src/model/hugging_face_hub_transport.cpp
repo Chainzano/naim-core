@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <semaphore>
 #include <stdexcept>
 
 namespace naim::controller {
@@ -13,7 +14,8 @@ namespace {
 constexpr const char* kOrigin = "https://huggingface.co";
 constexpr std::size_t kMaxAnswerBytes = 8 * 1024 * 1024;
 constexpr long kConnectTimeoutMs = 5000;
-constexpr long kTimeoutMs = 15000;
+constexpr long kTimeoutMs = 10000;
+constexpr int kMaxRequests = 4;
 
 }  // namespace
 
@@ -58,6 +60,12 @@ HttpResponse HuggingFaceHubTransport::Get(const std::string& path) {
   if (!client) {
     throw std::runtime_error("The Hugging Face transport is unavailable.");
   }
+  using Slots = std::counting_semaphore<kMaxRequests>;
+  static Slots slots(kMaxRequests);
+  if (!slots.try_acquire()) {
+    throw std::runtime_error("Too many Hugging Face requests run now. Try again.");
+  }
+  const std::unique_ptr<Slots, void (*)(Slots*)> slot(&slots, [](Slots* used) { used->release(); });
   const std::string url = kOrigin + path;
   HttpResponse answer;
   const auto set = [&](CURLoption option, auto value) {
@@ -78,6 +86,9 @@ HttpResponse HuggingFaceHubTransport::Get(const std::string& path) {
   set(CURLOPT_WRITEFUNCTION, &HuggingFaceHubTransport::Receive);
   set(CURLOPT_WRITEDATA, &answer.body);
   const auto result = curl_easy_perform(client.get());
+  if (result == CURLE_WRITE_ERROR) {
+    throw std::runtime_error("The repository has too many files for a check");
+  }
   if (result != CURLE_OK) {
     throw std::runtime_error(std::string("The Hugging Face request failed: ") +
                              curl_easy_strerror(result));

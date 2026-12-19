@@ -14,8 +14,9 @@
 
 class ModelLibraryHttpService {
  public:
-  explicit ModelLibraryHttpService(ModelLibraryHttpSupport support,
-                                   naim::controller::HuggingFaceHub hub = {});
+  explicit ModelLibraryHttpService(
+      ModelLibraryHttpSupport support,
+      naim::controller::HuggingFaceHub hub = naim::controller::HuggingFaceHub());
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,
