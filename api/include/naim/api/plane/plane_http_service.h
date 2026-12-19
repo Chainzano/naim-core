@@ -90,6 +90,14 @@ class PlaneHttpService {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const naim::controller::RoutedRequest& request) const;
+  HttpResponse ReadPlaneSchema(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
+  HttpResponse ReadPlaneTemplate(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const naim::controller::RoutedRequest& request) const;
   HttpResponse AddOfficeAllowRule(
       const std::string& db_path,
       const std::string& default_artifacts_root,

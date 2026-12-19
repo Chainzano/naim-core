@@ -161,6 +161,8 @@
 {"method":"POST","path":"/api/v1/model-library/quantize","operations":["models.quantize"]},
 {"method":"GET","path":"/api/v1/node-availability","operations":["nodes.availability.list"]},
 {"method":"POST","path":"/api/v1/node-availability","operations":["nodes.availability.set"]},
+{"method":"GET","path":"/api/v1/plane-editor/schema","operations":["planes.schema"]},
+{"method":"GET","path":"/api/v1/plane-editor/templates/{mode}","operations":["planes.template"]},
 {"method":"POST","path":"/api/v1/plane-editor/validation","operations":["planes.validate"]},
 {"method":"GET","path":"/api/v1/planes","operations":["planes.list"]},
 {"method":"POST","path":"/api/v1/planes","operations":["planes.create"]},

@@ -17,6 +17,8 @@ class RouteRecorder:
 
     # Fields with a decision of the controller: the record has the value.
     _DECISIONS = ("changed", "restart_required", "valid")
+    # A document with thousands of fields: its own test checks it.
+    _DOCUMENTS = ("schema",)
 
     def __init__(self, controller):
         self.controller = controller
@@ -77,10 +79,14 @@ class RouteRecorder:
             value = pattern.sub(replacement, value)
         return value
 
+    def _field(self, key, value):
+        if key in self._DOCUMENTS and isinstance(value, dict):
+            return "document"
+        return value if key in self._DECISIONS else self._shape(value)
+
     def _shape(self, value):
         if isinstance(value, dict):
-            return {self._normalize(key): value[key] if key in self._DECISIONS
-                    else self._shape(value[key]) for key in sorted(value)}
+            return {self._normalize(key): self._field(key, value[key]) for key in sorted(value)}
         if isinstance(value, list):
             return [self._shape(value[0])] if value else []
         if isinstance(value, bool):

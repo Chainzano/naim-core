@@ -6,6 +6,8 @@ from controller_fixture import NODE
 from route_step import Step, matrix
 
 VALIDATION = "/api/v1/plane-editor/validation"
+SCHEMA = "/api/v1/plane-editor/schema"
+TEMPLATES = "/api/v1/plane-editor/templates/"
 TOKEN = "/api/v1/planes/{}/service-tokens/sampleapp"
 CONVERSATIONS = "/api/v1/planes/{}/service-conversations/id-plane-key"
 RENDERING = "/api/v1/planes/{}/rendering/{}"
@@ -70,6 +72,10 @@ def feature_steps(plane):
 def steps():
     result = matrix("/api/v1/planes")
     result += matrix(VALIDATION, ("", "viewer", "reader-key", "writer-key", "admin"))
+    for path in (SCHEMA, TEMPLATES + "llm"):
+        result += matrix(path, ("", "plane-key", "viewer", "reader-key"))
+    result += [Step("compute template", "viewer", "GET", TEMPLATES + "compute"),
+               Step("unknown template", "viewer", "GET", TEMPLATES + "other")]
     for path in ("", "/start", "/stop", "/restart", "/dashboard", "/unknown", "/nested/start"):
         result += matrix("/api/v1/planes/ghost" + path)
     for path in (TOKEN.format("ghost"), CONVERSATIONS.format("ghost"),

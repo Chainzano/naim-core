@@ -57,6 +57,8 @@ if(NAIM_ENABLE_TESTS)
       "NAIM_API_ROUTES_GOLDEN_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/api_routes/golden\"")
   set_property(SOURCE "${CMAKE_SOURCE_DIR}/operations/src/route_table_tests.cpp" APPEND PROPERTY
     COMPILE_DEFINITIONS "NAIM_API_ROUTES_FILE=\"${CMAKE_SOURCE_DIR}/operations/routes.json\"")
+  set_source_files_properties("${CMAKE_SOURCE_DIR}/control/src/plane/plane_schema_tests.cpp"
+    PROPERTIES COMPILE_DEFINITIONS "NAIM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
   target_include_directories(
     naim-tests
     PRIVATE
@@ -145,6 +147,8 @@ if(NAIM_ENABLE_TESTS)
     add_test(NAME "${suite_name}" COMMAND naim-tests "${suite_name}")
     set_tests_properties("${suite_name}" PROPERTIES TIMEOUT 120)
   endforeach()
+  # It compares about 200000 planes.
+  set_tests_properties(plane_schema_tests PROPERTIES TIMEOUT 300)
 
   # ---------------------------------------------------------------------------
   # Genuinely separate binaries: the EXCLUDE_FROM_ALL transfer benchmark,
