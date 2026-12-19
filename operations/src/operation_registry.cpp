@@ -3,10 +3,23 @@
 #include <algorithm>
 #include <iterator>
 
+#include "naim/operations/access_operations.h"
+#include "naim/operations/bundle_operations.h"
+#include "naim/operations/campus_operations.h"
+#include "naim/operations/chat_operations.h"
+#include "naim/operations/delegation_operations.h"
 #include "naim/operations/event_operations.h"
+#include "naim/operations/key_operations.h"
 #include "naim/operations/knowledge_operations.h"
+#include "naim/operations/maglev_operations.h"
 #include "naim/operations/model_operations.h"
+#include "naim/operations/node_operations.h"
+#include "naim/operations/notification_operations.h"
+#include "naim/operations/office_operations.h"
 #include "naim/operations/plane_operations.h"
+#include "naim/operations/plane_service_operations.h"
+#include "naim/operations/plane_skill_operations.h"
+#include "naim/operations/scheduler_operations.h"
 #include "naim/operations/skill_operations.h"
 #include "naim/operations/storage_operations.h"
 #include "naim/operations/system_operations.h"
@@ -34,7 +47,20 @@ std::vector<Operation> OperationRegistry::Collect() {
                       StorageOperations::List(),
                       KnowledgeOperations::List(),
                       SkillOperations::List(),
-                      EventOperations::List()}) {
+                      EventOperations::List(),
+                      AccessOperations::List(),
+                      KeyOperations::List(),
+                      NodeOperations::List(),
+                      PlaneSkillOperations::List(),
+                      ChatOperations::List(),
+                      OfficeOperations::List(),
+                      PlaneServiceOperations::List(),
+                      CampusOperations::List(),
+                      SchedulerOperations::List(),
+                      BundleOperations::List(),
+                      DelegationOperations::List(),
+                      NotificationOperations::List(),
+                      MaglevOperations::List()}) {
     std::ranges::move(module, std::back_inserter(operations));
   }
   return operations;

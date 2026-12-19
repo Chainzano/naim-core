@@ -1,5 +1,7 @@
 #include "naim/operations/event_operations.h"
 
+#include "naim/operations/mcp_exclusion.h"
+
 namespace naim::operations {
 
 std::vector<Operation> EventOperations::List() {
@@ -8,7 +10,15 @@ std::vector<Operation> EventOperations::List() {
        .module = "events",
        .method = "GET",
        .path = "/api/v1/events",
-       .description = "System events after a cursor."},
+       .description = "System events after a cursor.",
+       .scopes = {"controller:read"}},
+      {.name = "events.stream",
+       .module = "events",
+       .method = "GET",
+       .path = "/api/v1/events/stream",
+       .description = "Stream the event log.",
+       .stream = true,
+       .mcp_exclusion = McpExclusion::kStream},
   };
 }
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -45,11 +46,32 @@ void TestWritesAreMarked() {
       "storage.browse",
       "training.cleanup.status",
       "training.storage.status",
+      "training.preflight",
+      "training.runs.compare",
+      "bundles.validate",
+      "bundles.preview",
+      "chat.prepare",
+      "chat.memory.search",
   };
   for (const auto& operation : OperationRegistry::All()) {
     const bool reads = operation.method == "GET" || read_with_body.contains(operation.name);
     Expect(operation.apply != reads, operation.name + " has a wrong apply flag");
   }
+}
+
+void TestMcpOperations() {
+  for (const auto& operation : OperationRegistry::All()) {
+    Expect(!operation.stream || !operation.mcp_exclusion.empty(),
+           operation.name + " is a stream, so MCP cannot offer it");
+    Expect(!operation.path.contains("{path*}") || !operation.mcp_exclusion.empty(),
+           operation.name + " is a forwarded prefix, so MCP cannot offer it");
+  }
+  // A new operation for MCP clients needs a review of its input schema and of
+  // the module that permits it. Then change this number.
+  Expect(std::ranges::count_if(OperationRegistry::All(), [](const auto& operation) {
+           return operation.mcp_exclusion.empty();
+         }) == 80,
+         "the number of MCP operations is not the reviewed number");
 }
 
 void TestInputSchema() {
@@ -72,6 +94,7 @@ void TestInputSchema() {
 int operation_registry_tests() {
   TestEachOperationIsUnique();
   TestWritesAreMarked();
+  TestMcpOperations();
   TestInputSchema();
   std::cout << "operation_registry_tests passed\n";
   return 0;

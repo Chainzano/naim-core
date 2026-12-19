@@ -1,8 +1,9 @@
 # Operations module: the operation registry (Naim::Operations).
 #
-#   naim-operations   one entry for each operation of the platform: name,
-#                     module, HTTP route, input schema, read or apply. It is
-#                     data only and does not call other NAIM libraries.
+#   naim-operations   one entry for each operation of the platform (name,
+#                     module, HTTP route, input schema, read or apply), the
+#                     exempt routes, and the route table of both. It does not
+#                     call other NAIM libraries.
 
 file(GLOB_RECURSE NAIM_OPERATIONS_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
