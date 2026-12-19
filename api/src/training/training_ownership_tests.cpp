@@ -347,9 +347,9 @@ void TestWriteOnlyKey() {
   test.store().UpsertModelTrainingJob(job);
   Expect(test.Status(key, "POST", "jobs/job/resume") == 409,
          "a resume by a write key reaches the job rules");
-  Expect(test.Status(key, "POST", "runs/run/unknown") == 405,
+  Expect(test.Status(key, "POST", "runs/run/snapshot") == 405,
          "a write key gets the method error of a run");
-  Expect(test.Status(key, "POST", "runs/absent/unknown") == 404,
+  Expect(test.Status(key, "POST", "runs/absent/stop") == 404,
          "a write key gets the error of an absent run");
   Expect(test.Status(key, "POST", "drafts/absent/validate") == 404,
          "a write key gets the error of an absent draft");

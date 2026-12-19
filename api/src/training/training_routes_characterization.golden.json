@@ -3572,8 +3572,8 @@
   },
   {
     "error": {
-      "code": "error",
-      "message": "method not allowed"
+      "code": "not_found",
+      "message": "Not Found"
     },
     "shape": {
       "api_version": "string",
@@ -3587,7 +3587,7 @@
       },
       "status": "string"
     },
-    "status": 405,
+    "status": 404,
     "status_text": "error",
     "step": "run unknown action"
   },
@@ -3757,7 +3757,7 @@
   {
     "error": {
       "code": "error",
-      "message": "Method not allowed."
+      "message": "Block not found."
     },
     "shape": {
       "api_version": "string",
@@ -3771,7 +3771,7 @@
       },
       "status": "string"
     },
-    "status": 405,
+    "status": 404,
     "status_text": "error",
     "step": "run recover"
   },
@@ -4142,8 +4142,8 @@
   },
   {
     "error": {
-      "code": "error",
-      "message": "Use storage status, plan or execute."
+      "code": "not_found",
+      "message": "Not Found"
     },
     "shape": {
       "api_version": "string",
@@ -4157,7 +4157,7 @@
       },
       "status": "string"
     },
-    "status": 405,
+    "status": 404,
     "status_text": "error",
     "step": "graph run storage unknown"
   },
@@ -4279,7 +4279,7 @@
   {
     "error": {
       "code": "error",
-      "message": "Method not allowed."
+      "message": "Block not found."
     },
     "shape": {
       "api_version": "string",
@@ -4293,7 +4293,7 @@
       },
       "status": "string"
     },
-    "status": 405,
+    "status": 404,
     "status_text": "error",
     "step": "graph run recover"
   },

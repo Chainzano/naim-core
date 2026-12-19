@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "naim/api/http/routed_request.h"
 #include "naim/control/training/training_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -16,10 +17,11 @@ class TrainingRunHttpService final {
   explicit TrainingRunHttpService(const TrainingService& training);
 
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
-                                        const HttpRequest& request) const;
+                                        const RoutedRequest& request) const;
 
  private:
-  HttpResponse HandleRun(const std::string& db_path, const HttpRequest& request) const;
+  std::optional<HttpResponse> HandleRun(const std::string& db_path,
+                                        const RoutedRequest& request) const;
   // The error of a run request that no operation can take: the error of the run
   // read when the caller cannot read the run, else the given response.
   HttpResponse RejectRun(const std::string& db_path,

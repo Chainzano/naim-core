@@ -5,77 +5,93 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/auth/auth_request_credentials.h"
+#include "naim/api/http/route_actions.h"
 #include "naim/api/training/training_http_reply.h"
 #include "naim/control/training/training_budget_service.h"
 #include "naim/http/http_request_reader.h"
 
 namespace naim::controller {
 
-namespace {
-
-constexpr char kPrefix[] = "/api/v1/training/budgets";
-
-}  // namespace
-
 std::optional<HttpResponse> TrainingBudgetHttpService::TryHandle(
     const std::string& db_path,
-    const HttpRequest& request) const {
-  const std::string prefix = kPrefix;
-  if (request.path != prefix && !request.path.starts_with(prefix + "/")) {
+    const RoutedRequest& request) const {
+  using Action = ServiceResult (*)(const TrainingBudgetService& budgets,
+                                   const AuthCredentials& caller,
+                                   const RoutedRequest& request,
+                                   const nlohmann::json& body);
+  static const RouteActions<Action> actions{
+      {"training.budgets.list",
+       [](const TrainingBudgetService& budgets, const AuthCredentials& caller,
+          const RoutedRequest&, const nlohmann::json&) {
+         return budgets.List(caller);
+       }},
+      {"training.budget.create",
+       [](const TrainingBudgetService& budgets, const AuthCredentials& caller,
+          const RoutedRequest&, const nlohmann::json& body) {
+         return budgets.Create(caller, body);
+       }},
+      {"training.budget.read",
+       [](const TrainingBudgetService& budgets, const AuthCredentials& caller,
+          const RoutedRequest& request, const nlohmann::json&) {
+         return budgets.Read(caller, request.Argument("id"));
+       }},
+      {"training.budget.increase",
+       [](const TrainingBudgetService& budgets, const AuthCredentials& caller,
+          const RoutedRequest& request, const nlohmann::json& body) {
+         return budgets.Increase(caller, request.Argument("id"), body);
+       }},
+      {"training.budget.history",
+       [](const TrainingBudgetService& budgets, const AuthCredentials& caller,
+          const RoutedRequest& request, const nlohmann::json&) {
+         return budgets.History(caller, request.Argument("id"));
+       }},
+      {"training.budget.leases",
+       [](const TrainingBudgetService& budgets, const AuthCredentials& caller,
+          const RoutedRequest& request, const nlohmann::json&) {
+         return budgets.Leases(caller, request.Argument("id"));
+       }},
+  };
+  // The answer to a wrong method, for each path.
+  static const RouteActions<const char*> refusals{
+      {"training.budgets.list", "Use GET to list budgets or POST to create one."},
+      {"training.budget.read", "Use GET to read the budget or PUT to increase its limit."},
+      {"training.budget.history", "Use GET to read the experiment GPU allocations."},
+      {"training.budget.leases", "Use GET to read the experiment GPU allocations."},
+  };
+  const auto* refusal = refusals.FindPath(request);
+  if (refusal == nullptr) {
     return std::nullopt;
   }
+  const HttpRequest& http = request.http();
   const TrainingBudgetService budgets(db_path);
-  const auto caller = AuthRequestCredentials::From(request);
+  const auto caller = AuthRequestCredentials::From(http);
   if (auto denied = budgets.CheckAccess(caller)) {
     return TrainingHttpReply::Of(*denied);
   }
-  if (request.method != "GET") {
-    if (auto rejected = CheckTransport(request)) {
+  if (http.method != "GET") {
+    if (auto rejected = CheckTransport(http)) {
       return rejected;
     }
   }
   auto body = nlohmann::json::object();
-  if (request.method == "POST" || request.method == "PUT") {
-    body = request.body.empty() ? nlohmann::json::object()
-                                : nlohmann::json::parse(request.body, nullptr, false);
+  if (http.method == "POST" || http.method == "PUT") {
+    body = http.body.empty() ? nlohmann::json::object()
+                             : nlohmann::json::parse(http.body, nullptr, false);
     if (body.is_discarded()) {
       return TrainingHttpReply::Of(TrainingBudgetService::IncompleteBody());
     }
   }
-  if (request.path == prefix) {
-    if (request.method == "GET") {
-      return TrainingHttpReply::Of(budgets.List(caller));
-    }
-    if (request.method != "POST") {
-      return TrainingHttpReply::Message(405, "Use GET to list budgets or POST to create one.");
-    }
-    return TrainingHttpReply::Of(budgets.Create(caller, body));
+  if (const auto* action = actions.Find(request)) {
+    return TrainingHttpReply::Of((*action)(budgets, caller, request, body));
   }
-  const auto suffix = request.path.substr(prefix.size() + 1);
-  const auto separator = suffix.find('/');
-  const auto id = suffix.substr(0, separator);
-  if (separator != std::string::npos) {
-    const auto action = suffix.substr(separator + 1);
-    if (request.method == "GET" && action == "history") {
-      return TrainingHttpReply::Of(budgets.History(caller, id));
+  if (request.arguments().contains("id")) {
+    // A budget that the caller may not read stays not found.
+    const auto budget = budgets.Read(caller, request.Argument("id"));
+    if (budget.outcome != ServiceOutcome::Ok) {
+      return TrainingHttpReply::Of(budget);
     }
-    if (request.method == "GET" && action == "leases") {
-      return TrainingHttpReply::Of(budgets.Leases(caller, id));
-    }
-  } else if (request.method == "GET") {
-    return TrainingHttpReply::Of(budgets.Read(caller, id));
-  } else if (request.method == "PUT") {
-    return TrainingHttpReply::Of(budgets.Increase(caller, id, body));
   }
-  // An unsupported method: a budget that the caller may not read stays
-  // not found.
-  const auto budget = budgets.Read(caller, id);
-  if (budget.outcome != ServiceOutcome::Ok) {
-    return TrainingHttpReply::Of(budget);
-  }
-  return separator != std::string::npos
-             ? TrainingHttpReply::Message(405, "Use GET to read the experiment GPU allocations.")
-             : TrainingHttpReply::Message(405, "Use GET to read the budget or PUT to increase its limit.");
+  return TrainingHttpReply::Message(405, *refusal);
 }
 
 std::optional<HttpResponse> TrainingBudgetHttpService::CheckTransport(

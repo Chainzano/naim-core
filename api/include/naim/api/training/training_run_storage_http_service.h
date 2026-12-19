@@ -3,6 +3,11 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json_fwd.hpp>
+
+#include "naim/api/http/routed_request.h"
+#include "naim/control/auth/auth_credentials.h"
+#include "naim/control/infra/service_result.h"
 #include "naim/control/training/training_run_storage_service.h"
 #include "naim/http/controller_http_transport.h"
 #include "naim/http/controller_http_types.h"
@@ -15,17 +20,14 @@ namespace naim::controller {
 class TrainingRunStorageHttpService final {
  public:
   std::optional<HttpResponse> TryHandle(const std::string& db_path,
-                                        const HttpRequest& request) const;
+                                        const RoutedRequest& request) const;
 
  private:
-  static HttpResponse HandleStorage(const TrainingRunStorageService& storage,
-                                    const HttpRequest& request,
-                                    const std::string& run_id,
-                                    const std::string& action);
-  static HttpResponse HandleCleanup(const TrainingRunStorageService& storage,
-                                    const HttpRequest& request,
-                                    const std::string& run_id,
-                                    const std::string& action);
+  using Operation = ServiceResult (*)(const TrainingRunStorageService& storage,
+                                      const AuthCredentials& caller,
+                                      const std::string& run_id,
+                                      const nlohmann::json& body);
+
   // The error of the run access when the caller cannot use the run, else the
   // given response.
   static HttpResponse Reject(const TrainingRunStorageService& storage,
