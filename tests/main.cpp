@@ -133,6 +133,8 @@ int generated_config_loader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
 int http_message_support_tests();
+int client_tests();
+int client_request_builder_tests();
 int self_connection_tests();
 int controller_listener_policy_tests();
 int controller_knowledge_maintenance_service_tests();
@@ -369,6 +371,8 @@ int main(int argc, char** argv) {
         {"controller_composition_support_tests",
          controller_composition_support_tests},
         {"http_message_support_tests", http_message_support_tests},
+        {"client_tests", client_tests},
+        {"client_request_builder_tests", client_request_builder_tests},
         {"self_connection_tests", self_connection_tests},
         {"controller_http_server_support_tests",
          controller_http_server_support_tests},
@@ -497,6 +501,8 @@ int main(int argc, char** argv) {
     controller_http_server_support_tests();
     controller_composition_support_tests();
     http_message_support_tests();
+    client_tests();
+    client_request_builder_tests();
     self_connection_tests();
     controller_listener_policy_tests();
     controller_knowledge_maintenance_service_tests();

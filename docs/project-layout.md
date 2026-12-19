@@ -12,6 +12,7 @@ naim-node/
 ├── http/                   Naim::Http — HTTP types, client transport, network manager, server support
 ├── control/                Naim::Control — control node domain services (no HTTP server or router)
 ├── operations/             Naim::Operations — operation registry: name, route, input schema
+├── client/                 Naim::Client — client of the HTTP API, with the routes of the operation registry
 ├── api/                    Naim::Api — HTTP server, router, route handlers, MCP endpoint
 ├── controller/             naim-controller — composition root, CLI, serve wiring + thin main.cpp
 ├── hostd/                  Naim::Host — host daemon library; naim-hostd (thin main.cpp)
@@ -56,7 +57,7 @@ naim-node/
 `cmake --install <build> --component Naim --prefix <prefix>` installs the `Naim` CMake package:
 
 ```cmake
-find_package(Naim CONFIG REQUIRED COMPONENTS Common Http Control Operations Api Host)
+find_package(Naim CONFIG REQUIRED COMPONENTS Common Http Control Operations Client Api Host)
 target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 ```
 
@@ -66,6 +67,7 @@ target_link_libraries(app PRIVATE Naim::Api Naim::Host)
 | Http | `Naim::Http` | `naim-http` |
 | Control | `Naim::Control` | `naim-control` |
 | Operations | `Naim::Operations` | `naim-operations` |
+| Client | `Naim::Client` | `naim-client` |
 | Api | `Naim::Api` | `naim-api` |
 | Host | `Naim::Host` | `naim-hostd-core` |
 | Install | `Naim::Install` | `naim-launcher-core` |
@@ -91,6 +93,8 @@ naim-common (Naim::Common)
 ```
 
 `naim-operations` has no NAIM dependency. `naim-api` links it: the MCP endpoint takes its operations from `OperationRegistry`. To add an operation, add an entry to the class of its module in `operations/src/`. Each route of the HTTP API belongs to an operation or it is in `ExemptRoutes` with a reason. `RouteTable` holds all routes and finds the route of a request. The table does not check access. A handler gets a `RoutedRequest` and declares its routes by name in `RouteActions`. `operations/routes.json` is the table for the tests that are not C++: `route_table_tests` compares it with the table, `tests/api_routes/route_handler_tests.py` checks that each route has a handler, and `ui/operator-react/src/contract/` checks each request of the Web UI. To write the file again, run `naim-tests route_table_tests` with `NAIM_UPDATE_ROUTES_FILE=1`.
+
+`naim-client` depends only on `naim-operations`. A call names an operation. The method, the path and the necessary body fields come from the registry, and a wrong request fails before it is sent. The registry does not describe all bodies, so the client checks only the fields that it names as necessary. The client gives the answer as JSON, because the registry does not describe answers. It does not check the query. It sends the credential only to the address of the controller: it checks the certificate of an HTTPS address, follows no redirect and uses no proxy of the environment. It does not support the operations with a stream of events yet.
 
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` for two reasons:
 
