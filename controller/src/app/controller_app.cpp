@@ -161,7 +161,14 @@ int ControllerApp::RunPlaneServiceTokenCommand() {
     throw std::runtime_error("--secret-file is required");
   const auto token = PlaneServiceTokens::NewToken();
   WriteOwnerOnlyFile(*secret_file, token);
-  tokens.Save(*plane, *name, token, AuditActor::LocalCommand());
+  try {
+    if (!tokens.Save(*plane, *name, token, AuditActor::LocalCommand()))
+      throw std::runtime_error("plane '" + *plane + "' was deleted");
+  } catch (...) {
+    std::error_code ignored;
+    std::filesystem::remove(*secret_file, ignored);
+    throw;
+  }
   std::cout << json{{"plane", *plane}, {"service", *name}, {"secret_file", *secret_file},
                     {"status", "issued"}}
                    .dump()

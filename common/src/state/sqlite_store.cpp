@@ -993,8 +993,15 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state,
                                           int generation,
                                           int rebalance_iteration) {
   const DesiredState stored_state = WithoutPlaneRuntimeToken(state);
+  const auto transaction = BeginTransaction();
+  if (!LoadPlane(state.plane_name)) {
+    // An older version, or a request during the deletion, can leave tokens of
+    // a deleted plane with this name.
+    DeletePlaneTokens(state.plane_name, "plane-creation");
+  }
   DesiredStateRepository(AsSqlite(db_))
       .ReplaceDesiredState(stored_state, generation, rebalance_iteration);
+  transaction->Commit();
 }
 
 void ControllerStore::ReplaceDesiredState(const DesiredState &state) {
@@ -2100,8 +2107,25 @@ bool ControllerStore::UpdatePlaneArtifactsRoot(
 }
 
 void ControllerStore::DeletePlane(const std::string &plane_name) {
+  const auto transaction = BeginTransaction();
   PlaneRepository(AsSqlite(db_)).DeletePlane(plane_name);
+  DeletePlaneTokens(plane_name, "plane-deletion");
+  transaction->Commit();
+}
+
+void ControllerStore::DeletePlaneTokens(const std::string &plane_name,
+                                        const std::string &origin) {
   DeleteControllerSetting(PlaneRuntimeTokenSettingKey(plane_name));
+  for (const auto &service : ControllerSettingsRepository(AsSqlite(db_))
+                                 .DeleteSettingsWithPrefix(PlaneServiceTokenPrefix(plane_name))) {
+    const nlohmann::json detail{{"plane", plane_name}, {"service", service}};
+    InsertAuthAuditEvent({0, "plane_service_token.revoke", "success", 0, "", origin,
+                          detail.dump(), ""});
+  }
+}
+
+std::string ControllerStore::PlaneServiceTokenPrefix(const std::string &plane_name) {
+  return "plane_service_token:" + plane_name + ":";
 }
 
 int ControllerStore::SupersedeHostAssignmentsForPlane(

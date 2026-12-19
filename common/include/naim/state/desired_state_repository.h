@@ -14,6 +14,7 @@ class DesiredStateRepository final {
  public:
   explicit DesiredStateRepository(sqlite3* db);
 
+  // The caller has a StoreTransaction.
   void ReplaceDesiredState(const DesiredState& state, int generation, int rebalance_iteration);
   std::optional<DesiredState> LoadDesiredState() const;
   std::optional<DesiredState> LoadDesiredState(const std::string& plane_name) const;

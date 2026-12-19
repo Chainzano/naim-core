@@ -21,8 +21,8 @@ class PlaneServiceTokens final {
   static std::string NewToken();
 
   // Save and Revoke write the change and its audit record in one transaction.
-  // Save replaces the token of the service.
-  void Save(const std::string& plane, const std::string& service, const std::string& token,
+  // Save replaces the token of the service. false: the plane does not exist.
+  bool Save(const std::string& plane, const std::string& service, const std::string& token,
             const AuditActor& actor);
   // false: the service had no token.
   bool Revoke(const std::string& plane, const std::string& service, const AuditActor& actor);

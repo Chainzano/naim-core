@@ -3,7 +3,6 @@
 #include "naim/state/sqlite_statement.h"
 
 #include <array>
-#include <stdexcept>
 
 namespace naim {
 
@@ -17,16 +16,6 @@ std::string ToColumnText(sqlite3_stmt* statement, int column_index) {
     return "";
   }
   return reinterpret_cast<const char*>(text);
-}
-
-void Exec(sqlite3* db, const std::string& sql) {
-  char* error_message = nullptr;
-  const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error_message);
-  if (rc != SQLITE_OK) {
-    const std::string message = error_message == nullptr ? "unknown sqlite error" : error_message;
-    sqlite3_free(error_message);
-    throw std::runtime_error("sqlite exec failed: " + message);
-  }
 }
 
 }  // namespace
@@ -106,33 +95,26 @@ bool PlaneRepository::UpdatePlaneArtifactsRoot(
 }
 
 void PlaneRepository::DeletePlane(const std::string& plane_name) {
-  Exec(db_, "BEGIN IMMEDIATE TRANSACTION;");
-  try {
-    const std::array<std::string, 9> delete_sql = {
-        "DELETE FROM host_assignments WHERE plane_name = ?1;",
-        "DELETE FROM rollout_actions WHERE plane_name = ?1;",
-        "DELETE FROM disk_runtime_state WHERE plane_name = ?1;",
-        "DELETE FROM event_log WHERE plane_name = ?1;",
-        "DELETE FROM scheduler_plane_runtime WHERE plane_name = ?1;",
-        "DELETE FROM scheduler_worker_runtime WHERE plane_name = ?1;",
-        "DELETE FROM scheduler_node_runtime WHERE plane_name = ?1;",
-        "UPDATE host_observations "
-        "SET plane_name = CASE WHEN plane_name = ?1 THEN '' ELSE plane_name END, "
-        "    applied_generation = CASE WHEN plane_name = ?1 THEN NULL ELSE applied_generation END, "
-        "    last_assignment_id = CASE WHEN plane_name = ?1 THEN NULL ELSE last_assignment_id END, "
-        "    updated_at = CURRENT_TIMESTAMP "
-        "WHERE plane_name = ?1;",
-        "DELETE FROM planes WHERE name = ?1;",
-    };
-    for (const auto& sql : delete_sql) {
-      Statement statement(db_, sql);
-      statement.BindText(1, plane_name);
-      statement.StepDone();
-    }
-    Exec(db_, "COMMIT;");
-  } catch (...) {
-    Exec(db_, "ROLLBACK;");
-    throw;
+  const std::array<std::string, 9> delete_sql = {
+      "DELETE FROM host_assignments WHERE plane_name = ?1;",
+      "DELETE FROM rollout_actions WHERE plane_name = ?1;",
+      "DELETE FROM disk_runtime_state WHERE plane_name = ?1;",
+      "DELETE FROM event_log WHERE plane_name = ?1;",
+      "DELETE FROM scheduler_plane_runtime WHERE plane_name = ?1;",
+      "DELETE FROM scheduler_worker_runtime WHERE plane_name = ?1;",
+      "DELETE FROM scheduler_node_runtime WHERE plane_name = ?1;",
+      "UPDATE host_observations "
+      "SET plane_name = CASE WHEN plane_name = ?1 THEN '' ELSE plane_name END, "
+      "    applied_generation = CASE WHEN plane_name = ?1 THEN NULL ELSE applied_generation END, "
+      "    last_assignment_id = CASE WHEN plane_name = ?1 THEN NULL ELSE last_assignment_id END, "
+      "    updated_at = CURRENT_TIMESTAMP "
+      "WHERE plane_name = ?1;",
+      "DELETE FROM planes WHERE name = ?1;",
+  };
+  for (const auto& sql : delete_sql) {
+    Statement statement(db_, sql);
+    statement.BindText(1, plane_name);
+    statement.StepDone();
   }
 }
 

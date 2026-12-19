@@ -58,7 +58,10 @@ HttpResponse CredentialAdminHttpService::IssueServiceToken(naim::ControllerStore
   const auto& plane = routed.Argument("id");
   const auto& service = routed.Argument("name");
   const auto token = PlaneServiceTokens::NewToken();
-  PlaneServiceTokens(store).Save(plane, service, token, actor);
+  // The plane can be deleted after the check above.
+  if (!PlaneServiceTokens(store).Save(plane, service, token, actor)) {
+    return Refuse(404, "not_found", "plane not found");
+  }
   return Respond(201, {{"status", "issued"},
                        {"plane", plane},
                        {"service", service},

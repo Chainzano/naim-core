@@ -24,6 +24,7 @@ class PlaneRepository final {
   bool UpdatePlaneArtifactsRoot(
       const std::string& plane_name,
       const std::string& artifacts_root);
+  // The caller has a StoreTransaction.
   void DeletePlane(const std::string& plane_name);
 
  private:
