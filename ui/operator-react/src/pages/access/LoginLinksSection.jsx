@@ -7,6 +7,7 @@ import {
   LOGIN_LINK_MAX_HOURS,
   LOGIN_LINK_MAX_USES,
   LOGIN_LINK_MIN_HOURS,
+  LOGIN_LINK_PATH,
   LOGIN_LINK_STATUS,
   formatTimeLeft,
   loginLinkHoursError,
@@ -14,6 +15,7 @@ import {
   loginLinkUsesError,
 } from "../../app/loginLinks.js";
 import { EmptyState } from "../../components/common.jsx";
+import { pageUrl } from "../../publicPath.js";
 import { formatUtcTimestamp } from "./userAdmin.js";
 import "./loginLinks.css";
 
@@ -132,7 +134,7 @@ export function LoginLinksSection() {
     );
     if (payload) {
       setCreated({
-        url: payload.login_url,
+        url: payload.login_url || pageUrl(`${LOGIN_LINK_PATH}#${payload.token}`),
         expiresAt: payload.link.expires_at,
         maxUses: payload.link.max_uses,
       });

@@ -154,6 +154,7 @@ int plane_model_members_tests();
 int plane_office_settings_tests();
 int plane_restart_tests();
 int plane_schema_tests();
+int public_link_tests();
 int plane_service_tokens_tests();
 int event_repository_tests();
 int stored_placement_upgrade_tests();
@@ -244,6 +245,7 @@ int main(int argc, char** argv) {
         {"plane_office_settings_tests", plane_office_settings_tests},
         {"plane_restart_tests", plane_restart_tests},
         {"plane_schema_tests", plane_schema_tests},
+        {"public_link_tests", public_link_tests},
         {"plane_service_tokens_tests", plane_service_tokens_tests},
         {"interaction_stream_http_request_preparation_service_tests",
          interaction_stream_http_request_preparation_service_tests},
@@ -500,6 +502,7 @@ int main(int argc, char** argv) {
     model_deletion_http_tests();
     plane_restart_tests();
     plane_schema_tests();
+    public_link_tests();
     plane_service_tokens_tests();
     assignment_repository_tests();
     event_repository_tests();

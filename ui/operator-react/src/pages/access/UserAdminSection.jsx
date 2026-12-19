@@ -3,6 +3,7 @@ import { fetchJson } from "../../app/api.js";
 import { useFeedback } from "../../app/feedback.jsx";
 import { useOperator } from "../../app/OperatorContext.jsx";
 import { EmptyState } from "../../components/common.jsx";
+import { pageUrl } from "../../publicPath.js";
 import {
   USER_ROLES,
   formatUtcTimestamp,
@@ -20,6 +21,11 @@ const INVITE_STATE_TAG = {
   expired: "is-warning",
   revoked: "is-critical",
 };
+
+// The controller makes the link when it has the public address of the Web UI.
+function registrationUrl(invite) {
+  return invite.registration_url || pageUrl(`/register/${invite.token}`);
+}
 
 // The controller keeps only the hash of an invite token. The link is in the create
 // response only, so this panel is the one place where the operator can copy it.
@@ -392,7 +398,7 @@ export function UserAdminSection() {
       const payload = await fetchJson("/api/v1/auth/invites", { method: "POST" });
       setOneTimeLink({
         kind: "registration",
-        url: payload.invite.registration_url,
+        url: registrationUrl(payload.invite),
         expiresAt: payload.invite.expires_at,
       });
       await loadLists();
@@ -422,7 +428,7 @@ export function UserAdminSection() {
       setOneTimeLink({
         kind: "recovery",
         username: user.username,
-        url: payload.invite.registration_url,
+        url: registrationUrl(payload.invite),
         expiresAt: payload.invite.expires_at,
       });
       await loadLists();

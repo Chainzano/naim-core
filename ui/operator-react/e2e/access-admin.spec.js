@@ -79,7 +79,8 @@ function createAdminController() {
     state.invites.push(invite);
     const token = inviteToken(String(id));
     return {
-      invite: { ...invite, token, registration_url: `http://127.0.0.1:4174/register/${token}` },
+      // Without a link from the controller, the Web UI makes its own.
+      invite: { ...invite, token, registration_url: targetUserId ? `https://naim.example/register/${token}` : "" },
       token_visible_once: true,
     };
   };
@@ -291,7 +292,7 @@ test("an administrator revokes sessions, removes a passkey and creates a recover
   await link.getByRole("button", { name: "Copy link" }).click();
   await expect(link).toContainText("Link copied.");
   expect(await page.evaluate(() => window.copiedText)).toEqual([
-    `http://127.0.0.1:4174/register/${inviteToken("5")}`,
+    `https://naim.example/register/${inviteToken("5")}`,
   ]);
   await expect(section.locator(".list-card").filter({ hasText: "Recovery invite #5" })).toContainText("for alice");
   await capture(page, testInfo, "recovery-link", section);

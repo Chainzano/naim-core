@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -214,11 +215,18 @@ void TestUserAdministrationApi() {
              store.LoadWebAuthnCredentialsForUser(owner.id).empty(),
          "an administrator removes a passkey");
 
+  Expect(call("POST", owner_path + "/recovery-invite", reader_session)
+                 .second.at("invite").at("registration_url") == "",
+         "without the address of the Web UI an invite has no link");
+  setenv("NAIM_PUBLIC_URL", "https://example.com/naim/", 1);
+  setenv("NAIM_INVITE_PATH", "/register/{}", 1);
   const auto recovery = call("POST", owner_path + "/recovery-invite", reader_session);
+  unsetenv("NAIM_PUBLIC_URL");
+  unsetenv("NAIM_INVITE_PATH");
   const auto token = recovery.second.at("invite").at("token").get<std::string>();
   Expect(recovery.first == 200 && token.starts_with("naim_inv_") &&
-             recovery.second.at("invite").at("registration_url").get<std::string>()
-                 .ends_with("/register/" + token),
+             recovery.second.at("invite").at("registration_url") ==
+                 "https://example.com/naim/register/" + token,
          "a recovery invite returns its link once");
   const auto stored = store.LoadRegistrationInviteByTokenHash(naim::ComputeSha256Hex(token));
   Expect(stored.has_value() && stored->target_user_id == owner.id &&

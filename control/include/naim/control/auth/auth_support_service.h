@@ -49,7 +49,6 @@ public:
 
   std::string ResolveWebAuthnRpName() const;
   std::string ResolvePublicBasePath() const;
-  std::string BuildPublicPath(const std::string &path) const;
   nlohmann::json RunWebAuthnHelper(const std::string &action,
                                    const nlohmann::json &payload) const;
   // Returns the session token. The store keeps only its SHA-256 hash.

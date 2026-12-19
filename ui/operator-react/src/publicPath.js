@@ -24,6 +24,11 @@ export function publicPath(path) {
   return `${APP_BASE_PATH}${normalized}`;
 }
 
+// The address of a page of this Web UI in the open browser.
+export function pageUrl(path) {
+  return `${window.location.origin}${publicPath(path)}`;
+}
+
 export function stripPublicBasePath(pathname) {
   const normalized = String(pathname || "/");
   if (!APP_BASE_PATH) {

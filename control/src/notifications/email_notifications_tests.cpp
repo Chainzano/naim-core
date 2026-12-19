@@ -2,6 +2,7 @@
 #include "naim/control/notifications/mail.hpp"
 #include "naim/state/sqlite_statement.h"
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -140,10 +141,17 @@ int email_notifications_tests() {
                "training used a different recipient");
         Expect(payload.at("type") == "training.completed",
                "wrong training notification");
+        Expect(payload.at("run_url") ==
+                   "https://example.com/naim/training?run=workflow-mail",
+               "wrong link to the training run");
         ++run_messages;
       };
+      setenv("NAIM_PUBLIC_URL", "https://example.com/naim/", 1);
+      setenv("NAIM_TRAINING_RUN_PATH", "/training?run={}", 1);
       service.Pump(deliver);
       service.Pump(deliver);
+      unsetenv("NAIM_PUBLIC_URL");
+      unsetenv("NAIM_TRAINING_RUN_PATH");
       Expect(run_messages == 1,
              "run completion was filtered or delivered twice");
       sql(R"(UPDATE model_training_runs SET payload_json='{"notifications":{"enabled":false,"user_id":2,"events":["completed","failed"]}}')");

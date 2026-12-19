@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -124,14 +125,18 @@ void TestCreateRedeemAndRestrictions() {
                  .status == 403,
          "a link request must send JSON");
 
+  setenv("NAIM_PUBLIC_URL", "https://example.com/naim/", 1);
+  setenv("NAIM_LOGIN_LINK_PATH", "/login-link#{}", 1);
   const auto created =
       fixture.Create(owner_session, {{"hours", 2}, {"label", "Support visit"}});
+  unsetenv("NAIM_PUBLIC_URL");
+  unsetenv("NAIM_LOGIN_LINK_PATH");
   Expect(created.status == 201, "the owner creates a link");
   const std::string token = created.body.at("token");
   Expect(token.size() == 72 && token.starts_with("naim_ll_"),
          "the token has 256 random bits");
-  Expect(created.body.at("login_url").get<std::string>().ends_with("/login-link#" + token),
-         "the token is in the URL fragment");
+  Expect(created.body.at("login_url") == "https://example.com/naim/login-link#" + token,
+         "the link has the public address of the Web UI");
   Expect(created.headers.at("Cache-Control") == "no-store", "the token is not cached");
   const int link_id = created.body.at("link").at("id");
   const auto stored = store.LoadLoginLinkById(link_id);

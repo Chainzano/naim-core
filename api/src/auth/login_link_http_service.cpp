@@ -9,6 +9,7 @@
 
 #include "naim/api/http/route_actions.h"
 #include "naim/control/infra/controller_time_support.h"
+#include "naim/control/infra/public_link.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
@@ -172,13 +173,10 @@ LoginLinkHttpService::HandleCollection(naim::ControllerStore &store,
   Audit(store, "login_link.create", "success", user.id, link.id,
         support_.ResolveRequestRemoteAddress(request),
         {{"hours", hours}, {"max_uses", max_uses}});
-  // The token is in the fragment: browsers do not send it to the server, to
-  // proxies or in the Referer header.
   return Respond(201, {{"link", LinkPayload(link, 0)},
                        {"token", token},
-                       {"login_url", support_.resolve_webauthn_origin(request) +
-                                         support_.build_public_path("/login-link") +
-                                         "#" + token},
+                       {"login_url",
+                        naim::controller::PublicLink("NAIM_LOGIN_LINK_PATH", token)},
                        {"token_visible_once", true}});
 }
 

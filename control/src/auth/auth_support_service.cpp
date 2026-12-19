@@ -299,21 +299,6 @@ std::string AuthSupportService::ResolvePublicBasePath() const {
   return normalized == "/" ? "" : normalized;
 }
 
-std::string AuthSupportService::BuildPublicPath(const std::string &path) const {
-  const std::string base = ResolvePublicBasePath();
-  std::string normalized = path.empty() ? "/" : path;
-  if (normalized.front() != '/') {
-    normalized.insert(normalized.begin(), '/');
-  }
-  if (base.empty()) {
-    return normalized;
-  }
-  if (normalized == base || normalized.rfind(base + "/", 0) == 0) {
-    return normalized;
-  }
-  return base + normalized;
-}
-
 json AuthSupportService::RunWebAuthnHelper(const std::string &action,
                                            const json &payload) const {
   return naim::controller::auth::WebAuthnService().Run(action, payload);
