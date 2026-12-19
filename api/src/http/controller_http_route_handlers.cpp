@@ -17,8 +17,8 @@ AuthHttpRouteHandler::AuthHttpRouteHandler(AuthHttpService& service) : service_(
 std::optional<HttpResponse> AuthHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
-    const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, request);
+    const RoutedRequest& request) const {
+  return service_.HandleRequest(db_path, request.http());
 }
 
 
@@ -27,8 +27,8 @@ HostdHttpRouteHandler::HostdHttpRouteHandler(HostdHttpService& service) : servic
 std::optional<HttpResponse> HostdHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
-    const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, request);
+    const RoutedRequest& request) const {
+  return service_.HandleRequest(db_path, request.http());
 }
 
 
@@ -37,7 +37,7 @@ BundleHttpRouteHandler::BundleHttpRouteHandler(BundleHttpService& service) : ser
 std::optional<HttpResponse> BundleHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
+    const RoutedRequest& request) const {
   return service_.HandleRequest(db_path, default_artifacts_root, request);
 }
 
@@ -48,7 +48,7 @@ ModelLibraryHttpRouteHandler::ModelLibraryHttpRouteHandler(ModelLibraryHttpServi
 std::optional<HttpResponse> ModelLibraryHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
-    const HttpRequest& request) const {
+    const RoutedRequest& request) const {
   return service_.HandleRequest(db_path, request);
 }
 
@@ -59,33 +59,34 @@ TrainingHttpRouteHandler::TrainingHttpRouteHandler(TrainingService& service)
 std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
-  if (auto response = TrainingControllerLinkHttpService().TryHandle(db_path, request)) {
+    const RoutedRequest& request) const {
+  if (auto response = TrainingControllerLinkHttpService().TryHandle(db_path, request.http())) {
     return response;
   }
-  if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingBudgetHttpService().TryHandle(db_path, request.http())) {
     return response;
   }
-  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingCredentialHttpService().TryHandle(db_path, request.http())) {
     return response;
   }
-  if (auto response = TrainingStorageHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingStorageHttpService().TryHandle(db_path, request.http())) {
     return response;
   }
-  if (auto response = TrainingUploadHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingUploadHttpService().TryHandle(db_path, request.http())) {
     return response;
   }
   if (auto response =
-          TrainingJobHttpService(service_).TryHandle(db_path, default_artifacts_root, request)) {
+          TrainingJobHttpService(service_).TryHandle(
+              db_path, default_artifacts_root, request.http())) {
     return response;
   }
-  if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request)) {
+  if (auto response = TrainingRunStorageHttpService().TryHandle(db_path, request.http())) {
     return response;
   }
-  if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request)) {
+  if (auto response = TrainingWorkflowHttpService(service_).TryHandle(db_path, request.http())) {
     return response;
   }
-  return TrainingRunHttpService(service_).TryHandle(db_path, request);
+  return TrainingRunHttpService(service_).TryHandle(db_path, request.http());
 }
 
 KnowledgeVaultHttpRouteHandler::KnowledgeVaultHttpRouteHandler(
@@ -95,8 +96,8 @@ KnowledgeVaultHttpRouteHandler::KnowledgeVaultHttpRouteHandler(
 std::optional<HttpResponse> KnowledgeVaultHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
-    const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, request);
+    const RoutedRequest& request) const {
+  return service_.HandleRequest(db_path, request.http());
 }
 
 
@@ -105,8 +106,8 @@ PlaneHttpRouteHandler::PlaneHttpRouteHandler(PlaneHttpService& service) : servic
 std::optional<HttpResponse> PlaneHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, default_artifacts_root, request);
+    const RoutedRequest& request) const {
+  return service_.HandleRequest(db_path, default_artifacts_root, request.http());
 }
 
 SkillsFactoryHttpRouteHandler::SkillsFactoryHttpRouteHandler(
@@ -116,8 +117,8 @@ SkillsFactoryHttpRouteHandler::SkillsFactoryHttpRouteHandler(
 std::optional<HttpResponse> SkillsFactoryHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, default_artifacts_root, request);
+    const RoutedRequest& request) const {
+  return service_.HandleRequest(db_path, default_artifacts_root, request.http());
 }
 
 ReadModelHttpRouteHandler::ReadModelHttpRouteHandler(ReadModelHttpService& service)
@@ -126,7 +127,7 @@ ReadModelHttpRouteHandler::ReadModelHttpRouteHandler(ReadModelHttpService& servi
 std::optional<HttpResponse> ReadModelHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
-    const HttpRequest& request) const {
+    const RoutedRequest& request) const {
   return service_.HandleRequest(db_path, request);
 }
 
@@ -136,7 +137,7 @@ SchedulerHttpRouteHandler::SchedulerHttpRouteHandler(SchedulerHttpService& servi
 std::optional<HttpResponse> SchedulerHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const {
+    const RoutedRequest& request) const {
   return service_.HandleRequest(db_path, default_artifacts_root, request);
 }
 
@@ -147,8 +148,8 @@ MaglevDeviceHttpRouteHandler::MaglevDeviceHttpRouteHandler(
 std::optional<HttpResponse> MaglevDeviceHttpRouteHandler::TryHandle(
     const std::string& db_path,
     const std::string&,
-    const HttpRequest& request) const {
-  return service_.HandleRequest(db_path, request);
+    const RoutedRequest& request) const {
+  return service_.HandleRequest(db_path, request.http());
 }
 
 CommunicationServiceHandler::CommunicationServiceHandler(
@@ -160,9 +161,9 @@ CommunicationServiceHandler::CommunicationServiceHandler(
 std::optional<HttpResponse>
 CommunicationServiceHandler::TryHandle(const std::string &db_path,
                                        const std::string &/*default_artifacts_root*/,
-                                       const HttpRequest &request) const
+                                       const RoutedRequest& request) const
 {
-  return service_.HandleRequest(db_path, request);
+  return service_.HandleRequest(db_path, request.http());
 }
 
 CommunicationServiceHandlerPreAuth::CommunicationServiceHandlerPreAuth(
@@ -174,10 +175,10 @@ CommunicationServiceHandlerPreAuth::CommunicationServiceHandlerPreAuth(
 std::optional<HttpResponse>
 CommunicationServiceHandlerPreAuth::TryHandle(const std::string &db_path,
                                        const std::string &/*default_artifacts_root*/,
-                                       const HttpRequest &request) const
+                                       const RoutedRequest& request) const
 {
-  if (request.path.starts_with("/api/v1/delegation")) {
-    return service_.HandleRequest(db_path, request);
+  if (request.http().path.starts_with("/api/v1/delegation")) {
+    return service_.HandleRequest(db_path, request.http());
   }
 
   return std::nullopt;

@@ -398,7 +398,8 @@ int mcp_access_tests() {
     return *HandleMcpRequest(database, auth, request,
         [&](const HttpRequest &domain) {
           const auto routed =
-              TrainingHttpRouteHandler(training).TryHandle(database, path.string(), domain);
+              TrainingHttpRouteHandler(training).TryHandle(
+                  database, path.string(), RoutedRequest(domain));
           check(routed.has_value(), "MCP Training request was not routed");
           return *routed;
         });

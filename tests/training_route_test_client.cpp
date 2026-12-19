@@ -16,7 +16,8 @@ std::optional<HttpResponse> TrainingRouteTestClient::Send(const std::string& db_
                                                           const std::string& artifacts_root,
                                                           HttpRequest request) const {
   request.headers["cookie"] = "naim.sid=" + AdministratorSession(db_path);
-  return TrainingHttpRouteHandler(training_).TryHandle(db_path, artifacts_root, request);
+  return TrainingHttpRouteHandler(training_).TryHandle(
+      db_path, artifacts_root, RoutedRequest(request));
 }
 
 std::string TrainingRouteTestClient::AdministratorSession(const std::string& db_path) {

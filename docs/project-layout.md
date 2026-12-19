@@ -90,7 +90,7 @@ naim-common (Naim::Common)
 └── naim-worker-runtime ───> naim-workerd
 ```
 
-`naim-operations` has no NAIM dependency. `naim-api` links it: the MCP endpoint takes its operations from `OperationRegistry`. To add an operation, add an entry to the class of its module in `operations/src/`. Each route of the HTTP API belongs to an operation or it is in `ExemptRoutes` with a reason. `RouteTable` holds all routes and finds the route of a request. The table does not check access.
+`naim-operations` has no NAIM dependency. `naim-api` links it: the MCP endpoint takes its operations from `OperationRegistry`. To add an operation, add an entry to the class of its module in `operations/src/`. Each route of the HTTP API belongs to an operation or it is in `ExemptRoutes` with a reason. `RouteTable` holds all routes and finds the route of a request. The table does not check access. A handler gets a `RoutedRequest` and declares its routes by name in `RouteActions`.
 
 `naim-control` does not depend on `naim-api`. It has no HTTP server or router. It links `naim-http` for two reasons:
 

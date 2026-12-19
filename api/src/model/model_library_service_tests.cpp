@@ -30,7 +30,8 @@ namespace {
 HttpResponse CallHttp(const ModelLibraryService& service, const std::string& db_path,
                       const HttpRequest& request) {
   const auto response =
-      ModelLibraryHttpService(ModelLibraryHttpSupport(service)).HandleRequest(db_path, request);
+      ModelLibraryHttpService(ModelLibraryHttpSupport(service))
+          .HandleRequest(db_path, naim::controller::RoutedRequest(request));
   if (!response.has_value()) {
     throw std::runtime_error("the model library API has no route for " + request.path);
   }

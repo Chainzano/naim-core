@@ -26,7 +26,7 @@ class AuthHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   AuthHttpService& service_;
@@ -39,7 +39,7 @@ class HostdHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   HostdHttpService& service_;
@@ -51,7 +51,7 @@ class BundleHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   BundleHttpService& service_;
@@ -63,7 +63,7 @@ class ModelLibraryHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   ModelLibraryHttpService& service_;
@@ -75,7 +75,7 @@ class TrainingHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   TrainingService& service_;
@@ -87,7 +87,7 @@ class KnowledgeVaultHttpRouteHandler final : public IControllerHttpRouteHandler 
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   KnowledgeVaultHttpService& service_;
@@ -99,7 +99,7 @@ class PlaneHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   PlaneHttpService& service_;
@@ -111,7 +111,7 @@ class SkillsFactoryHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   SkillsFactoryHttpService& service_;
@@ -123,7 +123,7 @@ class ReadModelHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   ReadModelHttpService& service_;
@@ -135,7 +135,7 @@ class SchedulerHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   SchedulerHttpService& service_;
@@ -147,7 +147,7 @@ class MaglevDeviceHttpRouteHandler final : public IControllerHttpRouteHandler {
   std::optional<HttpResponse> TryHandle(
       const std::string& db_path,
       const std::string& default_artifacts_root,
-      const HttpRequest& request) const override;
+      const RoutedRequest& request) const override;
 
  private:
   MaglevDeviceHttpService& service_;
@@ -159,7 +159,7 @@ public:
   std::optional<HttpResponse> TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const override;
+    const RoutedRequest& request) const override;
 
 
 private:
@@ -172,7 +172,7 @@ public:
   std::optional<HttpResponse> TryHandle(
     const std::string& db_path,
     const std::string& default_artifacts_root,
-    const HttpRequest& request) const override;
+    const RoutedRequest& request) const override;
 
 
 private:

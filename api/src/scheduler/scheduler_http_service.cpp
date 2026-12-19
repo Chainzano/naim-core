@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "naim/api/http/route_actions.h"
+
 using nlohmann::json;
 
 SchedulerHttpService::SchedulerHttpService(
@@ -50,289 +52,167 @@ std::optional<int> SchedulerHttpService::FindQueryInt(
 std::optional<HttpResponse> SchedulerHttpService::HandleRequest(
     const std::string& db_path,
     const std::string& default_artifacts_root,
+    const naim::controller::RoutedRequest& request) const {
+  static const naim::controller::RouteActions<Action> actions{
+      {"nodes.availability.list", &SchedulerHttpService::NodeAvailability},
+      {"nodes.availability.set", &SchedulerHttpService::SetNodeAvailability},
+      {"scheduler.tick", &SchedulerHttpService::Tick},
+      {"scheduler.proposals.reconcile", &SchedulerHttpService::ReconcileProposals},
+      {"scheduler.actions.reconcile", &SchedulerHttpService::ReconcileActions},
+      {"scheduler.proposals.apply", &SchedulerHttpService::ApplyProposal},
+      {"scheduler.actions.set-status", &SchedulerHttpService::SetActionStatus},
+      {"scheduler.actions.evict", &SchedulerHttpService::EnqueueEviction},
+      {"scheduler.actions.apply", &SchedulerHttpService::ApplyReadyAction},
+  };
+  const auto* action = actions.Find(request);
+  if (action == nullptr) {
+    return actions.HasPath(request)
+               ? std::optional(BuildJsonResponse(405, json{{"status", "method_not_allowed"}}, {}))
+               : std::nullopt;
+  }
+  try {
+    return (this->**action)(db_path, default_artifacts_root, request.http());
+  } catch (const std::exception& error) {
+    return BuildJsonResponse(500,
+                             json{{"status", "internal_error"},
+                                  {"message", error.what()},
+                                  {"path", request.http().path}},
+                             {});
+  }
+}
+
+naim::controller::SchedulerService SchedulerHttpService::Scheduler(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
     const HttpRequest& request) const {
-  if (request.path == "/api/v1/node-availability") {
-    if (request.method == "GET") {
-      try {
-        return BuildJsonResponse(
-            200,
-            read_model_service_.BuildNodeAvailabilityPayload(
-                db_path,
-                FindQueryString(request, "node")),
-            {});
-      } catch (const std::exception& error) {
-        return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-                 {"path", request.path}},
-            {});
-      }
-    }
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto node_name = FindQueryString(request, "node");
-    const auto availability = FindQueryString(request, "availability");
-    if (!node_name.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'node'"}},
-          {});
-    }
-    if (!availability.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'availability'"}},
-          {});
-    }
-    try {
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              assignment_orchestration_service_.ExecuteSetNodeAvailabilityAction(
-                  db_path,
-                  *node_name,
-                  naim::ParseNodeAvailability(*availability),
-                  FindQueryString(request, "message"))),
-          {});
-      } catch (const std::exception& error) {
-        return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+  return scheduler_service_factory_.CreateSchedulerService(
+      db_path,
+      controller_request_support_.ResolveArtifactsRoot(
+          FindQueryString(request, "artifacts_root"), default_artifacts_root));
+}
 
-  if (request.path == "/api/v1/scheduler-tick") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteSchedulerTick()),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse SchedulerHttpService::BuildActionResponse(
+    const naim::controller::ControllerActionResult& result) const {
+  return BuildJsonResponse(200, naim::controller::BuildControllerActionPayload(result), {});
+}
 
-  if (request.path == "/api/v1/reconcile-rebalance-proposals") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteReconcileRebalanceProposals()),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse SchedulerHttpService::BuildMissingParameterResponse(const std::string& name) const {
+  return BuildJsonResponse(
+      400,
+      json{{"status", "bad_request"},
+           {"message", "missing required query parameter '" + name + "'"}},
+      {});
+}
 
-  if (request.path == "/api/v1/reconcile-rollout-actions") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteReconcileRolloutActions()),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
-  }
+HttpResponse SchedulerHttpService::NodeAvailability(
+    const std::string& db_path,
+    const std::string&,
+    const HttpRequest& request) const {
+  return BuildJsonResponse(
+      200,
+      read_model_service_.BuildNodeAvailabilityPayload(db_path, FindQueryString(request, "node")),
+      {});
+}
 
-  if (request.path == "/api/v1/apply-rebalance-proposal") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto worker_name = FindQueryString(request, "worker");
-    if (!worker_name.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'worker'"}},
-          {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteApplyRebalanceProposal(*worker_name)),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
+HttpResponse SchedulerHttpService::SetNodeAvailability(
+    const std::string& db_path,
+    const std::string&,
+    const HttpRequest& request) const {
+  const auto node_name = FindQueryString(request, "node");
+  if (!node_name.has_value()) {
+    return BuildMissingParameterResponse("node");
   }
-
-  if (request.path == "/api/v1/set-rollout-action-status") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto action_id = FindQueryInt(request, "id");
-    const auto status = FindQueryString(request, "status");
-    if (!action_id.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'id'"}},
-          {});
-    }
-    if (!status.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'status'"}},
-          {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteSetRolloutActionStatus(
-                  *action_id,
-                  *status,
-                  FindQueryString(request, "message"))),
-          {});
-      } catch (const std::exception& error) {
-        return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
+  const auto availability = FindQueryString(request, "availability");
+  if (!availability.has_value()) {
+    return BuildMissingParameterResponse("availability");
   }
+  return BuildActionResponse(assignment_orchestration_service_.ExecuteSetNodeAvailabilityAction(
+      db_path,
+      *node_name,
+      naim::ParseNodeAvailability(*availability),
+      FindQueryString(request, "message")));
+}
 
-  if (request.path == "/api/v1/enqueue-rollout-eviction") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto action_id = FindQueryInt(request, "id");
-    if (!action_id.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'id'"}},
-          {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteEnqueueRolloutEviction(*action_id)),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
+HttpResponse SchedulerHttpService::Tick(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteSchedulerTick());
+}
+
+HttpResponse SchedulerHttpService::ReconcileProposals(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteReconcileRebalanceProposals());
+}
+
+HttpResponse SchedulerHttpService::ReconcileActions(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteReconcileRolloutActions());
+}
+
+HttpResponse SchedulerHttpService::ApplyProposal(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  const auto worker_name = FindQueryString(request, "worker");
+  if (!worker_name.has_value()) {
+    return BuildMissingParameterResponse("worker");
   }
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteApplyRebalanceProposal(*worker_name));
+}
 
-  if (request.path == "/api/v1/apply-ready-rollout-action") {
-    if (request.method != "POST") {
-      return BuildJsonResponse(
-          405, json{{"status", "method_not_allowed"}}, {});
-    }
-    const auto action_id = FindQueryInt(request, "id");
-    if (!action_id.has_value()) {
-      return BuildJsonResponse(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "missing required query parameter 'id'"}},
-          {});
-    }
-    try {
-      auto scheduler_service = scheduler_service_factory_.CreateSchedulerService(
-          db_path,
-          controller_request_support_.ResolveArtifactsRoot(
-              FindQueryString(request, "artifacts_root"),
-              default_artifacts_root));
-      return BuildJsonResponse(
-          200,
-          naim::controller::BuildControllerActionPayload(
-              scheduler_service.ExecuteApplyReadyRolloutAction(*action_id)),
-          {});
-    } catch (const std::exception& error) {
-      return BuildJsonResponse(
-          500,
-          json{{"status", "internal_error"},
-               {"message", error.what()},
-               {"path", request.path}},
-          {});
-    }
+HttpResponse SchedulerHttpService::SetActionStatus(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  const auto action_id = FindQueryInt(request, "id");
+  if (!action_id.has_value()) {
+    return BuildMissingParameterResponse("id");
   }
+  const auto status = FindQueryString(request, "status");
+  if (!status.has_value()) {
+    return BuildMissingParameterResponse("status");
+  }
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteSetRolloutActionStatus(
+              *action_id, *status, FindQueryString(request, "message")));
+}
 
-  return std::nullopt;
+HttpResponse SchedulerHttpService::EnqueueEviction(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  const auto action_id = FindQueryInt(request, "id");
+  if (!action_id.has_value()) {
+    return BuildMissingParameterResponse("id");
+  }
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteEnqueueRolloutEviction(*action_id));
+}
+
+HttpResponse SchedulerHttpService::ApplyReadyAction(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  const auto action_id = FindQueryInt(request, "id");
+  if (!action_id.has_value()) {
+    return BuildMissingParameterResponse("id");
+  }
+  return BuildActionResponse(
+      Scheduler(db_path, default_artifacts_root, request)
+          .ExecuteApplyReadyRolloutAction(*action_id));
 }

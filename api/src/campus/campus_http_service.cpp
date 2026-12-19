@@ -3,6 +3,7 @@
 #include <chrono>
 #include <exception>
 
+#include "naim/api/http/route_actions.h"
 #include "naim/control/campus/campus_inbox_service.h"
 #include "naim/control/campus/campus_plane_office_client.h"
 #include "naim/control/campus/campus_request_error.h"
@@ -59,78 +60,90 @@ std::set<std::string> CampusHttpService::OfficePlanes(const std::string& db_path
   return planes;
 }
 
-HttpResponse CampusHttpService::Inbox(const std::string& db_path,
-                                      const ICampusOfficeClient& offices,
-                                      const HttpRequest& request) {
-  const auto suffix = request.path.substr(kInboxPath.size());
-  if (suffix.empty()) {
-    if (request.method != "GET") return Error(405, "method_not_allowed", "use GET");
-    const auto snapshot = CampusSnapshotBuilder{}.Build(db_path, kStaleAfterSeconds);
-    const auto district = request.query_params.find("district");
-    const auto shown = [&](const json& entry) {
-      return district == request.query_params.end() || entry.at("district") == district->second;
-    };
-    json items = json::array();
-    json planes = json::array();
-    for (const auto& item : snapshot.inbox) {
-      if (shown(item)) items.push_back(item);
-    }
-    for (const auto& plane : snapshot.inbox_planes) {
-      if (shown(plane)) planes.push_back(plane);
-    }
-    return Json(200,
-                json{{"contract", "naim-campus-inbox/1"}, {"items", items}, {"planes", planes}});
+HttpResponse CampusHttpService::ListInbox(const std::string& db_path,
+                                          const ICampusOfficeClient&,
+                                          const RoutedRequest& request) {
+  const auto snapshot = CampusSnapshotBuilder{}.Build(db_path, kStaleAfterSeconds);
+  const auto district = request.http().query_params.find("district");
+  const auto shown = [&](const json& entry) {
+    return district == request.http().query_params.end() ||
+           entry.at("district") == district->second;
+  };
+  json items = json::array();
+  json planes = json::array();
+  for (const auto& item : snapshot.inbox) {
+    if (shown(item)) items.push_back(item);
   }
-  if (request.method != "POST") return Error(405, "method_not_allowed", "use POST");
-  const CampusInboxService inbox(offices);
-  if (suffix == "/approvals") {
-    const auto snapshot = CampusSnapshotBuilder{}.Build(db_path, kStaleAfterSeconds);
-    return Json(200, inbox.Decide(Body(request), snapshot.inbox));
+  for (const auto& plane : snapshot.inbox_planes) {
+    if (shown(plane)) planes.push_back(plane);
   }
-  if (suffix == "/answers") {
-    return Json(200, inbox.Answer(Body(request)));
-  }
-  return Error(404, "not_found", "unknown campus inbox path");
+  return Json(200,
+              json{{"contract", "naim-campus-inbox/1"}, {"items", items}, {"planes", planes}});
 }
 
-HttpResponse CampusHttpService::Rollouts(const std::string& db_path,
-                                         const ICampusOfficeClient& offices,
-                                         const HttpRequest& request) {
-  const auto suffix = request.path.substr(kRolloutsPath.size());
-  CampusRolloutService rollouts(db_path, offices);
-  if (suffix.empty()) {
-    if (request.method == "GET") return Json(200, json{{"rollouts", rollouts.List(20)}});
-    if (request.method == "POST")
-      return Json(201, rollouts.Create(Body(request), OfficePlanes(db_path), NowMs()));
-    return Error(405, "method_not_allowed", "use GET or POST");
+HttpResponse CampusHttpService::Approve(const std::string& db_path,
+                                        const ICampusOfficeClient& offices,
+                                        const RoutedRequest& request) {
+  const auto snapshot = CampusSnapshotBuilder{}.Build(db_path, kStaleAfterSeconds);
+  return Json(200, CampusInboxService(offices).Decide(Body(request.http()), snapshot.inbox));
+}
+
+HttpResponse CampusHttpService::Answer(const std::string&,
+                                       const ICampusOfficeClient& offices,
+                                       const RoutedRequest& request) {
+  return Json(200, CampusInboxService(offices).Answer(Body(request.http())));
+}
+
+HttpResponse CampusHttpService::ListRollouts(const std::string& db_path,
+                                             const ICampusOfficeClient& offices,
+                                             const RoutedRequest&) {
+  return Json(200, json{{"rollouts", CampusRolloutService(db_path, offices).List(20)}});
+}
+
+HttpResponse CampusHttpService::CreateRollout(const std::string& db_path,
+                                              const ICampusOfficeClient& offices,
+                                              const RoutedRequest& request) {
+  return Json(201, CampusRolloutService(db_path, offices).Create(
+                       Body(request.http()), OfficePlanes(db_path), NowMs()));
+}
+
+HttpResponse CampusHttpService::ControlRollout(const std::string& db_path,
+                                               const ICampusOfficeClient& offices,
+                                               const RoutedRequest& request) {
+  return Json(200, CampusRolloutService(db_path, offices).Control(
+                       request.Argument("id"), request.Argument("action"), NowMs()));
+}
+
+HttpResponse CampusHttpService::WrongMethod(const RoutedRequest& request) {
+  std::string methods;
+  for (const auto* route : request.path_routes()) {
+    methods += (methods.empty() ? "" : " or ") + route->method;
   }
-  // /<id>/<action>
-  const auto slash = suffix.find('/', 1);
-  if (suffix.front() != '/' || slash == std::string::npos) {
-    return Error(404, "not_found", "unknown campus rollout path");
-  }
-  if (request.method != "POST") return Error(405, "method_not_allowed", "use POST");
-  return Json(200,
-              rollouts.Control(suffix.substr(1, slash - 1), suffix.substr(slash + 1), NowMs()));
+  return Error(405, "method_not_allowed", "use " + methods);
 }
 
 std::optional<HttpResponse> CampusHttpService::TryHandle(const std::string& db_path,
                                                          const std::string&,
-                                                         const HttpRequest& request) const {
-  const auto under = [&](std::string_view prefix) {
-    return request.path.starts_with(prefix) &&
-           (request.path.size() == prefix.size() || request.path[prefix.size()] == '/');
+                                                         const RoutedRequest& request) const {
+  static const RouteActions<Action> actions{
+      {"campus.inbox.list", &CampusHttpService::ListInbox},
+      {"campus.inbox.approve", &CampusHttpService::Approve},
+      {"campus.inbox.answer", &CampusHttpService::Answer},
+      {"campus.rollouts.list", &CampusHttpService::ListRollouts},
+      {"campus.rollouts.create", &CampusHttpService::CreateRollout},
+      {"campus.rollouts.control", &CampusHttpService::ControlRollout},
   };
+  const auto* action = actions.Find(request);
+  if (action == nullptr) {
+    return actions.HasPath(request) ? std::optional(WrongMethod(request)) : std::nullopt;
+  }
   try {
-    const CampusPlaneOfficeClient offices(db_path);
-    if (under(kInboxPath)) return Inbox(db_path, offices, request);
-    if (under(kRolloutsPath)) return Rollouts(db_path, offices, request);
+    return (*action)(db_path, CampusPlaneOfficeClient(db_path), request);
   } catch (const CampusRequestError& error) {
     return Error(error.status(), error.code(), error.what(), error.details());
   } catch (const std::exception& error) {
     return Error(500, "internal_error", error.what());
   }
-  return std::nullopt;
 }
 
 }  // namespace naim::controller
