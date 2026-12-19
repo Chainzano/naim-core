@@ -1,4 +1,5 @@
 #include <chrono>
+#include <functional>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -8,6 +9,7 @@
 
 #include "naim/control/host/runtime_proxy_queue.h"
 #include "naim/control/host/runtime_proxy_stream.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "test_folder.h"
@@ -157,6 +159,32 @@ void TestFailures(const std::string& db_path) {
          "the node can still start the request after the timeout");
 }
 
+void TestCallerLeft(const std::string& db_path) {
+  const std::function<bool()> left = [] { return true; };
+  const ScopedInteractionClientCancellation cancellation(left);
+  bool stopped = false;
+  try {
+    (void)RuntimeProxyQueue(db_path).Send(MakeRequest("left"));
+  } catch (const std::runtime_error&) {
+    stopped = true;
+  }
+  Expect(stopped, "the queue waits for a caller that left");
+  const auto assignments = naim::ControllerStore(db_path).LoadHostAssignments(
+      "worker-a", std::nullopt, "runtime-http-proxy:skills:maglev:left");
+  Expect(assignments.size() == 1 &&
+             assignments.front().status == HostAssignmentStatus::Superseded,
+         "the node can still start the request of a caller that left");
+  RuntimeProxyStream stream(db_path, MakeRequest("left-stream"));
+  stopped = false;
+  try {
+    (void)stream.Read();
+  } catch (const std::runtime_error&) {
+    stopped = true;
+  }
+  stream.Close();
+  Expect(stopped, "the stream waits for a caller that left");
+}
+
 void TestStream(const std::string& db_path) {
   const auto part = [](int sequence, const std::string& text) {
     return json{
@@ -210,6 +238,7 @@ int runtime_proxy_queue_tests() {
   TestAnswer(db_path);
   TestFailures(db_path);
   TestStream(db_path);
+  TestCallerLeft(db_path);
   std::cout << "runtime proxy queue tests passed\n";
   return 0;
 }

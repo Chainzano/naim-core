@@ -1,5 +1,8 @@
 #include "naim/api/http/controller_http_server.h"
 
+#include <fcntl.h>
+#include <sys/resource.h>
+
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -10,6 +13,8 @@
 #include <thread>
 
 #include "local_server_test_support.h"
+#include "naim/http/controller_network_manager.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 
 namespace {
 
@@ -23,7 +28,8 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-// A server in a thread. GET /wait gives its answer after Release.
+// A server in a thread. GET /wait gives its answer after Release. An office
+// stream waits for an office that does not answer, and a chat stream throws.
 class Server final {
  public:
   Server() {
@@ -31,6 +37,14 @@ class Server final {
     served_ = std::async(std::launch::async, [this] {
       ControllerHttpServer::Deps deps;
       deps.handle_request = [this](const HttpRequest& request) { return Answer(request); };
+      deps.authorize_stream = [](const HttpRequest&) { return std::nullopt; };
+      deps.build_event_payload_item = [](const naim::EventRecord&) { return nlohmann::json(); };
+      deps.stream_plane_office_sse = [this](int client, const std::string&, const HttpRequest&) {
+        WaitForOffice(client);
+      };
+      deps.stream_plane_interaction_sse = [](int, const std::string&, const HttpRequest&) {
+        throw std::runtime_error("the stream failed");
+      };
       ControllerHttpServer::Config config;
       config.db_path = (folder_.Path() / "controller.sqlite").string();
       config.listen_host = "127.0.0.1";
@@ -51,6 +65,7 @@ class Server final {
     Expect(client.Connect(port_), "the server does not listen");
     client.Send(text);
   }
+  bool TryConnect(const LocalSocket& client) const { return client.Connect(port_); }
   // The server accepted all connections from before this request.
   void Pass() const {
     const LocalSocket client;
@@ -71,6 +86,16 @@ class Server final {
   }
 
  private:
+  void WaitForOffice(int client) {
+    const LocalSocket office;
+    waiting_ = true;
+    try {
+      ScopedInteractionClientCancellation::WaitForRead(office.Listen());
+    } catch (const std::runtime_error&) {
+      waiting_ = false;
+    }
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client);
+  }
   HttpResponse Answer(const HttpRequest& request) {
     if (request.path == "/wait") {
       waiting_ = true;
@@ -131,12 +156,84 @@ void TestLongRequest() {
   Expect(server.Ended(2s) && !server.Waiting(), "the server does not stop after the request");
 }
 
+void TestStreamNumbers() {
+  Server server;
+  const auto answer = [&](const std::string& path, const std::string& header = "") {
+    const LocalSocket client;
+    server.Connect(client, "GET " + path + " HTTP/1.1\r\n" + header + "\r\n");
+    return client.ReadAll(5s);
+  };
+  for (const auto* path :
+       {"/api/v1/events/stream?limit=x", "/api/v1/events/stream?since_id=99999999999",
+        "/api/v1/live/stream?since_id=1x", "/api/v1/live/stream?since_sequence=-1",
+        "/api/v1/telemetry/stream?since_sequence=99999999999999999999"}) {
+    const auto refused = answer(path);
+    Expect(refused.contains(" 400 ") && refused.contains("whole numbers") &&
+               !refused.contains("text/event-stream"),
+           std::string(path) + " gives " + refused);
+  }
+  for (const auto* path :
+       {"/api/v1/events/stream", "/api/v1/live/stream", "/api/v1/telemetry/stream"}) {
+    Expect(answer(path, "Last-Event-ID: one\r\n").contains(" 400 "),
+           std::string(path) + " accepts a wrong Last-Event-ID");
+  }
+  const LocalSocket client;
+  server.Connect(client,
+                 "GET /api/v1/events/stream?limit=5 HTTP/1.1\r\nLast-Event-ID: 7\r\n\r\n");
+  server.Pass();
+  server.Stop();
+  Expect(client.ReadAll(5s).contains("text/event-stream"), "a correct stream does not start");
+}
+
+void TestFailedStream() {
+  Server server;
+  const LocalSocket client;
+  server.Connect(client,
+                 "POST /api/v1/planes/a/interaction/chat/completions/stream HTTP/1.1\r\n"
+                 "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+  Expect(client.ReadAll(5s).empty(), "a stream that failed has an answer");
+  server.Pass();
+}
+
+void TestOfficeStream() {
+  Server server;
+  const LocalSocket client;
+  server.Connect(client, "GET /api/v1/planes/a/office/stream HTTP/1.1\r\n\r\n");
+  server.WaitForRequest();
+  server.Stop();
+  Expect(server.Ended(2s), "the stop waits for the office");
+}
+
+// No more files can be open: the server accepts the client later.
+void TestFullFileTable() {
+  Server server;
+  const LocalSocket client;
+  rlimit before{};
+  getrlimit(RLIMIT_NOFILE, &before);
+  const int next = fcntl(0, F_DUPFD, 0);
+  Expect(next > 0, "no free handle");
+  close(next);
+  auto full = before;
+  full.rlim_cur = static_cast<rlim_t>(next);
+  setrlimit(RLIMIT_NOFILE, &full);
+  const bool connected = server.TryConnect(client);
+  const bool ended = server.Ended(500ms);
+  setrlimit(RLIMIT_NOFILE, &before);
+  Expect(connected && !ended, "a full file table ends the server");
+  client.Send("GET /now HTTP/1.1\r\n\r\n");
+  Expect(client.ReadAll(5s).contains("200 OK"), "the client gets no answer");
+}
+
 }  // namespace
 
 int controller_http_server_tests() {
   TestIdleConnections();
   TestOpenRequest();
   TestLongRequest();
+  TestStreamNumbers();
+  TestFailedStream();
+  TestOfficeStream();
+  TestFullFileTable();
   std::cout << "controller http server tests passed\n";
   return 0;
 }

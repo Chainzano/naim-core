@@ -3,9 +3,11 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
+#include "naim/control/auth/audit_actor.h"
 #include "naim/control/auth/auth_payload_service.h"
 #include "naim/control/auth/auth_pending_flows.h"
 #include "naim/control/auth/auth_support_service.h"
@@ -58,6 +60,13 @@ class AuthHttpSupport final {
   std::string ClearSessionCookieHeader(const HttpRequest& request) const;
   bool IsSecureRequestTransport(const HttpRequest& request) const;
   std::string ResolveRequestRemoteAddress(const HttpRequest& request) const;
+  // The actor of an audit event: the user, the address of the client and the
+  // access key, if the request has one.
+  AuditActor ActorOf(const std::pair<naim::UserRecord, naim::AuthSessionRecord>& caller,
+                     const HttpRequest& request) const;
+  // The actor of a request of an administrator, or nothing.
+  std::optional<AuditActor> AuthenticateAdministrator(naim::ControllerStore& store,
+                                                      const HttpRequest& request) const;
   std::string CreateControllerSession(
       naim::ControllerStore& store,
       int user_id,

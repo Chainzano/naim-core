@@ -10,6 +10,9 @@ struct AuditActor {
   int user_id = 0;
   // The address of the request, or "local-cli".
   std::string origin;
+  // The ID of the access key that asks for the change. Empty: a person or a
+  // command on the server.
+  std::string key_id = {};
 
   static AuditActor LocalCommand() { return {0, "local-cli"}; }
 };

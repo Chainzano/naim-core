@@ -22,7 +22,7 @@ AdministratorRequest::AdministratorRequest(const AuthHttpSupport& support,
     refusal_ = Refuse(support, 403, "same_origin_json_required",
                       "send JSON from the controller origin");
   } else {
-    actor_ = {session->first.id, support.ResolveRequestRemoteAddress(request)};
+    actor_ = support.ActorOf(*session, request);
   }
 }
 

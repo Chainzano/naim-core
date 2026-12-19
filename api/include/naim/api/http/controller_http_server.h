@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/api/http/client_connections.h"
+#include "naim/api/http/operator_stream_request.h"
 #include "naim/api/http/routed_request.h"
 #include "naim/core/platform_compat.h"
 #include "naim/http/controller_http_transport.h"
@@ -65,7 +66,8 @@ class ControllerHttpServer {
   // Blocks until `stop` asks for a stop. Then it closes the connections without a
   // request, gives the open requests 3 seconds and closes their connections too.
   // It returns when no request uses the services in Deps. This can take longer if
-  // a request waits for another computer.
+  // a request waits for another computer. The event streams end at the stop, and a
+  // chat stream ends when its connection closes.
   int Serve(const Config& config, std::stop_token stop);
 
   // true: the model work of the request stops when the client disconnects.
@@ -85,17 +87,18 @@ class ControllerHttpServer {
   static void StreamEventsSse(
       SocketHandle client_fd,
       const std::string& db_path,
-      const HttpRequest& request,
+      const OperatorStreamRequest::Events& stream_request,
       BuildEventPayloadItemFn build_event_payload_item,
       std::shared_ptr<SharedState> state);
   static void StreamTelemetrySse(
       SocketHandle client_fd,
-      const HttpRequest& request,
+      const OperatorStreamRequest::Telemetry& stream_request,
       std::shared_ptr<SharedState> state);
   static void StreamLiveSse(
       SocketHandle client_fd,
       const std::string& db_path,
-      const HttpRequest& request,
+      const OperatorStreamRequest::Events& event_request,
+      const OperatorStreamRequest::Telemetry& telemetry_request,
       BuildEventPayloadItemFn build_event_payload_item,
       std::shared_ptr<SharedState> state);
 

@@ -124,7 +124,7 @@ LoginLinkHttpService::HandleCollection(naim::ControllerStore &store,
     return Respond(405, {{"status", "method_not_allowed"}});
   }
   return Answer(links.Create(request.body.empty() ? json::object() : json::parse(request.body),
-                             {user_id, support_.ResolveRequestRemoteAddress(request)}));
+                             support_.ActorOf(*session, request)));
 }
 
 HttpResponse LoginLinkHttpService::HandleRevoke(naim::ControllerStore &store,
@@ -142,8 +142,7 @@ HttpResponse LoginLinkHttpService::HandleRevoke(naim::ControllerStore &store,
   if (request.method != "DELETE") {
     return Respond(405, {{"status", "method_not_allowed"}});
   }
-  return Answer(Links(store).Revoke(
-      std::stoi(item), {session->first.id, support_.ResolveRequestRemoteAddress(request)}));
+  return Answer(Links(store).Revoke(std::stoi(item), support_.ActorOf(*session, request)));
 }
 
 HttpResponse LoginLinkHttpService::HandleRedeem(naim::ControllerStore &store,

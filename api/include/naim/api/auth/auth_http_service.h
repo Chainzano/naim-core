@@ -98,6 +98,8 @@ private:
   AuthorizeServiceAccountChange(naim::ControllerStore &store,
                                 const HttpRequest &request,
                                 const std::string &id) const;
+  // The installer of a node has no user.
+  naim::controller::AuditActor Installer(const HttpRequest &request) const;
   HttpResponse HandleInstallationGrants(const std::string &db_path,
                                         const HttpRequest &request) const;
   HttpResponse HandleInstallationGrantExchange(

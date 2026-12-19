@@ -64,11 +64,6 @@ std::optional<std::string> FindQueryText(const HttpRequest &request, const std::
              : std::optional(found->second);
 }
 
-// The installer of a node has no user.
-AuditActor Installer(const HttpRequest &request) {
-  return {0, request.remote_address};
-}
-
 } // namespace
 
 AuthHttpService::AuthHttpService(AuthHttpSupport support)
@@ -149,12 +144,16 @@ HttpResponse AuthHttpService::Answer(const naim::controller::ServiceResult &resu
                                                  : std::map<std::string, std::string>{});
 }
 
+AuditActor AuthHttpService::Installer(const HttpRequest &request) const {
+  return {0, support_.ResolveRequestRemoteAddress(request)};
+}
+
 HttpResponse AuthHttpService::HandleInstallationGrants(
     const std::string &db_path, const HttpRequest &request) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto admin = support_.require_controller_admin_user(store, request);
+    const auto admin = support_.AuthenticateAdministrator(store, request);
     if (!admin.has_value())
       return support_.build_json_response(403, json{{"status", "forbidden"}}, {});
     if (request.method == "GET") {
@@ -163,7 +162,7 @@ HttpResponse AuthHttpService::HandleInstallationGrants(
     if (request.method != "POST")
       return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
     return Answer(InstallationGrants(store).Create(HttpMessageSupport::ParseJsonBody(request),
-                                                   {admin->id, request.remote_address}),
+                                                   *admin),
                   kNoStore);
   } catch (const std::exception &error) {
     return support_.build_json_response(
@@ -179,11 +178,12 @@ HttpResponse AuthHttpService::HandleInstallationGrantExchange(
     naim::ControllerStore store(db_path);
     store.Initialize();
     InstallationGrants grants(store);
-    const auto grant = grants.Open(BearerToken(request), Installer(request));
+    const auto installer = Installer(request);
+    const auto grant = grants.Open(BearerToken(request), installer);
     if (!grant.has_value())
       return Answer(grant.error());
     return Answer(grants.Exchange(*grant, HttpMessageSupport::ParseJsonBody(request),
-                                  Installer(request)),
+                                  installer),
                   kNoStore);
   } catch (const std::exception &error) {
     return support_.build_json_response(
@@ -216,13 +216,12 @@ HttpResponse AuthHttpService::HandleInstallationGrantRevoke(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto admin = support_.require_controller_admin_user(store, request);
+    const auto admin = support_.AuthenticateAdministrator(store, request);
     if (!admin.has_value())
       return support_.build_json_response(403, {{"status", "forbidden"}}, {});
     if (request.method != "DELETE")
       return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
-    return Answer(
-        InstallationGrants(store).Revoke(id, {admin->id, request.remote_address}));
+    return Answer(InstallationGrants(store).Revoke(id, *admin));
   } catch (const std::exception &error) {
     return support_.build_json_response(
         400, {{"status", "installation_grant_item_failed"}, {"message", error.what()}}, {});
@@ -251,13 +250,13 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto admin = support_.require_controller_admin_user(store, request);
-    const auto service = admin.has_value()
-                             ? std::optional<std::pair<naim::UserRecord,
-                                                       naim::AuthSessionRecord>>{}
-                             : support_.authenticate_controller_service_account(
-                                   store, request, "service-accounts:write");
-    if (!admin.has_value() && !service.has_value())
+    auto actor = support_.AuthenticateAdministrator(store, request);
+    if (!actor.has_value()) {
+      if (const auto service = support_.authenticate_controller_service_account(
+              store, request, "service-accounts:write"))
+        actor = support_.ActorOf(*service, request);
+    }
+    if (!actor.has_value())
       return support_.build_json_response(403, json{{"status", "forbidden"}},
                                           {});
     if (request.method == "GET") {
@@ -267,9 +266,7 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
     if (request.method != "POST")
       return support_.build_json_response(
           405, json{{"status", "method_not_allowed"}}, {});
-    const int owner_user_id = admin.has_value() ? admin->id : service->first.id;
-    return Answer(AccessKeys(store).Create(HttpMessageSupport::ParseJsonBody(request),
-                                           {owner_user_id, request.remote_address}),
+    return Answer(AccessKeys(store).Create(HttpMessageSupport::ParseJsonBody(request), *actor),
                   kNoStore);
   } catch (const std::exception &error) {
     return support_.build_json_response(
@@ -282,14 +279,14 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
 std::expected<AuditActor, HttpResponse> AuthHttpService::AuthorizeServiceAccountChange(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::string &id) const {
-  const auto admin = support_.require_controller_admin_user(store, request);
+  auto admin = support_.AuthenticateAdministrator(store, request);
   if (!admin.has_value())
     return std::unexpected(
         support_.build_json_response(403, json{{"status", "forbidden"}}, {}));
   if (!store.LoadServiceAccountById(id).has_value())
     return std::unexpected(
         support_.build_json_response(404, json{{"status", "not_found"}}, {}));
-  return AuditActor{admin->id, request.remote_address};
+  return *std::move(admin);
 }
 
 HttpResponse AuthHttpService::HandleServiceAccountRotate(

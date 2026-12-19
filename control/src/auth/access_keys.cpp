@@ -62,13 +62,14 @@ AccessKeys::NewKey AccessKeys::Make(const Request& request) {
 naim::ServiceAccountRecord AccessKeys::Save(const NewKey& key, const bool replace,
                                             const AuditActor& actor) {
   const auto transaction = store_.BeginTransaction();
+  const bool replaced = replace && store_.LoadServiceAccountByName(key.account.name).has_value();
   if (replace) {
     store_.UpsertServiceAccount(key.account);
   } else {
     store_.InsertServiceAccount(key.account);
   }
   const auto account = Load(key.account.name);
-  Audit("access_key.issue", account, actor);
+  AuditIssue(replaced ? "replace" : "create", account, actor);
   transaction->Commit();
   return account;
 }
@@ -82,7 +83,7 @@ naim::ServiceAccountRecord AccessKeys::Revoke(const std::string& name, const Aud
   if (!store_.RevokeServiceAccount(account.id, ControllerTimeSupport::UtcNowSqlTimestamp())) {
     throw std::runtime_error("access key could not be revoked");
   }
-  Audit("access_key.revoke", account, actor);
+  Audit("access_key.revoke", account, actor, json::object());
   const auto revoked = Load(name);
   transaction->Commit();
   return revoked;
@@ -141,7 +142,7 @@ ServiceResult AccessKeys::Rotate(const std::string& id, const AuditActor& actor)
     return ServiceResult::Refused(ServiceOutcome::Conflict, "service_account_revoked");
   }
   const auto rotated = *store_.LoadServiceAccountById(id);
-  Audit("access_key.issue", rotated, actor);
+  AuditIssue("rotate", rotated, actor);
   transaction->Commit();
   return ServiceResult{ServiceOutcome::Ok, SecretPayload(rotated, secret)};
 }
@@ -152,7 +153,7 @@ ServiceResult AccessKeys::RevokeById(const std::string& id, const AuditActor& ac
     return ServiceResult::Refused(ServiceOutcome::Conflict, "service_account_revoked");
   }
   const auto revoked = *store_.LoadServiceAccountById(id);
-  Audit("access_key.revoke", revoked, actor);
+  Audit("access_key.revoke", revoked, actor, json::object());
   transaction->Commit();
   return ServiceResult{ServiceOutcome::Ok, Payload(revoked)};
 }
@@ -193,10 +194,21 @@ naim::ServiceAccountRecord AccessKeys::Load(const std::string& name) const {
   return *account;
 }
 
+void AccessKeys::AuditIssue(const std::string& change, const naim::ServiceAccountRecord& account,
+                            const AuditActor& actor) {
+  Audit("access_key.issue", account, actor,
+        {{"change", change}, {"scopes", json::parse(account.scopes_json)}});
+}
+
 void AccessKeys::Audit(const std::string& event, const naim::ServiceAccountRecord& account,
-                       const AuditActor& actor) {
-  store_.InsertAuthAuditEvent({0, event, "success", actor.user_id, "", actor.origin,
-                               json{{"id", account.id}, {"name", account.name}}.dump(), ""});
+                       const AuditActor& actor, json detail) {
+  detail["id"] = account.id;
+  detail["name"] = account.name;
+  if (!actor.key_id.empty()) {
+    detail["actor_key_id"] = actor.key_id;
+  }
+  store_.InsertAuthAuditEvent(
+      {0, event, "success", actor.user_id, "", actor.origin, detail.dump(), ""});
 }
 
 }  // namespace naim::controller

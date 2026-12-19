@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "naim/control/host/chunked_answer.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -114,6 +116,13 @@ RuntimeResult RuntimeProxyQueue::Wait(naim::ControllerStore& store,
                                       const RuntimeProxyRequest& request, int assignment_id) {
   const auto started_at = std::chrono::steady_clock::now();
   while (std::chrono::steady_clock::now() - started_at < request.timeout) {
+    try {
+      ScopedInteractionClientCancellation::Check();
+    } catch (const std::exception&) {
+      store.AbandonProxyAssignment(assignment_id,
+                                   "superseded after the caller of " + request.subject + " left");
+      throw;
+    }
     const auto current = store.LoadHostAssignment(assignment_id);
     if (!current.has_value()) {
       return Failure(request, ServiceOutcome::InternalError, "assignment_missing",

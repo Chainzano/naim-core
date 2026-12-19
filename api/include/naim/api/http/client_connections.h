@@ -6,6 +6,7 @@
 #include <functional>
 #include <list>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "naim/core/platform_compat.h"
@@ -32,8 +33,10 @@ class ClientConnections final {
   ClientConnections(const ClientConnections&) = delete;
   ClientConnections& operator=(const ClientConnections&) = delete;
 
-  // Runs `work` in a thread. The work closes `client`. false: there is no space
-  // for the connection, and `client` stays open.
+  // Runs `work` in a thread. The work closes `client` as its last step. If it
+  // throws, `client` is still open: the log gets one line, without values of the
+  // request, and `client` is closed here. false: there is no space for the
+  // connection, and `client` stays open.
   bool Start(SocketHandle client, Work work);
   // The work calls it when it has the complete request.
   void MarkRequested(Connection& connection);
@@ -45,7 +48,8 @@ class ClientConnections final {
   void Stop(std::chrono::milliseconds time);
 
  private:
-  void Run(Connection& connection, const Work& work);
+  void Run(Connection& connection, SocketHandle client, const Work& work);
+  static void CloseAfterFailure(SocketHandle client, const std::string& error_type);
   void JoinEnded();
   bool AllEnded() const;
 

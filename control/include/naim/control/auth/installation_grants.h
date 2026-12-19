@@ -66,7 +66,8 @@ class InstallationGrants final {
   static nlohmann::json Payload(const naim::InstallationGrantRecord& grant);
   std::optional<naim::InstallationGrantRecord> Find(const std::optional<std::string>& token) const;
   // The end of the keys that only the installation needs.
-  void RevokeInstallationKeys(const naim::InstallationGrantRecord& grant, const std::string& now);
+  void RevokeInstallationKeys(const naim::InstallationGrantRecord& grant,
+                              const AuditActor& installer);
   ServiceResult RefuseExchange(const naim::InstallationGrantRecord& grant,
                                const std::string& reason, const std::string& exchange_id,
                                const AuditActor& installer);

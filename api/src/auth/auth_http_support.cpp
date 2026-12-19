@@ -99,6 +99,20 @@ std::string AuthHttpSupport::ResolveRequestRemoteAddress(
   return naim::controller::HttpRequestReader::RemoteAddress(request);
 }
 
+AuditActor AuthHttpSupport::ActorOf(
+    const std::pair<naim::UserRecord, naim::AuthSessionRecord>& caller,
+    const HttpRequest& request) const {
+  return {caller.first.id, ResolveRequestRemoteAddress(request), caller.second.principal_id};
+}
+
+std::optional<AuditActor> AuthHttpSupport::AuthenticateAdministrator(
+    naim::ControllerStore& store, const HttpRequest& request) const {
+  const auto session = AuthenticateControllerUserSession(store, request);
+  return session.has_value() && session->first.role == "admin"
+             ? std::optional(ActorOf(*session, request))
+             : std::nullopt;
+}
+
 std::string AuthHttpSupport::CreateControllerSession(
     naim::ControllerStore& store,
     int user_id,

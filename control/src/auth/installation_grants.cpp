@@ -207,7 +207,7 @@ ServiceResult InstallationGrants::Acknowledge(const std::string& id,
     return ServiceResult::Refused(ServiceOutcome::Forbidden, "grant_ack_failed");
   }
   const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
-  RevokeInstallationKeys(*grant, now);
+  RevokeInstallationKeys(*grant, installer);
   if (!store_.AcknowledgeInstallationGrant(id, receipt_hash, now)) {
     Audit("installation_grant.ack", "failure", id, installer,
           {{"reason", "concurrent_grant_transition"}});
@@ -296,7 +296,7 @@ std::optional<naim::InstallationGrantRecord> InstallationGrants::Find(
 }
 
 void InstallationGrants::RevokeInstallationKeys(const naim::InstallationGrantRecord& grant,
-                                                const std::string& now) {
+                                                const AuditActor& installer) {
   for (const auto& entry : json::parse(grant.account_manifest_json)) {
     if (!std::ranges::contains(entry.value("scopes", json::array()),
                                json("installation:reconcile"))) {
@@ -304,7 +304,7 @@ void InstallationGrants::RevokeInstallationKeys(const naim::InstallationGrantRec
     }
     const auto account = store_.LoadServiceAccountByName(entry.value("name", ""));
     if (account.has_value() && account->revoked_at.empty()) {
-      (void)store_.RevokeServiceAccount(account->id, now);
+      (void)AccessKeys(store_).RevokeById(account->id, installer);
     }
   }
 }

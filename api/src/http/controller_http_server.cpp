@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "naim/api/http/json_body_check.h"
+#include "naim/api/http/operator_stream_request.h"
 #include "naim/api/http/route_actions.h"
 #include "naim/api/http/route_list.h"
 #include "naim/api/interaction/managed_operations_http_service.h"
@@ -33,6 +34,7 @@ constexpr std::size_t kMaxRequestHeaderBytes = 64 * 1024;
 constexpr std::size_t kMaxRequestBytes = 64 * 1024 * 1024;
 constexpr auto kRequestReadIdleTimeout = std::chrono::seconds(15);
 constexpr std::chrono::seconds kOpenRequestTime{3};
+constexpr std::chrono::milliseconds kAcceptRetryTime{100};
 
 void SendJsonErrorAndClose(
     const ControllerHttpServer::SocketHandle client_fd,
@@ -45,20 +47,6 @@ void SendJsonErrorAndClose(
   ControllerNetworkManager::SendHttpResponse(client_fd, response);
   ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
 }
-
-struct SseStreamRequest {
-  std::optional<std::string> plane_name;
-  std::optional<std::string> node_name;
-  std::optional<std::string> worker_name;
-  std::optional<std::string> category;
-  int limit = 100;
-  std::optional<int> last_event_id;
-};
-
-struct TelemetryStreamRequest {
-  std::optional<std::string> plane_name;
-  std::uint64_t last_sequence = 0;
-};
 
 class TelemetryStreamScope final {
  public:
@@ -82,59 +70,6 @@ class TelemetryStreamScope final {
  private:
   std::string stream_name_;
 };
-
-std::optional<std::string> FindQueryString(
-    const HttpRequest& request,
-    const std::string& key) {
-  const auto it = request.query_params.find(key);
-  if (it == request.query_params.end() || it->second.empty()) {
-    return std::nullopt;
-  }
-  return it->second;
-}
-
-std::optional<int> FindQueryInt(
-    const HttpRequest& request,
-    const std::string& key) {
-  const auto value = FindQueryString(request, key);
-  if (!value.has_value()) {
-    return std::nullopt;
-  }
-  return std::stoi(*value);
-}
-
-SseStreamRequest ParseSseStreamRequest(const HttpRequest& request) {
-  SseStreamRequest stream_request;
-  stream_request.plane_name = FindQueryString(request, "plane");
-  stream_request.node_name = FindQueryString(request, "node");
-  stream_request.worker_name = FindQueryString(request, "worker");
-  stream_request.category = FindQueryString(request, "category");
-  stream_request.limit = FindQueryInt(request, "limit").value_or(100);
-  stream_request.last_event_id = FindQueryInt(request, "since_id");
-  if (!stream_request.last_event_id.has_value()) {
-    const auto header_value =
-        ControllerHttpServerSupport::FindHeaderString(request, "last-event-id");
-    if (header_value.has_value()) {
-      stream_request.last_event_id = std::stoi(*header_value);
-    }
-  }
-  return stream_request;
-}
-
-TelemetryStreamRequest ParseTelemetryStreamRequest(const HttpRequest& request) {
-  TelemetryStreamRequest stream_request;
-  stream_request.plane_name = FindQueryString(request, "plane");
-  if (const auto since = FindQueryString(request, "since_sequence"); since.has_value()) {
-    stream_request.last_sequence = static_cast<std::uint64_t>(std::stoull(*since));
-  } else {
-    const auto header_value =
-        ControllerHttpServerSupport::FindHeaderString(request, "last-event-id");
-    if (header_value.has_value()) {
-      stream_request.last_sequence = static_cast<std::uint64_t>(std::stoull(*header_value));
-    }
-  }
-  return stream_request;
-}
 
 }  // namespace
 
@@ -166,11 +101,10 @@ std::string ControllerHttpServer::BuildSseEventName(
 void ControllerHttpServer::StreamEventsSse(
     const SocketHandle client_fd,
     const std::string& db_path,
-    const HttpRequest& request,
+    const OperatorStreamRequest::Events& stream_request,
     const BuildEventPayloadItemFn build_event_payload_item,
     std::shared_ptr<SharedState> state) {
-  const SseStreamRequest stream_request = ParseSseStreamRequest(request);
-  int last_event_id = stream_request.last_event_id.value_or(0);
+  int last_event_id = stream_request.last_event_id;
   if (!ControllerNetworkManager::SendSseHeaders(client_fd)) {
     ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
     return;
@@ -247,10 +181,9 @@ void ControllerHttpServer::StreamEventsSse(
 
 void ControllerHttpServer::StreamTelemetrySse(
     const SocketHandle client_fd,
-    const HttpRequest& request,
+    const OperatorStreamRequest::Telemetry& stream_request,
     std::shared_ptr<SharedState> state) {
   const TelemetryStreamScope stream_scope("telemetry");
-  const TelemetryStreamRequest stream_request = ParseTelemetryStreamRequest(request);
   std::uint64_t last_sequence = stream_request.last_sequence;
   if (!ControllerNetworkManager::SendSseHeaders(client_fd)) {
     stream_scope.RecordSendFailure();
@@ -381,13 +314,12 @@ void ControllerHttpServer::StreamTelemetrySse(
 void ControllerHttpServer::StreamLiveSse(
     const SocketHandle client_fd,
     const std::string& db_path,
-    const HttpRequest& request,
+    const OperatorStreamRequest::Events& event_request,
+    const OperatorStreamRequest::Telemetry& telemetry_request,
     const BuildEventPayloadItemFn build_event_payload_item,
     std::shared_ptr<SharedState> state) {
   const TelemetryStreamScope stream_scope("live");
-  const SseStreamRequest event_request = ParseSseStreamRequest(request);
-  const TelemetryStreamRequest telemetry_request = ParseTelemetryStreamRequest(request);
-  int last_event_id = event_request.last_event_id.value_or(0);
+  int last_event_id = event_request.last_event_id;
   std::uint64_t last_sequence = telemetry_request.last_sequence;
   if (!ControllerNetworkManager::SendSseHeaders(client_fd)) {
     stream_scope.RecordSendFailure();
@@ -593,6 +525,7 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
   std::cout.flush();
   if (config.on_ready) config.on_ready();
 
+  bool accept_fails = false;
   while (!state->stop_requested.load()) {
     state->connections.Clean();
 
@@ -632,9 +565,20 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
           naim::platform::LastSocketErrorWasInterrupted()) {
         continue;
       }
+      const bool temporary = naim::platform::LastAcceptErrorWasTemporary();
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      throw std::runtime_error("accept failed: " + error);
+      if (!temporary) {
+        throw std::runtime_error("accept failed: " + error);
+      }
+      // One line for a series of failures.
+      if (!accept_fails) {
+        std::osyncstream(std::clog) << "controller_accept_failure error=" << error << '\n';
+      }
+      accept_fails = true;
+      std::this_thread::sleep_for(kAcceptRetryTime);
+      continue;
     }
+    accept_fails = false;
     std::array<char, INET_ADDRSTRLEN> remote_address_buffer{};
     const char* remote_address_text = inet_ntop(
         AF_INET,
@@ -741,23 +685,29 @@ int ControllerHttpServer::Serve(const Config& config, std::stop_token stop) {
           ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
           return;
         }
-      }
-      if (opens(Stream::kTelemetry)) {
-        StreamTelemetrySse(client_fd, request, state);
-        return;
-      }
-      if (opens(Stream::kEvents)) {
-        StreamEventsSse(
-            client_fd, db_path, request, deps.build_event_payload_item, state);
-        return;
-      }
-      if (opens(Stream::kLive)) {
-        StreamLiveSse(
-            client_fd, db_path, request, deps.build_event_payload_item, state);
+        const auto events = OperatorStreamRequest::ReadEvents(request);
+        const auto telemetry = OperatorStreamRequest::ReadTelemetry(request);
+        if ((!events && !opens(Stream::kTelemetry)) || (!telemetry && !opens(Stream::kEvents))) {
+          SendJsonErrorAndClose(client_fd, 400,
+                                "limit, since_id, since_sequence and Last-Event-ID must be "
+                                "whole numbers");
+          return;
+        }
+        if (opens(Stream::kTelemetry)) {
+          StreamTelemetrySse(client_fd, *telemetry, state);
+        } else if (opens(Stream::kEvents)) {
+          StreamEventsSse(client_fd, db_path, *events, deps.build_event_payload_item, state);
+        } else {
+          StreamLiveSse(client_fd, db_path, *events, *telemetry, deps.build_event_payload_item,
+                        state);
+        }
         return;
       }
       if (deps.stream_plane_office_sse &&
           PlaneOfficeStreamRequest::PlaneName(routed).has_value()) {
+        // The stream has no end of its own, and its requests to the office wait.
+        const std::function<bool()> stopped = [&state] { return state->stop_requested.load(); };
+        const ScopedInteractionClientCancellation stop_check(stopped);
         deps.stream_plane_office_sse(client_fd, db_path, request);
         return;
       }

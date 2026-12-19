@@ -37,7 +37,8 @@ std::vector<Operation> OfficeOperations::List() {
                                            "result is a text."),
                   OperationField::Optional("origin", "string",
                                            "The source of the goal, at most 64 characters. "
-                                           "Default: api."),
+                                           "Default: api. A longer source, or one with a prefix "
+                                           "that the office reserves, becomes api."),
                   OperationField::Optional("owner", "string",
                                            "The client of the goal, at most 128 characters. The "
                                            "events of the goal have it."),
@@ -50,7 +51,8 @@ std::vector<Operation> OfficeOperations::List() {
        .module = "campus",
        .method = "POST",
        .path = "/api/v1/planes/{id}/office/goals/{goal_id}/cancel",
-       .description = "Cancel a goal of a plane office and its open tasks.",
+       .description = "Cancel a goal of a plane office and its open tasks. An unknown or ended "
+                      "goal gives 409 goal_not_active.",
        .apply = true,
        .id_help = "The plane.",
        .scopes = {"plane:access"}},

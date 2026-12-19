@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "naim/control/host/runtime_proxy_queue.h"
+#include "naim/http/scoped_interaction_client_cancellation.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::controller {
@@ -37,6 +38,7 @@ RuntimeProxyStream::RuntimeProxyStream(const std::string& db_path,
 
 std::string RuntimeProxyStream::Read() {
   while (!closed_ && std::chrono::steady_clock::now() < deadline_) {
+    ScopedInteractionClientCancellation::Check();
     const auto current = store_.LoadHostAssignment(assignment_id_);
     if (!current || current->status == naim::HostAssignmentStatus::Failed) {
       throw std::runtime_error("hostd runtime stream failed");

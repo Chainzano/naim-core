@@ -66,6 +66,13 @@ class LocalSocket final {
     return ntohs(address.sin_port);
   }
 
+  // Waits for a client that does not come, and gives the handle.
+  int Listen() const {
+    if (listen(fd_, 1) != 0) {
+      throw std::runtime_error("the socket does not listen");
+    }
+    return fd_;
+  }
   // false: no program listens.
   bool Connect(int port) const {
     const auto address = Address(port);

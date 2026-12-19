@@ -64,7 +64,7 @@ UserAdminHttpService::HandleRequest(const std::string &db_path,
       return respond(403, {{"status", "forbidden"},
                            {"message", "administrator browser session required"}});
     }
-    const naim::controller::AuditActor actor{session->first.id, request.remote_address};
+    const auto actor = support_.ActorOf(*session, request);
     naim::controller::UserAccounts accounts(store);
     const auto answer = [&](const naim::controller::ServiceResult &result) {
       return respond(naim::controller::ServiceOutcomeCode::Of(result.outcome), result.payload);

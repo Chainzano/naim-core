@@ -161,7 +161,8 @@ void TestAccessKeys() {
     if (event.event_type.starts_with("access_key.")) {
       Expect(event.actor_user_id == fixture.admin.id &&
                  event.remote_addr == fixture.actor.origin &&
-                 json::parse(event.detail_json) == json{{"id", id}, {"name", "service"}},
+                 json::parse(event.detail_json).at("id") == id &&
+                 json::parse(event.detail_json).at("name") == "service",
              "the audit event does not tell who changed which key: " + event.detail_json);
     }
   }
@@ -214,6 +215,8 @@ void TestInstallationGrants() {
   Expect(!fixture.store.LoadServiceAccountByName("bootstrap")->revoked_at.empty() &&
              fixture.store.LoadServiceAccountByName("runtime")->revoked_at.empty(),
          "the end of the installation revokes the wrong keys");
+  Expect(fixture.AuditCount("access_key.revoke", "success") == 1,
+         "the revoked key of the installation has no audit event");
   Expect(!grants.Open(token, kInstaller), "the grant is used again");
   ExpectStatus(grants.Revoke(id, fixture.actor), ServiceOutcome::Conflict, "grant_terminal");
 }

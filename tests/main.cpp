@@ -94,7 +94,9 @@ int operation_registry_tests();
 int route_table_tests();
 int contracts_file_tests();
 int control_node_tests();
+int client_connections_tests();
 int controller_http_server_tests();
+int access_audit_tests();
 int route_access_tests();
 int route_lists_tests();
 int route_actions_tests();
@@ -354,7 +356,9 @@ int main(int argc, char** argv) {
         {"route_table_tests", route_table_tests},
         {"contracts_file_tests", contracts_file_tests},
         {"control_node_tests", control_node_tests},
+        {"client_connections_tests", client_connections_tests},
         {"controller_http_server_tests", controller_http_server_tests},
+        {"access_audit_tests", access_audit_tests},
         {"route_access_tests", route_access_tests},
         {"route_lists_tests", route_lists_tests},
         {"route_actions_tests", route_actions_tests},
@@ -671,7 +675,9 @@ int main(int argc, char** argv) {
     route_table_tests();
     contracts_file_tests();
     control_node_tests();
+    client_connections_tests();
     controller_http_server_tests();
+    access_audit_tests();
     route_access_tests();
     route_lists_tests();
     route_actions_tests();

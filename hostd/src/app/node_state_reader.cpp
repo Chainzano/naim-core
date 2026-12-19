@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "naim/host/app/hostd_desired_state_display_support.h"
-#include "naim/planning/execution_plan.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/plane_runtime_token.h"
 #include "naim/state/sqlite_store.h"
@@ -61,9 +60,8 @@ json NodeStateReader::Plan(const std::string& db_path,
   const auto state = SliceDesiredStateForNode(
       path_support_.RebaseStateForRuntimeRoot(*wanted, storage_root, runtime_root), node_name_);
   const auto node = repository_.RequireSingleNodeName(state);
-  const auto applied = repository_.LoadLocalAppliedState(state_root_, node, state.plane_name);
-  const auto plan = HostdDesiredStateDisplaySupport::ResolveNodeExecutionPlan(
-      BuildNodeExecutionPlans(applied, state, artifacts_root), applied, state, node,
+  const auto plan = HostdDesiredStateDisplaySupport::PlanNodeWork(
+      repository_.LoadLocalAppliedState(state_root_, node, state.plane_name), state, node,
       artifacts_root);
   auto operations = json::array();
   for (const auto& operation : plan.operations) {

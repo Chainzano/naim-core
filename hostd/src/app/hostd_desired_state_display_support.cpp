@@ -11,6 +11,7 @@
 #include "naim/planning/execution_plan.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/demo_state.h"
+#include "naim/state/plane_runtime_token.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 
@@ -250,6 +251,26 @@ naim::NodeExecutionPlan HostdDesiredStateDisplaySupport::ResolveNodeExecutionPla
   return plan;
 }
 
+naim::NodeExecutionPlan HostdDesiredStateDisplaySupport::PlanNodeWork(
+    std::optional<naim::DesiredState> applied_state,
+    naim::DesiredState desired_state,
+    const std::string& node_name,
+    const std::string& artifacts_root) {
+  if (applied_state.has_value()) {
+    naim::RemovePlaneRuntimeToken(&*applied_state);
+  }
+  naim::RemovePlaneRuntimeToken(&desired_state);
+  // The applied state is in its JSON form. The JSON form sets values that the
+  // database does not have, for example the replica groups.
+  desired_state = naim::DeserializeDesiredStateJson(naim::SerializeDesiredStateJson(desired_state));
+  return ResolveNodeExecutionPlan(
+      naim::BuildNodeExecutionPlans(applied_state, desired_state, artifacts_root),
+      applied_state,
+      desired_state,
+      node_name,
+      artifacts_root);
+}
+
 std::optional<std::tm> HostdDesiredStateDisplaySupport::ParseDisplayTimestamp(
     const std::string& value) {
   if (value.empty()) {
@@ -285,19 +306,16 @@ void HostdDesiredStateDisplaySupport::ShowDesiredNodeOps(
     const std::optional<int>& desired_generation) const {
   const std::string node_name =
       local_state_repository_.RequireSingleNodeName(desired_node_state);
-  const auto current_local_state =
-      local_state_repository_.LoadLocalAppliedState(
-          state_root,
-          node_name,
-          desired_node_state.plane_name);
   const auto applied_generation =
       local_state_repository_.LoadLocalAppliedGeneration(
           state_root,
           node_name,
           desired_node_state.plane_name);
-  const auto plan = ResolveNodeExecutionPlan(
-      naim::BuildNodeExecutionPlans(current_local_state, desired_node_state, artifacts_root),
-      current_local_state,
+  const auto plan = PlanNodeWork(
+      local_state_repository_.LoadLocalAppliedState(
+          state_root,
+          node_name,
+          desired_node_state.plane_name),
       desired_node_state,
       node_name,
       artifacts_root);

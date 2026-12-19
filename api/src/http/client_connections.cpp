@@ -1,8 +1,14 @@
 #include "naim/api/http/client_connections.h"
 
 #include <algorithm>
+#include <exception>
+#include <iostream>
+#include <syncstream>
 #include <system_error>
+#include <typeinfo>
 #include <utility>
+
+#include "naim/http/controller_network_manager.h"
 
 namespace naim::controller {
 
@@ -18,7 +24,9 @@ bool ClientConnections::Start(const SocketHandle client, Work work) {
   auto& connection = connections_.emplace_back(Connection{.socket = socket, .thread = {}});
   try {
     connection.thread =
-        std::thread([this, &connection, work = std::move(work)] { Run(connection, work); });
+        std::thread([this, &connection, client, work = std::move(work)] {
+          Run(connection, client, work);
+        });
   } catch (const std::system_error&) {
     naim::platform::CloseSocket(socket);
     connections_.pop_back();
@@ -27,12 +35,25 @@ bool ClientConnections::Start(const SocketHandle client, Work work) {
   return true;
 }
 
-void ClientConnections::Run(Connection& connection, const Work& work) {
-  work(connection);
+void ClientConnections::Run(Connection& connection, const SocketHandle client, const Work& work) {
+  try {
+    work(connection);
+  } catch (const std::exception& error) {
+    // The text of the error can have values of the request.
+    CloseAfterFailure(client, typeid(error).name());
+  } catch (...) {
+    CloseAfterFailure(client, "unknown");
+  }
   const std::lock_guard lock(mutex_);
   naim::platform::CloseSocket(connection.socket);
   connection.ended = true;
   changed_.notify_all();
+}
+
+void ClientConnections::CloseAfterFailure(const SocketHandle client,
+                                          const std::string& error_type) {
+  std::osyncstream(std::clog) << "controller_connection_failure error_type=" << error_type << '\n';
+  ControllerNetworkManager::ShutdownAndCloseSocket(client);
 }
 
 void ClientConnections::MarkRequested(Connection& connection) {
