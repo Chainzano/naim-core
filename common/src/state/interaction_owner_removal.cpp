@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 
+#include "naim/state/interaction_owner_count_mismatch.h"
 #include "naim/state/interaction_repository.h"
 #include "naim/state/sqlite_store_support.h"
 
@@ -21,9 +22,7 @@ InteractionOwnerRemoval::InteractionOwnerRemoval(
     counts_ = repository.CountInteractionDataForOwner(
         plane_name, owner_kind, owner_user_id);
     if (counts_.sessions != expected_sessions) {
-      throw std::runtime_error(
-          "expected " + std::to_string(expected_sessions) + " sessions, found " +
-          std::to_string(counts_.sessions) + "; nothing was deleted");
+      throw InteractionOwnerCountMismatch(expected_sessions, counts_.sessions);
     }
     sessions_ = repository.LoadInteractionArchivePathsForOwner(
         plane_name, owner_kind, owner_user_id);

@@ -29,13 +29,14 @@ json ServiceConversationAdminService::Delete(
     const std::string& db_path,
     const std::string& plane_name,
     const std::string& service_account_id,
-    int expected_sessions) const {
+    int expected_sessions,
+    const AuditActor& actor) const {
   const auto account = RequireAccount(store, plane_name, service_account_id);
   const auto removal = store.BeginInteractionOwnerRemoval(
       plane_name, OwnerKind(account), std::nullopt, expected_sessions);
   auto payload = BuildPayload(plane_name, account, removal->counts());
-  store.InsertAuthAuditEvent({0, "service_conversations.delete", "success", 0,
-                              "", "local-cli", payload.dump(), ""});
+  store.InsertAuthAuditEvent({0, "service_conversations.delete", "success",
+                              actor.user_id, "", actor.origin, payload.dump(), ""});
   // Remove the files last. If this fails, the records and the audit log do not
   // change, and the same command can run again.
   payload["archive_files_removed"] =

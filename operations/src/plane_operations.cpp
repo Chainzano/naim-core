@@ -115,6 +115,20 @@ std::vector<Operation> PlaneOperations::List() {
        .description = "Read the desired and the applied state of all planes.",
        .scopes = {"controller:read"},
        .mcp_exclusion = McpExclusion::kNoSchema},
+      {.name = "planes.service-tokens.issue",
+       .module = "planes",
+       .method = "POST",
+       .path = "/api/v1/planes/{id}/service-tokens/{name}",
+       .description = "Replace the token that the plane sends to a service.",
+       .apply = true,
+       .mcp_exclusion = McpExclusion::kCredentials},
+      {.name = "planes.service-tokens.revoke",
+       .module = "planes",
+       .method = "DELETE",
+       .path = "/api/v1/planes/{id}/service-tokens/{name}",
+       .description = "Delete the token that the plane sends to a service.",
+       .apply = true,
+       .mcp_exclusion = McpExclusion::kCredentials},
   };
 }
 

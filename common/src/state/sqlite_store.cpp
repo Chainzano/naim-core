@@ -22,6 +22,7 @@
 #include "naim/state/sqlite_store_schema.h"
 #include "naim/state/sqlite_store_support.h"
 #include "naim/state/state_json.h"
+#include "naim/state/store_transaction.h"
 #include "naim/state/stored_placement_upgrade.h"
 
 #include <algorithm>
@@ -1975,6 +1976,10 @@ ControllerStore::BeginInteractionOwnerRemoval(
 
 int ControllerStore::UpgradeStoredPlacement() {
   return StoredPlacementUpgrade(AsSqlite(db_)).Run();
+}
+
+std::unique_ptr<StoreTransaction> ControllerStore::BeginTransaction() {
+  return std::make_unique<StoreTransaction>(AsSqlite(db_));
 }
 
 std::optional<std::string>

@@ -84,6 +84,24 @@ class TrainingAdminCliTests(unittest.TestCase):
         self.assertEqual(json.loads(self.run_cli('access-key', 'list').stdout), [])
         self.run_cli('access-key', 'rotate', '--name', 'deployer', success=False)
 
+    def test_plane_service_token_goes_only_to_private_file(self):
+        with self.connection() as database:
+            database.execute("INSERT INTO planes(name,shared_disk_name,state) VALUES ('plane-a','a','running')")
+        secret = self.root / 'service.secret'
+        command = ('plane-service-token', 'issue', '--plane', 'plane-a', '--name', 'sampleapp')
+        process = self.run_cli(*command, '--secret-file', str(secret))
+        token = secret.read_text().strip()
+        self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
+        self.assertNotIn(token, process.stdout + process.stderr)
+        self.run_cli('plane-service-token', 'revoke', '--plane', 'plane-a', '--name', 'sampleapp')
+        absent = self.run_cli('plane-service-token', 'revoke', '--plane', 'plane-a', '--name', 'sampleapp')
+        self.assertEqual(json.loads(absent.stdout)['status'], 'absent')
+        with self.connection() as database:
+            events = database.execute('SELECT event_type,remote_addr,detail_json FROM auth_audit_events').fetchall()
+        self.assertEqual([event[:2] for event in events],
+                         [('plane_service_token.issue', 'local-cli'), ('plane_service_token.revoke', 'local-cli')])
+        self.assertNotIn(token, str(events))
+
     def add_conversation(self, session, plane, owner, user=None, archive=''):
         content = json.dumps({'content': 'PRIVATE-CONVERSATION-TEXT'})
         with self.connection() as database:

@@ -70,6 +70,16 @@ std::string AuthHttpSupport::ResolveWebAuthnOrigin(const HttpRequest& request) c
   return naim::controller::HttpRequestReader::WebAuthnOrigin(request);
 }
 
+bool AuthHttpSupport::IsSameOriginRequest(const HttpRequest& request) const {
+  const auto origin = request.headers.find("origin");
+  if (origin != request.headers.end() && origin->second != ResolveWebAuthnOrigin(request)) {
+    return false;
+  }
+  const auto type = request.headers.find("content-type");
+  return request.method != "POST" ||
+         (type != request.headers.end() && type->second.starts_with("application/json"));
+}
+
 std::string AuthHttpSupport::ResolveWebAuthnRpName() const {
   return auth_support_.ResolveWebAuthnRpName();
 }

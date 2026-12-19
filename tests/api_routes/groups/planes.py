@@ -6,6 +6,9 @@ from controller_fixture import NODE
 from route_step import Step, matrix
 
 VALIDATION = "/api/v1/plane-editor/validation"
+TOKEN = "/api/v1/planes/{}/service-tokens/sampleapp"
+CONVERSATIONS = "/api/v1/planes/{}/service-conversations/id-plane-key"
+ADMIN_CALLERS = ("", "viewer", "writer-key", "admin")
 PLANE_CALLERS = ("", "viewer", "plane-key", "admin")
 PLANE = {
     "version": 2, "plane_name": "demo", "plane_mode": "llm",
@@ -68,6 +71,8 @@ def steps():
     result += matrix(VALIDATION, ("", "viewer", "reader-key", "writer-key", "admin"))
     for path in ("", "/start", "/stop", "/restart", "/dashboard", "/unknown", "/nested/start"):
         result += matrix("/api/v1/planes/ghost" + path)
+    for path in (TOKEN.format("ghost"), CONVERSATIONS.format("ghost")):
+        result += matrix(path, ADMIN_CALLERS)
     result += feature_steps("ghost")
     result += create_plane()
     result += [
@@ -105,6 +110,12 @@ def steps():
     ]
     result += feature_steps("demo")
     result += [
+        Step("issue a service token", "admin", "POST", TOKEN.format("demo"), {}),
+        Step("revoke a service token", "admin", "DELETE", TOKEN.format("demo")),
+        Step("revoke it again", "admin", "DELETE", TOKEN.format("demo")),
+        Step("count conversations", "admin", "GET", CONVERSATIONS.format("demo")),
+        Step("delete no conversations", "admin", "DELETE", CONVERSATIONS.format("demo"),
+             {"expected_sessions": 1}),
         # Without its node, the plane stops but it cannot start.
         Step("start again", "admin", "POST", "/api/v1/planes/demo/start", {}),
         Step("revoke the node", "admin", "POST", "/api/v1/hostd/hosts/" + NODE + "/revoke", {}),

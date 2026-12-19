@@ -13,6 +13,7 @@ namespace naim {
 
 class InteractionOwnerRemoval;
 class SkillsFactoryRepository;
+class StoreTransaction;
 
 enum class HostAssignmentStatus {
   Held,
@@ -774,6 +775,7 @@ public:
   ControllerStore &operator=(const ControllerStore &) = delete;
 
   void Initialize();
+  std::unique_ptr<StoreTransaction> BeginTransaction();
   void ReplaceDesiredState(const DesiredState &state, int generation);
   void ReplaceDesiredState(const DesiredState &state, int generation,
                            int rebalance_iteration);
