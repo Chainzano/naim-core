@@ -254,8 +254,8 @@ export function useOperatorState() {
     quantization: MODEL_LIBRARY_GGUF_QUANTIZATIONS[0],
   });
   const [apiError, setApiError] = useState("");
-  // The error of a user action. A refresh does not remove it.
-  const [actionError, setActionError] = useState("");
+  // The error of a user action on a plane: { planeName, text }. A refresh does not remove it.
+  const [actionError, setActionError] = useState(null);
   const [apiHealthy, setApiHealthy] = useState(false);
   const [streamHealthy, setStreamHealthy] = useState(false);
   const [lastRefreshAt, setLastRefreshAt] = useState("");
@@ -1410,7 +1410,7 @@ export function useOperatorState() {
       return;
     }
     setActionBusy(action);
-    setActionError("");
+    setActionError(null);
     try {
       if (action === "delete") {
         await fetchJson(planePath(planeName), { method: "DELETE" });
@@ -1439,7 +1439,7 @@ export function useOperatorState() {
         // The action failed, but it changed the state of the plane.
         await refreshAll(planeName);
       }
-      setActionError(error.message || String(error));
+      setActionError({ planeName, text: error.message || String(error) });
     } finally {
       setActionBusy("");
     }
@@ -1455,7 +1455,7 @@ export function useOperatorState() {
     navigate(target);
   }
   async function loadPlaneEditor(mode, planeName = "") {
-    setActionError("");
+    setActionError(null);
     try {
       if (mode === "new") {
         let latestHostdHosts = hostdHosts || [];
@@ -1512,7 +1512,7 @@ export function useOperatorState() {
         error: "",
       });
     } catch (error) {
-      setActionError(error.message || String(error));
+      setActionError({ planeName, text: error.message || String(error) });
     }
   }
   async function savePlaneDialog() {
@@ -1954,8 +1954,9 @@ export function useOperatorState() {
     return () => clearInterval(timer);
   }, [authState.authenticated, selectedPlane, selectedPage, planeDetail]);
   useEffect(() => {
-    setActionError("");
-  }, [authState.authenticated, location.pathname]);
+    const stays = authState.authenticated && selectedPage === "planes";
+    setActionError((error) => stays && error?.planeName === routePlane ? error : null);
+  }, [authState.authenticated, routePlane, selectedPage]);
   useEffect(() => {
     globalHostObservationsRef.current = globalHostObservations;
   }, [globalHostObservations]);
@@ -2550,6 +2551,10 @@ export function useOperatorState() {
           status !== "stopped";
       }).length
     : 0;
+  // The page of another plane does not show the error. A page of all planes names the plane.
+  const shownActionError = !actionError || (routePlane && routePlane !== actionError.planeName) ? ""
+    : routePlane || !actionError.planeName ? actionError.text
+      : `${actionError.planeName}: ${actionError.text}`;
   const modelsNavClass = apiError
     ? "is-critical"
     : activeModelJobs > 0
@@ -3174,7 +3179,7 @@ export function useOperatorState() {
     alertItems,
     alertSummary,
     apiError,
-    pageError: actionError || apiError,
+    pageError: shownActionError || apiError,
     apiHealthy,
     assignmentItems,
     authBusy,

@@ -3082,6 +3082,8 @@ a:any-link:focus-visible {
 .auth-panel { padding:32px; filter:drop-shadow(0 24px 48px #0005); }
 .auth-brand { display:flex; align-items:center; gap:14px; margin-block-end:28px; font-size:1.2rem; font-weight:650; letter-spacing:.14em; }
 .text-input, .editor-textarea { background:var(--bg-0); border-color:var(--control-border); color:var(--text); }
+.auth-panel > .error-banner + .toolbar { margin-top:16px; }
+.page-panel > .error-banner + .plane-list { margin-top:12px; }
 .text-input { min-height:44px; }
 .text-input::placeholder, .editor-textarea::placeholder { color:var(--text-muted); opacity:1; }
 input[type=checkbox], input[type=radio] { accent-color:var(--blue); }

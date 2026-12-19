@@ -1588,3 +1588,54 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     await capturePrism(page, "plane-restart-refused");
   });
 }
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`the plane list shows why a plane did not restart at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const planes = ["alpha", "beta"].map((name) => (
+      { name, state: "running", plane_mode: "llm", generation: 4, applied_generation: 3, staged_update: true }));
+    await mockApi(page, {
+      planes,
+      handle: (route, path, json) => {
+        if (/^\/api\/v1\/planes\/alpha\/(re)?start$/.test(path)) {
+          planes[0].state = "stopped";
+          return route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({
+              status: "error", plane_state: "stopped",
+              error: { code: "start_refused", message: "The plane is stopped. It cannot start: node buildhost is not connected" },
+            }),
+          });
+        }
+        const name = /^\/api\/v1\/planes\/(alpha|beta)$/.exec(path)?.[1];
+        return name ? json({ plane_name: name, desired_state_v2: keepFieldsState, planes }) : undefined;
+      },
+    });
+    await page.goto("/planes");
+    await page.getByRole("button", { name: "Restart", exact: true }).first().click();
+    await expect(page.locator(".error-banner")).toHaveText(
+      "alpha: The plane is stopped. It cannot start: node buildhost is not connected",
+    );
+    await expectNoHorizontalOverflow(page);
+    await capturePrism(page, "plane-list-restart-refused");
+    const pages = page.getByRole("navigation", { name: "Operator sections" });
+    await pages.getByRole("link", { name: "Models" }).click();
+    await expect(page).toHaveURL(/\/models$/);
+    await pages.getByRole("link", { name: "Planes" }).click();
+    await expect(page.getByRole("button", { name: /^plane alpha / })).toBeVisible();
+    await expect(page.locator(".error-banner")).toHaveCount(0);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(page.locator(".error-banner")).toBeVisible();
+
+    // The error goes to the page of its plane and ends when the user leaves that page.
+    await page.getByRole("button", { name: /^plane alpha / }).click();
+    await expect(page.locator(".error-banner").first()).toHaveText(
+      "The plane is stopped. It cannot start: node buildhost is not connected",
+    );
+    await page.getByRole("link", { name: "All planes" }).click();
+    await page.getByRole("button", { name: /^plane beta / }).click();
+    await expect(page.getByRole("button", { name: "Restart plane" })).toBeVisible();
+    await expect(page.locator(".error-banner")).toHaveCount(0);
+  });
+}
