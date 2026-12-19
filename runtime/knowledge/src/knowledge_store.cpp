@@ -4,6 +4,7 @@
 
 #include "naim/knowledge/client_sync_access_codec.h"
 #include "naim/runtime/knowledge/client_sync_plane_filter.h"
+#include "naim/runtime/knowledge/client_sync_plane_write_guard.h"
 
 #include <algorithm>
 #include <chrono>
@@ -952,13 +953,20 @@ nlohmann::json KnowledgeStore::DeleteBlock(
     batch.Put("tombstones:relations:" + relation_id, tombstone.dump());
     IndexClientSyncRelationDeletion(batch, tombstone);
   };
+  // An id can have a colon: the rows of the block "a:b" start with "a:" too.
   for (const auto& [key, relation] : repository_->ScanJson("edges_out:" + block_id + ":")) {
-    tombstone_relation(key, relation);
+    if (relation.value("from_block_id", std::string{}) == block_id) {
+      tombstone_relation(key, relation);
+    }
   }
   for (const auto& [key, relation] : repository_->ScanJson("edges_in:" + block_id + ":")) {
-    tombstone_relation(key, relation);
+    if (relation.value("to_block_id", std::string{}) == block_id) {
+      tombstone_relation(key, relation);
+    }
   }
-  if (!knowledge_id.empty()) {
+  // The head can be another block of the same knowledge object.
+  if (const auto head = repository_->GetJson("heads:" + knowledge_id);
+      head.has_value() && head->value("head_block_id", std::string{}) == block_id) {
     batch.Delete("heads:" + knowledge_id);
   }
   repository_->Write(batch, "delete knowledge block");
@@ -3518,6 +3526,12 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
 }
 
 nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
+  const ClientSyncPlaneWriteGuard write_guard(*repository_, payload);
+  std::unique_lock lock(mutation_mutex_, std::defer_lock);
+  if (write_guard.active()) {
+    // The check of a write and the write are one step for other writers.
+    lock.lock();
+  }
   nlohmann::json accepted = nlohmann::json::array();
   nlohmann::json conflicts = nlohmann::json::array();
   for (const auto& write : payload.value("writes", nlohmann::json::array())) {
@@ -3529,7 +3543,12 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
     const std::string entity_id = write.value("entity_id", std::string{});
     const std::string operation = write.value("operation", std::string{"upsert"});
     const std::string base_hash = write.value("base_hash", std::string{});
-    const nlohmann::json local_payload = write.value("payload", nlohmann::json::object());
+    const auto admitted = write_guard.Admit(write);
+    if (!admitted.has_value()) {
+      conflicts.push_back(ClientSyncPlaneWriteGuard::Refusal(write));
+      continue;
+    }
+    const nlohmann::json& local_payload = *admitted;
 
     if (entity_type == "kv_block") {
       const auto remote = repository_->GetJson("blocks:" + entity_id);

@@ -19,6 +19,7 @@ class ClientSyncPlaneFilter final {
   ClientSyncPlaneFilter(const RocksDbJsonRepository& repository, const nlohmann::json& request);
 
   bool active() const { return plane_only_; }
+  const std::string& plane_id() const { return plane_id_; }
   // The scope of the page cursors. A cursor of one plane is not valid for another.
   std::string CursorScope() const;
   bool BlockVisible(const nlohmann::json& block) const;

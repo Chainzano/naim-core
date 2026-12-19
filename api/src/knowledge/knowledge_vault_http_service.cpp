@@ -41,7 +41,10 @@ bool KnowledgeVaultHttpService::IsOpenForUser(const HttpRequest& request) {
   if (request.method != "POST" || !IsPlanePath(request.path)) {
     return false;
   }
-  const auto path = VaultPath(request.path);
+  return IsClientSync(VaultPath(request.path));
+}
+
+bool KnowledgeVaultHttpService::IsClientSync(std::string_view path) {
   return path == "/api/v1/knowledge-vault/client-sync/export" ||
          path == "/api/v1/knowledge-vault/client-sync/push";
 }
@@ -61,9 +64,8 @@ std::string KnowledgeVaultHttpService::VaultPath(const std::string& path) {
   return "/api/v1" + path.substr(end);
 }
 
-void KnowledgeVaultHttpService::LimitExportToPlane(HttpRequest* request) {
-  if (!IsPlanePath(request->path) ||
-      VaultPath(request->path) != "/api/v1/knowledge-vault/client-sync/export") {
+void KnowledgeVaultHttpService::LimitClientSyncToPlane(HttpRequest* request) {
+  if (!IsPlanePath(request->path) || !IsClientSync(VaultPath(request->path))) {
     return;
   }
   auto body = request->body.empty() ? nlohmann::json::object()
@@ -378,7 +380,7 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   if (rewritten.path == "/api/v1/knowledge-vault/graph-activity" ||
       rewritten.path == "/api/v1/knowledge-vault/graph-overview" ||
       rewritten.path == "/api/v1/knowledge-vault/graph-neighborhood" ||
-      rewritten.path == "/api/v1/knowledge-vault/client-sync/export") {
+      IsClientSync(rewritten.path)) {
     body["selected_knowledge_ids"] = selected_ids;
   }
   if (rewritten.path == "/api/v1/knowledge-vault/context" &&

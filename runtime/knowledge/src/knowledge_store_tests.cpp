@@ -2200,6 +2200,216 @@ void PlaneClientSyncExportTest() {
   std::cout << "ok: knowledge-store-plane-client-sync-export\n";
 }
 
+void PlaneClientSyncPushTest() {
+  using nlohmann::json;
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const auto subject = "external_subject:" + std::string(64, 'a');
+  const auto skill_owner = "owner:" + std::string(64, 'b');
+  const auto add = [&](const std::string& id, const std::string& plane, json scopes,
+                       const std::string& type) {
+    store.WriteBlock({{"block_id", id}, {"knowledge_id", "knowledge." + id}, {"type", type},
+                      {"owner_plane_id", plane}, {"title", id}, {"body", "CANARY " + id},
+                      {"scope_ids", std::move(scopes)}});
+  };
+  for (const auto& [id, plane] : std::vector<std::pair<std::string, std::string>>{
+           {"a-own", "alpha"}, {"a-old", "alpha"}, {"b-other", "beta"}, {"c-selected", "beta"},
+           {"d-shared", ""}}) {
+    add(id, plane, json::array(), "note");
+  }
+  add("subject-memory-1", "alpha", json::array({subject}), "subject_memory");
+  add("skill-data-1", "alpha", json::array({skill_owner}), "skill_data");
+  add("private-scope", "alpha", json::array({subject}), "note");
+  // Two versions of one knowledge object, and ids with a colon.
+  add("d-shared-linked", "", json::array(), "note");
+  add("d-old", "", json::array(), "note");
+  store.WriteBlock({{"block_id", "b-new"}, {"knowledge_id", "knowledge.d-old"},
+                    {"owner_plane_id", "beta"}, {"title", "b-new"}, {"body", "CANARY b-new"}});
+  add("device:b", "beta", json::array(), "note");
+  add("a-private-link", "alpha", json::array(), "note");
+  add("a-private-end", "alpha", json::array(), "note");
+  add("b-deleted", "beta", json::array(), "note");
+  store.DeleteBlock("b-deleted", {{"reason", "test"}});
+  const auto relation = [](const std::string& from, const std::string& to) {
+    return json{{"relation_id", from + "." + to}, {"from_block_id", from},
+                {"to_block_id", to}, {"type", "relates_to"}};
+  };
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+           {"a-own", "d-shared"}, {"b-other", "a-own"}, {"c-selected", "d-shared"},
+           {"d-shared", "b-other"}, {"b-other", "d-shared-linked"}, {"device:b", "d-shared"},
+           {"private-scope", "a-private-end"}}) {
+    store.WriteRelation(relation(from, to));
+  }
+  auto private_link = relation("a-private-link", "c-selected");
+  private_link["scope_ids"] = json::array({subject});
+  store.WriteRelation(private_link);
+  const auto block = [](const std::string& id, json fields = json::object()) {
+    json value{{"block_id", id}, {"knowledge_id", "knowledge." + id}, {"title", id},
+               {"body", "changed"}};
+    value.update(fields);
+    return value;
+  };
+  const auto write = [](const std::string& type, const std::string& id, json payload,
+                        const std::string& operation = "upsert",
+                        const std::string& base_hash = "") {
+    return json{{"outbox_id", operation + " " + id}, {"entity_type", type}, {"entity_id", id},
+                {"operation", operation}, {"base_hash", base_hash},
+                {"payload", std::move(payload)}};
+  };
+  const auto push = [&](json writes) {
+    for (std::size_t index = 0; index < writes.size(); ++index) {
+      writes[index]["outbox_id"] = "outbox-" + std::to_string(index);
+    }
+    return store.ClientSyncPush({{"plane_only", true}, {"plane_id", "alpha"},
+                                 {"selected_knowledge_ids", json::array({"knowledge.c-selected"})},
+                                 {"writes", std::move(writes)}});
+  };
+  const auto records = [&] {
+    return store.ClientSyncExport(
+        {{"limit", 1000}, {"scope_ids", json::array({subject, skill_owner})}});
+  };
+  const auto stored = [&](const std::string& id) {
+    const auto page = records();
+    for (const auto& item : page.at("blocks")) {
+      if (item.at("block_id") == id) return item;
+    }
+    return json();
+  };
+  const auto relations = [&] {
+    std::set<std::string> ids;
+    const auto page = records();
+    for (const auto& item : page.at("relations")) {
+      ids.insert(item.at("relation_id").get<std::string>());
+    }
+    return ids;
+  };
+
+  // Each write is refused alone, in a batch with one open write.
+  const std::string stale(64, '0');
+  const json refused = json::array({
+      write("kv_block", "b-other", block("b-other")),
+      write("kv_block", "b-other", block("b-other"), "upsert", stale),
+      write("kv_block", "b-other", json::object(), "delete"),
+      write("kv_block", "c-selected", block("c-selected")),
+      write("kv_block", "c-selected", block("c-selected"), "upsert", stale),
+      write("kv_block", "c-selected", json::object(), "delete"),
+      write("kv_block", "a-own", block("b-other")),
+      write("kv_block", "a-own", block("a-own", {{"owner_plane_id", "beta"}})),
+      write("kv_block", "a-own", block("a-own", {{"plane_id", "beta"}})),
+      write("kv_block", "a-new", block("a-new", {{"owner_plane_id", "beta"}})),
+      write("kv_block", "a-new", block("a-new", {{"knowledge_id", "knowledge.b-other"}})),
+      write("kv_block", "a-new", block("a-new", {{"knowledge_id", "knowledge.private-scope"}})),
+      write("kv_block", "a-new", block("a-new", {{"scope_ids", json::array({subject})}})),
+      write("kv_block", "a-new", block("a-new", {{"type", "skill_data"}})),
+      write("kv_block", "subject-memory-1", block("subject-memory-1")),
+      write("kv_block", "subject-memory-1", block("subject-memory-1"), "upsert", stale),
+      write("kv_block", "subject-memory-1", json::object(), "delete"),
+      write("kv_block", "skill-data-1", block("skill-data-1"), "upsert", stale),
+      write("kv_block", "skill-data-1", json::object(), "delete"),
+      write("kv_block", "skill-data-new", block("skill-data-new")),
+      write("kv_block", "private-scope", block("private-scope"), "upsert", stale),
+      write("kv_block", "private-scope", json::object(), "delete"),
+      write("kv_block", "", block("a-new")),
+      write("kv_relation", "b-other.a-own", json::object(), "delete"),
+      write("kv_relation", "c-selected.d-shared", json::object(), "delete"),
+      write("kv_relation", "d-shared.b-other", json::object(), "delete"),
+      write("kv_relation", "a-own.b-other", relation("a-own", "b-other")),
+      write("kv_relation", "c-selected.a-own", relation("c-selected", "a-own")),
+      write("kv_relation", "a-own.private-scope", relation("a-own", "private-scope")),
+      write("kv_relation", "a-own.new", relation("a-own", "d-shared")),
+      write("kv_block", "b-deleted", block("b-deleted")),
+      write("kv_block", "d-shared-linked", json::object(), "delete"),
+      write("kv_block", "a-private-link", json::object(), "delete"),
+      write("kv_block", "a-private-end", json::object(), "delete"),
+      write("kv_block", "a-new", block("a-new", {{"knowledge_id", "knowledge.d-old"}})),
+      write("kv_block", "a-new", block("a-new", {{"scope_ids", json::array({"owner"})}})),
+      // The key of the stored relation device:b - relates_to - d-shared.
+      write("kv_relation", "d-shared:device:b.d-shared",
+            {{"relation_id", "d-shared:device:b.d-shared"}, {"from_block_id", "device"},
+             {"type", "b"}, {"to_block_id", "relates_to"}}),
+      write("kv_block", "a-own", block("a-own", {{"owner_plane_id", nullptr}})),
+      write("kv_block", "a-own", block("a-own", {{"knowledge_id", 5}})),
+      write("kv_block", "a-own", {{"block_id", 5}}),
+      write("kv_relation", "a-own.bad", {{"from_block_id", 5}, {"to_block_id", "a-own"}}),
+      write("kv_block", "a-own", json::array()),
+  });
+  const auto before = records();
+  for (const auto& item : refused) {
+    const auto step = item.at("operation").get<std::string>() + " " +
+                      item.at("payload").dump() + " as " + item.at("entity_id").dump();
+    const auto answer = push(json::array(
+        {item, write("kv_block", "a-missing", json::object(), "delete")}));
+    Expect(answer.at("accepted_outbox_ids") == json::array({"outbox-1"}),
+           "the other write of the batch must be accepted: " + step + ": " + answer.dump());
+    Expect(answer.at("conflicts") ==
+               json::array({{{"outbox_id", "outbox-0"}, {"entity_type", item.at("entity_type")},
+                             {"entity_id", item.at("entity_id")},
+                             {"operation", item.at("operation")}, {"reason", "write_refused"}}}),
+           "a refused write must have the one answer without data: " + step);
+    Expect(records() == before, "a refused write must change nothing: " + step);
+  }
+  Expect(store.ReadBlock("subject-memory-1", {subject}).at("block").at("body") ==
+             "CANARY subject-memory-1",
+         "a push of a plane must not change private owner data");
+
+  // A delete of a block changes only its relations and its head.
+  const auto deletes = push(json::array(
+      {write("kv_block", "device", block("device")),
+       write("kv_block", "device", json::object(), "delete"),
+       write("kv_block", "d-old", json::object(), "delete")}));
+  Expect(deletes.at("accepted_outbox_ids").size() == 3 &&
+             relations().contains("device:b.d-shared") &&
+             store.ResolveHead("knowledge.d-old").at("head").at("head_block_id") == "b-new",
+         "a delete must keep the relations of other blocks and the head of another block");
+
+  // The open writes, as a client sends them: a relation can be before its blocks.
+  const json open = json::array({
+      write("kv_relation", "a-new.a-later", relation("a-new", "a-later")),
+      write("kv_block", "a-own", block("a-own")),
+      write("kv_block", "a-old", block("a-old", {{"owner_plane_id", "alpha"}})),
+      write("kv_block", "d-shared", block("d-shared", {{"owner_plane_id", "alpha"}})),
+      write("kv_block", "a-new", block("a-new", {{"plane_id", "alpha"}})),
+      write("kv_block", "d-new", block("d-new")),
+      write("kv_relation", "a-own.c-selected", relation("a-own", "c-selected")),
+      write("kv_relation", "a-own.d-shared", json::object(), "delete"),
+  });
+  const auto answer = push(open);
+  Expect(answer.at("conflicts").empty() && answer.at("accepted_outbox_ids").size() == open.size(),
+         "the writes of the plane and the shared writes must be accepted: " + answer.dump());
+  for (const auto& [id, owner] : std::vector<std::pair<std::string, std::string>>{
+           {"a-own", "alpha"}, {"a-old", "alpha"}, {"d-shared", ""}, {"a-new", "alpha"},
+           {"d-new", ""}}) {
+    const auto value = stored(id);
+    Expect(value.at("body") == "changed" && value.value("owner_plane_id", "") == owner,
+           "an accepted write must keep the owner plane: " + value.dump());
+  }
+  Expect(relations().contains("a-own.c-selected") && relations().contains("a-new.a-later") &&
+             !relations().contains("a-own.d-shared"),
+         "the relations of the plane must be written and deleted");
+  Expect(push(json::array({write("kv_block", "a-own", json::object(), "delete")}))
+                 .at("conflicts").empty() && !relations().contains("b-other.a-own"),
+         "the plane must delete its block, also with a relation of another plane to it");
+  push(json::array({write("kv_block", "a-own", block("a-own"))}));
+  const auto conflict = push(json::array(
+      {write("kv_block", "a-own", block("a-own"), "upsert", stale)})).at("conflicts").at(0);
+  Expect(conflict.at("reason") == "remote_changed" &&
+             conflict.at("remote_payload").at("block_id") == "a-own",
+         "a conflict of a record of the plane has the stored record");
+  Expect(push(json::array({write("kv_block", "a-old", json::object(), "delete"),
+                           write("kv_block", "d-new", json::object(), "delete")}))
+                 .at("accepted_outbox_ids").size() == 2,
+         "the plane must delete its records and the shared records");
+
+  // An administrator has all planes.
+  Expect(store.ClientSyncPush({{"plane_id", "alpha"},
+                               {"writes", json::array({write("kv_block", "b-other",
+                                                             json::object(), "delete")})}})
+                 .at("accepted_outbox_ids").size() == 1,
+         "a push of an administrator must change each plane");
+  std::cout << "ok: knowledge-store-plane-client-sync-push\n";
+}
+
 void OwnerCandidateBudgetTest() {
   const TempStoreDirectory temp_store;
   naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
@@ -2982,6 +3192,7 @@ int knowledge_store_tests() {
   OwnerScopeIsolationTest();
   ProtectedReadRoutesTest();
   PlaneClientSyncExportTest();
+  PlaneClientSyncPushTest();
   OwnerCandidateBudgetTest();
   ReadOnlyArchiveTest();
 
